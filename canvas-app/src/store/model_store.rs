@@ -1,5 +1,8 @@
 //! The interface every model store implements.
 
+use std::sync::Arc;
+
+use super::layers::LayerStore;
 use super::remote::RemoteState;
 use super::types::{BackendId, BranchName, CanvasFiles, ContentId, ModelAt, Revision, StoredModel, WriteRequest};
 use crate::error::Error;
@@ -51,6 +54,12 @@ pub trait ModelStore: Send + Sync {
     /// when there is none and `StaleModel` when it moved on. `when_ms` is the caller's clock, as in
     /// `WriteRequest`.
     fn delete(&self, branch: &BranchName, expected: &Revision, when_ms: u64) -> Result<(), Error>;
+
+    /// Where the records of this store's layers are kept, so that they travel with its models: the
+    /// store's own repository for the git-held backends, a directory next to the models for
+    /// local-dir. May create what holds them (a sidecar's working copy, a local-dir's marker),
+    /// because a record is about to be written.
+    fn layer_store(&self) -> Result<Arc<dyn LayerStore>, Error>;
 
     /// The store's link to a remote; `None` for a store that keeps its models in one place only
     /// (pull and push then fail with `NoRemote`).

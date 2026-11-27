@@ -106,7 +106,7 @@ impl Repo {
 }
 
 fn git_config() -> RepoConfig {
-    RepoConfig { layer_store: LayerStoreKind::Git, ..RepoConfig::default() }
+    RepoConfig { layer_store: LayerStoreKind::Store, ..RepoConfig::default() }
 }
 
 fn branch_record(name: &str) -> LayerRecord {

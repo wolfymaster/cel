@@ -1,6 +1,7 @@
 //! Where models and layer records are kept.
 
 mod discovery;
+mod file_layers;
 mod git_models;
 mod git_remote;
 mod hidden_refs;
@@ -20,6 +21,7 @@ mod trailers;
 mod types;
 
 pub use discovery::{LayerBranch, layer_branches};
+pub use file_layers::FileLayerStore;
 pub use git_models::GitModelStore;
 pub use in_repo::InRepoStore;
 pub use layers::{

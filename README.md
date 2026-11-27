@@ -40,7 +40,7 @@ Log level comes from `RUST_LOG`.
 
 ```sh
 cargo run -p canvas-server -- --repo /path/to/repo [--default-branch NAME] [--include-remote] \
-  [--include-working-tree] [--poll-interval SECS] [--fetch-interval SECS] [--layer-store memory|git]
+  [--include-working-tree] [--poll-interval SECS] [--fetch-interval SECS] [--layer-store memory|store]
 ```
 
 Serves a repository's default branch as the base and every other branch whose `.canvas/` differs
@@ -69,7 +69,7 @@ both appear, and a remote branch whose name a local branch already holds is show
 
 Keeping layer state: by default the state of a layer (whether it is drafting, proposed or
 approved, its generated spec, and the changes of layers you drafted in the app) lives in the
-server's memory and is gone after a restart. With `--layer-store git` it is saved inside the
+server's memory and is gone after a restart. With `--layer-store store` (`git` works too) it is saved inside the
 repository itself, out of sight of your branches and working files, so it survives restarts.
 Layers of branches that have been deleted are cleaned up on their own; layers you drafted in the
 app are never deleted automatically, even when a branch of the same name exists (the branch is
@@ -78,7 +78,7 @@ long as the main branch's model is unchanged, restarts included, and shows as ou
 changes. Nothing is pushed for you: to share saved layers with your team, push them yourself
 (`git push origin 'refs/canvas/layers/*' 'refs/canvas/drafts/*'`); teammates then receive them
 with a normal fetch (after `canvas init` has been run once in their clone), and a
-teammate's branch layer starts from the state you saved for that branch. `--layer-store git`
+teammate's branch layer starts from the state you saved for that branch. `--layer-store store`
 needs `--repo`.
 
 ### MCP

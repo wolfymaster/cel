@@ -258,7 +258,7 @@ pub struct ServeArgs {
     /// Seconds between two fetches of origin, 0 to 86400; default 0, which never fetches.
     #[arg(long, value_name = "SECS")]
     pub fetch_interval: Option<String>,
-    /// Where layer state is kept: memory (lost on restart, the default) or git (survives restarts).
+    /// Where layer state is kept: memory (lost on restart, the default) or store (the model store's own place; survives restarts). git is an alias of store.
     #[arg(long, value_name = "STORE")]
     pub layer_store: Option<String>,
 }

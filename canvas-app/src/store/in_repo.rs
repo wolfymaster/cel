@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::layers::{GitLayerStore, LayerStore};
 use super::model_store::{ModelStore, check_canvas_files};
 use super::types::{
     BackendId, BranchName, CanvasFiles, ContentId, Expected, ModelAt, Revision, StoredModel, WriteRequest,
@@ -112,6 +113,10 @@ impl ModelStore for InRepoStore {
 
     fn keeps_meta(&self) -> bool {
         false
+    }
+
+    fn layer_store(&self) -> Result<Arc<dyn LayerStore>, Error> {
+        Ok(Arc::new(GitLayerStore::new(self.project.clone())))
     }
 
     /// Local branches whose last commit holds a `.canvas`; a branch whose name is not a valid

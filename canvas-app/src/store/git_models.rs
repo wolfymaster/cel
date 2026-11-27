@@ -12,8 +12,10 @@
 //! up.
 
 use std::str::FromStr;
+use std::sync::Arc;
 
 use super::git_remote::GitRemote;
+use super::layers::{GitLayerStore, LayerStore};
 use super::model_store::{ModelStore, check_canvas_files};
 use super::remote::RemoteState;
 use super::trailers;
@@ -173,6 +175,10 @@ impl ModelStore for GitModelStore {
 
     fn forks_base_model(&self) -> bool {
         true
+    }
+
+    fn layer_store(&self) -> Result<Arc<dyn LayerStore>, Error> {
+        Ok(Arc::new(GitLayerStore::new(self.models.ensure()?)))
     }
 
     /// A ref whose branch part is not a valid `BranchName` cannot be addressed through a store

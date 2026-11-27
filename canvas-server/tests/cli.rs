@@ -163,7 +163,7 @@ fn test_config_fetch_and_layer_store_options_reach_the_repo_config() {
     assert_eq!(repo_config(&["--fetch-interval", "0"]).fetch_interval, None);
     let set = repo_config(&["--fetch-interval", "300", "--layer-store", "git"]);
     assert_eq!(set.fetch_interval, Some(std::time::Duration::from_secs(300)));
-    assert_eq!(set.layer_store, LayerStoreKind::Git);
+    assert_eq!(set.layer_store, LayerStoreKind::Store);
 }
 
 #[test]
@@ -171,8 +171,8 @@ fn test_config_git_layer_store_needs_repo_mode_even_without_clap() {
     let dir = tempfile::tempdir().expect("tempdir");
     let d = dir.path().to_str().expect("utf8");
     let mut cli = Cli::try_parse_from(["canvas-server", "--base", d]).expect("parses");
-    cli.layer_store = Some(LayerStoreKind::Git);
-    assert!(matches!(ServerConfig::try_from(cli), Err(ConfigError::LayerStoreNeedsRepo(LayerStoreKind::Git))));
+    cli.layer_store = Some(LayerStoreKind::Store);
+    assert!(matches!(ServerConfig::try_from(cli), Err(ConfigError::LayerStoreNeedsRepo(LayerStoreKind::Store))));
 }
 
 #[test]

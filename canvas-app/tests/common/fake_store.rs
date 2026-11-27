@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use canvas_app::{
-    BackendId, BranchName, ContentId, Error, Expected, LockId, LockInfo, LockMode, LockRequest, ModelAt, ModelStore,
-    RemoteState, Revision, StateMeta, StoredModel, WorkingState, WriteRequest, check_canvas_files,
+    BackendId, BranchName, ContentId, Error, Expected, InMemoryLayerStore, LayerStore, LockId, LockInfo, LockMode,
+    LockRequest, ModelAt, ModelStore, RemoteState, Revision, StateMeta, StoredModel, WorkingState, WriteRequest,
+    check_canvas_files,
 };
 
 #[derive(Clone)]
@@ -26,6 +27,7 @@ pub struct FakeStore {
     /// The remote's latest models as of the last fetch or push.
     fetched: Mutex<BTreeMap<BranchName, Version>>,
     states: Mutex<BTreeMap<BranchName, WorkingState>>,
+    layers: Arc<InMemoryLayerStore>,
 }
 
 /// A stand-in for a shared object store: every version of every branch's model with a version
@@ -105,6 +107,10 @@ impl ModelStore for FakeStore {
 
     fn keeps_meta(&self) -> bool {
         true
+    }
+
+    fn layer_store(&self) -> Result<Arc<dyn LayerStore>, Error> {
+        Ok(Arc::clone(&self.layers) as Arc<dyn LayerStore>)
     }
 
     fn branches(&self) -> Result<Vec<BranchName>, Error> {

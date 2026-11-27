@@ -86,7 +86,7 @@ pub enum Error {
     UnsupportedRecord { layer: String, schema: String, version: u64 },
     #[error("layer record {layer} is unusable: {reason}")]
     CorruptRecord { layer: String, reason: String },
-    #[error("unknown layer store {0:?}: expected \"memory\" or \"git\"")]
+    #[error("unknown layer store {0:?}: expected \"memory\", \"store\" or its alias \"git\"")]
     UnknownLayerStore(String),
     #[error("unknown store backend {backend:?}: expected one of {known}")]
     UnknownBackend { backend: String, known: String },

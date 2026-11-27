@@ -5,12 +5,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use canvas_core::{Clock, Entropy};
 
 use crate::app::App;
-use crate::config::{AppConfig, LayerStoreKind, RepoConfig};
+use crate::config::{AppConfig, LayerStoreKind, RepoConfig, StoreConfig};
 use crate::error::Error;
 use crate::facts::NeverMerged;
 use crate::repo::GitRepo;
 use crate::source::{NamedSource, SourceSpec, check_unique};
-use crate::store::{GitLayerStore, InMemoryLayerStore, LayerStore};
+use crate::store::{BackendId, InMemoryLayerStore, LayerStore, Services, StoreRegistry, StoreSpec};
 use crate::watcher::RepoWatcher;
 
 /// The app as the server and MCP binaries run it.
@@ -43,7 +43,7 @@ pub fn live_app(base: &SourceSpec, layers: &[NamedSource], config: AppConfig) ->
 }
 
 /// The startup wiring of repo mode: the layer store `repo_config.layer_store` names (in memory, or
-/// `GitLayerStore` over the repository, in which case the layers of an earlier run are picked up
+/// the in-repo model store's own, in which case the layers of an earlier run are picked up
 /// again), the system clock and OS randomness, git
 /// facts for the repository at `repo`, and the first refresh already applied, so the base and the
 /// current branch layers are loaded when this returns. The caller keeps the watcher and calls
@@ -61,7 +61,17 @@ pub fn live_repo_app(
     let repo = GitRepo::new(repo, &config, &repo_config)?;
     let store: Arc<dyn LayerStore> = match repo_config.layer_store {
         LayerStoreKind::Memory => Arc::new(InMemoryLayerStore::new()),
-        LayerStoreKind::Git => Arc::new(GitLayerStore::new(repo.clone())),
+        LayerStoreKind::Store => {
+            let spec = StoreSpec::new(BackendId::IN_REPO.as_str(), "")?;
+            let models = StoreRegistry::builtin().open(
+                &spec,
+                repo.clone(),
+                None,
+                StoreConfig::default(),
+                Services::new(SystemClock::new()?, OsEntropy::new()?),
+            )?;
+            models.layer_store()?
+        }
     };
     let mut watcher = RepoWatcher::new(repo, repo_config, SystemClock::new()?)?;
     let app = App::new(store, Arc::new(watcher.facts()), SystemClock::new()?, OsEntropy::new()?, config)?;

@@ -6,6 +6,7 @@
 //! <dir>/branches/<branch>/v<n>/.canvas/...      one immutable version per write
 //! <dir>/branches/<branch>/floor.json            the last version of a deleted model
 //! <dir>/locks/<branch>.lock                     held by a writer, with an expiry and its token
+//! <dir>/layers/<layer>/v<n>/                    layer records (see `FileLayerStore`)
 //! ```
 //!
 //! `<branch>` is the branch name with `%` as `%25` and `/` as `%2F`. A write stages a whole new
@@ -24,6 +25,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::file_layers::FileLayerStore;
+use super::layers::LayerStore;
 use super::model_store::{ModelStore, check_canvas_files};
 use super::services::Services;
 use super::types::{
@@ -41,6 +44,7 @@ const MARKER_SCHEMA: &str = "canvas.local-store";
 const LAYOUT_VERSION: u32 = 1;
 const BRANCHES_DIR: &str = "branches";
 const LOCKS_DIR: &str = "locks";
+const LAYERS_DIR: &str = "layers";
 const CURRENT_FILE: &str = "current.json";
 const FLOOR_FILE: &str = "floor.json";
 const LOCK_SUFFIX: &str = ".lock";
@@ -128,11 +132,11 @@ fn decode_branch(encoded: &str) -> Option<BranchName> {
     (encode_branch(&branch) == encoded).then_some(branch)
 }
 
-fn layout_error(path: &Path, reason: impl Into<String>) -> Error {
+pub(super) fn layout_error(path: &Path, reason: impl Into<String>) -> Error {
     Error::StoreLayout { path: path.display().to_string(), reason: reason.into() }
 }
 
-fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> Error {
+pub(super) fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> Error {
     let path = path.display().to_string();
     move |source| Error::Io { path, source }
 }
@@ -150,7 +154,7 @@ fn parse_state<T: for<'de> Deserialize<'de>>(path: &Path, text: &str) -> Result<
 }
 
 /// `Ok(None)` when `path` does not exist, an error when it is not a real directory.
-fn plain_dir(path: &Path) -> Result<Option<()>, Error> {
+pub(super) fn plain_dir(path: &Path) -> Result<Option<()>, Error> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(Some(())),
         Ok(_) => Err(layout_error(path, "not a plain directory")),
@@ -384,6 +388,11 @@ impl ModelStore for LocalDirStore {
 
     fn keeps_meta(&self) -> bool {
         true
+    }
+
+    fn layer_store(&self) -> Result<Arc<dyn LayerStore>, Error> {
+        self.ensure_marker()?;
+        Ok(Arc::new(FileLayerStore::new(self.root.join(LAYERS_DIR), &self.config, self.services.clone())))
     }
 
     fn branches(&self) -> Result<Vec<BranchName>, Error> {

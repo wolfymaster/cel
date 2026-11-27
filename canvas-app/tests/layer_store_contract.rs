@@ -1,0 +1,219 @@
+//! What every `LayerStore` that outlives the process promises, run over each of them.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Barrier};
+
+use canvas_app::{
+    AppConfig, Error, FileLayerStore, GitLayerStore, GitRepo, LayerOrigin, LayerRecord, LayerStore, RepoConfig,
+    Services, StoreConfig,
+};
+use canvas_core::{LifecycleState, diff};
+use common::*;
+
+/// A place that keeps layer records, and a way to open another handle onto the same place.
+struct Place {
+    _dir: tempfile::TempDir,
+    open: Box<dyn Fn() -> Arc<dyn LayerStore>>,
+}
+
+type Make = fn() -> Place;
+
+fn git_place() -> Place {
+    let dir = tempfile::tempdir().expect("tempdir");
+    canvas_extract::run_git(dir.path(), &["init", "-q", "-b", "main"], &canvas_extract::GitConfig::default())
+        .expect("git init");
+    let path = dir.path().to_path_buf();
+    let open = Box::new(move || {
+        let repo = GitRepo::new(&path, &AppConfig::default(), &RepoConfig::default()).expect("repo");
+        Arc::new(GitLayerStore::new(repo)) as Arc<dyn LayerStore>
+    });
+    Place { _dir: dir, open }
+}
+
+fn file_place() -> Place {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("layers");
+    let open = Box::new(move || {
+        Arc::new(FileLayerStore::new(path.clone(), &StoreConfig::default(), Services::system().expect("services")))
+            as Arc<dyn LayerStore>
+    });
+    Place { _dir: dir, open }
+}
+
+const PLACES: [(&str, Make); 2] = [("git", git_place), ("file", file_place)];
+
+fn fresh(name: &str) -> LayerRecord {
+    LayerRecord {
+        name: name.to_owned(),
+        origin: LayerOrigin::Draft,
+        state: LifecycleState::Drafting,
+        changes: Default::default(),
+        spec: None,
+        spec_base: None,
+        created_at: 1_700_000_000_000,
+        updated_at: 1_700_000_000_000,
+        version: 0,
+    }
+}
+
+fn branch_record(name: &str) -> LayerRecord {
+    LayerRecord { origin: LayerOrigin::Branch, ..fresh(name) }
+}
+
+/// A record with a change of every kind and a spec with non-ASCII text.
+fn busy(name: &str) -> LayerRecord {
+    let base = base_model();
+    let mut branch = base.clone();
+    branch.nodes.insert(id("cache"), node("cache", "store", Some("api"), &["area:core"]));
+    branch.nodes.get_mut(&id("db")).expect("db").notes = "now with notes".to_owned();
+    branch.edges.remove(&id("e2"));
+    branch.machines.insert(id("flow"), flow_chart(&["idle", "busy", "done"]));
+    LayerRecord {
+        state: LifecycleState::Proposed,
+        changes: diff(&base, &branch),
+        spec: Some("# Spec\n\nDo the thing.\n\nUnicode: caf\u{e9}\n".to_owned()),
+        spec_base: Some("xxh3:000000000000002a".to_owned()),
+        updated_at: 1_700_000_005_000,
+        ..fresh(name)
+    }
+}
+
+#[test]
+fn test_layer_store_put_round_trips_every_field_through_another_handle() {
+    for (label, make) in PLACES {
+        let place = make();
+        let store = (place.open)();
+        let stored = store.put(busy("feat/x")).expect(label);
+        assert_eq!(stored.version, 1, "{label}");
+        assert_eq!(stored.changes.len(), 4, "{label}: the fixture covers every kind of change");
+        for reader in [store, (place.open)()] {
+            assert_eq!(reader.get("feat/x").expect(label), Some(stored.clone()), "{label}");
+            assert_eq!(reader.list().expect(label).records, std::slice::from_ref(&stored), "{label}");
+        }
+        let without = (place.open)().put(LayerRecord { spec: None, ..stored }).expect(label);
+        assert_eq!(without.version, 2, "{label}");
+        assert_eq!((place.open)().get("feat/x").expect(label).expect("some").spec, None, "{label}");
+    }
+}
+
+#[test]
+fn test_layer_store_put_follows_the_version_contract() {
+    for (label, make) in PLACES {
+        let place = make();
+        let store = (place.open)();
+        assert!(matches!(store.put(LayerRecord { version: 3, ..fresh("a") }), Err(Error::UnknownLayer(n)) if n == "a"));
+        assert!(store.list().expect(label).records.is_empty(), "{label}: a refused write stores nothing");
+
+        let one = store.put(fresh("a")).expect(label);
+        assert!(matches!(store.put(fresh("a")), Err(Error::LayerExists(n)) if n == "a"), "{label}");
+        let two = store.put(LayerRecord { state: LifecycleState::Approved, ..one.clone() }).expect(label);
+        assert_eq!(two.version, 2, "{label}");
+        let stale = store.put(LayerRecord { state: LifecycleState::Abandoned, ..one });
+        assert!(matches!(stale, Err(Error::StaleVersion { expected: 1, actual: 2, .. })), "{label}: {stale:?}");
+        assert_eq!(store.get("a").expect(label), Some(two), "{label}");
+        for bad in ["bad name", "", "a..b", "a/", ".a"] {
+            assert!(matches!(store.put(fresh(bad)), Err(Error::InvalidLayerName { .. })), "{label}: {bad:?}");
+        }
+        assert!(store.get("../escape").expect(label).is_none(), "{label}");
+    }
+}
+
+#[test]
+fn test_layer_store_remove_frees_the_name() {
+    for (label, make) in PLACES {
+        let place = make();
+        let store = (place.open)();
+        let stored = store.put(busy("a")).expect(label);
+        assert_eq!(store.remove("a").expect(label), stored, "{label}");
+        assert!(store.get("a").expect(label).is_none(), "{label}");
+        assert!(store.list().expect(label).records.is_empty(), "{label}");
+        assert!(matches!(store.remove("a"), Err(Error::UnknownLayer(n)) if n == "a"), "{label}");
+        assert!(matches!(store.put(LayerRecord { version: 1, ..fresh("a") }), Err(Error::UnknownLayer(_))), "{label}");
+        store.put(fresh("a")).expect("the name is free again");
+    }
+}
+
+#[test]
+fn test_layer_store_a_name_never_has_two_live_records() {
+    for (label, make) in PLACES {
+        let place = make();
+        let store = (place.open)();
+        store.put(fresh("x")).expect(label);
+        assert!(matches!(store.put(branch_record("x")), Err(Error::LayerExists(_))), "{label}: a live draft blocks it");
+        store.remove("x").expect(label);
+        store.put(branch_record("x")).expect("a branch layer may take a removed draft's name");
+        assert_eq!(store.get("x").expect(label).expect("some").origin, LayerOrigin::Branch, "{label}");
+        assert!(matches!(store.put(fresh("x")), Err(Error::LayerExists(_))), "{label}");
+    }
+}
+
+#[test]
+fn test_layer_store_branch_records_belong_to_the_watcher_and_drafts_never_do() {
+    for (label, make) in PLACES {
+        let place = make();
+        let store = (place.open)();
+        for record in [branch_record("feat/x"), branch_record("gone"), fresh("idea"), fresh("main")] {
+            store.put(record).expect(label);
+        }
+        assert_eq!(store.branch_layers().expect(label).into_iter().collect::<Vec<_>>(), ["feat/x", "gone"], "{label}");
+        assert!(matches!(store.remove_branch("idea"), Err(Error::LayerExists(_))), "{label}");
+        assert!(store.get("idea").expect(label).is_some(), "{label}: a refused removal removes nothing");
+        assert!(matches!(store.remove_branch("nope"), Err(Error::UnknownLayer(_))), "{label}");
+
+        let keep: BTreeSet<String> = ["feat/x".to_owned()].into();
+        let pruned = store.prune_orphans(&keep).expect(label);
+        assert_eq!(pruned.removed, ["gone"], "{label}");
+        assert!(pruned.failed.is_empty(), "{label}");
+        let left: Vec<String> = store.list().expect(label).records.into_iter().map(|r| r.name).collect();
+        assert_eq!(left, ["feat/x", "idea", "main"], "{label}: drafts are never pruned");
+        store.remove_branch("feat/x").expect(label);
+        assert!(store.get("feat/x").expect(label).is_none(), "{label}");
+    }
+}
+
+#[test]
+fn test_layer_store_concurrent_writers_have_exactly_one_winner() {
+    for (label, make) in PLACES {
+        let place = make();
+        let creators = Arc::new(Barrier::new(4));
+        let created: Vec<_> = (0..4)
+            .map(|_| {
+                let store = (place.open)();
+                let barrier = Arc::clone(&creators);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store.put(fresh("race")).is_ok()
+                })
+            })
+            .collect();
+        let winners = created.into_iter().map(|t| t.join().expect("thread")).filter(|won| *won).count();
+        assert_eq!(winners, 1, "{label}: one create wins");
+
+        let current = (place.open)().get("race").expect(label).expect("some");
+        let updaters = Arc::new(Barrier::new(4));
+        let updated: Vec<_> = (0..4)
+            .map(|_| {
+                let (store, barrier, base) = ((place.open)(), Arc::clone(&updaters), current.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store.put(LayerRecord { state: LifecycleState::Proposed, ..base }).is_ok()
+                })
+            })
+            .collect();
+        let winners = updated.into_iter().map(|t| t.join().expect("thread")).filter(|won| *won).count();
+        assert_eq!(winners, 1, "{label}: one update wins");
+        assert_eq!((place.open)().get("race").expect(label).expect("some").version, 2, "{label}");
+    }
+}
+
+#[test]
+fn test_layer_store_a_store_with_no_remote_copies_seeds_nothing() {
+    for (label, make) in PLACES {
+        let place = make();
+        let store = (place.open)();
+        store.put(branch_record("feat")).expect(label);
+        assert!(store.seed_from_remote("feat").expect(label).is_none(), "{label}");
+    }
+}

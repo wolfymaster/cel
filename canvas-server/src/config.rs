@@ -79,7 +79,8 @@ pub struct Cli {
     pub fetch_interval: Option<u64>,
 
     /// Where layer state (lifecycle, specs, drafted changes) is kept: `memory`, lost on restart
-    /// (default), or `git`, in hidden refs of the repository so it survives restarts. Only with
+    /// (default), or `store`, in the model store's own place (hidden refs of the repository, for
+    /// the default in-repo store) so it survives restarts; `git` is an alias of `store`. Only with
     /// --repo.
     #[arg(long, value_name = "STORE", conflicts_with = "base")]
     pub layer_store: Option<LayerStoreKind>,
@@ -170,7 +171,7 @@ impl TryFrom<Cli> for ServerConfig {
     fn try_from(cli: Cli) -> Result<Self, ConfigError> {
         let source = match (cli.base, cli.repo) {
             (Some(base), None) => {
-                if let Some(kind @ LayerStoreKind::Git) = cli.layer_store {
+                if let Some(kind @ LayerStoreKind::Store) = cli.layer_store {
                     return Err(ConfigError::LayerStoreNeedsRepo(kind));
                 }
                 check_unique(&cli.layers).map_err(|e| ConfigError::Layers(Box::new(e)))?;

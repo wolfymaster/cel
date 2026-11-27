@@ -214,8 +214,8 @@ impl LayerStore for InMemoryLayerStore {
 const RECORD_SCHEMA: &str = "canvas.layer-record";
 /// The only `version` of `RECORD_SCHEMA` this build reads and writes.
 const RECORD_VERSION: u64 = 1;
-const RECORD_FILE: &str = "record.json";
-const SPEC_FILE: &str = "spec.md";
+pub(super) const RECORD_FILE: &str = "record.json";
+pub(super) const SPEC_FILE: &str = "spec.md";
 /// The only file of the commit that marks a layer as removed; see `GitLayerStore::remove`.
 const TOMBSTONE_FILE: &str = "tombstone";
 /// Start of the tombstone file's text; the version of the removed record follows, so a layer
@@ -224,7 +224,7 @@ const TOMBSTONE_HEADER: &str = "removed\nversion: ";
 
 /// Checks the version contract of `LayerStore::put` for a write based on `expected` against what
 /// is stored now.
-fn check_expected(name: &str, expected: u64, stored: Option<&LayerRecord>) -> Result<(), Error> {
+pub(super) fn check_expected(name: &str, expected: u64, stored: Option<&LayerRecord>) -> Result<(), Error> {
     match (stored, expected) {
         (Some(_), 0) => Err(Error::LayerExists(name.to_owned())),
         (None, 1..) => Err(Error::UnknownLayer(name.to_owned())),
@@ -352,7 +352,7 @@ fn change_from_wire(change: ChangeV1) -> (Ref, Change) {
 }
 
 /// The `record.json` text of `record`, without its spec.
-fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
+pub(super) fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
     let wire = RecordV1 {
         schema: RECORD_SCHEMA.to_owned(),
         version: RECORD_VERSION,
@@ -377,7 +377,7 @@ fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
 /// The record layer `layer` stored as `json` and `spec`. Fails with `UnsupportedRecord` for another
 /// schema or version, and with `CorruptRecord` for anything else that does not parse or names a
 /// different layer.
-fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>) -> Result<LayerRecord, Error> {
+pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>) -> Result<LayerRecord, Error> {
     let corrupt = |reason: String| Error::CorruptRecord { layer: layer.to_owned(), reason };
     let header: RecordHeader = serde_json::from_slice(json).map_err(|e| corrupt(format!("{RECORD_FILE}: {e}")))?;
     if header.schema != RECORD_SCHEMA || header.version != RECORD_VERSION {

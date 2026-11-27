@@ -81,8 +81,10 @@ pub enum LayerStoreKind {
     /// In process memory: gone when the process exits.
     #[default]
     Memory,
-    /// Hidden refs in the repository itself (`GitLayerStore`): survives restarts.
-    Git,
+    /// The model store's own records (`ModelStore::layer_store`): hidden refs for the git-held
+    /// stores, a directory for local-dir. Survives restarts. Spelled `store`; `git` is an alias
+    /// kept for existing command lines, from when the repository was the only such place.
+    Store,
 }
 
 impl FromStr for LayerStoreKind {
@@ -91,7 +93,7 @@ impl FromStr for LayerStoreKind {
     fn from_str(input: &str) -> Result<Self, Error> {
         match input {
             "memory" => Ok(Self::Memory),
-            "git" => Ok(Self::Git),
+            "store" | "git" => Ok(Self::Store),
             other => Err(Error::UnknownLayerStore(other.to_owned())),
         }
     }
@@ -101,7 +103,7 @@ impl fmt::Display for LayerStoreKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Memory => "memory",
-            Self::Git => "git",
+            Self::Store => "store",
         })
     }
 }
@@ -223,7 +225,7 @@ pub struct RepoConfig {
     pub fetch_interval: Option<Duration>,
     /// Deadline for one fetch; the process is killed when it passes.
     pub fetch_timeout: Duration,
-    /// Where layer records live. `Git` writes under `refs/canvas/` in the repository.
+    /// Where layer records live; `Store` keeps them where the model store does.
     pub layer_store: LayerStoreKind,
 }
 
