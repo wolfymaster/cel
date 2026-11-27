@@ -33,7 +33,8 @@ pub use model_store::{ModelStore, check_canvas_files};
 pub use registry::{StoreContext, StoreFactory, StoreRegistry};
 pub use remote::RemoteState;
 pub use resolve::{
-    ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
+    ChoiceFile, ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
+    set_store_choice,
 };
 pub use services::Services;
 pub use staleness::{Freshness, freshness};

@@ -275,6 +275,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_layer_store_kind_parses_store_and_its_git_alias() {
+        let table = [
+            ("memory", Some(LayerStoreKind::Memory)),
+            ("store", Some(LayerStoreKind::Store)),
+            ("git", Some(LayerStoreKind::Store)),
+            ("disk", None),
+            ("", None),
+            ("Store", None),
+        ];
+        for (text, want) in table {
+            assert_eq!(text.parse::<LayerStoreKind>().ok(), want, "{text:?}");
+        }
+        assert_eq!(LayerStoreKind::Store.to_string(), "store");
+    }
+
+    #[test]
     fn test_store_config_defaults_validate_and_zero_ttl_fails() {
         assert!(StoreConfig::default().validate().is_ok());
         let zero = StoreConfig { lock_ttl: Duration::ZERO, ..StoreConfig::default() };

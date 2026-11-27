@@ -30,7 +30,7 @@ use xxhash_rust::xxh3::xxh3_128;
 
 use super::types::{BackendId, ProjectIdentity, StoreSpec, strip_userinfo};
 use crate::error::Error;
-use crate::fsutil::read_capped;
+use crate::fsutil::{read_capped, write_atomic};
 use crate::repo::GitRepo;
 
 const PROJECT_CONFIG_FILE: &str = "canvas.toml";
@@ -291,6 +291,101 @@ pub fn load_store_choice(flag: Option<&StoreSpec>, project: &GitRepo, env: &Stor
     Ok(resolved)
 }
 
+/// Which of the two config files `set_store_choice` writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChoiceFile {
+    /// The user's `stores.toml`, the entry keyed by the project's identity.
+    User,
+    /// The project's own `canvas.toml`, committed with the code and shared by everyone.
+    Project,
+}
+
+fn table_of(file: &ConfigText<'_>) -> Result<toml::Table, Error> {
+    parse_toml(file)
+}
+
+fn spec_table(spec: &StoreSpec, clone: Option<toml::Value>) -> toml::Value {
+    let mut entry = toml::Table::new();
+    entry.insert("spec".to_owned(), toml::Value::String(spec.written()));
+    if let Some(clone) = clone {
+        entry.insert("clone".to_owned(), clone);
+    }
+    toml::Value::Table(entry)
+}
+
+/// `text` (the user's `stores.toml`, possibly empty) with the entry of `identity` set to `spec`.
+/// Other projects' entries are kept as they are; an entry for the same project under another
+/// spelling of its key is replaced by one under the normalised key. A `clone` survives only when
+/// the spec does not change: it belongs to one sidecar. The file is checked first, so a file that
+/// does not load is not rewritten. Comments are not preserved.
+pub(super) fn user_file_with(
+    file: &ConfigText<'_>,
+    identity: &ProjectIdentity,
+    spec: &StoreSpec,
+) -> Result<String, Error> {
+    user_choice(file, identity)?;
+    let mut table = table_of(file)?;
+    let projects = table.entry("projects").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let toml::Value::Table(projects) = projects else {
+        return Err(config_error(file, "projects must be a table"));
+    };
+    let mut kept_clone = None;
+    let same_project: Vec<String> = projects
+        .keys()
+        .filter(|key| ProjectIdentity::from_config_key(key).is_ok_and(|found| found == *identity))
+        .cloned()
+        .collect();
+    for key in same_project {
+        let Some(toml::Value::Table(old)) = projects.remove(&key) else {
+            continue;
+        };
+        if old.get("spec").and_then(toml::Value::as_str).and_then(|text| text.parse::<StoreSpec>().ok()).as_ref()
+            == Some(spec)
+        {
+            kept_clone = old.get("clone").cloned();
+        }
+    }
+    projects.insert(identity.to_string(), spec_table(spec, kept_clone));
+    toml::to_string_pretty(&table).map_err(|e| config_error(file, e))
+}
+
+/// `text` (the project's `canvas.toml`, possibly empty) with `[store]` set to `spec`. Never
+/// writes a `clone`: a committed file must not choose where on a machine a repository is made.
+pub(super) fn project_file_with(file: &ConfigText<'_>, spec: &StoreSpec) -> Result<String, Error> {
+    project_choice(file)?;
+    let mut table = table_of(file)?;
+    table.insert("store".to_owned(), spec_table(spec, None));
+    toml::to_string_pretty(&table).map_err(|e| config_error(file, e))
+}
+
+/// Records `spec` as the project's store in `file`, atomically, and returns the path written. Fails
+/// without writing when the file as it is does not load.
+pub fn set_store_choice(
+    file: ChoiceFile,
+    spec: &StoreSpec,
+    project: &GitRepo,
+    env: &StoreEnv,
+) -> Result<PathBuf, Error> {
+    let path = match file {
+        ChoiceFile::Project => project.toplevel().join(PROJECT_CONFIG_FILE),
+        ChoiceFile::User => env.user_config_path().ok_or_else(|| Error::InvalidStoreSpec {
+            input: spec.to_string(),
+            reason: "no user config directory: set XDG_CONFIG_HOME or HOME",
+        })?,
+    };
+    let current = read_config(&path)?.unwrap_or_default();
+    let text = ConfigText { path: &path, text: &current };
+    let updated = match file {
+        ChoiceFile::Project => project_file_with(&text, spec)?,
+        ChoiceFile::User => {
+            let identity = ProjectIdentity::of_project(project.origin_url()?.as_deref(), project.toplevel())?;
+            user_file_with(&text, &identity, spec)?
+        }
+    };
+    write_atomic(&path, updated.as_bytes())?;
+    Ok(path)
+}
+
 /// A store location made short and safe to show: URL userinfo and query removed, and a path under
 /// `home` reduced to its last two segments. The result is still untrusted text.
 pub fn display_location(location: &str, home: Option<&Path>) -> String {
@@ -510,5 +605,54 @@ mod tests {
         let env = lookup(&[("XDG_CONFIG_HOME", "/cfg"), ("HOME", "/home/me")]);
         assert_eq!(env.user_config_path(), Some(PathBuf::from("/cfg/canvas/stores.toml")));
         assert_eq!(lookup(&[]).user_config_path(), None);
+    }
+
+    #[test]
+    fn test_user_file_with_sets_one_entry_and_keeps_the_others() {
+        let path = Path::new("/h/stores.toml");
+        let existing = "[projects.\"https://GitHub.com/o/r.git\"]\nspec = \"sidecar:/r\"\nclone = \"/abs/c\"\n\
+                        [projects.\"github.com/o/other\"]\nspec = \"in-repo\"\n";
+        let table = [
+            ("empty file", "", "local-dir:/u", "[projects.\"github.com/o/r\"]\nspec = \"local-dir:/u\"\n"),
+            (
+                "same project under another spelling, spec changed: key normalised, clone dropped",
+                existing,
+                "local-dir:/u",
+                "[projects.\"github.com/o/other\"]\nspec = \"in-repo\"\n\n[projects.\"github.com/o/r\"]\nspec = \"local-dir:/u\"\n",
+            ),
+            (
+                "same spec: clone kept",
+                existing,
+                "sidecar:/r",
+                "[projects.\"github.com/o/other\"]\nspec = \"in-repo\"\n\n[projects.\"github.com/o/r\"]\nclone = \"/abs/c\"\nspec = \"sidecar:/r\"\n",
+            ),
+            (
+                "ssh user name is kept",
+                "",
+                "sidecar:ssh://git@h/o/r.git",
+                "[projects.\"github.com/o/r\"]\nspec = \"sidecar:ssh://git@h/o/r.git\"\n",
+            ),
+        ];
+        for (name, text, new, want) in table {
+            let got = user_file_with(&ConfigText { path, text }, &identity(), &spec(new)).unwrap();
+            assert_eq!(got, want, "{name}");
+            assert_eq!(run(None, None, Some(&got)).unwrap().spec, spec(new), "{name}: loads back");
+        }
+        for broken in ["[projects.\"github.com/o/r\"]\nspec = \"in-repo\"\nbogus = 1\n", "projects = 3\n"] {
+            let result = user_file_with(&ConfigText { path, text: broken }, &identity(), &spec("in-repo"));
+            assert!(matches!(result, Err(Error::StoreConfigFile { .. })), "{broken:?}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn test_project_file_with_sets_the_store_table_and_never_a_clone() {
+        let path = Path::new("/p/canvas.toml");
+        let got = project_file_with(&ConfigText { path, text: "" }, &spec("sidecar:/r")).unwrap();
+        assert_eq!(got, "[store]\nspec = \"sidecar:/r\"\n");
+        let replaced = project_file_with(&ConfigText { path, text: &got }, &spec("in-repo")).unwrap();
+        assert_eq!(replaced, "[store]\nspec = \"in-repo\"\n");
+        let with_clone = "[store]\nspec = \"sidecar:/r\"\nclone = \"/x\"\n";
+        let refused = project_file_with(&ConfigText { path, text: with_clone }, &spec("in-repo"));
+        assert!(matches!(refused, Err(Error::StoreConfigFile { .. })), "{refused:?}");
     }
 }

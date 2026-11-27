@@ -85,6 +85,12 @@ impl StoreSpec {
     pub fn location(&self) -> &str {
         &self.location
     }
+
+    /// The spec as it was written, URL userinfo (a user name, never a password) included: for
+    /// writing back to a config file, never for showing.
+    pub fn written(&self) -> String {
+        if self.location.is_empty() { self.backend.clone() } else { format!("{}:{}", self.backend, self.location) }
+    }
 }
 
 /// True when the location is a URL whose userinfo carries a password (`scheme://user:pass@host`).
