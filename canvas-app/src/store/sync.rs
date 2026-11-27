@@ -308,17 +308,38 @@ impl<'a> Syncer<'a> {
         Ok(done)
     }
 
+    /// Acts only on what it saw: the local model it read, the remote's it read. If a local edit lands
+    /// in between, the adopt or delete finds the local revision moved and the branch is skipped
+    /// until the next tick; nothing is merged here, whatever happens.
     fn fast_forward(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<bool, Error> {
         let state = remote.working_state(branch)?;
+        let local = self.local(branch)?;
         let theirs = remote.read_remote(branch)?;
-        let behind = matches!(
-            classify(self.local(branch)?.as_ref(), theirs.as_ref(), &state),
-            Some(SyncState::Behind | SyncState::RemoteOnly)
-        );
-        if behind {
-            self.pull_model(remote, branch, Keep::Ours)?;
+        let sync = classify(local.as_ref(), theirs.as_ref(), &state);
+        let adopted = match (sync, local.as_ref(), theirs.as_ref()) {
+            (Some(SyncState::RemoteOnly), None, Some(theirs)) => remote.adopt(branch, None).map(|_| Some(theirs)),
+            (Some(SyncState::Behind), Some(local), Some(theirs)) => {
+                remote.adopt(branch, Some(&local.revision)).map(|_| Some(theirs))
+            }
+            (Some(SyncState::Behind), Some(local), None) => {
+                self.store.delete(branch, &local.revision, self.services.now_millis()).map(|()| None)
+            }
+            _ => return Ok(false),
+        };
+        let settled = adopted.and_then(|theirs| {
+            let pulled = theirs.map(|theirs| pulled_of(theirs, "the remote model")).transpose()?;
+            remote.set_working_state(branch, &state, &WorkingState { pulled, ..state.clone() })
+        });
+        match settled {
+            Ok(()) => Ok(true),
+            Err(
+                Error::StaleModel { .. }
+                | Error::ModelExists(_)
+                | Error::NoStoredModel { .. }
+                | Error::WorkingStateChanged { .. },
+            ) => Ok(false),
+            Err(failed) => Err(failed),
         }
-        Ok(behind)
     }
 
     fn pull_locked(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
