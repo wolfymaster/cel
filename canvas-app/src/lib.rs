@@ -35,7 +35,7 @@ pub use facts::{FactSource, GitFacts, NeverMerged};
 pub use fsutil::{CreateOutcome, commit_files, create_new, link_new, read_capped, write_atomic};
 pub use namespace::{
     CANVAS_DRAFTS_PREFIX, CANVAS_FETCH_REFSPECS, CANVAS_LAYERS_PREFIX, CANVAS_MODELS_PREFIX,
-    CANVAS_REMOTE_DRAFTS_PREFIX, CANVAS_REMOTE_LAYERS_PREFIX,
+    CANVAS_REMOTE_DRAFTS_PREFIX, CANVAS_REMOTE_LAYERS_PREFIX, CANVAS_STATE_PREFIX, remote_models_prefix,
 };
 pub use repo::{Branch, BranchListing, CanvasRef, CanvasRefKind, GitRepo, TreeEntry, TreeHash, TreeListing};
 pub use search::{SearchField, SearchHit};

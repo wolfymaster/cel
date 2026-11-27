@@ -2,6 +2,7 @@
 
 mod discovery;
 mod git_models;
+mod git_remote;
 mod hidden_refs;
 mod in_repo;
 mod layers;
@@ -32,6 +33,7 @@ pub use resolve::{
 };
 pub use services::Services;
 pub use staleness::{Freshness, freshness};
+pub(crate) use types::strip_userinfo;
 pub use types::{
     BackendId, BranchName, CanvasFiles, ConflictChange, ContentId, Describes, ElementConflict, Expected, Lineage,
     LockId, LockInfo, LockMode, LockRequest, ModelAt, ProjectIdentity, Pulled, Revision, Serial, StateMeta, StoreSpec,

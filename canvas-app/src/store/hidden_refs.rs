@@ -5,6 +5,7 @@
 //! (models stay local) or the name of a remote that will share them.
 
 use super::git_models::GitModelStore;
+use super::git_remote::GitRemote;
 use super::types::BackendId;
 use crate::error::Error;
 use crate::namespace::CANVAS_MODELS_PREFIX;
@@ -22,7 +23,8 @@ pub(super) fn open(project: &GitRepo, location: &str) -> Result<GitModelStore, E
             reason,
         })?;
     }
-    Ok(GitModelStore::new(BackendId::HIDDEN_REFS, location, project.clone(), CANVAS_MODELS_PREFIX))
+    let remote = (!location.is_empty()).then(|| GitRemote::named(location));
+    Ok(GitModelStore::new(BackendId::HIDDEN_REFS, location, project.clone(), CANVAS_MODELS_PREFIX, remote))
 }
 
 /// A remote name becomes a ref path segment (`refs/canvas/remotes/<name>/models/`), so it must be

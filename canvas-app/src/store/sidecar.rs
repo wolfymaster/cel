@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use super::git_models::{GitModelStore, RepoSource};
+use super::git_remote::GitRemote;
 use super::resolve::sidecar_key;
 use super::services::Services;
 use super::types::{BackendId, ProjectIdentity, strip_userinfo};
@@ -48,7 +49,7 @@ pub(super) fn open(
         opened: Mutex::new(None),
     };
     clone.existing()?;
-    Ok(GitModelStore::new(BackendId::SIDECAR, location, clone, MODEL_BRANCH_PREFIX))
+    Ok(GitModelStore::new(BackendId::SIDECAR, location, clone, MODEL_BRANCH_PREFIX, Some(GitRemote::origin_branches())))
 }
 
 struct SidecarClone {

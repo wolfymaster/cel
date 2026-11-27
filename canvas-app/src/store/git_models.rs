@@ -13,7 +13,9 @@
 
 use std::str::FromStr;
 
+use super::git_remote::GitRemote;
 use super::model_store::{ModelStore, check_canvas_files};
+use super::remote::RemoteState;
 use super::trailers;
 use super::types::{
     BackendId, BranchName, ContentId, Expected, ModelAt, Revision, StateMeta, StoredModel, WriteRequest,
@@ -52,9 +54,10 @@ impl RepoSource for GitRepo {
 pub struct GitModelStore {
     backend: BackendId,
     location: String,
-    models: Box<dyn RepoSource>,
+    pub(super) models: Box<dyn RepoSource>,
     /// Every branch's model is the ref `<prefix><branch>` of the repository.
-    prefix: &'static str,
+    pub(super) prefix: &'static str,
+    pub(super) remote: Option<GitRemote>,
 }
 
 impl GitModelStore {
@@ -63,15 +66,16 @@ impl GitModelStore {
         location: &str,
         models: impl RepoSource + 'static,
         prefix: &'static str,
+        remote: Option<GitRemote>,
     ) -> Self {
-        Self { backend, location: location.to_owned(), models: Box::new(models), prefix }
+        Self { backend, location: location.to_owned(), models: Box::new(models), prefix, remote }
     }
 
-    fn ref_name(&self, branch: &BranchName) -> String {
+    pub(super) fn ref_name(&self, branch: &BranchName) -> String {
         format!("{}{branch}", self.prefix)
     }
 
-    fn tip(&self, models: &GitRepo, branch: &BranchName) -> Result<Option<String>, Error> {
+    pub(super) fn tip(&self, models: &GitRepo, branch: &BranchName) -> Result<Option<String>, Error> {
         models.ref_commit(&self.ref_name(branch))
     }
 
@@ -109,7 +113,7 @@ impl GitModelStore {
 
     /// The `.canvas` tree of a model commit. A commit that holds anything besides `.canvas/` is
     /// not one canvas wrote.
-    fn canvas_tree_of(&self, models: &GitRepo, commit: &str) -> Result<TreeHash, Error> {
+    pub(super) fn canvas_tree_of(&self, models: &GitRepo, commit: &str) -> Result<TreeHash, Error> {
         let layout =
             |reason: &str| Error::StoreLayout { path: format!("{}{commit}", self.location), reason: reason.to_owned() };
         let root = models.root_entries(commit)?;
@@ -119,8 +123,19 @@ impl GitModelStore {
         models.canvas_tree(commit)?.ok_or_else(|| layout("a model commit without a .canvas directory"))
     }
 
-    fn meta_of(&self, models: &GitRepo, commit: &str) -> Result<Option<StateMeta>, Error> {
+    pub(super) fn meta_of(&self, models: &GitRepo, commit: &str) -> Result<Option<StateMeta>, Error> {
         trailers::parse(commit, &models.commit_message(commit)?)
+    }
+
+    /// The model `commit` holds.
+    pub(super) fn model_at_commit(&self, models: &GitRepo, commit: &str) -> Result<StoredModel, Error> {
+        let tree = self.canvas_tree_of(models, commit)?;
+        Ok(StoredModel {
+            files: models.read_canvas(&tree)?,
+            content: ContentId::of_tree(&tree),
+            revision: Revision::from_str(commit)?,
+            meta: self.meta_of(models, commit)?,
+        })
     }
 
     /// Fails with `BranchNameClash` when a stored branch is a path prefix of `branch` or the
@@ -194,13 +209,11 @@ impl ModelStore for GitModelStore {
         let Some(commit) = self.commit_at(&models, at)? else {
             return Ok(None);
         };
-        let tree = self.canvas_tree_of(&models, &commit)?;
-        Ok(Some(StoredModel {
-            files: models.read_canvas(&tree)?,
-            content: ContentId::of_tree(&tree),
-            revision: Revision::from_str(&commit)?,
-            meta: self.meta_of(&models, &commit)?,
-        }))
+        self.model_at_commit(&models, &commit).map(Some)
+    }
+
+    fn remote(&self) -> Option<&dyn RemoteState> {
+        self.remote.as_ref().map(|_| self as &dyn RemoteState)
     }
 
     fn write(&self, req: &WriteRequest<'_>) -> Result<Revision, Error> {

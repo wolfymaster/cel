@@ -15,6 +15,15 @@ pub const CANVAS_REMOTE_DRAFTS_PREFIX: &str = "refs/canvas/remotes/origin/drafts
 /// root holding `.canvas/`.
 pub const CANVAS_MODELS_PREFIX: &str = "refs/canvas/models/";
 
+/// Local bookkeeping of a branch's model against its remote: `<prefix><branch>`. Never fetched
+/// and never pushed.
+pub const CANVAS_STATE_PREFIX: &str = "refs/canvas/state/";
+
+/// Where the fetched copies of the models of `remote` land in the repository that holds them.
+pub fn remote_models_prefix(remote: &str) -> String {
+    format!("refs/canvas/remotes/{remote}/models/")
+}
+
 /// Fetch refspecs that bring the hidden canvas refs of `origin` into the fetched-copy namespace.
 /// A forced fetch straight into the local names would overwrite unpushed local records, so
 /// fetched copies land under `refs/canvas/remotes/origin/` (as `refs/remotes/origin/` does for

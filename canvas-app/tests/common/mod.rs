@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "each test binary uses a different subset")]
 
 pub mod fake_store;
+pub mod remote_rig;
 pub mod store_support;
 
 use std::collections::BTreeMap;

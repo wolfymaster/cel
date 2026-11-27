@@ -14,6 +14,7 @@ use crate::namespace::{
     CANVAS_DRAFTS_PREFIX, CANVAS_LAYERS_PREFIX, CANVAS_REMOTE_DRAFTS_PREFIX, CANVAS_REMOTE_LAYERS_PREFIX,
 };
 use crate::source::{git_error, read_canvas_dir};
+use crate::store::strip_userinfo;
 
 /// Directory holding the model inside a tree; must match the prefix `canvas_core::serialize`
 /// writes.
@@ -40,6 +41,28 @@ const NOT_FOUND_EXIT_CODE: i32 = 1;
 const STORE_IDENT: &str = "canvas <canvas@localhost>";
 const REMOTE_NAME: &str = "origin";
 const GIT_PROGRAM: &str = "git";
+/// Every transport a canvas fetch or push may use. git's other transports run programs
+/// (`ext::`) or are not network protocols; a user's own configuration must not enable them either.
+const PROTOCOL_PINS: [&str; 14] = [
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "protocol.https.allow=always",
+    "-c",
+    "protocol.ssh.allow=always",
+    "-c",
+    "protocol.file.allow=always",
+    "-c",
+    "protocol.git.allow=always",
+    "-c",
+    "protocol.http.allow=never",
+];
+/// `git push` exits with this code when the remote refused a ref; any other failure is fatal.
+const PUSH_REFUSED_EXIT_CODE: i32 = 1;
+/// A refused push is explained by at most this many of git's lines.
+const MAX_REFUSAL_LINES: usize = 5;
 
 /// The hash of a git tree object: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits. Two commits
 /// with the same `.canvas/` tree hash hold byte-identical model files.
@@ -522,14 +545,74 @@ impl GitRepo {
     /// `GitTimeout` when the deadline passes and with `Extract(Cancelled)` when `cancel_handle` was
     /// tripped.
     pub fn fetch(&self, prune: bool) -> Result<(), Error> {
-        let mut args = vec!["fetch", "--quiet", "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance"];
+        let mut args = PROTOCOL_PINS.to_vec();
+        args.extend(["fetch", "--quiet", "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance"]);
         if prune {
             args.push("--prune");
         }
         args.push(REMOTE_NAME);
-        run_git(&self.inner.toplevel, &args, &self.inner.fetch_git)
-            .map_err(|e| git_error(&args, self.inner.fetch_git.timeout, e))?;
+        self.run_remote(&args)?;
         Ok(())
+    }
+
+    /// Fetches exactly `refspecs` (`+<src>:<dst>`) from the remote `remote`, pruning the
+    /// destinations whose source vanished, without reading or changing the repository's own
+    /// fetch configuration. Same deadline, credentials and errors as `fetch`.
+    pub(crate) fn fetch_refspecs(&self, remote: &str, refspecs: &[String]) -> Result<(), Error> {
+        let mut args = PROTOCOL_PINS.to_vec();
+        args.extend([
+            "fetch",
+            "--quiet",
+            "--no-recurse-submodules",
+            "--no-auto-gc",
+            "--no-auto-maintenance",
+            "--no-tags",
+            "--prune",
+            "--",
+            remote,
+        ]);
+        args.extend(refspecs.iter().map(String::as_str));
+        self.run_remote(&args)?;
+        Ok(())
+    }
+
+    /// Pushes `refspecs` to `remote` in one atomic push that runs no hooks. `lease` is a ref and
+    /// the value the remote must hold for it (`None`: it must not exist); the push may overwrite
+    /// that one ref only if it does. Fails with `PushRejected` when the remote refused any ref, and
+    /// with the git error otherwise. Same deadline, credentials and errors as `fetch`.
+    pub(crate) fn push_refspecs(
+        &self,
+        remote: &str,
+        lease: (&str, Option<&str>),
+        refspecs: &[String],
+    ) -> Result<(), Error> {
+        let (lease_ref, expected) = lease;
+        let lease = format!("--force-with-lease={lease_ref}:{}", expected.unwrap_or(""));
+        let mut args = PROTOCOL_PINS.to_vec();
+        args.extend(["push", "--porcelain", "--atomic", "--no-verify", lease.as_str(), "--", remote]);
+        args.extend(refspecs.iter().map(String::as_str));
+        match self.run_remote(&args) {
+            Err(Error::GitFailed { code: Some(PUSH_REFUSED_EXIT_CODE), stderr, .. }) => {
+                let refused: Vec<&str> = stderr.lines().filter(|line| line.contains("rejected")).collect();
+                let lines = if refused.is_empty() { stderr.lines().collect() } else { refused };
+                let shown = lines.iter().take(MAX_REFUSAL_LINES).map(|l| l.trim()).collect::<Vec<_>>().join("; ");
+                Err(Error::PushRejected { reason: shown })
+            }
+            other => other.map(|_| ()),
+        }
+    }
+
+    /// Runs a command that talks to a remote, on the credential-capable configuration. The errors
+    /// carry git's own text, which may quote a URL: its userinfo is removed.
+    fn run_remote(&self, args: &[&str]) -> Result<Vec<u8>, Error> {
+        run_git(&self.inner.toplevel, args, &self.inner.fetch_git).map_err(|e| {
+            match git_error(args, self.inner.fetch_git.timeout, e) {
+                Error::GitFailed { command, code, stderr } => {
+                    Error::GitFailed { command, code, stderr: redact_userinfo(&stderr) }
+                }
+                other => other,
+            }
+        })
     }
 
     /// Every hidden canvas ref, local and fetched, ordered by ref name. A ref whose layer name is
@@ -980,6 +1063,30 @@ impl GitRepo {
 /// pathspec magic such as `:(top)a` or `:!a`; a file literally named that way is unreachable),
 /// containing NUL or a line break (a line break cannot be sent through `cat-file --batch`),
 /// and any empty, `.` or `..` component, which also rules out a trailing `/` and `a//b`.
+/// `text` with the userinfo of every URL in it removed: git quotes the URLs it fails on.
+fn redact_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if word.contains("://") {
+            out.push_str(&strip_userinfo(word));
+        } else {
+            out.push_str(word);
+        }
+        word.clear();
+    };
+    for c in text.chars() {
+        if c.is_whitespace() || matches!(c, '\'' | '"') {
+            flush(&mut word, &mut out);
+            out.push(c);
+        } else {
+            word.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 pub(crate) fn check_repo_path(path: &str) -> Result<(), Error> {
     let reason = if path.is_empty() {
         "must not be empty"
@@ -1105,6 +1212,22 @@ fn parse_batch(output: &[u8], count: usize) -> Result<Vec<Option<BatchObject>>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_redact_userinfo_strips_credentials_from_quoted_urls() {
+        let table = [
+            (
+                "fatal: unable to access 'https://tok@host/o/r.git/': failed",
+                "fatal: unable to access 'https://host/o/r.git/': failed",
+            ),
+            ("To ssh://git:pw@host:22/o/r", "To ssh://host:22/o/r"),
+            ("fatal: 'git@host:o/r' does not appear", "fatal: 'git@host:o/r' does not appear"),
+            ("no urls here\n", "no urls here\n"),
+        ];
+        for (input, expected) in table {
+            assert_eq!(redact_userinfo(input), expected, "{input:?}");
+        }
+    }
 
     #[test]
     fn test_tree_hash_accepts_only_lowercase_hex_of_a_hash_length() {
