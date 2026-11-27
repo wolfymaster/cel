@@ -96,7 +96,7 @@ pub struct ConfigText<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectFile {
-    store: SpecEntry,
+    store: Option<SpecEntry>,
 }
 
 #[derive(Deserialize)]
@@ -116,6 +116,31 @@ struct UserFile {
 
 fn config_error(file: &ConfigText<'_>, reason: impl ToString) -> Error {
     Error::StoreConfigFile { path: file.path.display().to_string(), reason: reason.to_string() }
+}
+
+/// What a TOML error says without the part of the file it quotes: its `Display` prints the
+/// offending source line, which here can be a password or a URL with userinfo. Messages of the
+/// `invalid type: <kind> <value>, expected ...` family quote the value too, so only the
+/// expectation is kept.
+fn toml_reason(text: &str, error: &toml::de::Error) -> String {
+    let message = error.message();
+    let message = match message.split_once(", expected ") {
+        Some((_, expected)) if message.starts_with("invalid ") => format!("expected {expected}"),
+        _ => message.to_owned(),
+    };
+    match error.span() {
+        Some(span) => {
+            let before = text.get(..span.start).unwrap_or("");
+            let line = before.matches('\n').count() + 1;
+            let column = before.rsplit('\n').next().map_or(0, |tail| tail.chars().count()) + 1;
+            format!("line {line}, column {column}: {message}")
+        }
+        None => message,
+    }
+}
+
+fn parse_toml<T: serde::de::DeserializeOwned>(file: &ConfigText<'_>) -> Result<T, Error> {
+    toml::from_str(file.text).map_err(|e| config_error(file, toml_reason(file.text, &e)))
 }
 
 fn parse_spec(file: &ConfigText<'_>, spec: &str) -> Result<StoreSpec, Error> {
@@ -147,6 +172,44 @@ fn clone_path(
     }
 }
 
+/// The choice the project's `canvas.toml` makes, or `None` when it has no `[store]`: the file is
+/// the adopter's and may configure other things, so a missing table falls through to the user's
+/// file.
+fn project_choice(file: &ConfigText<'_>, project_root: &Path) -> Result<Option<ResolvedStore>, Error> {
+    let parsed: ProjectFile = parse_toml(file)?;
+    let Some(entry) = parsed.store else {
+        return Ok(None);
+    };
+    let spec = parse_spec(file, &entry.spec)?;
+    let working_copy = clone_path(file, &spec, entry.clone.as_deref(), Some(project_root))?;
+    Ok(Some(ResolvedStore { spec, origin: ConfigOrigin::ProjectFile(file.path.to_path_buf()), working_copy }))
+}
+
+/// The choice the user's `stores.toml` makes for `identity`. Every entry is checked, not only
+/// ours: a secret anywhere in the file is refused, and so are two keys naming one project.
+fn user_choice(file: &ConfigText<'_>, identity: &ProjectIdentity) -> Result<Option<ResolvedStore>, Error> {
+    let parsed: UserFile = parse_toml(file)?;
+    let mut entries = BTreeMap::new();
+    for (key, entry) in &parsed.projects {
+        let project = ProjectIdentity::from_config_key(key)
+            .map_err(|e| config_error(file, format!("project key {:?}: {e}", strip_userinfo(key))))?;
+        let spec = parse_spec(file, &entry.spec)?;
+        let working_copy = clone_path(file, &spec, entry.clone.as_deref(), None)?;
+        if entries.insert(project.clone(), (spec, working_copy)).is_some() {
+            return Err(config_error(file, format!("two entries name the project {project}")));
+        }
+    }
+    Ok(entries.remove(identity).map(|(spec, working_copy)| ResolvedStore {
+        spec,
+        origin: ConfigOrigin::UserFile(file.path.to_path_buf()),
+        working_copy,
+    }))
+}
+
+fn default_choice() -> Result<ResolvedStore, Error> {
+    Ok(ResolvedStore { spec: StoreSpec::new("in-repo", "")?, origin: ConfigOrigin::Default, working_copy: None })
+}
+
 /// The pure core of the choice. The flag wins without any file being looked at. A relative
 /// `clone` in the project's file is taken from `project_root`.
 pub fn resolve_store(
@@ -159,26 +222,13 @@ pub fn resolve_store(
     if let Some(spec) = flag {
         return Ok(ResolvedStore { spec: spec.clone(), origin: ConfigOrigin::Flag, working_copy: None });
     }
-    if let Some(file) = project {
-        let parsed: ProjectFile = toml::from_str(file.text).map_err(|e| config_error(&file, e))?;
-        let spec = parse_spec(&file, &parsed.store.spec)?;
-        let working_copy = clone_path(&file, &spec, parsed.store.clone.as_deref(), Some(project_root))?;
-        return Ok(ResolvedStore { spec, origin: ConfigOrigin::ProjectFile(file.path.to_path_buf()), working_copy });
+    if let Some(choice) = project.map(|file| project_choice(&file, project_root)).transpose()?.flatten() {
+        return Ok(choice);
     }
-    if let Some(file) = user {
-        let parsed: UserFile = toml::from_str(file.text).map_err(|e| config_error(&file, e))?;
-        // Every entry is checked, not only ours: a secret anywhere in the file is refused.
-        let mut entries = BTreeMap::new();
-        for (key, entry) in &parsed.projects {
-            let spec = parse_spec(&file, &entry.spec)?;
-            let working_copy = clone_path(&file, &spec, entry.clone.as_deref(), None)?;
-            entries.insert(key.as_str(), (spec, working_copy));
-        }
-        if let Some((spec, working_copy)) = entries.remove(identity.as_str()) {
-            return Ok(ResolvedStore { spec, origin: ConfigOrigin::UserFile(file.path.to_path_buf()), working_copy });
-        }
+    if let Some(choice) = user.map(|file| user_choice(&file, identity)).transpose()?.flatten() {
+        return Ok(choice);
     }
-    Ok(ResolvedStore { spec: StoreSpec::new("in-repo", "")?, origin: ConfigOrigin::Default, working_copy: None })
+    default_choice()
 }
 
 /// The working copy of a sidecar that has no configured `clone`: one directory per project and
@@ -216,18 +266,25 @@ pub fn load_store_choice(flag: Option<&StoreSpec>, project: &GitRepo, env: &Stor
     } else {
         let project_path = project.toplevel().join(PROJECT_CONFIG_FILE);
         let project_text = read_config(&project_path)?;
-        let user_path = env.user_config_path();
-        let user_text = match (&project_text, &user_path) {
-            (None, Some(path)) => read_config(path)?,
-            _ => None,
-        };
-        resolve_store(
-            flag,
-            project_text.as_deref().map(|text| ConfigText { path: &project_path, text }),
-            user_path.as_deref().zip(user_text.as_deref()).map(|(path, text)| ConfigText { path, text }),
-            &identity,
-            project.toplevel(),
-        )?
+        let from_project = project_text
+            .as_deref()
+            .map(|text| project_choice(&ConfigText { path: &project_path, text }, project.toplevel()))
+            .transpose()?
+            .flatten();
+        match from_project {
+            Some(choice) => choice,
+            None => {
+                let user_path = env.user_config_path();
+                let user_text = user_path.as_deref().map(read_config).transpose()?.flatten();
+                resolve_store(
+                    None,
+                    None,
+                    user_path.as_deref().zip(user_text.as_deref()).map(|(path, text)| ConfigText { path, text }),
+                    &identity,
+                    project.toplevel(),
+                )?
+            }
+        }
     };
     if resolved.spec.backend() == BackendId::SIDECAR.as_str() && resolved.working_copy.is_none() {
         resolved.working_copy = Some(sidecar_dir(env, &identity, resolved.spec.location())?);
@@ -267,8 +324,7 @@ mod tests {
     }
 
     const PROJECT: &str = "[store]\nspec = \"local-dir:/p\"\n";
-    const USER: &str =
-        "[projects.\"github.com/o/r\"]\nspec = \"local-dir:/u\"\n[projects.\"other\"]\nspec = \"in-repo\"\n";
+    const USER: &str = "[projects.\"github.com/o/r\"]\nspec = \"local-dir:/u\"\n[projects.\"github.com/o/other\"]\nspec = \"in-repo\"\n";
 
     fn run(flag: Option<&str>, project: Option<&str>, user: Option<&str>) -> Result<ResolvedStore, Error> {
         let flag = flag.map(spec);
@@ -290,7 +346,13 @@ mod tests {
             (None, Some(PROJECT), Some(USER), "local-dir:/p", ConfigOrigin::ProjectFile("/p/canvas.toml".into())),
             (None, None, Some(USER), "local-dir:/u", ConfigOrigin::UserFile("/h/stores.toml".into())),
             (None, None, None, "in-repo", ConfigOrigin::Default),
-            (None, None, Some("[projects.\"nope\"]\nspec = \"in-repo\"\n"), "in-repo", ConfigOrigin::Default),
+            (
+                None,
+                None,
+                Some("[projects.\"github.com/o/nope\"]\nspec = \"in-repo\"\n"),
+                "in-repo",
+                ConfigOrigin::Default,
+            ),
             (None, None, Some(""), "in-repo", ConfigOrigin::Default),
         ];
         for (flag, project, user, want, origin) in table {
@@ -334,6 +396,51 @@ mod tests {
     }
 
     #[test]
+    fn test_resolve_store_falls_through_a_project_file_without_a_store_table() {
+        for project in ["", "# nothing here\n"] {
+            let got = run(None, Some(project), Some(USER)).unwrap();
+            assert_eq!(got.origin, ConfigOrigin::UserFile("/h/stores.toml".into()), "{project:?}");
+            assert_eq!(run(None, Some(project), None).unwrap().origin, ConfigOrigin::Default);
+        }
+    }
+
+    #[test]
+    fn test_resolve_store_matches_user_keys_by_identity() {
+        for key in
+            ["GitHub.com/o/r.git", "https://github.com/o/r/", "git@github.com:o/r.git", "ssh://git@github.com:22/o/r"]
+        {
+            let user = format!("[projects.\"{key}\"]\nspec = \"local-dir:/u\"\n");
+            assert_eq!(
+                run(None, None, Some(&user)).unwrap().origin,
+                ConfigOrigin::UserFile("/h/stores.toml".into()),
+                "{key}"
+            );
+        }
+        let twice = "[projects.\"github.com/o/r\"]\nspec = \"in-repo\"\n[projects.\"https://github.com/o/r.git\"]\nspec = \"in-repo\"\n";
+        let unusable = "[projects.\"nonsense\"]\nspec = \"in-repo\"\n";
+        for user in [twice, unusable] {
+            assert!(matches!(run(None, None, Some(user)), Err(Error::StoreConfigFile { .. })), "{user}");
+        }
+    }
+
+    #[test]
+    fn test_resolve_store_errors_never_quote_the_file() {
+        let table = [
+            "[store]\nspec = \"in-repo\"\npassword = \"hunter2\"\n",
+            "[store]\nspec = \"sidecar:https://me:hunter2@host/r\n",
+            "[store]\nspec = \"sidecar:https://me:hunter2@host/r\"\nclone = 5\n",
+            "store = \"hunter2\"\n",
+            "[store]\nspec = [\"hunter2\"]\n",
+            "hunter2\n",
+        ];
+        for project in table {
+            let err = run(None, Some(project), None).unwrap_err();
+            assert!(matches!(err, Error::StoreConfigFile { .. }), "{project:?}: {err}");
+            assert!(!err.to_string().contains("hunter2"), "{project:?}: {err}");
+        }
+    }
+
+    #[test]
     fn test_resolve_store_flag_ignores_broken_files() {
         assert!(run(Some("in-repo"), Some("not toml ["), Some("also [")).is_ok());
     }
@@ -348,18 +455,23 @@ mod tests {
             (
                 "relative clone in the user file",
                 None,
-                Some("[projects.\"x\"]\nspec = \"sidecar:/r\"\nclone = \"rel\"\n"),
+                Some("[projects.\"github.com/o/x\"]\nspec = \"sidecar:/r\"\nclone = \"rel\"\n"),
                 "/h/stores.toml",
             ),
             ("unknown table", Some("[other]\n"), None, "/p/canvas.toml"),
             ("missing spec", Some("[store]\n"), None, "/p/canvas.toml"),
             ("secret", Some("[store]\nspec = \"sidecar:https://u:pw@h/r\"\n"), None, "/p/canvas.toml"),
             ("bad spec", Some("[store]\nspec = \"\"\n"), None, "/p/canvas.toml"),
-            ("user unknown key", None, Some("[projects.\"x\"]\nspec = \"in-repo\"\nextra = 1\n"), "/h/stores.toml"),
+            (
+                "user unknown key",
+                None,
+                Some("[projects.\"github.com/o/x\"]\nspec = \"in-repo\"\nextra = 1\n"),
+                "/h/stores.toml",
+            ),
             (
                 "user secret elsewhere",
                 None,
-                Some("[projects.\"x\"]\nspec = \"s:https://u:pw@h/r\"\n"),
+                Some("[projects.\"github.com/o/x\"]\nspec = \"s:https://u:pw@h/r\"\n"),
                 "/h/stores.toml",
             ),
         ];
