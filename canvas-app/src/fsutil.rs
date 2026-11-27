@@ -1,5 +1,6 @@
 //! Atomic file writes shared by every writer of model files.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -69,6 +70,12 @@ pub fn commit_files(writes: &[(PathBuf, Vec<u8>)], removals: &[PathBuf]) -> Resu
             remove_temps(&staged[index..]);
             return Err(Error::Io { path: path.display().to_string(), source });
         }
+    }
+    // A rename is only durable once the directory entry is: without this a crash can lose a
+    // write that was already reported as done.
+    let dirs: BTreeSet<&Path> = writes.iter().filter_map(|(path, _)| path.parent()).collect();
+    for dir in dirs {
+        fs::File::open(dir).and_then(|handle| handle.sync_all()).map_err(io_error(dir))?;
     }
     for path in removals {
         fs::remove_file(path).map_err(io_error(path))?;
