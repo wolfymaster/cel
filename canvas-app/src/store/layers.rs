@@ -854,12 +854,12 @@ mod tests {
     #[test]
     fn test_record_to_json_matches_the_golden_v1_file() {
         let json = record_to_json(&golden_record()).expect("encode");
-        assert_eq!(json, include_str!("../tests/golden/record-v1.json"), "the record.json of version 1 changed");
+        assert_eq!(json, include_str!("../../tests/golden/record-v1.json"), "the record.json of version 1 changed");
     }
 
     #[test]
     fn test_record_from_files_reads_the_golden_v1_file() {
-        let golden = include_str!("../tests/golden/record-v1.json");
+        let golden = include_str!("../../tests/golden/record-v1.json");
         let read = record_from_files("feat/x", golden.as_bytes(), Some(b"# Spec\n".to_vec())).expect("decode");
         assert_eq!(read, golden_record());
     }

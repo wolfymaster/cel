@@ -13,10 +13,10 @@ use serde::Serialize;
 use crate::agent::AgentRunner;
 use crate::check::{Severity as IssueSeverity, code_ref_issues};
 use crate::error::Error;
-use crate::fsutil::commit_files;
 use crate::prompt::{MAX_SHOWN_ERRORS, Retry, capped_lines};
 use crate::repo::Repo;
 use crate::report::Reporter;
+use canvas_app::commit_files;
 
 /// Default number of times the agent may answer before a unit is given up on.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;

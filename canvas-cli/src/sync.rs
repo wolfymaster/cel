@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::check::ref_label;
 use crate::error::Error;
 use crate::filter::has_glob_chars;
-use crate::fsutil::write_atomic;
 use crate::repo::Repo;
 use crate::report::Reporter;
+use canvas_app::write_atomic;
 
 /// Version of the sync state file layout.
 pub const SYNC_FORMAT_VERSION: u32 = 1;
@@ -178,7 +178,7 @@ fn load_state(repo: &Repo) -> Result<Option<SyncState>, Error> {
 fn store_state(repo: &Repo, commit: &str) -> Result<(), Error> {
     let state = SyncState { format_version: SYNC_FORMAT_VERSION, synced_commit: commit.to_string() };
     let text = format!("{}\n", serde_json::to_string_pretty(&state)?);
-    write_atomic(&state_path(repo), text.as_bytes())
+    Ok(write_atomic(&state_path(repo), text.as_bytes())?)
 }
 
 /// The extraction, across every registered language, of the tree committed at `commit`.

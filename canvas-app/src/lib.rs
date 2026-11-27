@@ -15,6 +15,7 @@ mod diagram;
 mod error;
 mod event;
 mod facts;
+mod fsutil;
 mod namespace;
 mod repo;
 mod search;
@@ -31,6 +32,7 @@ pub use diagram::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, RuleMark, are
 pub use error::Error;
 pub use event::{AppChange, AppEvent};
 pub use facts::{FactSource, GitFacts, NeverMerged};
+pub use fsutil::{CreateOutcome, commit_files, create_new, write_atomic};
 pub use namespace::{
     CANVAS_DRAFTS_PREFIX, CANVAS_FETCH_REFSPECS, CANVAS_LAYERS_PREFIX, CANVAS_REMOTE_DRAFTS_PREFIX,
     CANVAS_REMOTE_LAYERS_PREFIX,
