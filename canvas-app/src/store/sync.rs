@@ -138,9 +138,9 @@ fn classify(local: Option<&StoredModel>, remote: Option<&StoredModel>, state: &W
     let pulled = state.pulled.as_ref();
     Some(match (local, remote) {
         (None, None) => return None,
-        (Some(_), None) => match pulled {
+        (Some(l), None) => match pulled {
             None => SyncState::LocalOnly,
-            Some(p) if local.is_some_and(|l| l.content == p.content) => SyncState::Behind,
+            Some(p) if l.content == p.content => SyncState::Behind,
             Some(_) => SyncState::Diverged,
         },
         (None, Some(r)) if state.tombstone => match pulled {
