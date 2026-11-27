@@ -14,16 +14,6 @@ pub const CANVAS_REMOTE_DRAFTS_PREFIX: &str = "refs/canvas/remotes/origin/drafts
 /// Local models of the hidden-refs store: `<prefix><branch>`, one commit per version, the tree
 /// root holding `.canvas/`.
 pub const CANVAS_MODELS_PREFIX: &str = "refs/canvas/models/";
-/// Holds one sub-namespace per remote: fetched copies of that remote's models and records live
-/// under `<prefix><remote>/`.
-pub const CANVAS_REMOTES_PREFIX: &str = "refs/canvas/remotes/";
-/// What each local model was last synchronised with; never fetched or pushed.
-pub const CANVAS_STATE_PREFIX: &str = "refs/canvas/state/";
-
-/// Where the fetched copies of `remote`'s models are kept: `<prefix><branch>`.
-pub fn remote_models_prefix(remote: &str) -> String {
-    format!("{CANVAS_REMOTES_PREFIX}{remote}/models/")
-}
 
 /// Fetch refspecs that bring the hidden canvas refs of `origin` into the fetched-copy namespace.
 /// A forced fetch straight into the local names would overwrite unpushed local records, so
@@ -38,12 +28,6 @@ pub const CANVAS_FETCH_REFSPECS: [&str; 2] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_remote_models_prefix_sits_under_the_remotes_namespace() {
-        assert_eq!(remote_models_prefix("origin"), "refs/canvas/remotes/origin/models/");
-        assert!(CANVAS_REMOTE_LAYERS_PREFIX.starts_with(CANVAS_REMOTES_PREFIX));
-    }
 
     #[test]
     fn test_fetch_refspecs_map_each_local_prefix_to_its_fetched_prefix() {
