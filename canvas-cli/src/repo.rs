@@ -9,7 +9,7 @@ use std::sync::Arc;
 use canvas_app::{
     AppConfig, BackendId, BranchName, CanvasFiles, Describes, Expected, GitRepo, InRepoStore, Lineage, ModelAt,
     ModelStore, OsEntropy, ProjectIdentity, RepoConfig, Serial, StateMeta, StoreConfig, StoreEnv, StoreRegistry,
-    StoreSpec, SystemClock, WriteRequest, load_store_choice,
+    StoreSpec, StoredModel, SystemClock, WriteRequest, load_store_choice,
 };
 use canvas_core::{Clock, Model, serialize};
 use canvas_extract::{GitConfig, run_git};
@@ -34,7 +34,23 @@ pub struct Repo {
     git: GitConfig,
     app: GitRepo,
     store: Arc<dyn ModelStore>,
+    /// Chosen with `--branch`: the branch whose stored model commands use, whatever is checked out.
+    branch_override: Option<BranchName>,
     clock: SystemClock,
+}
+
+/// The model of the working branch, with what a store records about it.
+#[derive(Debug)]
+pub struct WorkingModel {
+    pub files: CanvasFiles,
+    pub meta: Option<StateMeta>,
+}
+
+/// The working branch's stored model and what a write over it must expect.
+struct Working {
+    branch: BranchName,
+    stored: StoredModel,
+    expected: Expected,
 }
 
 /// The working-tree file list, plus names that could not be used.
@@ -65,15 +81,35 @@ impl Repo {
         let toplevel = PathBuf::from(toplevel.trim_end());
         let app = GitRepo::new(&toplevel, &AppConfig::default(), &RepoConfig::default())?;
         let store = Arc::new(InRepoStore::new(app.clone()));
-        Ok(Self { toplevel, git_dir: PathBuf::from(git_dir.trim_end()), git, app, store, clock: SystemClock::new()? })
+        Ok(Self {
+            toplevel,
+            git_dir: PathBuf::from(git_dir.trim_end()),
+            git,
+            app,
+            store,
+            branch_override: None,
+            clock: SystemClock::new()?,
+        })
     }
 
     /// Like `open`, but the model's store is the one `flag`, the project's `canvas.toml` or the
-    /// user's `stores.toml` chooses, falling back to the project's own `.canvas/`.
-    pub fn open_resolved(path: &Path, flag: Option<&StoreSpec>, env: &StoreEnv) -> Result<Self, Error> {
+    /// user's `stores.toml` chooses, falling back to the project's own `.canvas/`. `branch`
+    /// replaces the checked-out branch as the one whose stored model is used.
+    pub fn open_resolved(
+        path: &Path,
+        flag: Option<&StoreSpec>,
+        branch: Option<BranchName>,
+        env: &StoreEnv,
+    ) -> Result<Self, Error> {
         let mut repo = Self::open(path)?;
         let resolved = load_store_choice(flag, &repo.app, env)?;
-        repo.store = StoreRegistry::builtin().open(&resolved.spec, repo.app.clone(), StoreConfig::default())?;
+        repo.store = StoreRegistry::builtin().open(
+            &resolved.spec,
+            repo.app.clone(),
+            resolved.working_copy,
+            StoreConfig::default(),
+        )?;
+        repo.branch_override = branch;
         Ok(repo)
     }
 
@@ -133,32 +169,74 @@ impl Repo {
         Ok(listing)
     }
 
-    /// The branch whose model commands work on: the checked-out one, or `HEAD` when detached. The
-    /// in-repo store addresses the working tree, not a name, so it gets whatever git's branch is
-    /// even where `BranchName` would refuse it; every other store needs a valid name.
+    /// The branch whose model commands work on: `--branch`, else the checked-out one. Only the
+    /// in-repo store may work on a detached `HEAD` (or a branch name `BranchName` refuses): it
+    /// addresses the working tree, not a name. Every other store needs a name it can keep.
     fn working_branch(&self) -> Result<BranchName, Error> {
-        let name = match self.app.current_branch() {
-            Ok(name) => name,
-            Err(canvas_app::Error::DetachedHead) => DETACHED_BRANCH.to_owned(),
+        if let Some(branch) = &self.branch_override {
+            return Ok(branch.clone());
+        }
+        let in_repo = self.store.backend() == BackendId::IN_REPO;
+        match self.app.current_branch() {
+            Ok(name) => match BranchName::new(&name) {
+                Err(_) if in_repo => Ok(BranchName::new(DETACHED_BRANCH)?),
+                other => Ok(other?),
+            },
+            Err(canvas_app::Error::DetachedHead) if in_repo => Ok(BranchName::new(DETACHED_BRANCH)?),
+            Err(canvas_app::Error::DetachedHead) => Err(Error::DetachedHead),
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// The working branch's stored model. A git-held store has no model for a branch until its
+    /// first write, so the project's default branch's model stands in for it, and the first write
+    /// then creates the branch (`Expected::Absent`).
+    fn working(&self) -> Result<Option<Working>, Error> {
+        let branch = self.working_branch()?;
+        if let Some(stored) = self.store.read(&ModelAt::Working { branch: &branch })? {
+            let expected = Expected::At(stored.revision.clone());
+            return Ok(Some(Working { branch, stored, expected }));
+        }
+        if ![BackendId::HIDDEN_REFS, BackendId::SIDECAR].contains(&self.store.backend()) {
+            return Ok(None);
+        }
+        let base = match self.app.default_branch(None, None) {
+            Ok(name) => BranchName::new(&name)?,
+            Err(canvas_app::Error::NoDefaultBranch) => return Ok(None),
             Err(other) => return Err(other.into()),
         };
-        match BranchName::new(&name) {
-            Err(_) if self.store.backend() == BackendId::IN_REPO => Ok(BranchName::new(DETACHED_BRANCH)?),
-            other => Ok(other?),
+        if base == branch {
+            return Ok(None);
         }
+        Ok(self.store.read(&ModelAt::Branch(&base))?.map(|stored| Working {
+            branch,
+            stored,
+            expected: Expected::Absent,
+        }))
     }
 
     /// The model of the working branch's working copy, or `None` when the store has none.
     pub fn working_canvas(&self) -> Result<Option<CanvasFiles>, Error> {
-        let branch = self.working_branch()?;
-        let stored = self.store.read(&ModelAt::Working { branch: &branch })?;
-        Ok(stored.map(|model| Arc::unwrap_or_clone(model.files)))
+        Ok(self.working_model()?.map(|model| model.files))
+    }
+
+    /// Like `working_canvas`, with the store's metadata (lineage, serial, the described commit).
+    pub fn working_model(&self) -> Result<Option<WorkingModel>, Error> {
+        Ok(self.working()?.map(|working| WorkingModel {
+            files: Arc::unwrap_or_clone(working.stored.files),
+            meta: working.stored.meta,
+        }))
     }
 
     /// The model at `rev`: any project revision for the in-repo store, a branch name for the
     /// others. `None` when there is none.
     pub fn canvas_at(&self, rev: &str) -> Result<Option<Arc<CanvasFiles>>, Error> {
-        Ok(self.store.read(&ModelAt::Rev(rev))?.map(|model| model.files))
+        let model = if self.store.backend() == BackendId::IN_REPO {
+            self.store.read(&ModelAt::ProjectRev(rev))?
+        } else {
+            self.store.read(&ModelAt::Branch(&BranchName::new(rev)?))?
+        };
+        Ok(model.map(|model| model.files))
     }
 
     /// Stores the model `new`, whose predecessor was `old`: only the files that differ between
@@ -166,11 +244,8 @@ impl Repo {
     /// Returns the repo-relative paths written or removed, sorted. Fails with `NoCanvas` when the
     /// store has no model yet and with `StaleModel` when it changed since it was read here.
     pub fn write_canvas(&self, old: &Model, new: &Model) -> Result<Vec<String>, Error> {
-        let branch = self.working_branch()?;
-        let stored = self
-            .store
-            .read(&ModelAt::Working { branch: &branch })?
-            .ok_or_else(|| Error::NoCanvas(self.toplevel.display().to_string()))?;
+        let Working { branch, stored, expected } =
+            self.working()?.ok_or_else(|| Error::NoCanvas(self.toplevel.display().to_string()))?;
         let (before, after) = (serialize(old)?, serialize(new)?);
         let mut files = (*stored.files).clone();
         let mut touched = Vec::new();
@@ -195,7 +270,7 @@ impl Repo {
             branch: &branch,
             files: &files,
             meta: meta.as_ref(),
-            expected: &Expected::At(stored.revision),
+            expected: &expected,
             when_ms: self.clock.now_millis(),
         };
         self.store.write(&req)?;

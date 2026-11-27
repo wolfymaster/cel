@@ -1,7 +1,11 @@
 //! Backends by stable id: a new store is a new factory here, not a branch at the call sites.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+
+use super::hidden_refs;
+use super::sidecar;
 
 use super::in_repo::InRepoStore;
 use super::local_dir::LocalDirStore;
@@ -16,6 +20,8 @@ pub struct StoreContext {
     pub project: GitRepo,
     /// The spec's location; its meaning belongs to the backend.
     pub location: String,
+    /// Where a store that keeps a working copy of its own puts it (an absolute path).
+    pub working_copy: Option<PathBuf>,
     pub config: StoreConfig,
 }
 
@@ -36,6 +42,8 @@ impl StoreRegistry {
         for (id, factory) in [
             (BackendId::IN_REPO, in_repo_factory as StoreFactory),
             (BackendId::LOCAL_DIR, local_dir_factory as StoreFactory),
+            (BackendId::HIDDEN_REFS, hidden_refs_factory as StoreFactory),
+            (BackendId::SIDECAR, sidecar_factory as StoreFactory),
         ] {
             // The ids above are distinct constants, so registering cannot clash.
             registry.factories.insert(id.as_str(), factory);
@@ -52,14 +60,21 @@ impl StoreRegistry {
         Ok(())
     }
 
-    /// Builds the store `spec` names. Fails with `UnknownBackend`, which lists the known ids.
-    pub fn open(&self, spec: &StoreSpec, project: GitRepo, config: StoreConfig) -> Result<Arc<dyn ModelStore>, Error> {
+    /// Builds the store `spec` names. `working_copy` is where a backend with a working copy of its
+    /// own keeps it; the others ignore it. Fails with `UnknownBackend`, which lists the known ids.
+    pub fn open(
+        &self,
+        spec: &StoreSpec,
+        project: GitRepo,
+        working_copy: Option<PathBuf>,
+        config: StoreConfig,
+    ) -> Result<Arc<dyn ModelStore>, Error> {
         config.validate()?;
         let factory = self.factories.get(spec.backend()).ok_or_else(|| Error::UnknownBackend {
             backend: spec.backend().to_owned(),
             known: self.factories.keys().copied().collect::<Vec<_>>().join(", "),
         })?;
-        factory(&StoreContext { project, location: spec.location().to_owned(), config })
+        factory(&StoreContext { project, location: spec.location().to_owned(), working_copy, config })
     }
 }
 
@@ -75,6 +90,18 @@ fn in_repo_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error> {
 
 fn local_dir_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error> {
     Ok(Arc::new(LocalDirStore::new(&ctx.project, &ctx.location, ctx.config.clone())?))
+}
+
+fn hidden_refs_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error> {
+    Ok(Arc::new(hidden_refs::open(&ctx.project, &ctx.location)?))
+}
+
+fn sidecar_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error> {
+    let clone = ctx.working_copy.as_deref().ok_or_else(|| Error::InvalidStoreSpec {
+        input: format!("{}:{}", BackendId::SIDECAR, ctx.location),
+        reason: "needs a directory for its working copy",
+    })?;
+    Ok(Arc::new(sidecar::open(&ctx.project, &ctx.location, clone)?))
 }
 
 #[cfg(test)]
@@ -97,15 +124,18 @@ mod tests {
     fn test_registry_lists_known_ids_for_an_unknown_backend() {
         let repo = crate::store::testutil::scratch_repo();
         let spec: StoreSpec = "nope:/x".parse().unwrap();
-        let err = StoreRegistry::builtin().open(&spec, repo.1, StoreConfig::default()).err().unwrap();
-        assert!(matches!(&err, Error::UnknownBackend { known, .. } if known == "in-repo, local-dir"), "{err}");
+        let err = StoreRegistry::builtin().open(&spec, repo.1, None, StoreConfig::default()).err().unwrap();
+        assert!(
+            matches!(&err, Error::UnknownBackend { known, .. } if known == "hidden-refs, in-repo, local-dir, sidecar"),
+            "{err}"
+        );
     }
 
     #[test]
     fn test_registry_in_repo_takes_no_location() {
         let repo = crate::store::testutil::scratch_repo();
         let spec: StoreSpec = "in-repo:/x".parse().unwrap();
-        let err = StoreRegistry::builtin().open(&spec, repo.1, StoreConfig::default()).err().unwrap();
+        let err = StoreRegistry::builtin().open(&spec, repo.1, None, StoreConfig::default()).err().unwrap();
         assert!(matches!(err, Error::InvalidStoreSpec { .. }));
     }
 }

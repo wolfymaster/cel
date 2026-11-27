@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-use canvas_app::{TreeEntry, TreeListing};
+use canvas_app::{Describes, Freshness, StoreConfig, TreeEntry, TreeListing, freshness};
 use canvas_core::{
     Canvas, CodeRef, Loaded, Manifest, Model, RULES_PATH, Rule, RuleName, Warning, deserialize_canvas, serialize_canvas,
 };
@@ -24,6 +24,8 @@ use crate::sync::extract_at;
 const MARKDOWN_EXTENSIONS: [&str; 2] = [".md", ".markdown"];
 /// Files larger than this are not searched for a symbol: they are data, not source.
 const MAX_SEARCHED_FILE_BYTES: usize = 1024 * 1024;
+/// How many characters of a commit id messages show; git's own default abbreviation is similar.
+const SHORT_COMMIT_LEN: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -65,6 +67,8 @@ pub enum RuleId {
     CodeRefsUnchecked,
     /// A `.canvas/` file that differs from what the canonical serializer writes (`--ci` only).
     NotCanonical,
+    /// A stored model that describes a commit other than the code's `HEAD`.
+    StaleModel,
     Model(Rule),
 }
 
@@ -76,6 +80,7 @@ impl RuleId {
             RuleId::CodeRefUnresolved => "code-ref-unresolved",
             RuleId::CodeRefsUnchecked => "code-refs-unchecked",
             RuleId::NotCanonical => "not-canonical",
+            RuleId::StaleModel => "stale-model",
             RuleId::Model(rule) => rule.as_str(),
         }
     }
@@ -183,6 +188,36 @@ fn canonical_issues(files: &BTreeMap<String, String>, canvas: &Canvas) -> Result
         .collect())
 }
 
+/// A warning when the stored model describes other code than the checked-out `HEAD`, saying how
+/// the two relate. The in-repo model is committed with its code and never has this to say.
+fn stale_model_issue(repo: &Repo, describes: &Describes) -> Result<Option<Issue>, Error> {
+    let Some(head) = repo.head()? else {
+        return Ok(None);
+    };
+    let (described, short_head) = (describes.commit(), short(&head));
+    let found = freshness(repo.canvas_repo(), describes, &head, &StoreConfig::default())?;
+    let message = match found {
+        Freshness::Current => return Ok(None),
+        Freshness::Behind { commits } => {
+            format!("model describes {}, code is at {short_head} ({commits} commits later)", short(described))
+        }
+        Freshness::Rebased { equivalent } => format!(
+            "model describes {}, which was rebased to {}; code is at {short_head}",
+            short(described),
+            short(&equivalent)
+        ),
+        Freshness::Unknown => {
+            format!("model describes {}, which is not in the history of the code at {short_head}", short(described))
+        }
+    };
+    Ok(Some(issue(RuleId::StaleModel, Severity::Warning, None, message)))
+}
+
+/// The first characters of a commit id, enough to recognise it.
+fn short(commit: &str) -> &str {
+    commit.get(..SHORT_COMMIT_LEN).unwrap_or(commit)
+}
+
 /// What `check` found, plus what the rules need from the same read of `.canvas/`.
 struct Checked {
     report: CheckReport,
@@ -194,8 +229,8 @@ struct Checked {
 
 fn check_canvas(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checked, Error> {
     let unloaded = |report| Checked { report, canvas: None, rule_files: Vec::new() };
-    let files = match repo.working_canvas() {
-        Ok(Some(files)) => files,
+    let (files, meta) = match repo.working_model() {
+        Ok(Some(model)) => (model.files, model.meta),
         Ok(None) => return Err(Error::NoCanvas(repo.toplevel().display().to_string())),
         Err(Error::App(canvas_app::Error::UnsupportedEntry(path))) => {
             return Ok(unloaded(format_failure(format!("{path}: not a regular file"))));
@@ -229,6 +264,9 @@ fn check_canvas(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Che
         issues.extend(model_issues(manifest, &canvas.model));
     }
     issues.extend(code_ref_issues(repo, &canvas.model, reporter)?);
+    if let Some(describes) = meta.and_then(|meta| meta.describes) {
+        issues.extend(stale_model_issue(repo, &describes)?);
+    }
     if mode == CheckMode::Ci {
         issues.extend(canonical_issues(&files, &canvas)?);
     }

@@ -19,10 +19,16 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub project: Option<PathBuf>,
     /// Keep the model in <backend>:<location>, for example local-dir:/path/to/models; the code is
-    /// still read from the project. Backends: in-repo, local-dir.
+    /// still read from the project. Backends: in-repo, local-dir, hidden-refs (location: empty, or
+    /// the name of a remote that will share the models) and sidecar (location: the path or URL of
+    /// the sidecar repository).
     // A string, parsed by `run`: clap echoes a value it rejects, and a rejected spec may hold a password.
     #[arg(long, global = true, value_name = "SPEC")]
     pub store: Option<String>,
+    /// The branch whose stored model to use, instead of the checked-out branch. Needed when HEAD is
+    /// detached and the model is not in the project's own .canvas/.
+    #[arg(long, global = true, value_name = "BRANCH", conflicts_with = "repo")]
+    pub branch: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }

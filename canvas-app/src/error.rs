@@ -110,6 +110,8 @@ pub enum Error {
     NoStoredModel { branch: String },
     #[error("the model of branch {branch} is history in git and cannot be removed through a store")]
     ReadOnlyBranch { branch: String },
+    #[error("the {backend} store cannot read {what}")]
+    UnsupportedModelAt { backend: String, what: &'static str },
     #[error("HEAD is detached: there is no current branch")]
     DetachedHead,
     #[error("{0} is not a plain directory; canvas will not write through it")]
@@ -118,6 +120,13 @@ pub enum Error {
     StoreLayout { path: String, reason: String },
     #[error("branch {branch} is being written by someone else (lock held until {expires_ms} ms since the epoch)")]
     Locked { branch: String, expires_ms: u64 },
+    #[error(
+        "branch {branch} cannot be stored next to {existing}: git cannot hold the refs {branch} and {existing} at \
+         once because one would be a directory inside the other"
+    )]
+    BranchNameClash { branch: String, existing: String },
+    #[error("commit {commit} carries unusable model metadata: {reason}")]
+    InvalidTrailer { commit: String, reason: String },
     #[error("layer store failed")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("fact source failed")]

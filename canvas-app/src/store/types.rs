@@ -40,6 +40,10 @@ impl BackendId {
     pub const IN_REPO: BackendId = BackendId("in-repo");
     /// The model lives in a directory outside the project.
     pub const LOCAL_DIR: BackendId = BackendId("local-dir");
+    /// The model lives on hidden refs of the project's own repository.
+    pub const HIDDEN_REFS: BackendId = BackendId("hidden-refs");
+    /// The model lives in a separate git repository.
+    pub const SIDECAR: BackendId = BackendId("sidecar");
 
     pub fn as_str(&self) -> &'static str {
         self.0
@@ -425,8 +429,16 @@ pub struct StoredModel {
 pub enum ModelAt<'a> {
     /// What this project branch's working copy holds right now.
     Working { branch: &'a BranchName },
-    /// A project revision (in-repo) or a branch name (every other store): a diff or merge base.
-    Rev(&'a str),
+    /// The current model of a branch in the store, whatever the project's checkout is.
+    Branch(&'a BranchName),
+    /// One stored version of a branch, named by a revision this store issued for it; `None` when
+    /// that version is no longer kept (or never was). Only stores that version their models
+    /// support it, so a merge can find the base a copy started from.
+    Revision { branch: &'a BranchName, rev: &'a Revision },
+    /// A project git revision (`HEAD~2`, a tag, a commit): the in-repo store only, because only
+    /// there the model is versioned with the code. Every other store refuses it with
+    /// `UnsupportedModelAt`.
+    ProjectRev(&'a str),
 }
 
 /// The state a write expects to find, which is what makes a write a compare-and-swap.

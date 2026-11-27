@@ -163,7 +163,10 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::DetachedHead
         | AppError::UnsafeCanvasDir(_)
         | AppError::StoreLayout { .. }
-        | AppError::Locked { .. } => CODE_INTERNAL,
+        | AppError::Locked { .. }
+        | AppError::BranchNameClash { .. }
+        | AppError::UnsupportedModelAt { .. }
+        | AppError::InvalidTrailer { .. } => CODE_INTERNAL,
     }
 }
 

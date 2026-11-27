@@ -3,20 +3,19 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
 use canvas_app::{
-    AppConfig, BackendId, BranchName, CanvasFiles, ContentId, Describes, Error, Expected, GitRepo, InRepoStore,
-    Lineage, LocalDirStore, ModelAt, ModelStore, ProjectIdentity, RepoConfig, Revision, Serial, StateMeta, StoreConfig,
-    StoreRegistry, StoreSpec, WriteRequest,
+    BackendId, BranchName, CanvasFiles, ContentId, Describes, Error, Expected, InRepoStore, Lineage, LocalDirStore,
+    ModelAt, ModelStore, ProjectIdentity, Revision, Serial, StateMeta, StoreConfig, StoreRegistry, StoreSpec,
+    WriteRequest,
 };
-use canvas_core::{Canvas, Conventions, ExtractSettings, Manifest, Model, Project, Vocabulary, serialize_canvas};
 use canvas_extract::{GitConfig, run_git};
 use common::fake_store::FakeStore;
+use common::store_support::{branch, model_files, scratch_git};
 
 const NOW_MS: u64 = 1_700_000_000_000;
 
@@ -26,6 +25,10 @@ struct Capabilities {
     multi_branch: bool,
     /// Stores the `StateMeta` it was given.
     keeps_meta: bool,
+    /// Still serves the previous version by `ModelAt::Revision` after a write.
+    keeps_history: bool,
+    /// Names content by its git tree, so it differs from `ContentId::of_files` for the same files.
+    git_content: bool,
 }
 
 /// A store under test and what keeps it alive.
@@ -44,13 +47,6 @@ struct Backend {
     make: fn() -> Rig,
 }
 
-fn scratch_git() -> (tempfile::TempDir, GitRepo) {
-    let dir = tempfile::tempdir().expect("temp dir");
-    run_git(dir.path(), &["init", "-q", "-b", "main"], &GitConfig::default()).expect("git init");
-    let repo = GitRepo::new(dir.path(), &AppConfig::default(), &RepoConfig::default()).expect("repo");
-    (dir, repo)
-}
-
 fn make_in_repo() -> Rig {
     let (dir, repo) = scratch_git();
     Rig { store: Arc::new(InRepoStore::new(repo)), home: branch("main"), dir: None, _keep: vec![dir] }
@@ -65,39 +61,56 @@ fn make_local_dir() -> Rig {
     Rig { store: Arc::new(store), home: branch("main"), dir, _keep: vec![project_dir, store_dir] }
 }
 
+fn make_hidden_refs() -> Rig {
+    let (project_dir, repo) = scratch_git();
+    let spec: StoreSpec = "hidden-refs".parse().expect("spec");
+    let store = StoreRegistry::builtin().open(&spec, repo, None, StoreConfig::default()).expect("store");
+    Rig { store, home: branch("main"), dir: None, _keep: vec![project_dir] }
+}
+
+fn make_sidecar() -> Rig {
+    let (project_dir, repo) = scratch_git();
+    let remote = tempfile::tempdir().expect("temp dir");
+    run_git(remote.path(), &["init", "-q", "--bare", "-b", "main"], &GitConfig::default()).expect("bare");
+    let clones = tempfile::tempdir().expect("temp dir");
+    let spec: StoreSpec = format!("sidecar:{}", remote.path().display()).parse().expect("spec");
+    let working_copy = clones.path().join("clone");
+    let store = StoreRegistry::builtin().open(&spec, repo, Some(working_copy), StoreConfig::default()).expect("store");
+    Rig { store, home: branch("main"), dir: None, _keep: vec![project_dir, remote, clones] }
+}
+
 fn make_fake() -> Rig {
     Rig { store: Arc::new(FakeStore::new()), home: branch("main"), dir: None, _keep: Vec::new() }
 }
 
 fn backends() -> Vec<Backend> {
     vec![
-        Backend { name: "in-repo", caps: Capabilities { multi_branch: false, keeps_meta: false }, make: make_in_repo },
+        Backend {
+            name: "in-repo",
+            caps: Capabilities { multi_branch: false, keeps_meta: false, keeps_history: false, git_content: false },
+            make: make_in_repo,
+        },
         Backend {
             name: "local-dir",
-            caps: Capabilities { multi_branch: true, keeps_meta: true },
+            caps: Capabilities { multi_branch: true, keeps_meta: true, keeps_history: true, git_content: false },
             make: make_local_dir,
         },
-        Backend { name: "fake", caps: Capabilities { multi_branch: true, keeps_meta: true }, make: make_fake },
+        Backend {
+            name: "hidden-refs",
+            caps: Capabilities { multi_branch: true, keeps_meta: true, keeps_history: true, git_content: true },
+            make: make_hidden_refs,
+        },
+        Backend {
+            name: "sidecar",
+            caps: Capabilities { multi_branch: true, keeps_meta: true, keeps_history: true, git_content: true },
+            make: make_sidecar,
+        },
+        Backend {
+            name: "fake",
+            caps: Capabilities { multi_branch: true, keeps_meta: true, keeps_history: false, git_content: false },
+            make: make_fake,
+        },
     ]
-}
-
-fn branch(name: &str) -> BranchName {
-    BranchName::new(name).expect("test branch names are valid")
-}
-
-/// A model whose guide is `guide`: different guides, different files.
-fn model_files(guide: &str) -> CanvasFiles {
-    let project = Project { name: "demo".to_owned(), description: String::new(), default_branch: None };
-    let vocabulary =
-        Vocabulary { node_kinds: Vec::new(), edge_kinds: Vec::new(), areas: Vec::new(), levels: Vec::new() };
-    let extract = ExtractSettings { languages: Vec::new(), include: Vec::new(), exclude: Vec::new() };
-    let canvas = Canvas {
-        manifest: Some(Manifest::new(project, vocabulary, Conventions::default(), extract).expect("manifest")),
-        guide: Some(guide.to_owned()),
-        model: Model::new(),
-        rules: BTreeMap::new(),
-    };
-    serialize_canvas(&canvas).expect("serialize")
 }
 
 fn meta(serial: u64) -> StateMeta {
@@ -131,7 +144,9 @@ fn test_round_trip_returns_files_and_meta() {
         let revision = put(&*rig.store, &rig.home, &files, Some(&state), &Expected::Absent).expect(backend.name);
         let stored = get(&*rig.store, &rig.home).unwrap_or_else(|| panic!("{}: nothing stored", backend.name));
         assert_eq!(*stored.files, files, "{}", backend.name);
-        assert_eq!(stored.content, ContentId::of_files(&files), "{}", backend.name);
+        if !backend.caps.git_content {
+            assert_eq!(stored.content, ContentId::of_files(&files), "{}", backend.name);
+        }
         assert_eq!(stored.revision, revision, "{}", backend.name);
         assert_eq!(stored.meta, backend.caps.keeps_meta.then_some(state), "{}", backend.name);
         let probed = rig.store.content_at(&ModelAt::Working { branch: &rig.home }).expect("content");
@@ -195,6 +210,29 @@ fn test_absent_over_an_existing_model_is_model_exists() {
         let again = put(&*rig.store, &rig.home, &model_files("two"), None, &Expected::Absent);
         assert!(matches!(again, Err(Error::ModelExists(_))), "{}: {again:?}", backend.name);
         assert_eq!(*get(&*rig.store, &rig.home).expect("stored").files, model_files("one"), "{}", backend.name);
+    }
+}
+
+#[test]
+fn test_revision_reads_the_version_it_names() {
+    for backend in backends().into_iter().filter(|b| b.caps.multi_branch) {
+        let rig = (backend.make)();
+        let first = put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect(backend.name);
+        let second =
+            put(&*rig.store, &rig.home, &model_files("two"), None, &Expected::At(first.clone())).expect(backend.name);
+        let at = |rev: &Revision| rig.store.read(&ModelAt::Revision { branch: &rig.home, rev }).expect("read");
+        assert_eq!(*at(&second).expect("current").files, model_files("two"), "{}", backend.name);
+        assert_eq!(at(&first).map(|m| (*m.files).clone()), backend.caps.keeps_history.then(|| model_files("one")));
+        assert!(at(&Revision::of_version(99)).is_none(), "{}", backend.name);
+    }
+}
+
+#[test]
+fn test_project_revisions_belong_to_the_in_repo_store() {
+    for backend in backends().into_iter().filter(|b| b.caps.multi_branch) {
+        let rig = (backend.make)();
+        let result = rig.store.read(&ModelAt::ProjectRev("main"));
+        assert!(matches!(result, Err(Error::UnsupportedModelAt { .. })), "{}: {result:?}", backend.name);
     }
 }
 
@@ -311,13 +349,14 @@ fn test_invalid_models_are_refused_before_storing() {
 }
 
 #[test]
-fn test_rev_names_a_branch_in_stores_that_keep_many() {
+fn test_branch_reads_the_current_model_of_any_branch() {
     for backend in backends().into_iter().filter(|b| b.caps.multi_branch) {
         let rig = (backend.make)();
         put(&*rig.store, &branch("main"), &model_files("main"), None, &Expected::Absent).expect(backend.name);
-        let by_name = rig.store.read(&ModelAt::Rev("main")).expect("read").expect("stored");
+        let main = branch("main");
+        let by_name = rig.store.read(&ModelAt::Branch(&main)).expect("read").expect("stored");
         assert_eq!(*by_name.files, model_files("main"), "{}", backend.name);
-        assert!(rig.store.read(&ModelAt::Rev("other")).expect("read").is_none(), "{}", backend.name);
+        assert!(rig.store.read(&ModelAt::Branch(&branch("other"))).expect("read").is_none(), "{}", backend.name);
     }
 }
 
@@ -466,10 +505,14 @@ fn test_in_repo_lists_committed_branches_and_reads_any_revision() {
 
     let listed: Vec<String> = store.branches().expect("branches").iter().map(ToString::to_string).collect();
     assert_eq!(listed, ["feature/x", "main"], "branches without a model or a valid name are left out");
-    let old = store.read(&ModelAt::Rev("main")).expect("read").expect("model at main");
+    let old = store.read(&ModelAt::ProjectRev("main")).expect("read").expect("model at main");
     assert_eq!(*old.files, model_files("one"));
-    assert!(store.read(&ModelAt::Rev("bare")).expect("read").is_none());
-    assert!(store.read(&ModelAt::Rev("nonexistent-rev")).expect("read").is_none());
+    assert!(store.read(&ModelAt::ProjectRev("bare")).expect("read").is_none());
+    assert!(store.read(&ModelAt::ProjectRev("nonexistent-rev")).expect("read").is_none());
+    let by_branch = store.read(&ModelAt::Branch(&branch("feature/x"))).expect("read").expect("model of feature/x");
+    assert_eq!(by_branch.content, old.content);
+    let asked = ModelAt::Revision { branch: &on, rev: &old.revision };
+    assert!(matches!(store.read(&asked), Err(Error::UnsupportedModelAt { .. })));
     assert!(matches!(store.delete(&on, &old.revision, NOW_MS), Err(Error::ReadOnlyBranch { .. })));
 }
 
@@ -488,14 +531,28 @@ fn test_in_repo_refuses_to_write_through_a_symlinked_canvas_dir() {
 fn test_registry_builds_every_builtin_backend_from_a_spec() {
     let (_project, repo) = scratch_git();
     let store_dir = tempfile::tempdir().expect("temp dir");
+    let remote = tempfile::tempdir().expect("temp dir");
+    run_git(remote.path(), &["init", "-q", "--bare"], &GitConfig::default()).expect("bare");
+    let clone = store_dir.path().join("clone");
     let registry = StoreRegistry::builtin();
-    let local: StoreSpec = format!("local-dir:{}", store_dir.path().display()).parse().expect("spec");
-    for (spec, backend) in
-        [("in-repo".parse::<StoreSpec>().expect("spec"), BackendId::IN_REPO), (local, BackendId::LOCAL_DIR)]
-    {
-        let store = registry.open(&spec, repo.clone(), StoreConfig::default()).expect("open");
+    let spec = |text: String| text.parse::<StoreSpec>().expect("spec");
+    let table = [
+        (spec("in-repo".to_owned()), BackendId::IN_REPO),
+        (spec(format!("local-dir:{}", store_dir.path().display())), BackendId::LOCAL_DIR),
+        (spec("hidden-refs".to_owned()), BackendId::HIDDEN_REFS),
+        (spec("hidden-refs:origin".to_owned()), BackendId::HIDDEN_REFS),
+        (spec(format!("sidecar:{}", remote.path().display())), BackendId::SIDECAR),
+    ];
+    for (spec, backend) in table {
+        let store = registry.open(&spec, repo.clone(), Some(clone.clone()), StoreConfig::default()).expect("open");
         assert_eq!(store.backend(), backend);
     }
-    let missing: StoreSpec = "local-dir".parse().expect("spec");
-    assert!(registry.open(&missing, repo, StoreConfig::default()).is_err(), "local-dir needs a directory");
+    let refused = ["local-dir", "hidden-refs:not a remote", "sidecar", "sidecar:relative/path"];
+    for text in refused {
+        let result = registry.open(&spec(text.to_owned()), repo.clone(), Some(clone.clone()), StoreConfig::default());
+        assert!(result.is_err(), "{text} was accepted");
+    }
+    let no_clone =
+        registry.open(&spec(format!("sidecar:{}", remote.path().display())), repo, None, StoreConfig::default());
+    assert!(matches!(no_clone, Err(Error::InvalidStoreSpec { .. })), "a sidecar needs a working copy directory");
 }

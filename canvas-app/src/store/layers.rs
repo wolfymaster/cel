@@ -5,7 +5,7 @@ use canvas_core::{Change, ChangeKind, Diff, Edge, Element, Id, LifecycleState, N
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::repo::{CanvasRef, CanvasRefKind, GitRepo, RefEdit, RefSwap};
+use crate::repo::{CanvasRef, CanvasRefKind, GitRepo, RefEdit, RefSwap, TreeKind};
 
 /// Longest layer name accepted; names may become file or branch names.
 const MAX_LAYER_NAME_LEN: usize = 100;
@@ -596,10 +596,11 @@ impl GitLayerStore {
         if let Some(spec) = &record.spec {
             files.push((SPEC_FILE, self.repo.write_blob(spec.as_bytes())?));
         }
-        let files: Vec<(&str, &str)> = files.iter().map(|(file, blob)| (*file, blob.as_str())).collect();
+        let files: Vec<(&str, TreeKind, &str)> =
+            files.iter().map(|(file, blob)| (*file, TreeKind::Blob, blob.as_str())).collect();
         let tree = self.repo.write_tree(&files)?;
         let message = format!("layer {}: version {}", record.name, record.version);
-        self.repo.write_commit(&tree, parent, record.updated_at, &message)
+        self.repo.write_commit(&tree, parent.as_slice(), record.updated_at, &message)
     }
 
     /// Whether `kind`'s local ref of `name` is what keeps a fetched copy of it removed: only
@@ -626,9 +627,9 @@ impl GitLayerStore {
         }
         let text = format!("{TOMBSTONE_HEADER}{}\n", record.version);
         let blob = self.repo.write_blob(text.as_bytes())?;
-        let tree = self.repo.write_tree(&[(TOMBSTONE_FILE, blob.as_str())])?;
+        let tree = self.repo.write_tree(&[(TOMBSTONE_FILE, TreeKind::Blob, blob.as_str())])?;
         let message = format!("layer {name}: removed");
-        let commit = self.repo.write_commit(&tree, Some(&tip.found.commit), record.updated_at, &message)?;
+        let commit = self.repo.write_commit(&tree, &[tip.found.commit.as_str()], record.updated_at, &message)?;
         let target = tip.found.kind.ref_name(false, name);
         let expected = tip.local(tip.found.kind).map(|local| local.commit.as_str());
         match self.repo.transact(&[RefEdit::Set { refname: &target, new: &commit, expected }])? {
@@ -905,8 +906,8 @@ mod tests {
         let store = store_in(dir.path());
         store.put(LayerRecord { version: 0, ..record("x", LayerOrigin::Draft) }).expect("put");
         let blob = store.repo.write_blob(b"b").expect("blob");
-        let tree = store.repo.write_tree(&[("f", blob.as_str())]).expect("tree");
-        let commit = store.repo.write_commit(&tree, None, 0, "m").expect("commit");
+        let tree = store.repo.write_tree(&[("f", TreeKind::Blob, blob.as_str())]).expect("tree");
+        let commit = store.repo.write_commit(&tree, &[], 0, "m").expect("commit");
         let (target, other) = ("refs/canvas/layers/x", "refs/canvas/drafts/x");
         let edits =
             [RefEdit::Set { refname: target, new: &commit, expected: None }, RefEdit::Absent { refname: other }];

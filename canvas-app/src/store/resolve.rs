@@ -8,8 +8,13 @@
 //!
 //! # ~/.config/canvas/stores.toml
 //! [projects."github.com/owner/repo"]
-//! spec = "local-dir:/srv/models/repo"
+//! spec = "sidecar:git@host:team/models.git"
+//! clone = "/home/me/models-clone"
 //! ```
+//!
+//! `clone` (sidecar only) is where the sidecar's local working copy lives: absolute in the user's
+//! file, absolute or relative to the project in `canvas.toml`. Without it the working copy is a
+//! directory named after the project and the sidecar, under the user's data directory.
 //!
 //! Both files are strict (unknown keys are errors), size-capped and never followed through a
 //! symlink. A spec that carries a password is refused: configuration is not a place for secrets.
@@ -19,8 +24,9 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
+use xxhash_rust::xxh3::xxh3_128;
 
-use super::types::{ProjectIdentity, StoreSpec, strip_userinfo};
+use super::types::{BackendId, ProjectIdentity, StoreSpec, strip_userinfo};
 use crate::error::Error;
 use crate::fsutil::read_capped;
 use crate::repo::GitRepo;
@@ -32,6 +38,10 @@ const USER_CONFIG_FILE: &str = "stores.toml";
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 /// How many trailing path segments `display_location` keeps for a path under the home directory.
 const SHOWN_SEGMENTS: usize = 2;
+/// Under the data directory: where sidecar working copies live when no `clone` says otherwise.
+const SIDECAR_DATA_DIR: [&str; 2] = ["canvas", "sidecars"];
+/// Under the home directory, the XDG default of the data directory.
+const DEFAULT_DATA_HOME: [&str; 2] = [".local", "share"];
 
 /// Where the chosen spec came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,12 +56,16 @@ pub enum ConfigOrigin {
 pub struct ResolvedStore {
     pub spec: StoreSpec,
     pub origin: ConfigOrigin,
+    /// Where the store keeps its own working copy (absolute): the configured `clone`, or for a
+    /// sidecar without one the derived directory (`load_store_choice` fills it in).
+    pub working_copy: Option<PathBuf>,
 }
 
 /// The process environment the resolution reads, captured once at startup.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoreEnv {
     pub config_home: Option<PathBuf>,
+    pub data_home: Option<PathBuf>,
     pub home: Option<PathBuf>,
 }
 
@@ -60,10 +74,10 @@ impl StoreEnv {
         Self::from_lookup(&|name| std::env::var_os(name))
     }
 
-    /// Reads `XDG_CONFIG_HOME` and `HOME`; a relative value is ignored, as the XDG rules say.
+    /// Reads `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `HOME`; a relative value is ignored, as the XDG rules say.
     pub fn from_lookup(get: &dyn Fn(&str) -> Option<OsString>) -> Self {
         let absolute = |name: &str| get(name).map(PathBuf::from).filter(|path| path.is_absolute());
-        Self { config_home: absolute("XDG_CONFIG_HOME"), home: absolute("HOME") }
+        Self { config_home: absolute("XDG_CONFIG_HOME"), data_home: absolute("XDG_DATA_HOME"), home: absolute("HOME") }
     }
 
     fn user_config_path(&self) -> Option<PathBuf> {
@@ -89,6 +103,8 @@ struct ProjectFile {
 #[serde(deny_unknown_fields)]
 struct SpecEntry {
     spec: String,
+    #[serde(default)]
+    clone: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -106,33 +122,82 @@ fn parse_spec(file: &ConfigText<'_>, spec: &str) -> Result<StoreSpec, Error> {
     spec.parse().map_err(|e: Error| config_error(file, e))
 }
 
-/// The pure core of the choice. The flag wins without any file being looked at.
+/// The `clone` of an entry as an absolute path: relative ones are taken from `base`, when the
+/// file allows that. Only a sidecar has a working copy to place.
+fn clone_path(
+    file: &ConfigText<'_>,
+    spec: &StoreSpec,
+    clone: Option<&str>,
+    base: Option<&Path>,
+) -> Result<Option<PathBuf>, Error> {
+    let Some(clone) = clone else {
+        return Ok(None);
+    };
+    if spec.backend() != BackendId::SIDECAR.as_str() {
+        return Err(config_error(file, "clone only applies to the sidecar backend"));
+    }
+    if clone.is_empty() || clone.chars().any(char::is_control) {
+        return Err(config_error(file, "clone must be a path without control characters"));
+    }
+    let path = Path::new(clone);
+    match (path.is_absolute(), base) {
+        (true, _) => Ok(Some(path.to_path_buf())),
+        (false, Some(base)) => Ok(Some(base.join(path))),
+        (false, None) => Err(config_error(file, "clone must be an absolute path here")),
+    }
+}
+
+/// The pure core of the choice. The flag wins without any file being looked at. A relative
+/// `clone` in the project's file is taken from `project_root`.
 pub fn resolve_store(
     flag: Option<&StoreSpec>,
     project: Option<ConfigText<'_>>,
     user: Option<ConfigText<'_>>,
     identity: &ProjectIdentity,
+    project_root: &Path,
 ) -> Result<ResolvedStore, Error> {
     if let Some(spec) = flag {
-        return Ok(ResolvedStore { spec: spec.clone(), origin: ConfigOrigin::Flag });
+        return Ok(ResolvedStore { spec: spec.clone(), origin: ConfigOrigin::Flag, working_copy: None });
     }
     if let Some(file) = project {
         let parsed: ProjectFile = toml::from_str(file.text).map_err(|e| config_error(&file, e))?;
         let spec = parse_spec(&file, &parsed.store.spec)?;
-        return Ok(ResolvedStore { spec, origin: ConfigOrigin::ProjectFile(file.path.to_path_buf()) });
+        let working_copy = clone_path(&file, &spec, parsed.store.clone.as_deref(), Some(project_root))?;
+        return Ok(ResolvedStore { spec, origin: ConfigOrigin::ProjectFile(file.path.to_path_buf()), working_copy });
     }
     if let Some(file) = user {
         let parsed: UserFile = toml::from_str(file.text).map_err(|e| config_error(&file, e))?;
         // Every entry is checked, not only ours: a secret anywhere in the file is refused.
-        let mut specs = BTreeMap::new();
+        let mut entries = BTreeMap::new();
         for (key, entry) in &parsed.projects {
-            specs.insert(key.as_str(), parse_spec(&file, &entry.spec)?);
+            let spec = parse_spec(&file, &entry.spec)?;
+            let working_copy = clone_path(&file, &spec, entry.clone.as_deref(), None)?;
+            entries.insert(key.as_str(), (spec, working_copy));
         }
-        if let Some(spec) = specs.remove(identity.as_str()) {
-            return Ok(ResolvedStore { spec, origin: ConfigOrigin::UserFile(file.path.to_path_buf()) });
+        if let Some((spec, working_copy)) = entries.remove(identity.as_str()) {
+            return Ok(ResolvedStore { spec, origin: ConfigOrigin::UserFile(file.path.to_path_buf()), working_copy });
         }
     }
-    Ok(ResolvedStore { spec: StoreSpec::new("in-repo", "")?, origin: ConfigOrigin::Default })
+    Ok(ResolvedStore { spec: StoreSpec::new("in-repo", "")?, origin: ConfigOrigin::Default, working_copy: None })
+}
+
+/// The working copy of a sidecar that has no configured `clone`: one directory per project and
+/// sidecar, `<data home>/canvas/sidecars/<xxh3-128 of identity and location>`, where the data home
+/// is `XDG_DATA_HOME` or `~/.local/share`. Deterministic, so every command finds the same clone.
+pub fn sidecar_dir(env: &StoreEnv, identity: &ProjectIdentity, location: &str) -> Result<PathBuf, Error> {
+    let base = env
+        .data_home
+        .clone()
+        .or_else(|| {
+            env.home.as_ref().map(|home| DEFAULT_DATA_HOME.iter().fold(home.clone(), |path, part| path.join(part)))
+        })
+        .ok_or_else(|| Error::InvalidStoreSpec {
+            input: format!("{}:{}", BackendId::SIDECAR, strip_userinfo(location)),
+            reason: "no working copy directory: set clone, XDG_DATA_HOME or HOME",
+        })?;
+    let key = format!("{identity}\0{location}");
+    let hash: String = xxh3_128(key.as_bytes()).to_be_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(SIDECAR_DATA_DIR.iter().fold(base, |path, part| path.join(part)).join(hash))
 }
 
 fn read_config(path: &Path) -> Result<Option<String>, Error> {
@@ -145,23 +210,29 @@ fn read_config(path: &Path) -> Result<Option<String>, Error> {
 /// Reads the project's `canvas.toml` and the user's `stores.toml` (each only when it exists and is
 /// needed) and resolves the choice for `project`.
 pub fn load_store_choice(flag: Option<&StoreSpec>, project: &GitRepo, env: &StoreEnv) -> Result<ResolvedStore, Error> {
-    if flag.is_some() {
-        return resolve_store(flag, None, None, &ProjectIdentity::of_project(None, project.toplevel())?);
-    }
     let identity = ProjectIdentity::of_project(project.origin_url()?.as_deref(), project.toplevel())?;
-    let project_path = project.toplevel().join(PROJECT_CONFIG_FILE);
-    let project_text = read_config(&project_path)?;
-    let user_path = env.user_config_path();
-    let user_text = match (&project_text, &user_path) {
-        (None, Some(path)) => read_config(path)?,
-        _ => None,
+    let mut resolved = if flag.is_some() {
+        resolve_store(flag, None, None, &identity, project.toplevel())?
+    } else {
+        let project_path = project.toplevel().join(PROJECT_CONFIG_FILE);
+        let project_text = read_config(&project_path)?;
+        let user_path = env.user_config_path();
+        let user_text = match (&project_text, &user_path) {
+            (None, Some(path)) => read_config(path)?,
+            _ => None,
+        };
+        resolve_store(
+            flag,
+            project_text.as_deref().map(|text| ConfigText { path: &project_path, text }),
+            user_path.as_deref().zip(user_text.as_deref()).map(|(path, text)| ConfigText { path, text }),
+            &identity,
+            project.toplevel(),
+        )?
     };
-    resolve_store(
-        flag,
-        project_text.as_deref().map(|text| ConfigText { path: &project_path, text }),
-        user_path.as_deref().zip(user_text.as_deref()).map(|(path, text)| ConfigText { path, text }),
-        &identity,
-    )
+    if resolved.spec.backend() == BackendId::SIDECAR.as_str() && resolved.working_copy.is_none() {
+        resolved.working_copy = Some(sidecar_dir(env, &identity, resolved.spec.location())?);
+    }
+    Ok(resolved)
 }
 
 /// A store location made short and safe to show: URL userinfo and query removed, and a path under
@@ -208,6 +279,7 @@ mod tests {
             project.map(|text| ConfigText { path: project_path, text }),
             user.map(|text| ConfigText { path: user_path, text }),
             &identity(),
+            Path::new("/proj"),
         )
     }
 
@@ -228,6 +300,40 @@ mod tests {
     }
 
     #[test]
+    fn test_resolve_store_places_the_clone() {
+        let project = "[store]\nspec = \"sidecar:/r\"\nclone = \"../clone\"\n";
+        let user = "[projects.\"github.com/o/r\"]\nspec = \"sidecar:/r\"\nclone = \"/abs/clone\"\n";
+        let table = [
+            (Some(project), None, Some("/proj/../clone")),
+            (None, Some(user), Some("/abs/clone")),
+            (Some("[store]\nspec = \"sidecar:/r\"\nclone = \"/abs\"\n"), None, Some("/abs")),
+            (Some("[store]\nspec = \"sidecar:/r\"\n"), None, None),
+        ];
+        for (project, user, want) in table {
+            let got = run(None, project, user).unwrap();
+            assert_eq!(got.working_copy, want.map(PathBuf::from), "{project:?} {user:?}");
+        }
+    }
+
+    #[test]
+    fn test_sidecar_dir_is_deterministic_and_separates_projects_and_sidecars() {
+        let env = StoreEnv { data_home: Some("/data".into()), home: Some("/home/me".into()), ..StoreEnv::default() };
+        let home_only = StoreEnv { home: Some("/home/me".into()), ..StoreEnv::default() };
+        let (a, b): (ProjectIdentity, ProjectIdentity) =
+            ("github.com/o/a".parse().unwrap(), "github.com/o/b".parse().unwrap());
+        let dir = sidecar_dir(&env, &a, "/srv/x.git").unwrap();
+        assert_eq!(dir, sidecar_dir(&env, &a, "/srv/x.git").unwrap());
+        assert!(dir.starts_with("/data/canvas/sidecars"), "{dir:?}");
+        assert_ne!(dir, sidecar_dir(&env, &b, "/srv/x.git").unwrap());
+        assert_ne!(dir, sidecar_dir(&env, &a, "/srv/y.git").unwrap());
+        assert!(
+            sidecar_dir(&home_only, &a, "/srv/x.git").unwrap().starts_with("/home/me/.local/share/canvas/sidecars")
+        );
+        let result = sidecar_dir(&StoreEnv::default(), &a, "/srv/x.git");
+        assert!(matches!(result, Err(Error::InvalidStoreSpec { .. })), "{result:?}");
+    }
+
+    #[test]
     fn test_resolve_store_flag_ignores_broken_files() {
         assert!(run(Some("in-repo"), Some("not toml ["), Some("also [")).is_ok());
     }
@@ -236,7 +342,15 @@ mod tests {
     fn test_resolve_store_refuses_bad_config_naming_the_file() {
         let table = [
             ("syntax", Some("[store"), None, "/p/canvas.toml"),
-            ("unknown key", Some("[store]\nspec = \"in-repo\"\nclone = \"x\"\n"), None, "/p/canvas.toml"),
+            ("unknown key", Some("[store]\nspec = \"in-repo\"\nextra = \"x\"\n"), None, "/p/canvas.toml"),
+            ("clone on a non-sidecar", Some("[store]\nspec = \"in-repo\"\nclone = \"x\"\n"), None, "/p/canvas.toml"),
+            ("empty clone", Some("[store]\nspec = \"sidecar:/r\"\nclone = \"\"\n"), None, "/p/canvas.toml"),
+            (
+                "relative clone in the user file",
+                None,
+                Some("[projects.\"x\"]\nspec = \"sidecar:/r\"\nclone = \"rel\"\n"),
+                "/h/stores.toml",
+            ),
             ("unknown table", Some("[other]\n"), None, "/p/canvas.toml"),
             ("missing spec", Some("[store]\n"), None, "/p/canvas.toml"),
             ("secret", Some("[store]\nspec = \"sidecar:https://u:pw@h/r\"\n"), None, "/p/canvas.toml"),
@@ -279,8 +393,8 @@ mod tests {
         let lookup = |pairs: &'static [(&'static str, &'static str)]| {
             StoreEnv::from_lookup(&move |name| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| OsString::from(v)))
         };
-        let env = lookup(&[("XDG_CONFIG_HOME", "rel"), ("HOME", "/home/me")]);
-        assert_eq!(env.config_home, None);
+        let env = lookup(&[("XDG_CONFIG_HOME", "rel"), ("XDG_DATA_HOME", "rel"), ("HOME", "/home/me")]);
+        assert_eq!((env.config_home.clone(), env.data_home.clone()), (None, None));
         assert_eq!(env.user_config_path(), Some(PathBuf::from("/home/me/.config/canvas/stores.toml")));
         let env = lookup(&[("XDG_CONFIG_HOME", "/cfg"), ("HOME", "/home/me")]);
         assert_eq!(env.user_config_path(), Some(PathBuf::from("/cfg/canvas/stores.toml")));

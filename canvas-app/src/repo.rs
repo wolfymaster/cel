@@ -18,6 +18,7 @@ use crate::source::{git_error, read_canvas_dir};
 /// Directory holding the model inside a tree; must match the prefix `canvas_core::serialize`
 /// writes.
 const CANVAS_DIR: &str = ".canvas";
+const CANVAS_DIR_PREFIX: &str = ".canvas/";
 const LOCAL_BRANCH_PREFIX: &str = "refs/heads/";
 const REMOTE_BRANCH_PREFIX: &str = "refs/remotes/";
 /// Prefix of the layer name of a remote-tracking branch whose plain name a local branch holds.
@@ -164,6 +165,45 @@ impl RefEdit<'_> {
     }
 }
 
+/// What kind of object a tree entry names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TreeKind {
+    Blob,
+    Tree,
+}
+
+/// The files of an already stored model with their blob ids, so writing a changed model hashes
+/// only the files that changed.
+#[derive(Default)]
+pub(crate) struct ReusableBlobs {
+    texts: CanvasFiles,
+    oids: BTreeMap<String, String>,
+}
+
+impl ReusableBlobs {
+    fn blob_of(&self, path: &str, text: &str) -> Option<&str> {
+        (self.texts.get(path).map(String::as_str) == Some(text)).then(|| self.oids.get(path).map(String::as_str))?
+    }
+}
+
+/// A directory of the tree being written: its blobs and subdirectories by name.
+#[derive(Default)]
+struct DirNode {
+    dirs: BTreeMap<String, DirNode>,
+    blobs: BTreeMap<String, String>,
+}
+
+impl DirNode {
+    fn insert(&mut self, path: &str, blob: String) {
+        match path.split_once('/') {
+            Some((dir, rest)) => self.dirs.entry(dir.to_owned()).or_default().insert(rest, blob),
+            None => {
+                self.blobs.insert(path.to_owned(), blob);
+            }
+        }
+    }
+}
+
 /// One entry of `git ls-tree -r`: a file (or submodule) at a path in a tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeEntry {
@@ -276,10 +316,6 @@ impl GitRepo {
     pub fn new(path: &Path, config: &AppConfig, repo_config: &RepoConfig) -> Result<Self, Error> {
         config.validate()?;
         repo_config.validate()?;
-        let invalid = |reason: String| Error::InvalidRepo { path: path.display().to_string(), reason };
-        if !path.is_dir() {
-            return Err(invalid("not a directory".to_owned()));
-        }
         let cancel = CancelFlag::new();
         let git = GitConfig { timeout: config.git_timeout, cancel: Some(cancel.clone()), ..GitConfig::default() };
         let fetch_git = GitConfig {
@@ -288,6 +324,20 @@ impl GitRepo {
             cancel: Some(cancel.clone()),
             ..GitConfig::default()
         };
+        Self::build(path, git, fetch_git, cancel, repo_config.read_cache_entries)
+    }
+
+    fn build(
+        path: &Path,
+        git: GitConfig,
+        fetch_git: GitConfig,
+        cancel: CancelFlag,
+        cache_entries: usize,
+    ) -> Result<Self, Error> {
+        let invalid = |reason: String| Error::InvalidRepo { path: path.display().to_string(), reason };
+        if !path.is_dir() {
+            return Err(invalid("not a directory".to_owned()));
+        }
         let args = ["rev-parse", "--show-toplevel"];
         let out = run_git(path, &args, &git).map_err(|e| match git_error(&args, git.timeout, e) {
             Error::GitFailed { stderr, .. } => invalid(stderr),
@@ -296,8 +346,7 @@ impl GitRepo {
         let text =
             String::from_utf8(out).map_err(|_| Error::NotUtf8("output of git rev-parse --show-toplevel".into()))?;
         let toplevel = PathBuf::from(text.trim_end_matches('\n'));
-        let cache =
-            ReadCache { capacity: repo_config.read_cache_entries, entries: HashMap::new(), order: VecDeque::new() };
+        let cache = ReadCache { capacity: cache_entries, entries: HashMap::new(), order: VecDeque::new() };
         Ok(Self {
             inner: Arc::new(RepoInner {
                 toplevel,
@@ -308,6 +357,24 @@ impl GitRepo {
                 uncached_reads: AtomicU64::new(0),
             }),
         })
+    }
+
+    /// The repository at `path`, with this one's deadlines, cache size and cancel switch. Fails
+    /// like `new`.
+    pub(crate) fn open_sibling(&self, path: &Path) -> Result<Self, Error> {
+        let capacity = self.cache().capacity;
+        Self::build(path, self.inner.git.clone(), self.inner.fetch_git.clone(), self.inner.cancel.clone(), capacity)
+    }
+
+    /// Creates the directory `path` (and its parents) as a new non-bare repository whose
+    /// `origin` is `origin_url`, and opens it like `open_sibling`. Nothing is fetched and nothing
+    /// is checked out; the repository's `HEAD` names the unborn branch `head_branch`.
+    pub(crate) fn init_sibling(&self, path: &Path, origin_url: &str, head_branch: &str) -> Result<Self, Error> {
+        std::fs::create_dir_all(path).map_err(|source| Error::Io { path: path.display().to_string(), source })?;
+        for args in [vec!["init", "-q", "-b", head_branch], vec!["remote", "add", "--", REMOTE_NAME, origin_url]] {
+            run_git(path, &args, &self.inner.git).map_err(|e| git_error(&args, self.inner.git.timeout, e))?;
+        }
+        self.open_sibling(path)
     }
 
     /// The repository's top level directory.
@@ -416,8 +483,27 @@ impl GitRepo {
             (CANVAS_REMOTE_LAYERS_PREFIX, CanvasRefKind::Layer, true),
             (CANVAS_REMOTE_DRAFTS_PREFIX, CanvasRefKind::Draft, true),
         ];
+        let prefixes: Vec<&str> = NAMESPACES.iter().map(|(prefix, ..)| *prefix).collect();
+        let mut found = Vec::new();
+        for (reference, commit) in self.refs_under(&prefixes)? {
+            let (name, kind, fetched) = NAMESPACES
+                .iter()
+                .find_map(|(prefix, kind, fetched)| reference.strip_prefix(prefix).map(|n| (n, *kind, *fetched)))
+                .ok_or_else(|| Error::GitOutput {
+                    command: "for-each-ref".to_owned(),
+                    reason: format!("{reference:?} is under none of the asked prefixes"),
+                })?;
+            found.push(CanvasRef { name: name.to_owned(), kind, fetched, commit });
+        }
+        Ok(found)
+    }
+
+    /// Every ref under any of `prefixes` (each ending in `/`) as `(full ref name, commit)`,
+    /// ordered by ref name. A ref whose name is not valid UTF-8 is left out: canvas only writes
+    /// valid names, so such a ref is foreign.
+    pub(crate) fn refs_under(&self, prefixes: &[&str]) -> Result<Vec<(String, String)>, Error> {
         let mut args = vec!["for-each-ref", "--format=%(refname)%00%(objectname)"];
-        args.extend(NAMESPACES.iter().map(|(prefix, ..)| *prefix));
+        args.extend_from_slice(prefixes);
         let output = self.git(&args)?;
         let unexpected = |line: &[u8]| Error::GitOutput {
             command: "for-each-ref".to_owned(),
@@ -427,14 +513,9 @@ impl GitRepo {
         for line in output.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
             let split = line.iter().position(|b| *b == 0).ok_or_else(|| unexpected(line))?;
             let commit = std::str::from_utf8(&line[split + 1..]).map_err(|_| unexpected(line))?;
-            let Ok(reference) = std::str::from_utf8(&line[..split]) else {
-                continue;
-            };
-            let (name, kind, fetched) = NAMESPACES
-                .iter()
-                .find_map(|(prefix, kind, fetched)| reference.strip_prefix(prefix).map(|n| (n, *kind, *fetched)))
-                .ok_or_else(|| unexpected(line))?;
-            found.push(CanvasRef { name: name.to_owned(), kind, fetched, commit: commit.to_owned() });
+            if let Ok(reference) = std::str::from_utf8(&line[..split]) {
+                found.push((reference.to_owned(), commit.to_owned()));
+            }
         }
         Ok(found)
     }
@@ -449,26 +530,85 @@ impl GitRepo {
         self.write_object(&["hash-object", "-w", "--stdin"], bytes)
     }
 
-    /// Writes a flat tree of regular files, `(name, blob id)` each, and returns its id.
-    pub(crate) fn write_tree(&self, files: &[(&str, &str)]) -> Result<String, Error> {
-        let listing: String = files.iter().map(|(name, blob)| format!("100644 blob {blob}\t{name}\n")).collect();
+    /// Writes one tree of `(name, kind, object id)` entries (blobs as regular files) and returns
+    /// its id. `mktree` sorts the entries, so their order does not matter.
+    pub(crate) fn write_tree(&self, entries: &[(&str, TreeKind, &str)]) -> Result<String, Error> {
+        let listing: String = entries
+            .iter()
+            .map(|(name, kind, id)| match kind {
+                TreeKind::Blob => format!("100644 blob {id}\t{name}\n"),
+                TreeKind::Tree => format!("040000 tree {id}\t{name}\n"),
+            })
+            .collect();
         self.write_object(&["mktree"], listing.as_bytes())
     }
 
-    /// Writes a commit of `tree` (with `parent`, if any) authored and committed as the fixed store
+    /// Writes the tree `{".canvas": <files>}` and returns `(root tree, .canvas tree)`. Nested
+    /// directories are written bottom-up, one `mktree` each. A file whose text equals the one in
+    /// `reuse` keeps that blob id; every other file is one `hash-object`.
+    ///
+    /// shortcut: one process per changed file; switch to a single `git fast-import` when
+    /// importing a large model is too slow.
+    pub(crate) fn write_canvas_tree(
+        &self,
+        files: &BTreeMap<String, String>,
+        reuse: &ReusableBlobs,
+    ) -> Result<(String, String), Error> {
+        let mut root = DirNode::default();
+        for (path, text) in files.iter() {
+            let blob = match reuse.blob_of(path, text) {
+                Some(id) => id.to_owned(),
+                None => self.write_blob(text.as_bytes())?,
+            };
+            let relative = path
+                .strip_prefix(CANVAS_DIR_PREFIX)
+                .ok_or(Error::InvalidPath { path: path.clone(), reason: "must be under .canvas/" })?;
+            root.insert(relative, blob);
+        }
+        let canvas = self.write_dir(&root)?;
+        let top = self.write_tree(&[(CANVAS_DIR, TreeKind::Tree, canvas.as_str())])?;
+        Ok((top, canvas))
+    }
+
+    fn write_dir(&self, dir: &DirNode) -> Result<String, Error> {
+        let mut children = Vec::new();
+        for (name, sub) in &dir.dirs {
+            children.push((name.clone(), TreeKind::Tree, self.write_dir(sub)?));
+        }
+        children.extend(dir.blobs.iter().map(|(name, id)| (name.clone(), TreeKind::Blob, id.clone())));
+        let entries: Vec<(&str, TreeKind, &str)> =
+            children.iter().map(|(name, kind, id)| (name.as_str(), *kind, id.as_str())).collect();
+        self.write_tree(&entries)
+    }
+
+    /// Writes a commit of `tree` (with `parents`) authored and committed as the fixed store
     /// identity at `when_millis`, UTC. Built as text and checked by `hash-object`, so neither the
     /// user's git config nor the environment can change it: the same input is the same commit.
     pub(crate) fn write_commit(
         &self,
         tree: &str,
-        parent: Option<&str>,
+        parents: &[&str],
         when_millis: u64,
         message: &str,
     ) -> Result<String, Error> {
         let stamp = format!("{STORE_IDENT} {} +0000", when_millis / 1000);
-        let parent = parent.map(|p| format!("parent {p}\n")).unwrap_or_default();
-        let text = format!("tree {tree}\n{parent}author {stamp}\ncommitter {stamp}\n\n{message}\n");
+        let parents: String = parents.iter().map(|p| format!("parent {p}\n")).collect();
+        let text = format!("tree {tree}\n{parents}author {stamp}\ncommitter {stamp}\n\n{message}\n");
         self.write_object(&["hash-object", "-t", "commit", "-w", "--stdin"], text.as_bytes())
+    }
+
+    /// The message of `commit`, as written. Fails with `GitOutput` when the object is not a commit
+    /// and with `NotUtf8` when the message is not text.
+    pub(crate) fn commit_message(&self, commit: &str) -> Result<String, Error> {
+        check_rev(commit)?;
+        let object = self
+            .cat_file_batch(&[commit.to_owned()])?
+            .pop()
+            .flatten()
+            .filter(|object| object.kind == "commit")
+            .ok_or_else(|| batch_error(format!("{commit} is not a commit")))?;
+        let text = String::from_utf8(object.bytes).map_err(|_| Error::NotUtf8(format!("message of {commit}")))?;
+        Ok(text.split_once("\n\n").map_or(String::new(), |(_, message)| message.to_owned()))
     }
 
     fn write_object(&self, args: &[&str], input: &[u8]) -> Result<String, Error> {
@@ -688,6 +828,72 @@ impl GitRepo {
             Err(Error::GitFailed { code: Some(NOT_FOUND_EXIT_CODE), .. }) => Ok(false),
             Err(other) => Err(other),
         }
+    }
+
+    /// The blobs of the model committed at `commit`, for `write_canvas_tree`; empty when that
+    /// commit holds no `.canvas`.
+    pub(crate) fn reusable_blobs(&self, commit: &str) -> Result<ReusableBlobs, Error> {
+        let Some(tree) = self.canvas_tree(commit)? else {
+            return Ok(ReusableBlobs::default());
+        };
+        let texts = self.read_canvas(&tree)?;
+        let oids = self.list_tree(commit, &[CANVAS_DIR])?.entries.into_iter().map(|e| (e.path, e.oid)).collect();
+        Ok(ReusableBlobs { texts, oids })
+    }
+
+    /// Whether `sha` names a commit in this repository.
+    pub fn commit_exists(&self, sha: &str) -> Result<bool, Error> {
+        check_rev(sha)?;
+        let spec = format!("{sha}^{{commit}}");
+        Ok(self.git_probe(&["rev-parse", "--verify", "--quiet", "--end-of-options", &spec])?.is_some())
+    }
+
+    /// The best common ancestor of two commits, or `None` when their histories are unrelated.
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>, Error> {
+        check_rev(a)?;
+        check_rev(b)?;
+        self.git_probe(&["merge-base", "--end-of-options", a, b])
+    }
+
+    /// How many commits are reachable from `head` and not from `base`.
+    pub fn count_commits(&self, base: &str, head: &str) -> Result<usize, Error> {
+        check_rev(base)?;
+        check_rev(head)?;
+        let range = format!("{base}..{head}");
+        let text = self.git_text(&["rev-list", "--count", "--end-of-options", &range])?;
+        text.trim().parse().map_err(|_| Error::GitOutput {
+            command: "rev-list --count".to_owned(),
+            reason: format!("{:?} is not a number", text.trim()),
+        })
+    }
+
+    /// `(stable patch id, commit)` for up to `max` commits of `range`, newest first, in one
+    /// `git log -p | git patch-id --stable`. A commit with an empty diff (a merge, say) has no
+    /// patch id and is left out. Two commits with one patch id make the same change.
+    pub fn patch_ids(&self, range: &str, max: usize) -> Result<Vec<(String, String)>, Error> {
+        check_rev(range)?;
+        let limit = format!("--max-count={max}");
+        let log = self.git(&[
+            "log",
+            "-p",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            &limit,
+            "--end-of-options",
+            range,
+        ])?;
+        let args = ["patch-id", "--stable"];
+        let output = run_git_with_input(&self.inner.toplevel, &args, &log, &self.inner.git)
+            .map_err(|e| git_error(&args, self.inner.git.timeout, e))?;
+        let text = String::from_utf8(output).map_err(|_| Error::NotUtf8("output of git patch-id".into()))?;
+        text.lines()
+            .map(|line| {
+                line.split_once(' ').map(|(id, commit)| (id.to_owned(), commit.to_owned())).ok_or_else(|| {
+                    Error::GitOutput { command: "patch-id".to_owned(), reason: format!("bad line {line:?}") }
+                })
+            })
+            .collect()
     }
 
     /// The uncommitted `.canvas/` of the working tree, keyed `.canvas/<path>`, or `None` when the

@@ -34,18 +34,20 @@ pub use event::{AppChange, AppEvent};
 pub use facts::{FactSource, GitFacts, NeverMerged};
 pub use fsutil::{CreateOutcome, commit_files, create_new, link_new, read_capped, write_atomic};
 pub use namespace::{
-    CANVAS_DRAFTS_PREFIX, CANVAS_FETCH_REFSPECS, CANVAS_LAYERS_PREFIX, CANVAS_REMOTE_DRAFTS_PREFIX,
-    CANVAS_REMOTE_LAYERS_PREFIX,
+    CANVAS_DRAFTS_PREFIX, CANVAS_FETCH_REFSPECS, CANVAS_LAYERS_PREFIX, CANVAS_MODELS_PREFIX,
+    CANVAS_REMOTE_DRAFTS_PREFIX, CANVAS_REMOTE_LAYERS_PREFIX, CANVAS_REMOTES_PREFIX, CANVAS_STATE_PREFIX,
+    remote_models_prefix,
 };
 pub use repo::{Branch, BranchListing, CanvasRef, CanvasRefKind, GitRepo, TreeEntry, TreeHash, TreeListing};
 pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};
 pub use store::{
-    BackendId, BranchName, CanvasFiles, ConfigOrigin, ConfigText, ContentId, Describes, Expected, GitLayerStore,
-    InMemoryLayerStore, InRepoStore, LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Lineage,
-    LocalDirStore, ModelAt, ModelStore, ProjectIdentity, Pruned, ResolvedStore, Revision, Serial, StateMeta,
-    StoreContext, StoreEnv, StoreFactory, StoreRegistry, StoreSpec, StoredModel, WriteRequest, check_canvas_files,
-    display_location, load_store_choice, resolve_store, validate_layer_name,
+    BackendId, BranchName, CanvasFiles, ConfigOrigin, ConfigText, ContentId, Describes, Expected, Freshness,
+    GitLayerStore, GitModelStore, InMemoryLayerStore, InRepoStore, LayerBranch, LayerListing, LayerOrigin, LayerRecord,
+    LayerSeed, LayerStore, Lineage, LocalDirStore, ModelAt, ModelStore, ProjectIdentity, Pruned, ResolvedStore,
+    Revision, Serial, StateMeta, StoreContext, StoreEnv, StoreFactory, StoreRegistry, StoreSpec, StoredModel,
+    WriteRequest, check_canvas_files, display_location, freshness, layer_branches, load_store_choice, resolve_store,
+    validate_layer_name,
 };
 pub use system::{LiveApp, OsEntropy, SystemClock, live_app, live_repo_app};
 pub use watcher::{RefreshReport, RepoWatcher, RetireReason, WORKING_TREE_LAYER};

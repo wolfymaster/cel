@@ -51,6 +51,21 @@ impl InRepoStore {
         Ok(())
     }
 
+    fn unsupported(&self, what: &'static str) -> Error {
+        Error::UnsupportedModelAt { backend: BackendId::IN_REPO.to_string(), what }
+    }
+
+    fn committed_content(&self, rev: &str) -> Result<Option<ContentId>, Error> {
+        Ok(self.project.canvas_tree(rev)?.map(|tree| ContentId::of_tree(&tree)))
+    }
+
+    fn committed(&self, rev: &str) -> Result<Option<StoredModel>, Error> {
+        match self.project.canvas_tree(rev)? {
+            Some(tree) => Ok(Some(Self::stored(self.project.read_canvas(&tree)?, ContentId::of_tree(&tree)))),
+            None => Ok(None),
+        }
+    }
+
     fn create_all(&self, files: &CanvasFiles) -> Result<(), Error> {
         let top = self.project.toplevel();
         for path in files.keys() {
@@ -105,7 +120,9 @@ impl ModelStore for InRepoStore {
     fn content_at(&self, at: &ModelAt<'_>) -> Result<Option<ContentId>, Error> {
         match at {
             ModelAt::Working { .. } => Ok(self.project.working_tree_canvas()?.map(|files| ContentId::of_files(&files))),
-            ModelAt::Rev(rev) => Ok(self.project.canvas_tree(rev)?.map(|tree| ContentId::of_tree(&tree))),
+            ModelAt::Branch(branch) => self.committed_content(branch.as_str()),
+            ModelAt::ProjectRev(rev) => self.committed_content(rev),
+            ModelAt::Revision { .. } => Err(self.unsupported("a stored revision")),
         }
     }
 
@@ -115,10 +132,9 @@ impl ModelStore for InRepoStore {
                 let content = ContentId::of_files(&files);
                 Self::stored(Arc::new(files), content)
             })),
-            ModelAt::Rev(rev) => match self.project.canvas_tree(rev)? {
-                Some(tree) => Ok(Some(Self::stored(self.project.read_canvas(&tree)?, ContentId::of_tree(&tree)))),
-                None => Ok(None),
-            },
+            ModelAt::Branch(branch) => self.committed(branch.as_str()),
+            ModelAt::ProjectRev(rev) => self.committed(rev),
+            ModelAt::Revision { .. } => Err(self.unsupported("a stored revision")),
         }
     }
 

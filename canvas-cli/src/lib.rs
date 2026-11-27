@@ -26,7 +26,7 @@ pub mod sync;
 use std::io::Write;
 use std::path::Path;
 
-use canvas_app::{StoreEnv, StoreSpec};
+use canvas_app::{BranchName, StoreEnv, StoreSpec};
 
 use canvas_core::format_schemas;
 use serde::Serialize;
@@ -61,9 +61,11 @@ pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter) -> Result<u8, Er
         Some(path) => Repo::open(path)?,
         None => {
             let store: Option<StoreSpec> = cli.store.as_deref().map(str::parse).transpose()?;
+            let branch: Option<BranchName> = cli.branch.as_deref().map(str::parse).transpose()?;
             Repo::open_resolved(
                 cli.project.as_deref().unwrap_or(Path::new(".")),
                 store.as_ref(),
+                branch,
                 &StoreEnv::from_process(),
             )?
         }

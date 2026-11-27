@@ -38,13 +38,6 @@ impl FakeStore {
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<BranchName, Version>> {
         self.branches.lock().unwrap_or_else(PoisonError::into_inner)
     }
-
-    fn branch_of(at: &ModelAt<'_>) -> Result<BranchName, Error> {
-        match at {
-            ModelAt::Working { branch } => Ok((*branch).clone()),
-            ModelAt::Rev(name) => BranchName::new(name),
-        }
-    }
 }
 
 impl ModelStore for FakeStore {
@@ -65,8 +58,17 @@ impl ModelStore for FakeStore {
     }
 
     fn read(&self, at: &ModelAt<'_>) -> Result<Option<StoredModel>, Error> {
-        let branch = Self::branch_of(at)?;
-        Ok(self.lock().get(&branch).map(Self::model))
+        let branches = self.lock();
+        match at {
+            ModelAt::Working { branch } | ModelAt::Branch(branch) => Ok(branches.get(*branch).map(Self::model)),
+            // Only the latest version is kept.
+            ModelAt::Revision { branch, rev } => {
+                Ok(branches.get(*branch).map(Self::model).filter(|model| model.revision == **rev))
+            }
+            ModelAt::ProjectRev(_) => {
+                Err(Error::UnsupportedModelAt { backend: BackendId::LOCAL_DIR.to_string(), what: "a project revision" })
+            }
+        }
     }
 
     fn write(&self, req: &WriteRequest<'_>) -> Result<Revision, Error> {

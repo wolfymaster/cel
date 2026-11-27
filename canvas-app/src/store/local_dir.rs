@@ -346,11 +346,24 @@ impl ModelStore for LocalDirStore {
         Ok(self.read(at)?.map(|model| model.content))
     }
 
-    /// `Rev` names a branch here: this store issues no revisions that reach across branches.
+    /// A `Revision` other than the current one is read from the version directory the store still
+    /// keeps (the last `KEPT_VERSIONS`), without its metadata: only `current.json` records that.
     fn read(&self, at: &ModelAt<'_>) -> Result<Option<StoredModel>, Error> {
         match at {
-            ModelAt::Working { branch } => self.read_branch(branch),
-            ModelAt::Rev(name) => self.read_branch(&BranchName::new(name)?),
+            ModelAt::Working { branch } | ModelAt::Branch(branch) => self.read_branch(branch),
+            ModelAt::Revision { branch, rev } => {
+                let Some(version) = rev.as_str().strip_prefix('s').and_then(|n| n.parse::<u64>().ok()) else {
+                    return Ok(None);
+                };
+                match self.read_current(branch)? {
+                    Some(current) if current.version == version => self.load(branch, &current),
+                    Some(_) => self.load(branch, &Current { version, meta: None }),
+                    None => Ok(None),
+                }
+            }
+            ModelAt::ProjectRev(_) => {
+                Err(Error::UnsupportedModelAt { backend: BackendId::LOCAL_DIR.to_string(), what: "a project revision" })
+            }
         }
     }
 

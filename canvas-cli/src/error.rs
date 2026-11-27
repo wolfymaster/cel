@@ -37,6 +37,8 @@ pub enum Error {
     NotUtf8(String),
     #[error("git printed something unreadable: {0}")]
     BadGitOutput(String),
+    #[error("HEAD is detached, so there is no current branch to keep the model under; pass --branch <name>")]
+    DetachedHead,
     #[error("{0} has no .canvas directory; run canvas init")]
     NoCanvas(String),
     #[error("sync state: {0}")]

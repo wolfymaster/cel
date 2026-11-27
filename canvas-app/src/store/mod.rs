@@ -1,13 +1,21 @@
 //! Where models and layer records are kept.
 
+mod discovery;
+mod git_models;
+mod hidden_refs;
 mod in_repo;
 mod layers;
 mod local_dir;
 mod model_store;
 mod registry;
 mod resolve;
+mod sidecar;
+mod staleness;
+mod trailers;
 mod types;
 
+pub use discovery::{LayerBranch, layer_branches};
+pub use git_models::GitModelStore;
 pub use in_repo::InRepoStore;
 pub use layers::{
     GitLayerStore, InMemoryLayerStore, LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Pruned,
@@ -19,6 +27,7 @@ pub use registry::{StoreContext, StoreFactory, StoreRegistry};
 pub use resolve::{
     ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
 };
+pub use staleness::{Freshness, freshness};
 pub use types::{
     BackendId, BranchName, CanvasFiles, ContentId, Describes, Expected, Lineage, ModelAt, ProjectIdentity, Revision,
     Serial, StateMeta, StoreSpec, StoredModel, WriteRequest,

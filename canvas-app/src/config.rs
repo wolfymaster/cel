@@ -13,6 +13,9 @@ const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_READ_CACHE_ENTRIES: usize = 64;
 /// Writing a model takes milliseconds; five minutes only matters to free a lock a crash left.
 const DEFAULT_LOCK_TTL: Duration = Duration::from_secs(300);
+/// Rebased code usually moves by a handful of commits; scanning more than this costs more than a
+/// stale-model warning is worth.
+const DEFAULT_MAX_REBASE_SCAN: usize = 500;
 /// A fetch over a slow link may take a while, but one that takes this long is stuck.
 const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -97,11 +100,14 @@ pub struct StoreConfig {
     /// How long a writer's lock on a branch holds before another writer may take it over, which
     /// is what frees a branch after a writer died holding the lock.
     pub lock_ttl: Duration,
+    /// Most project commits `freshness` compares by patch id when it looks for a rebased copy of
+    /// the commit a model describes; a copy further back than this is not found.
+    pub max_rebase_scan: usize,
 }
 
 impl Default for StoreConfig {
     fn default() -> Self {
-        Self { lock_ttl: DEFAULT_LOCK_TTL }
+        Self { lock_ttl: DEFAULT_LOCK_TTL, max_rebase_scan: DEFAULT_MAX_REBASE_SCAN }
     }
 }
 
@@ -110,6 +116,9 @@ impl StoreConfig {
     pub fn validate(&self) -> Result<(), Error> {
         if self.lock_ttl.is_zero() {
             return Err(Error::InvalidConfig("lock_ttl must be greater than zero"));
+        }
+        if self.max_rebase_scan == 0 {
+            return Err(Error::InvalidConfig("max_rebase_scan must be greater than zero"));
         }
         Ok(())
     }
@@ -187,7 +196,9 @@ mod tests {
     #[test]
     fn test_store_config_defaults_validate_and_zero_ttl_fails() {
         assert!(StoreConfig::default().validate().is_ok());
-        let zero = StoreConfig { lock_ttl: Duration::ZERO };
+        let zero = StoreConfig { lock_ttl: Duration::ZERO, ..StoreConfig::default() };
         assert!(matches!(zero.validate(), Err(Error::InvalidConfig(_))));
+        let no_scan = StoreConfig { max_rebase_scan: 0, ..StoreConfig::default() };
+        assert!(matches!(no_scan.validate(), Err(Error::InvalidConfig(_))));
     }
 }
