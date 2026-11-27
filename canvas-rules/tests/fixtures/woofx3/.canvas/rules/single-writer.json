@@ -1,0 +1,10 @@
+{
+  "engine": "predicate",
+  "format": 1,
+  "message": "store is written by more than one service",
+  "name": "single-writer",
+  "severity": "must",
+  "spec": {
+    "kind": "single-writer"
+  }
+}

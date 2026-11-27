@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/typescript/cloudevents",
+      "symbol": ""
+    },
+    {
+      "path": "shared/common/typescript/cloudevents/BaseEvent.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "BaseEvent, EventFactory and typed event modules (Alert, Chat, Command, Module, Scene, Session, Twitch, ...) plus session subscriber helpers.",
+  "id": "shm-ts-cloudevents",
+  "kind": "library",
+  "name": "TypeScript CloudEvents",
+  "parent_id": "grp-shm-cloudevents",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

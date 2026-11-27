@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/companion/relay-config-requests.ts",
+      "symbol": "RelayConfigRequests"
+    },
+    {
+      "path": "connectors/src/companion/relay-credentials.ts",
+      "symbol": "RelayCredentialSource"
+    }
+  ],
+  "contract": "Answers engine.companion.relay_config.set and asks the dashboard for a relay credential over engine.companion.dashboard_credential.",
+  "id": "con-companion-relay-config",
+  "kind": "handler",
+  "name": "Companion relay config and credentials",
+  "parent_id": "grp-con-companion",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

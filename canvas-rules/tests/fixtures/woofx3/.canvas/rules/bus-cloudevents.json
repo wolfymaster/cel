@@ -1,0 +1,21 @@
+{
+  "engine": "predicate",
+  "format": 1,
+  "message": "direct call between two services instead of an event on the bus",
+  "name": "bus-cloudevents",
+  "severity": "must",
+  "spec": {
+    "kind": "edge-filter",
+    "unless": [
+      {
+        "dst_owner": "svc-db"
+      }
+    ],
+    "when": [
+      {
+        "cross_service": true,
+        "edge_kind": "calls"
+      }
+    ]
+  }
+}

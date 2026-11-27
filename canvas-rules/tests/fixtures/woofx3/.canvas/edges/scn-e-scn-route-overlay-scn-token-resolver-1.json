@@ -1,0 +1,7 @@
+{
+  "from": "scn-route-overlay",
+  "id": "scn-e-scn-route-overlay-scn-token-resolver-1",
+  "kind": "depends",
+  "label": "token check",
+  "to": "scn-token-resolver"
+}

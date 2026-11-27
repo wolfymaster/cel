@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/marketplace-client.ts",
+      "symbol": "MarketplaceClient"
+    }
+  ],
+  "contract": "HTTP client for marketplace-api: catalog, counts, author, quote, acquire, download and bundle endpoints with buyer bearer tokens and download host allow-list.",
+  "id": "api-marketplace-client",
+  "kind": "module",
+  "name": "Marketplace client",
+  "parent_id": "grp-api-modules",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

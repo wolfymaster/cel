@@ -1,0 +1,7 @@
+{
+  "from": "scn-nats-subscriptions",
+  "id": "scn-e-scn-nats-subscriptions-svc-nats-6",
+  "kind": "subscribes",
+  "label": "database.record.changed",
+  "to": "svc-nats"
+}

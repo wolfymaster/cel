@@ -1,0 +1,7 @@
+{
+  "from": "shc-rust-db",
+  "id": "shc-e-rust-db",
+  "kind": "calls",
+  "label": "Twirp client of every db service",
+  "to": "db-twirp-modules"
+}

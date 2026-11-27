@@ -1,0 +1,21 @@
+{
+  "engine": "predicate",
+  "format": 1,
+  "message": "module code publishes or reaches into the bus",
+  "name": "modules-request",
+  "severity": "must",
+  "spec": {
+    "kind": "edge-filter",
+    "unless": [],
+    "when": [
+      {
+        "edge_kind": "publishes",
+        "src_under": "svc-bundled-module"
+      },
+      {
+        "dst_under": "svc-nats",
+        "src_under": "svc-bundled-module"
+      }
+    ]
+  }
+}

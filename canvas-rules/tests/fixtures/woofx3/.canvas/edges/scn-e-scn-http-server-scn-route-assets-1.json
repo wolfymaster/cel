@@ -1,0 +1,7 @@
+{
+  "from": "scn-http-server",
+  "id": "scn-e-scn-http-server-scn-route-assets-1",
+  "kind": "depends",
+  "label": "route",
+  "to": "scn-route-assets"
+}

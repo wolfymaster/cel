@@ -1,0 +1,7 @@
+{
+  "from": "con-twitchapi-client",
+  "id": "con-e-con-twitchapi-client-svc-nats-1",
+  "kind": "publishes",
+  "label": "request twitchapi",
+  "to": "svc-nats"
+}

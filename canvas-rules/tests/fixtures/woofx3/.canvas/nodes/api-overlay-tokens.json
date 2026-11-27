@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/overlay-token-handlers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/overlay-tokens.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Projects db.overlay_token.created/updated into OVERLAY_TOKEN_MINTED/REVOKED webhooks and serves overlay token mint/revoke routes.",
+  "id": "api-overlay-tokens",
+  "kind": "handler",
+  "name": "Overlay token projection and routes",
+  "parent_id": "grp-api-auth",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host/supervisor.ts",
+      "symbol": "Supervisor"
+    }
+  ],
+  "contract": "Drives each adapter through start, connect, degrade, stop and park states with retry, and reports status to the host.",
+  "id": "con-supervisor",
+  "kind": "module",
+  "name": "Adapter supervisor",
+  "parent_id": "grp-con-host-runtime",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Architecture"
+    }
+  ],
+  "contract": "Only the db proxy service communicates with databases (system Postgres/SQLite and module KV storage). Every other service reaches data through the generated gRPC/Twirp clients, never a second connection.",
+  "id": "inv-db-only",
+  "kind": "invariant",
+  "name": "Only the db proxy touches data stores",
+  "parent_id": "grp-inv-architecture",
+  "props": {
+    "check": "rule:db-only",
+    "severity": "must",
+    "source": "CLAUDE.md#Architecture"
+  },
+  "tags": [
+    "invariant",
+    "area:storage"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/public/scene-manager",
+      "symbol": ""
+    }
+  ],
+  "contract": "Browser script that renders the scene, plays alerts, reads the SSE stream and posts acks.",
+  "id": "scn-overlay-client",
+  "kind": "module",
+  "name": "Overlay page client",
+  "parent_id": "grp-scn-client",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

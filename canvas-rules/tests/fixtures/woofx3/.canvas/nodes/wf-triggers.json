@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/internal/triggers",
+      "symbol": "EventTriggerRegistrar"
+    }
+  ],
+  "contract": "Event and schedule trigger registrars; subscribe to each trigger's event subject through an abstract Subscriber and fire the engine.",
+  "id": "wf-triggers",
+  "kind": "module",
+  "name": "Trigger registrars",
+  "parent_id": "grp-wf-triggers",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

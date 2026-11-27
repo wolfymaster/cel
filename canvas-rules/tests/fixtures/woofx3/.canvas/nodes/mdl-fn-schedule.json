@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "modules/woofx3/functions/schedule.js",
+      "symbol": ""
+    }
+  ],
+  "contract": "Script for repeating schedule resources.",
+  "id": "mdl-fn-schedule",
+  "kind": "module",
+  "name": "Schedule function",
+  "parent_id": "svc-bundled-module",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

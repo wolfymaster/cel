@@ -1,0 +1,7 @@
+{
+  "from": "svc-connectors",
+  "id": "con-e-svc-connectors-lib-shared-clients-1",
+  "kind": "depends",
+  "label": "@woofx3/db, @woofx3/nats, @woofx3/twitch, @woofx3/api",
+  "to": "lib-shared-clients"
+}

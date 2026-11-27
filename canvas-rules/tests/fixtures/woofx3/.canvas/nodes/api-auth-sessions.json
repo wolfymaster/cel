@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/auth.ts",
+      "symbol": "ClientAuth"
+    },
+    {
+      "path": "api/src/client-sessions.ts",
+      "symbol": "ClientSessions"
+    },
+    {
+      "path": "api/src/gateway.ts",
+      "symbol": "ApiGateway"
+    },
+    {
+      "path": "api/src/gateway-connection.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Authenticates client credentials (cached), tracks live client sessions and leases, revokes clients, and builds per-connection gateway objects that enforce what a client may call.",
+  "id": "api-auth-sessions",
+  "kind": "module",
+  "name": "Client auth and sessions",
+  "parent_id": "grp-api-auth",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

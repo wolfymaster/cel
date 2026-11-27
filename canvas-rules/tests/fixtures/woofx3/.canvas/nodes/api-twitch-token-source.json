@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/twitch-token-source.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/twitch-device-login.ts",
+      "symbol": "TwitchDeviceLogins"
+    },
+    {
+      "path": "api/src/twitch-profiles.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Answers engine.twitch.token requests on the bus with a valid Twitch token (asking the dashboard to refresh via the event stream), plus device login flow and profile lookups.",
+  "id": "api-twitch-token-source",
+  "kind": "module",
+  "name": "Twitch token and profile source",
+  "parent_id": "grp-api-auth",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

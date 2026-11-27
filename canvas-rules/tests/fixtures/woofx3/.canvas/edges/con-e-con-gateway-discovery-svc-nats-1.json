@@ -1,0 +1,7 @@
+{
+  "from": "con-gateway-discovery",
+  "id": "con-e-con-gateway-discovery-svc-nats-1",
+  "kind": "subscribes",
+  "label": "platform.gateway.capabilities, platform.gateway.field_options",
+  "to": "svc-nats"
+}

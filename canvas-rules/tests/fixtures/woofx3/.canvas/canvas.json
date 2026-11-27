@@ -1,0 +1,201 @@
+{
+  "conventions": {
+    "ids": {
+      "separator": "-"
+    },
+    "max_children": 8,
+    "min_children": 3
+  },
+  "extract": {
+    "exclude": [
+      "**/node_modules/**",
+      "**/dist/**",
+      "**/target/**",
+      "**/third_party/**",
+      "**/*.pb.go",
+      "**/*.twirp.go",
+      "**/*_pb.ts",
+      "shared/common/contracts/gen/**",
+      "**/*_test.go",
+      "**/tests/**"
+    ],
+    "include": [
+      "api/src/**",
+      "connectors/src/**",
+      "sceneManager/src/**",
+      "shared/**",
+      "workflow/**",
+      "db/**",
+      "barkloader/**",
+      "services/nats/**",
+      "build/orchestrator/**",
+      "modules/**"
+    ],
+    "languages": [
+      "typescript",
+      "go",
+      "rust"
+    ]
+  },
+  "format_version": 1,
+  "project": {
+    "default_branch": "master",
+    "description": "Unified streaming control plane: chatbot, alerts, integrations, overlays and automation in one platform that runs locally.",
+    "name": "woofx3"
+  },
+  "vocabulary": {
+    "areas": [
+      {
+        "color": "#f87171",
+        "description": "The local NATS message bus and its auth, listeners and reserved subjects, through which services exchange CloudEvents.",
+        "name": "events"
+      },
+      {
+        "color": "#94a3b8",
+        "description": "Process orchestration, data directories and secrets for running the engine locally, plus the platform-level rules.",
+        "name": "infra"
+      },
+      {
+        "color": "#a78bfa",
+        "description": "Barkloader, the Rust module host and sandbox, with the bundled modules and the marketplace that supply user code.",
+        "name": "modules"
+      },
+      {
+        "color": "#38bdf8",
+        "description": "The connectors host and the outside platforms it serves: Twitch chat and events, OBS and the desktop companion.",
+        "name": "platform"
+      },
+      {
+        "color": "#f472b6",
+        "description": "The scene and alert composition and delivery service, its editor and the overlay clients that render scenes.",
+        "name": "scene"
+      },
+      {
+        "color": "#2dd4bf",
+        "description": "Client and common libraries in TypeScript, Go and Rust shared by several services, plus the contracts they hold.",
+        "name": "shared"
+      },
+      {
+        "color": "#fb923c",
+        "description": "The db proxy: system database access, migrations, module storage, permissions, secrets and the generated RPC servers.",
+        "name": "storage"
+      },
+      {
+        "color": "#a3e635",
+        "description": "The engine API that bridges the Convex backend and UI to the engine: sessions, webhooks, the event stream and overlay tokens.",
+        "name": "ui-bridge"
+      },
+      {
+        "color": "#fbbf24",
+        "description": "The workflow engine: triggers, actions, expression evaluation, run lifecycle and outputs.",
+        "name": "workflow"
+      }
+    ],
+    "edge_kinds": [
+      {
+        "description": "The source invokes the target synchronously, for example over gRPC, Twirp or HTTP.",
+        "name": "calls"
+      },
+      {
+        "description": "An invariant governs the target: the target's code must keep the rule.",
+        "name": "constrains"
+      },
+      {
+        "description": "The source needs the target to build or run, as a library, package or startup dependency.",
+        "name": "depends"
+      },
+      {
+        "description": "The source emits events of the target type or onto the target bus.",
+        "name": "publishes"
+      },
+      {
+        "description": "The source reads data from the target store.",
+        "name": "reads"
+      },
+      {
+        "description": "The source receives events from the target bus or protocol.",
+        "name": "subscribes"
+      },
+      {
+        "description": "The source writes data to the target store.",
+        "name": "writes"
+      }
+    ],
+    "levels": [
+      {
+        "depth": 1,
+        "name": "system"
+      },
+      {
+        "depth": 2,
+        "name": "subsystem"
+      },
+      {
+        "depth": 3,
+        "name": "component"
+      }
+    ],
+    "node_kinds": [
+      {
+        "description": "An external party or system outside the repository that the engine talks to, such as Twitch, OBS or the overlay clients.",
+        "name": "actor",
+        "shape": "pill"
+      },
+      {
+        "description": "A pure grouping node with no code of its own, used to collect related subsystems such as the invariants.",
+        "name": "group",
+        "shape": "box"
+      },
+      {
+        "description": "A function, route or message handler that serves one request, command or event.",
+        "name": "handler",
+        "shape": "rounded"
+      },
+      {
+        "description": "A rule the code must keep, written down in a project document and linked by constrains edges to what it governs.",
+        "name": "invariant",
+        "shape": "box"
+      },
+      {
+        "description": "A reusable package of code compiled into other services rather than run on its own.",
+        "name": "library",
+        "shape": "box"
+      },
+      {
+        "description": "A unit of code inside a service: a package, source directory or file that owns one responsibility.",
+        "name": "module",
+        "shape": "box"
+      },
+      {
+        "description": "A wire contract between components: a proto service, a CloudEvents type family or a message schema.",
+        "name": "protocol",
+        "shape": "hexagon"
+      },
+      {
+        "description": "A message bus or queue that carries events between services.",
+        "name": "queue",
+        "shape": "pipe"
+      },
+      {
+        "description": "A separately running process with its own entrypoint, such as the db proxy or the workflow engine.",
+        "name": "service",
+        "shape": "rounded"
+      },
+      {
+        "description": "A place where data lives durably, such as the system database or the module key/value storage.",
+        "name": "store",
+        "shape": "cylinder"
+      },
+      {
+        "description": "A cohesive cluster of modules inside a service that is explained as one part.",
+        "name": "subsystem",
+        "shape": "rounded"
+      },
+      {
+        "description": "The whole woofx3 engine, the single root that contains every service.",
+        "name": "system",
+        "shape": "rounded"
+      }
+    ]
+  }
+}

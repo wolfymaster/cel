@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "modules/woofx3/functions/counter.js",
+      "symbol": ""
+    }
+  ],
+  "contract": "Script handling counter increments, goals and resets.",
+  "id": "mdl-fn-counter",
+  "kind": "module",
+  "name": "Counter function",
+  "parent_id": "svc-bundled-module",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/middleware/service_auth.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Authenticates calling services on protected routes.",
+  "id": "bk-auth",
+  "kind": "module",
+  "name": "Service auth middleware",
+  "parent_id": "grp-bk-http",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

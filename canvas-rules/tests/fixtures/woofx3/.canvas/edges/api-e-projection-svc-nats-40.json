@@ -1,0 +1,7 @@
+{
+  "from": "api-projection",
+  "id": "api-e-projection-svc-nats-40",
+  "kind": "subscribes",
+  "label": "db.* change subjects",
+  "to": "svc-nats"
+}

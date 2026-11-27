@@ -1,0 +1,7 @@
+{
+  "from": "scn-scene-command",
+  "id": "scn-e-scn-scene-command-svc-nats-1",
+  "kind": "subscribes",
+  "label": "engine.scene.command",
+  "to": "svc-nats"
+}

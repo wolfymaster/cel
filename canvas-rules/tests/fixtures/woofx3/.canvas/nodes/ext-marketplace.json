@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "docs/services/marketplace-install.md",
+      "symbol": ""
+    }
+  ],
+  "contract": "Module marketplace API that serves module archives and catalog data for install.",
+  "id": "ext-marketplace",
+  "kind": "actor",
+  "name": "Marketplace",
+  "parent_id": null,
+  "tags": [
+    "area:modules",
+    "level:1"
+  ]
+}

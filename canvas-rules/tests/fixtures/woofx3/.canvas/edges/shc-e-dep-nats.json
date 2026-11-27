@@ -1,0 +1,7 @@
+{
+  "from": "svc-nats",
+  "id": "shc-e-dep-nats",
+  "kind": "depends",
+  "label": "clients/nats",
+  "to": "lib-shared-clients"
+}

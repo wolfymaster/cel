@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-modules",
+  "id": "api-e-routes-modules-svc-db-18",
+  "kind": "calls",
+  "label": "ModuleService and module settings",
+  "to": "svc-db"
+}

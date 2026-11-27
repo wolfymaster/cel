@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Typed clients for the db proxy in Go, Rust and TypeScript, and the Rust Twirp transport they share.",
+  "id": "grp-shc-db",
+  "kind": "subsystem",
+  "name": "Database clients",
+  "parent_id": "lib-shared-clients",
+  "tags": [
+    "area:shared"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "con-builtins",
+  "id": "con-e-con-builtins-con-twitchapi-client-1",
+  "kind": "depends",
+  "label": "twitchapi calls",
+  "to": "con-twitchapi-client"
+}

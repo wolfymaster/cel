@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/services/http_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/main.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Lifecycle service wrapping net/http: builds the mux, registers routes, applies service-auth middleware and server limits, and starts/stops with the runtime.",
+  "id": "db-http-server",
+  "kind": "service",
+  "name": "HTTP server service",
+  "parent_id": "grp-db-server",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

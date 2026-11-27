@@ -1,0 +1,7 @@
+{
+  "from": "scn-frame-assembler",
+  "id": "scn-e-scn-frame-assembler-svc-barkloader-1",
+  "kind": "calls",
+  "label": "HTTP frame info fetch",
+  "to": "svc-barkloader"
+}

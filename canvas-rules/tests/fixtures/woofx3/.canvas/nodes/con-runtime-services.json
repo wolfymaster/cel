@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/services/message-bus.ts",
+      "symbol": ""
+    },
+    {
+      "path": "connectors/src/services/db-proxy.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Runtime-managed services: the NATS message bus (with heartbeat monitor) and the db proxy client config plus its Ping health check.",
+  "id": "con-runtime-services",
+  "kind": "module",
+  "name": "Bus and db proxy runtime services",
+  "parent_id": "grp-con-host-boot",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

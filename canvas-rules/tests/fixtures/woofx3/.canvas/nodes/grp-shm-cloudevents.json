@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/golang/cloudevents",
+      "symbol": ""
+    }
+  ],
+  "contract": "The CloudEvents envelope in Go, Rust and TypeScript, so every service speaks one event format.",
+  "id": "grp-shm-cloudevents",
+  "kind": "subsystem",
+  "name": "CloudEvents",
+  "parent_id": "lib-shared-common",
+  "tags": [
+    "area:shared"
+  ]
+}

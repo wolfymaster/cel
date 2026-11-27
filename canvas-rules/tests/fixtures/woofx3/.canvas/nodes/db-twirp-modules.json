@@ -1,0 +1,37 @@
+{
+  "code_refs": [
+    {
+      "path": "db/proto/v1/module.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/module_setting.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/resource.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/database_record.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/storage.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/module_resource_instance.proto",
+      "symbol": ""
+    }
+  ],
+  "contract": "Twirp services ModuleService, ModuleSettingService, ResourceService, DatabaseRecordService and StorageService; messages for module actions, triggers, widgets, assets and resource instances.",
+  "id": "db-twirp-modules",
+  "kind": "protocol",
+  "name": "Twirp API: modules and resources",
+  "parent_id": "grp-db-twirp",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

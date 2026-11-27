@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host/settings-watcher.ts",
+      "symbol": "SettingsWatcher"
+    }
+  ],
+  "contract": "Reacts to integration enable/token updates and module install/delete events by asking the supervisor to re-evaluate the affected adapters.",
+  "id": "con-settings-watcher",
+  "kind": "handler",
+  "name": "Integration settings watcher",
+  "parent_id": "grp-con-host-boot",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

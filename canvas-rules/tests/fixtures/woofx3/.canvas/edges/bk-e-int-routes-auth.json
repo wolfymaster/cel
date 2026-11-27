@@ -1,0 +1,7 @@
+{
+  "from": "bk-routes",
+  "id": "bk-e-int-routes-auth",
+  "kind": "depends",
+  "label": "guarded by",
+  "to": "bk-auth"
+}

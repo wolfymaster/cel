@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/widget-host",
+      "symbol": ""
+    }
+  ],
+  "contract": "Package @woofx3/widget-host: frame, page and preview code that hosts module widgets.",
+  "id": "shc-ts-widget-host",
+  "kind": "library",
+  "name": "Widget host",
+  "parent_id": "grp-shc-sdks",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

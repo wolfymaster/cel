@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients",
+      "symbol": ""
+    }
+  ],
+  "contract": "Typed clients that components use to reach each other: generated db Twirp clients (Go, TypeScript, Rust), barkloader and NATS clients, plus TypeScript scene, widget-host, module-sdk, api and twitch packages.",
+  "id": "lib-shared-clients",
+  "kind": "library",
+  "name": "Shared client libraries",
+  "parent_id": "grp-sys-platform",
+  "tags": [
+    "level:2",
+    "area:shared"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "api-engine-event-stream",
+  "id": "api-e-engine-event-stream-api-webhook-client-39",
+  "kind": "depends",
+  "label": "live stream delivery",
+  "to": "api-webhook-client"
+}

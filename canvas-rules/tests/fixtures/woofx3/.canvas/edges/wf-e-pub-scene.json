@@ -1,0 +1,7 @@
+{
+  "from": "wf-scene-resolver",
+  "id": "wf-e-pub-scene",
+  "kind": "publishes",
+  "label": "engine.scene.command",
+  "to": "svc-nats"
+}

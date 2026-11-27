@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/event-catalog.ts",
+      "symbol": "EventCatalog"
+    },
+    {
+      "path": "api/src/event-log-selection.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Builds the catalog of triggerable event types from module triggers (rebuilt on db.module.trigger.> changes) and binds NATS subscriptions for the selected event log subjects.",
+  "id": "api-event-catalog",
+  "kind": "module",
+  "name": "Event catalog and log selection",
+  "parent_id": "grp-api-events",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

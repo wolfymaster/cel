@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/middleware/casbin.go",
+      "symbol": "CasbinMiddleware"
+    }
+  ],
+  "contract": "Twirp server hook that buffers the request body and calls each service's HasPermission against the Casbin enforcer before routing; rejects with Unauthenticated.",
+  "id": "db-mw-casbin",
+  "kind": "handler",
+  "name": "Casbin permission middleware",
+  "parent_id": "grp-db-server",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

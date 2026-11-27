@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-data",
+  "id": "api-e-routes-data-api-routes-core-12",
+  "kind": "depends",
+  "label": "extends route context",
+  "to": "api-routes-core"
+}

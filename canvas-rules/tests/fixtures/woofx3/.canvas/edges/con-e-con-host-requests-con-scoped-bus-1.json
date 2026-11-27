@@ -1,0 +1,7 @@
+{
+  "from": "con-host-requests",
+  "id": "con-e-con-host-requests-con-scoped-bus-1",
+  "kind": "depends",
+  "label": "subscribes through scope",
+  "to": "con-scoped-bus"
+}

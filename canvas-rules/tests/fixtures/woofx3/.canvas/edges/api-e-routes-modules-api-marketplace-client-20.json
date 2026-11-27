@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-modules",
+  "id": "api-e-routes-modules-api-marketplace-client-20",
+  "kind": "calls",
+  "label": "catalog and acquire",
+  "to": "api-marketplace-client"
+}

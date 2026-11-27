@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/adapters/obs",
+      "symbol": ""
+    }
+  ],
+  "contract": "OBS Studio integration: the WebSocket connection, scene control and options, and overlay refreshes.",
+  "id": "grp-con-obs",
+  "kind": "subsystem",
+  "name": "OBS adapter",
+  "parent_id": "svc-connectors",
+  "tags": [
+    "area:platform"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host/link-readers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "connectors/src/host/db-link-store.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Reads whether each adapter is linked (settings and installed modules) through the db proxy, for desired-state decisions.",
+  "id": "con-link-readers",
+  "kind": "module",
+  "name": "Adapter link readers",
+  "parent_id": "grp-con-host-runtime",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

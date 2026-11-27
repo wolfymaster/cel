@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/golang/runtime",
+      "symbol": ""
+    }
+  ],
+  "contract": "Application and Runtime with registered services, dependency ordering, env config loading, health monitor and backoff.",
+  "id": "shm-go-runtime",
+  "kind": "library",
+  "name": "Go runtime lifecycle",
+  "parent_id": "grp-shm-runtime",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

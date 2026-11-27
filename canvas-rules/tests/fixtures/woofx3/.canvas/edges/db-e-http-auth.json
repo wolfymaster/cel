@@ -1,0 +1,7 @@
+{
+  "from": "db-http-server",
+  "id": "db-e-http-auth",
+  "kind": "depends",
+  "label": "",
+  "to": "db-mw-service-auth"
+}

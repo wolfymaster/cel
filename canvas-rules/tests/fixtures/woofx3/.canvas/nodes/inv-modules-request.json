@@ -1,0 +1,22 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Architecture"
+    }
+  ],
+  "contract": "Module code never drives the engine: it does not publish onto the bus, choose subjects or event types, or dispatch workflows. A module returns a value in a platform-defined shape and the engine validates it and performs the effect or refuses; execution-time effects go through narrow engine-defined capabilities.",
+  "id": "inv-modules-request",
+  "kind": "invariant",
+  "name": "Modules request, the engine acts",
+  "parent_id": "grp-inv-architecture",
+  "props": {
+    "check": "rule:modules-request",
+    "severity": "must",
+    "source": "CLAUDE.md#Architecture"
+  },
+  "tags": [
+    "invariant",
+    "area:modules"
+  ]
+}

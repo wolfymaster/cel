@@ -1,0 +1,7 @@
+{
+  "from": "db-routes",
+  "id": "db-e-routes-perm",
+  "kind": "calls",
+  "label": "PermissionService",
+  "to": "db-svc-permissions"
+}

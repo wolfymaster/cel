@@ -1,0 +1,7 @@
+{
+  "from": "wf-engine",
+  "id": "wf-e-pub-run",
+  "kind": "publishes",
+  "label": "workflow.run.started/completed/failed/cancelled",
+  "to": "svc-nats"
+}

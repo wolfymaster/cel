@@ -1,0 +1,7 @@
+{
+  "from": "bk-lib-module",
+  "id": "bk-e-int-lib-module-manifest",
+  "kind": "depends",
+  "label": "parses with",
+  "to": "bk-manifest"
+}

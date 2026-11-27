@@ -1,0 +1,7 @@
+{
+  "from": "con-chat-dispatcher",
+  "id": "con-e-con-chat-dispatcher-con-permissions-1",
+  "kind": "depends",
+  "label": "permission check",
+  "to": "con-permissions"
+}

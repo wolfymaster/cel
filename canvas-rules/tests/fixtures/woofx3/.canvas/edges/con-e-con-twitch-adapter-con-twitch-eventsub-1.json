@@ -1,0 +1,7 @@
+{
+  "from": "con-twitch-adapter",
+  "id": "con-e-con-twitch-adapter-con-twitch-eventsub-1",
+  "kind": "depends",
+  "label": "adapter run",
+  "to": "con-twitch-eventsub"
+}

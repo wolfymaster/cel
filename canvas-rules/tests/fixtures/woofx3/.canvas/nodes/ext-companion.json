@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "docs/services/companion-gateway.md",
+      "symbol": ""
+    }
+  ],
+  "contract": "Desktop companion application that connects to the engine's companion gateway to bridge local devices and endpoints.",
+  "id": "ext-companion",
+  "kind": "actor",
+  "name": "Desktop companion",
+  "parent_id": null,
+  "tags": [
+    "area:platform",
+    "level:1"
+  ]
+}

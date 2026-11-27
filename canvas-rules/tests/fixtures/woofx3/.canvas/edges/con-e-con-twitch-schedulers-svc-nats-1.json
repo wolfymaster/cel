@@ -1,0 +1,7 @@
+{
+  "from": "con-twitch-schedulers",
+  "id": "con-e-con-twitch-schedulers-svc-nats-1",
+  "kind": "publishes",
+  "label": "request engine.shoutout.enqueue",
+  "to": "svc-nats"
+}

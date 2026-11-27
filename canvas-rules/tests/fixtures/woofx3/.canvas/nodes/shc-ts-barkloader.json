@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/barkloader",
+      "symbol": ""
+    }
+  ],
+  "contract": "Hand-written TypeScript client for barkloader.",
+  "id": "shc-ts-barkloader",
+  "kind": "library",
+  "name": "TypeScript barkloader client",
+  "parent_id": "grp-shc-services",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

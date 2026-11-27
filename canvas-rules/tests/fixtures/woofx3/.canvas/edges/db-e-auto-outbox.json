@@ -1,0 +1,7 @@
+{
+  "from": "db-svc-automation",
+  "id": "db-e-auto-outbox",
+  "kind": "writes",
+  "label": "event with change",
+  "to": "db-outbox"
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Code style and programming principles"
+    }
+  ],
+  "contract": "All branches and loop bodies use braces or the language's block form; no brace-less single-line if/for/while.",
+  "id": "inv-block-bodies",
+  "kind": "invariant",
+  "name": "Block bodies on every branch and loop",
+  "parent_id": "grp-inv-style",
+  "props": {
+    "check": "manual",
+    "severity": "must",
+    "source": "CLAUDE.md#Code style and programming principles"
+  },
+  "tags": [
+    "invariant"
+  ]
+}

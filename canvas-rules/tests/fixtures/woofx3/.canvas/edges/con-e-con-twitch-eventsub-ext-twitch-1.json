@@ -1,0 +1,7 @@
+{
+  "from": "con-twitch-eventsub",
+  "id": "con-e-con-twitch-eventsub-ext-twitch-1",
+  "kind": "calls",
+  "label": "EventSub subscriptions",
+  "to": "ext-twitch"
+}

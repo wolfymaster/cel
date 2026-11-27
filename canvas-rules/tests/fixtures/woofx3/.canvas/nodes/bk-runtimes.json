@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/lib_sandbox/src/runtime/lua.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/lib_sandbox/src/runtime/quickjs.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/lib_sandbox/src/runtime/host_bindings.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Script runtimes with host bindings, crypto, execution limits and the storage-event emitter.",
+  "id": "bk-runtimes",
+  "kind": "module",
+  "name": "Lua and QuickJS runtimes",
+  "parent_id": "grp-bk-sandbox",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

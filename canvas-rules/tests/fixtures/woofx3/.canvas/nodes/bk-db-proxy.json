@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/lib_module/src/db_proxy_client.rs",
+      "symbol": "HttpDbProxyClient"
+    },
+    {
+      "path": "barkloader/lib_module/src/db_proxy.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "ModuleDbProxy trait with an HTTP Twirp client used to persist modules, functions and resources.",
+  "id": "bk-db-proxy",
+  "kind": "module",
+  "name": "Module db proxy client",
+  "parent_id": "grp-bk-services",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

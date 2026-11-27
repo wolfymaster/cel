@@ -1,0 +1,33 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/routes/twitch.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/obs.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/relay.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/platform.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/field-options.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Twitch Helix passthrough (twitchapi request), Twitch link/device login, OBS status, relay config for the companion, platform gateway sends, moderation and field options.",
+  "id": "api-routes-platform",
+  "kind": "handler",
+  "name": "Twitch, OBS and companion routes",
+  "parent_id": "grp-api-routes",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

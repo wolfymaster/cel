@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/chat/permissions.ts",
+      "symbol": "CommandPermissions"
+    }
+  ],
+  "contract": "Decides who may run a command through db permission grants and groups; builds refusal replies.",
+  "id": "con-permissions",
+  "kind": "module",
+  "name": "Command permissions",
+  "parent_id": "grp-con-chat",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

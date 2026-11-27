@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/chat/derived-group-sync.ts",
+      "symbol": "DerivedGroupSync"
+    }
+  ],
+  "contract": "Keeps viewer role groups (subscriber, vip, moderator) in step with chat line badges via the db group service.",
+  "id": "con-derived-groups",
+  "kind": "module",
+  "name": "Derived group sync",
+  "parent_id": "grp-con-chat",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

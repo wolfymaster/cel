@@ -1,0 +1,7 @@
+{
+  "from": "svc-workflow",
+  "id": "wf-e-sub-control",
+  "kind": "subscribes",
+  "label": "workflow.execute, workflow.cancel, workflow.replay, workflow.command.execute, action.execute, workflow.health.get",
+  "to": "svc-nats"
+}

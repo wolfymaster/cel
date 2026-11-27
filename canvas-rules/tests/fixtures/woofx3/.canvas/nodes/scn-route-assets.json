@@ -1,0 +1,37 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/routes/assets.ts",
+      "symbol": ""
+    },
+    {
+      "path": "sceneManager/src/routes/storage.ts",
+      "symbol": ""
+    },
+    {
+      "path": "sceneManager/src/routes/asset-read.ts",
+      "symbol": ""
+    },
+    {
+      "path": "sceneManager/src/routes/media.ts",
+      "symbol": ""
+    },
+    {
+      "path": "sceneManager/src/routes/barkloader-relay.ts",
+      "symbol": ""
+    },
+    {
+      "path": "sceneManager/src/routes/fonts.ts",
+      "symbol": "handleFontRoute"
+    }
+  ],
+  "contract": "Overlay script, module widget bundles, uploads and reads relayed to barkloader storage, signed media proxy and Google font cache.",
+  "id": "scn-route-assets",
+  "kind": "handler",
+  "name": "Asset, media and font routes",
+  "parent_id": "grp-scn-http",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "svc-workflow",
+  "id": "shc-e-dep-0",
+  "kind": "depends",
+  "label": "clients/db, barkloader, nats",
+  "to": "lib-shared-clients"
+}

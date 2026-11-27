@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/companion/module-requests.ts",
+      "symbol": "ModuleRequests"
+    }
+  ],
+  "contract": "Answers engine.companion.module.request: a module's local-network call through an endpoint.",
+  "id": "con-companion-module-requests",
+  "kind": "handler",
+  "name": "Companion module requests",
+  "parent_id": "grp-con-companion",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/gateway",
+      "symbol": ""
+    }
+  ],
+  "contract": "Receives outgoing platform effects from the rest of the engine and routes them to the right adapter egress, idempotently.",
+  "id": "grp-con-gateway",
+  "kind": "subsystem",
+  "name": "Platform gateway",
+  "parent_id": "svc-connectors",
+  "tags": [
+    "area:platform"
+  ]
+}

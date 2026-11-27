@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host/application.ts",
+      "symbol": "ConnectorsApplication"
+    },
+    {
+      "path": "connectors/src/server.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Runtime Application wrapper: loads adapters, builds link and endpoint stores over the db proxy, starts the health server and the Host; main wiring lives in server.ts.",
+  "id": "con-application",
+  "kind": "module",
+  "name": "Connectors application entry",
+  "parent_id": "grp-con-host-boot",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

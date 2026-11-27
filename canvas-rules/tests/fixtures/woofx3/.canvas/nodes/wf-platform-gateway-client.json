@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/platform_gateway_client.go",
+      "symbol": "NATSPlatformGateway"
+    }
+  ],
+  "contract": "Sends validated platform.gateway.send requests over NATS to the platform gateway in connectors and maps timeouts/unavailability to typed errors.",
+  "id": "wf-platform-gateway-client",
+  "kind": "module",
+  "name": "Platform gateway client",
+  "parent_id": "grp-wf-outputs",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

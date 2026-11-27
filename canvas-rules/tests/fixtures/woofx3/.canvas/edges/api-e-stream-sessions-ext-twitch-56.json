@@ -1,0 +1,7 @@
+{
+  "from": "api-stream-sessions",
+  "id": "api-e-stream-sessions-ext-twitch-56",
+  "kind": "calls",
+  "label": "Helix stream gauges",
+  "to": "ext-twitch"
+}

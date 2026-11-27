@@ -1,0 +1,7 @@
+{
+  "from": "con-twitch-eventsub",
+  "id": "con-e-con-twitch-eventsub-con-twitch-schedulers-1",
+  "kind": "depends",
+  "label": "queues",
+  "to": "con-twitch-schedulers"
+}

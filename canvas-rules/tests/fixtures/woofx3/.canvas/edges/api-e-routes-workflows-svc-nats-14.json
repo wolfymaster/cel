@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-workflows",
+  "id": "api-e-routes-workflows-svc-nats-14",
+  "kind": "publishes",
+  "label": "workflow.execute / workflow.replay / workflow.cancel (request)",
+  "to": "svc-nats"
+}

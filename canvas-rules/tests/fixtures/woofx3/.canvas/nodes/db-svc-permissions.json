@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/services/permission_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/builtin_group_seed.go",
+      "symbol": "SeedBuiltInGroups"
+    }
+  ],
+  "contract": "PermissionService implementation and Casbin enforcer wiring: add/remove permissions, user-resource-group-role links and HasPermission; also owns built-in group seeding.",
+  "id": "db-svc-permissions",
+  "kind": "module",
+  "name": "Permission service",
+  "parent_id": "grp-db-services",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

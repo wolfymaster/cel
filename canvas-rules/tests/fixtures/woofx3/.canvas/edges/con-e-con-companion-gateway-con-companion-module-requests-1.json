@@ -1,0 +1,7 @@
+{
+  "from": "con-companion-gateway",
+  "id": "con-e-con-companion-gateway-con-companion-module-requests-1",
+  "kind": "depends",
+  "label": "module requests",
+  "to": "con-companion-module-requests"
+}

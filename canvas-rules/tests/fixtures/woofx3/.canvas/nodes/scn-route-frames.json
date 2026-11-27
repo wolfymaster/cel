@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/routes/widget.ts",
+      "symbol": ""
+    },
+    {
+      "path": "sceneManager/src/routes/widget-storage.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "GET /frames/:moduleId/:manifestId widget frame documents; widget status and storage routes for placed widgets.",
+  "id": "scn-route-frames",
+  "kind": "handler",
+  "name": "Widget frame and widget storage routes",
+  "parent_id": "grp-scn-http",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

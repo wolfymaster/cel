@@ -1,0 +1,7 @@
+{
+  "from": "scn-application",
+  "id": "scn-e-scn-application-scn-db-client-1",
+  "kind": "depends",
+  "label": "constructs",
+  "to": "scn-db-client"
+}

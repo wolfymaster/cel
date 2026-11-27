@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/api-session.ts",
+      "symbol": "ApiSession"
+    },
+    {
+      "path": "api/src/api.ts",
+      "symbol": "Api"
+    }
+  ],
+  "contract": "ApiSession (capnweb RpcTarget) exposes the Woofx3EngineApi method list (RPC_METHODS); the Api class implements each method over db, NATS and barkloader. Compile-time assertions keep the surface equal to the shared contract.",
+  "id": "api-rpc-session",
+  "kind": "handler",
+  "name": "RPC session and method surface",
+  "parent_id": "grp-api-core",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

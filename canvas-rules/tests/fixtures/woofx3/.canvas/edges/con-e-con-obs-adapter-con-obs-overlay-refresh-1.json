@@ -1,0 +1,7 @@
+{
+  "from": "con-obs-adapter",
+  "id": "con-e-con-obs-adapter-con-obs-overlay-refresh-1",
+  "kind": "depends",
+  "label": "refresh handler",
+  "to": "con-obs-overlay-refresh"
+}

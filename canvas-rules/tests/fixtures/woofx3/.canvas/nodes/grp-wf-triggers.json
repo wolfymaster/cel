@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/internal",
+      "symbol": ""
+    }
+  ],
+  "contract": "Decides which workflows an incoming event starts: the bus subscriber, trigger registrars, the event matcher, the viewer facts index and viewer resolution.",
+  "id": "grp-wf-triggers",
+  "kind": "subsystem",
+  "name": "Triggers and matching",
+  "parent_id": "svc-workflow",
+  "tags": [
+    "area:workflow"
+  ]
+}

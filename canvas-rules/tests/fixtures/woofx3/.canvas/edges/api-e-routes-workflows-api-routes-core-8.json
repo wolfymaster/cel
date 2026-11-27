@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-workflows",
+  "id": "api-e-routes-workflows-api-routes-core-8",
+  "kind": "depends",
+  "label": "extends route context",
+  "to": "api-routes-core"
+}

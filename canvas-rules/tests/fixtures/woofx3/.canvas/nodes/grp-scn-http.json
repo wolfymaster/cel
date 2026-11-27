@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/routes",
+      "symbol": ""
+    }
+  ],
+  "contract": "Application wiring, the HTTP server and the route handlers for overlay pages, widget frames, assets, events and the editor socket.",
+  "id": "grp-scn-http",
+  "kind": "subsystem",
+  "name": "HTTP server and routes",
+  "parent_id": "svc-scenemanager",
+  "tags": [
+    "area:scene"
+  ]
+}

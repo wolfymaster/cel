@@ -1,0 +1,7 @@
+{
+  "from": "bk-routes",
+  "id": "bk-e-int-routes-lib-module",
+  "kind": "depends",
+  "label": "installs modules via",
+  "to": "bk-lib-module"
+}

@@ -1,0 +1,7 @@
+{
+  "from": "scn-obs-refresh-request",
+  "id": "scn-e-scn-obs-refresh-request-svc-nats-1",
+  "kind": "publishes",
+  "label": "request engine.obs.browser_source.refresh",
+  "to": "svc-nats"
+}

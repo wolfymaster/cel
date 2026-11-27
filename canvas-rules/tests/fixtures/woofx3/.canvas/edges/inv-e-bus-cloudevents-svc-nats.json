@@ -1,0 +1,7 @@
+{
+  "from": "inv-bus-cloudevents",
+  "id": "inv-e-bus-cloudevents-svc-nats",
+  "kind": "constrains",
+  "label": "",
+  "to": "svc-nats"
+}

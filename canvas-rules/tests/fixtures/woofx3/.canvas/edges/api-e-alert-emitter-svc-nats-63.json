@@ -1,0 +1,7 @@
+{
+  "from": "api-alert-emitter",
+  "id": "api-e-alert-emitter-svc-nats-63",
+  "kind": "subscribes",
+  "label": "follow, cheer, subscribe, subscription gift, hype train, raid, stream online, module.storage.*.changed",
+  "to": "svc-nats"
+}

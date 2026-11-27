@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow",
+      "symbol": ""
+    },
+    {
+      "path": "workflow/main.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Trigger/rules engine: registers event and schedule triggers, runs workflow definitions made of action/condition/wait/workflow tasks, records runs. Driven over NATS (workflow.execute, workflow.cancel, workflow.replay, action.execute).",
+  "id": "svc-workflow",
+  "kind": "service",
+  "name": "Workflow engine",
+  "parent_id": "grp-sys-core",
+  "tags": [
+    "level:2",
+    "area:workflow"
+  ]
+}

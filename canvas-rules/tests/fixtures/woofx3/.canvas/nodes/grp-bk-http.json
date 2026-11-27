@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/routes",
+      "symbol": ""
+    }
+  ],
+  "contract": "The module host's HTTP surface: function, asset and OAuth routes, the websocket function channel, service auth and the callback client.",
+  "id": "grp-bk-http",
+  "kind": "subsystem",
+  "name": "HTTP API",
+  "parent_id": "svc-barkloader",
+  "tags": [
+    "area:modules"
+  ]
+}

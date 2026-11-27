@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-modules",
+  "id": "api-e-routes-modules-api-module-install-19",
+  "kind": "calls",
+  "label": "install pipeline",
+  "to": "api-module-install"
+}

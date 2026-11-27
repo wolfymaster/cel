@@ -1,0 +1,7 @@
+{
+  "from": "scn-nats-subscriptions",
+  "id": "scn-e-scn-nats-subscriptions-svc-nats-8",
+  "kind": "subscribes",
+  "label": "engine.scene.editor-token, engine.scene.repair, engine.scene.composition-preview-token",
+  "to": "svc-nats"
+}

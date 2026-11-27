@@ -1,0 +1,7 @@
+{
+  "from": "con-chat-replier",
+  "id": "con-e-con-chat-replier-svc-nats-1",
+  "kind": "publishes",
+  "label": "request platform.gateway.send",
+  "to": "svc-nats"
+}

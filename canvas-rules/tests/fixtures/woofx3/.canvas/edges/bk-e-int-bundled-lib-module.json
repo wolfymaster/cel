@@ -1,0 +1,7 @@
+{
+  "from": "bk-bundled",
+  "id": "bk-e-int-bundled-lib-module",
+  "kind": "depends",
+  "label": "installs via",
+  "to": "bk-lib-module"
+}

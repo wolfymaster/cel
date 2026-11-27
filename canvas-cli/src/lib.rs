@@ -1,0 +1,177 @@
+//! The `canvas` command line tool as a library: each command is a function from a repository to
+//! a result, and `run` maps a parsed command line onto them. The binary only parses arguments,
+//! picks the output streams and turns the outcome into an exit code.
+
+pub mod agent;
+pub mod check;
+pub mod cli;
+pub mod curate;
+pub mod curation;
+pub mod diff;
+pub mod error;
+pub mod exit;
+pub mod facts;
+pub mod filter;
+mod fsutil;
+pub mod init;
+pub mod invariants;
+pub mod plan;
+pub mod prompt;
+pub mod repo;
+pub mod report;
+pub mod rules;
+pub mod scan;
+pub mod serve;
+pub mod sync;
+
+use std::io::Write;
+
+use canvas_core::format_schemas;
+use serde::Serialize;
+
+pub use cli::{Cli, Command};
+pub use error::Error;
+pub use repo::Repo;
+pub use report::Reporter;
+
+use crate::cli::InvariantsCommand;
+use crate::diff::DiffFormat;
+use crate::exit::{EXIT_FINDINGS, EXIT_OK};
+
+/// Writes `value` as pretty JSON with a trailing newline. Going through `Value` sorts every
+/// object's keys, so output does not depend on struct field order.
+fn print_json(out: &mut dyn Write, value: &impl Serialize) -> Result<(), Error> {
+    let text = serde_json::to_string_pretty(&serde_json::to_value(value)?)?;
+    writeln!(out, "{text}").map_err(Error::Output)
+}
+
+fn print_text(out: &mut dyn Write, text: &str) -> Result<(), Error> {
+    out.write_all(text.as_bytes()).map_err(Error::Output)
+}
+
+/// Runs one command. Results go to `out`, diagnostics to `reporter`. Returns the exit code the
+/// command earned: 0, or 1 when it found problems; failures to run are errors.
+pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter) -> Result<u8, Error> {
+    if let Command::Schema(args) = &cli.command {
+        return schema(args.kind, out);
+    }
+    let repo = Repo::open(&cli.repo)?;
+    match &cli.command {
+        Command::Init => {
+            // First, so running init again in a repository that already has a model still ensures
+            // the refspecs before it refuses to overwrite the model.
+            init::add_canvas_refspecs(&repo, reporter)?;
+            let facts = scan::scan(&repo, reporter)?;
+            for path in init::init(&repo, &facts)? {
+                print_text(out, &format!("{path}\n"))?;
+            }
+            Ok(EXIT_OK)
+        }
+        Command::Scan => {
+            print_json(out, &scan::scan(&repo, reporter)?)?;
+            Ok(EXIT_OK)
+        }
+        Command::Plan => {
+            let plan = plan::compute_plan(&repo, reporter)?;
+            let path = plan::store_plan(&repo, &plan)?;
+            reporter.note(&format!("plan stored at {}", path.display()));
+            print_json(out, &plan)?;
+            Ok(EXIT_OK)
+        }
+        Command::Check(args) => {
+            let mode = if args.ci { check::CheckMode::Ci } else { check::CheckMode::Standard };
+            if let Some(selection) = &args.rules {
+                let selection = selection.clone().unwrap_or(rules::RuleSelection::All);
+                let report = check::check_rules(&repo, reporter, &selection, args.rules_dir.as_deref(), mode)?;
+                if args.json {
+                    print_json(out, &report)?;
+                } else {
+                    print_text(out, &report.render_text())?;
+                }
+                return Ok(if report.passes() { EXIT_OK } else { EXIT_FINDINGS });
+            }
+            let report = check::check(&repo, reporter, mode)?;
+            if args.json {
+                print_json(out, &report)?;
+            } else {
+                print_text(out, &report.render_text())?;
+            }
+            Ok(if report.passes() { EXIT_OK } else { EXIT_FINDINGS })
+        }
+        Command::Diff(args) => {
+            let (base, head) = match args.revisions.as_slice() {
+                [head] => (None, head.as_str()),
+                [base, head] => (Some(base.as_str()), head.as_str()),
+                _ => return Err(Error::InvalidConfig("diff takes one or two revisions".into())),
+            };
+            let report = diff::diff_revisions(&repo, base, head, reporter)?;
+            match args.format() {
+                DiffFormat::Text => print_text(out, &report.render_text())?,
+                DiffFormat::Json => print_json(out, &report)?,
+                DiffFormat::Markdown => print_text(out, &report.render_markdown())?,
+            }
+            Ok(EXIT_OK)
+        }
+        Command::Sync(args) => {
+            let report = sync::sync(&repo, args.apply, reporter)?;
+            if args.json {
+                print_json(out, &report)?;
+            } else {
+                print_text(out, &report.render_text())?;
+            }
+            Ok(if report.has_unresolved() { EXIT_FINDINGS } else { EXIT_OK })
+        }
+        Command::Curate(args) => {
+            let options = curate::CurateOptions {
+                selection: match &args.unit {
+                    Some(unit) => curate::Selection::One(unit.clone()),
+                    None => curate::Selection::All,
+                },
+                update: args.update,
+                dry_run: args.dry_run,
+                config: curation::CurateConfig::default(),
+            };
+            let runner = command_runner(&repo, &args.agent)?;
+            print_curation(out, &curate::curate(&repo, &options, &runner, reporter)?, args.json)
+        }
+        Command::Invariants { command: InvariantsCommand::Import(args) } => {
+            let runner = command_runner(&repo, &args.agent)?;
+            let config = curation::CurateConfig::default();
+            let report = invariants::import(&repo, &args.file, args.dry_run, &config, &runner, reporter)?;
+            print_curation(out, &report, args.json)
+        }
+        Command::Serve(args) => {
+            let config = serve::server_config(&repo, args)?;
+            serve::serve(&config, reporter)?;
+            Ok(EXIT_OK)
+        }
+        Command::Schema(_) => Err(Error::InvalidConfig("schema is answered before the repository is opened".into())),
+    }
+}
+
+/// Prints one schema, or all of them as one JSON object keyed by kind.
+fn schema(kind: Option<cli::SchemaKind>, out: &mut dyn Write) -> Result<u8, Error> {
+    let mut schemas = format_schemas();
+    match kind {
+        None => print_json(out, &schemas)?,
+        Some(kind) => {
+            let one = schemas.remove(kind.key()).ok_or_else(|| Error::UnknownSchema(kind.key().to_string()))?;
+            print_json(out, &one)?;
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+fn command_runner(repo: &Repo, args: &cli::AgentArgs) -> Result<agent::CommandRunner, Error> {
+    let path = agent::config_path(args.agent_config.as_deref(), &|name| std::env::var_os(name))?;
+    Ok(agent::CommandRunner::new(agent::AgentConfig::load(&path)?, repo.toplevel().to_path_buf()))
+}
+
+fn print_curation(out: &mut dyn Write, report: &curate::CurateReport, json: bool) -> Result<u8, Error> {
+    if json {
+        print_json(out, report)?;
+    } else {
+        print_text(out, &report.render_text()?)?;
+    }
+    Ok(if report.failed() { EXIT_FINDINGS } else { EXIT_OK })
+}

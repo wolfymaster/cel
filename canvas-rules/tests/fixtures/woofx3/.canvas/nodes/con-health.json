@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host/health.ts",
+      "symbol": "startHealthServer"
+    }
+  ],
+  "contract": "HTTP health server exposing host, adapter and dependency status (GET /health).",
+  "id": "con-health",
+  "kind": "handler",
+  "name": "Health endpoint",
+  "parent_id": "grp-con-host-boot",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

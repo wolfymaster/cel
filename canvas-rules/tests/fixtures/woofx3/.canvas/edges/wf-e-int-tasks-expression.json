@@ -1,0 +1,7 @@
+{
+  "from": "wf-tasks",
+  "id": "wf-e-int-tasks-expression",
+  "kind": "depends",
+  "label": "evaluates",
+  "to": "wf-expression"
+}

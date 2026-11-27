@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/golang/config",
+      "symbol": ""
+    }
+  ],
+  "contract": "Loads .woofx3.json, data-dir and location resolution, and secret validation (ValidateSecret).",
+  "id": "shm-go-config",
+  "kind": "library",
+  "name": "Go config loading",
+  "parent_id": "grp-shm-runtime",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

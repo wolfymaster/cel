@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/chat/builtins.ts",
+      "symbol": "builtinCommands"
+    }
+  ],
+  "contract": "Built-in commands (vanish, stream position and similar) that run through twitchapi.",
+  "id": "con-builtins",
+  "kind": "module",
+  "name": "Built-in chat commands",
+  "parent_id": "grp-con-chat",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/routes",
+      "symbol": "SetupAllRoutes"
+    },
+    {
+      "path": "db/app/routes/ping.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "SetupAllRoutes mounts one Twirp server per service (e.g. NewStreamGaugeServiceServer) at its path, wrapped in Casbin middleware, plus an unauthenticated ping/migration-status endpoint.",
+  "id": "db-routes",
+  "kind": "handler",
+  "name": "Route registration",
+  "parent_id": "grp-db-server",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

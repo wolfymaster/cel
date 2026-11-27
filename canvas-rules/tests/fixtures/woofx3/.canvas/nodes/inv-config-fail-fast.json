@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Configuration"
+    }
+  ],
+  "contract": "Services validate required configuration at startup and exit with a clear message when it is missing.",
+  "id": "inv-config-fail-fast",
+  "kind": "invariant",
+  "name": "Required config fails fast at startup",
+  "parent_id": "grp-inv-config",
+  "props": {
+    "check": "manual",
+    "severity": "must",
+    "source": "CLAUDE.md#Configuration"
+  },
+  "tags": [
+    "invariant"
+  ]
+}

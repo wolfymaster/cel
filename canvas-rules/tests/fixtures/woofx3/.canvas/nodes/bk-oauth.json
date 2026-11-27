@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/routes/oauth.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/lib_sandbox/src/oauth.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Completes module integration OAuth flows and holds tokens for sandbox use.",
+  "id": "bk-oauth",
+  "kind": "module",
+  "name": "Module OAuth",
+  "parent_id": "grp-bk-http",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

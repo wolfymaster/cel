@@ -1,0 +1,7 @@
+{
+  "from": "api-event-catalog",
+  "id": "api-e-event-catalog-svc-nats-49",
+  "kind": "subscribes",
+  "label": "db.module.trigger.>, selected event subjects",
+  "to": "svc-nats"
+}

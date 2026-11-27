@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/alert-emitter.ts",
+      "symbol": "AlertEmitter"
+    },
+    {
+      "path": "api/src/storage-change-emitter.ts",
+      "symbol": "StorageChangeEmitter"
+    }
+  ],
+  "contract": "Turns follow/cheer/subscribe/gift/hype/raid/stream-online events into alert webhooks to Convex, and module.storage.*.changed events into storage-change webhooks.",
+  "id": "api-alert-emitter",
+  "kind": "handler",
+  "name": "Alert and storage change emitters",
+  "parent_id": "grp-api-emitters",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

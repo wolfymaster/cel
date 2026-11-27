@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src",
+      "symbol": ""
+    }
+  ],
+  "contract": "Public engine API: Cap'n Web RPC over /api (HTTP batch and WebSocket), /health, /ready and the barkloader processing webhook. Bridges the UI and Convex to the db proxy, NATS, barkloader, connectors and the marketplace, and ships engine state changes out as webhooks.",
+  "id": "svc-api",
+  "kind": "service",
+  "name": "Engine API and UI bridge",
+  "parent_id": "grp-sys-edge",
+  "tags": [
+    "level:2",
+    "area:ui-bridge"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "shc-rust-db",
+  "id": "shc-e-rustdb-twirp",
+  "kind": "depends",
+  "label": "",
+  "to": "shc-rust-twirp"
+}

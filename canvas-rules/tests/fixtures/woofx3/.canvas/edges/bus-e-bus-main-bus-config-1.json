@@ -1,0 +1,7 @@
+{
+  "from": "bus-main",
+  "id": "bus-e-bus-main-bus-config-1",
+  "kind": "depends",
+  "label": "loads and validates",
+  "to": "bus-config"
+}

@@ -1,0 +1,7 @@
+{
+  "from": "svc-workflow",
+  "id": "wf-e-clients",
+  "kind": "depends",
+  "label": "clients/nats, clients/db, clients/barkloader",
+  "to": "lib-shared-clients"
+}

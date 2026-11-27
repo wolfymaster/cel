@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/golang/nats",
+      "symbol": ""
+    }
+  ],
+  "contract": "Go NATS wrapper: connect, publish/subscribe, message types and token handling.",
+  "id": "shc-go-nats",
+  "kind": "library",
+  "name": "Go NATS client",
+  "parent_id": "grp-shc-bus",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

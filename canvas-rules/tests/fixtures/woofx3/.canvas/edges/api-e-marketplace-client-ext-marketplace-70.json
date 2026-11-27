@@ -1,0 +1,7 @@
+{
+  "from": "api-marketplace-client",
+  "id": "api-e-marketplace-client-ext-marketplace-70",
+  "kind": "calls",
+  "label": "HTTP /catalog, /acquire, /download, /bundle",
+  "to": "ext-marketplace"
+}

@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/golang/runtime",
+      "symbol": ""
+    }
+  ],
+  "contract": "Process lifecycle, config loading and logging per language, plus TypeScript HTTP helpers.",
+  "id": "grp-shm-runtime",
+  "kind": "subsystem",
+  "name": "Runtime, config and logging",
+  "parent_id": "lib-shared-common",
+  "tags": [
+    "area:shared"
+  ]
+}

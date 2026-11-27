@@ -1,0 +1,7 @@
+{
+  "from": "api-event-catalog",
+  "id": "api-e-event-catalog-svc-db-50",
+  "kind": "calls",
+  "label": "list module triggers",
+  "to": "svc-db"
+}

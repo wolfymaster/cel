@@ -1,0 +1,7 @@
+{
+  "from": "inv-modules-request",
+  "id": "inv-e-modules-request-svc-barkloader",
+  "kind": "constrains",
+  "label": "",
+  "to": "svc-barkloader"
+}

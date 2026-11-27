@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "The services that face users, platforms and overlays: the engine API and UI bridge, the chat and platform connectors, and the scene and alert delivery service.",
+  "id": "grp-sys-edge",
+  "kind": "subsystem",
+  "name": "Edge and delivery services",
+  "parent_id": "sys-engine",
+  "tags": [
+    "area:ui-bridge"
+  ]
+}

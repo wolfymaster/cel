@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/message-bus.ts",
+      "symbol": "connectMessageBus"
+    }
+  ],
+  "contract": "Connects to NATS with retries at startup, returning null if never reachable so the API degrades gracefully.",
+  "id": "api-message-bus",
+  "kind": "module",
+  "name": "Message bus connector",
+  "parent_id": "grp-api-core",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

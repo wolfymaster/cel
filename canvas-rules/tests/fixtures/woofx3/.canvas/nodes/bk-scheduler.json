@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/services/scheduler.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/lib_module/src/cron_schedule.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Fires cron-scheduled module functions.",
+  "id": "bk-scheduler",
+  "kind": "module",
+  "name": "Schedule runner",
+  "parent_id": "grp-bk-services",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

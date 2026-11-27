@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/gateway/egress-registry.ts",
+      "symbol": "EgressRegistry"
+    }
+  ],
+  "contract": "Maps platform and egress action id to the adapter handler; duplicates are errors.",
+  "id": "con-egress-registry",
+  "kind": "module",
+  "name": "Egress registry",
+  "parent_id": "grp-con-gateway",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

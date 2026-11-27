@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene/session-token.ts",
+      "symbol": "SessionTokenService"
+    },
+    {
+      "path": "sceneManager/src/scene/session-cookie.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Signs and verifies short-lived overlay session, editor and preview tokens carried as cookies.",
+  "id": "scn-session-tokens",
+  "kind": "module",
+  "name": "Session tokens",
+  "parent_id": "grp-scn-hosting",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "db/config",
+      "symbol": ""
+    }
+  ],
+  "contract": "Typed DatabaseEnvConfig (database URL, host/port, token, storage path and replica, log level) validated at startup by the shared runtime.",
+  "id": "db-config",
+  "kind": "module",
+  "name": "Environment config",
+  "parent_id": "grp-db-server",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

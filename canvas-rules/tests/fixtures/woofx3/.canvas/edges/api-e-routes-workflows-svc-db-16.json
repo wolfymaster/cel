@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-workflows",
+  "id": "api-e-routes-workflows-svc-db-16",
+  "kind": "calls",
+  "label": "WorkflowService, workflow groups, triggers",
+  "to": "svc-db"
+}

@@ -1,0 +1,12 @@
+{
+  "code_refs": [],
+  "contract": "Twitch EventSub, Helix API and chat; source of stream events and sink for chat replies and moderation.",
+  "id": "ext-twitch",
+  "kind": "actor",
+  "name": "Twitch",
+  "parent_id": null,
+  "tags": [
+    "area:platform",
+    "level:1"
+  ]
+}

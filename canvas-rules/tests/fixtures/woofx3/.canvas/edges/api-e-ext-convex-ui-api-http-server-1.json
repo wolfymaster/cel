@@ -1,0 +1,7 @@
+{
+  "from": "ext-convex-ui",
+  "id": "api-e-ext-convex-ui-api-http-server-1",
+  "kind": "calls",
+  "label": "capnweb /api",
+  "to": "api-http-server"
+}

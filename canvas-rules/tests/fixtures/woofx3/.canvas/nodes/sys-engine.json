@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "About this project"
+    }
+  ],
+  "contract": "The single-tenant streaming control plane: receives platform events over a local message bus, evaluates workflows and alerts, runs user modules in a sandbox, and keeps all state behind the db proxy. Exposes an HTTP/WebSocket API to the UI and overlay clients.",
+  "id": "sys-engine",
+  "kind": "system",
+  "name": "woofx3 engine",
+  "parent_id": null,
+  "tags": [
+    "level:1"
+  ]
+}

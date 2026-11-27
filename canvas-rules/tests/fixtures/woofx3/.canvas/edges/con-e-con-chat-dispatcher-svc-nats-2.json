@@ -1,0 +1,7 @@
+{
+  "from": "con-chat-dispatcher",
+  "id": "con-e-con-chat-dispatcher-svc-nats-2",
+  "kind": "publishes",
+  "label": "chat.command.*, action.execute, workflow.command.execute",
+  "to": "svc-nats"
+}

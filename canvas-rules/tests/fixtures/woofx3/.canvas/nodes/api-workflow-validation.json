@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/workflow/validate-definition.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/workflow/reserved-subjects.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Validates workflow definitions and rejects reserved NATS subjects (from the contracts reserved-subjects list) as published event types or test events.",
+  "id": "api-workflow-validation",
+  "kind": "library",
+  "name": "Workflow definition validation",
+  "parent_id": "grp-api-modules",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

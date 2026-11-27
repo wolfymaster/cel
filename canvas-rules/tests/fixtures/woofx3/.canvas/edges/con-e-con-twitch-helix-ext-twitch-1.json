@@ -1,0 +1,7 @@
+{
+  "from": "con-twitch-helix",
+  "id": "con-e-con-twitch-helix-ext-twitch-1",
+  "kind": "calls",
+  "label": "Helix API",
+  "to": "ext-twitch"
+}

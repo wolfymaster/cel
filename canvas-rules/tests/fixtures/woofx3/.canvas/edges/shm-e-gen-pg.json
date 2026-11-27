@@ -1,0 +1,7 @@
+{
+  "from": "shm-contracts-gen",
+  "id": "shm-e-gen-pg",
+  "kind": "writes",
+  "label": "generated catalog_gen.go",
+  "to": "shm-go-platformgateway"
+}

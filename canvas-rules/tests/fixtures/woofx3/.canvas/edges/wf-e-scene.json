@@ -1,0 +1,7 @@
+{
+  "from": "svc-workflow",
+  "id": "wf-e-scene",
+  "kind": "depends",
+  "label": "scene commands via engine.scene.command",
+  "to": "svc-scenemanager"
+}

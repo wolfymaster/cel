@@ -1,0 +1,7 @@
+{
+  "from": "wf-tasks",
+  "id": "wf-e-int-tasks-actions",
+  "kind": "depends",
+  "label": "dispatches actions",
+  "to": "wf-actions"
+}

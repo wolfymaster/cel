@@ -1,0 +1,7 @@
+{
+  "from": "mdl-manifest",
+  "id": "mdl-e-manifest-w",
+  "kind": "depends",
+  "label": "declares widgets",
+  "to": "mdl-widgets"
+}

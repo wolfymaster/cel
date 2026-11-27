@@ -1,0 +1,7 @@
+{
+  "from": "bk-scheduler",
+  "id": "bk-e-int-scheduler-sandbox",
+  "kind": "depends",
+  "label": "executes in",
+  "to": "bk-sandbox"
+}

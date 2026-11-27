@@ -1,0 +1,7 @@
+{
+  "from": "con-twitch-eventsub",
+  "id": "con-e-con-twitch-eventsub-svc-nats-1",
+  "kind": "publishes",
+  "label": "Twitch event types (channel.*, stream.online/offline, user.message, ...)",
+  "to": "svc-nats"
+}

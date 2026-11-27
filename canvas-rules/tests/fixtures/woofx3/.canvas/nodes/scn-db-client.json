@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/db.ts",
+      "symbol": "DbClient"
+    }
+  ],
+  "contract": "Typed Twirp client for scene, scene event, alert, overlay token, widget, module setting and storage RPCs.",
+  "id": "scn-db-client",
+  "kind": "module",
+  "name": "Db proxy client",
+  "parent_id": "grp-scn-documents",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

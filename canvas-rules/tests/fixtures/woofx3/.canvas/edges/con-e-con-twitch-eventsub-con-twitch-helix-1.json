@@ -1,0 +1,7 @@
+{
+  "from": "con-twitch-eventsub",
+  "id": "con-e-con-twitch-eventsub-con-twitch-helix-1",
+  "kind": "depends",
+  "label": "Helix requests",
+  "to": "con-twitch-helix"
+}

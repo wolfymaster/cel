@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/golang/servicediscovery",
+      "symbol": ""
+    },
+    {
+      "path": "shared/clients/typescript/servicediscovery",
+      "symbol": ""
+    }
+  ],
+  "contract": "Go and TypeScript clients for resolving service endpoints.",
+  "id": "shc-servicediscovery",
+  "kind": "library",
+  "name": "Service discovery clients",
+  "parent_id": "grp-shc-bus",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

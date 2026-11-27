@@ -1,0 +1,7 @@
+{
+  "from": "api-relay-shoutout",
+  "id": "api-e-relay-shoutout-api-engine-event-stream-67",
+  "kind": "calls",
+  "label": "ask dashboard via stream request",
+  "to": "api-engine-event-stream"
+}

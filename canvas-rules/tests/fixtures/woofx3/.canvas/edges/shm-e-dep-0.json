@@ -1,0 +1,7 @@
+{
+  "from": "svc-workflow",
+  "id": "shm-e-dep-0",
+  "kind": "depends",
+  "label": "runtime, logging, cloudevents, conditions, platformgateway",
+  "to": "lib-shared-common"
+}

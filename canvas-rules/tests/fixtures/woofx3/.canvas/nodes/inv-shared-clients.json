@@ -1,0 +1,22 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Architecture"
+    }
+  ],
+  "contract": "Shared clients and packages (for example shared/clients/cloudevents) hold the types and events used by more than one service, so services do not redefine them.",
+  "id": "inv-shared-clients",
+  "kind": "invariant",
+  "name": "Shared clients keep types consistent",
+  "parent_id": "grp-inv-contracts",
+  "props": {
+    "check": "manual",
+    "severity": "should",
+    "source": "CLAUDE.md#Architecture"
+  },
+  "tags": [
+    "invariant",
+    "area:shared"
+  ]
+}

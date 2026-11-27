@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/routes/events.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "GET /scene/:id/events SSE stream replaying open deliveries, and POST delivered/started/completed acks.",
+  "id": "scn-route-events",
+  "kind": "handler",
+  "name": "Event stream and ack routes",
+  "parent_id": "grp-scn-http",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

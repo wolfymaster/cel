@@ -1,0 +1,7 @@
+{
+  "from": "shm-contracts-gen",
+  "id": "shm-e-gen-ce",
+  "kind": "writes",
+  "label": "reserved subjects",
+  "to": "shm-go-cloudevents"
+}

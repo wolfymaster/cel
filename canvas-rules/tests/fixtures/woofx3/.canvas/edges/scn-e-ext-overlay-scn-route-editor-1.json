@@ -1,0 +1,7 @@
+{
+  "from": "ext-overlay",
+  "id": "scn-e-ext-overlay-scn-route-editor-1",
+  "kind": "calls",
+  "label": "WebSocket /scene/:id/edit",
+  "to": "scn-route-editor"
+}

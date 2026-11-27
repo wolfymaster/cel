@@ -1,0 +1,7 @@
+{
+  "from": "wf-actions",
+  "id": "wf-e-bark",
+  "kind": "calls",
+  "label": "barkloader websocket client (function execution)",
+  "to": "svc-barkloader"
+}

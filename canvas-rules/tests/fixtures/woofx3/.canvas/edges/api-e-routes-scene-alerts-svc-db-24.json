@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-scene-alerts",
+  "id": "api-e-routes-scene-alerts-svc-db-24",
+  "kind": "calls",
+  "label": "scene and alert services",
+  "to": "svc-db"
+}

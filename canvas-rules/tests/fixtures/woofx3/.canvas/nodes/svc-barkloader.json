@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/app/src/main.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Rust service that installs modules, runs their functions in a Lua/QuickJS sandbox and serves module assets, widget frames and uploads over HTTP and a websocket.",
+  "id": "svc-barkloader",
+  "kind": "service",
+  "name": "Module host and sandbox",
+  "parent_id": "grp-sys-core",
+  "tags": [
+    "level:2",
+    "area:modules"
+  ]
+}

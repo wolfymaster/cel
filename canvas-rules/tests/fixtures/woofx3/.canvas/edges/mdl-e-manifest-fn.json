@@ -1,0 +1,7 @@
+{
+  "from": "mdl-manifest",
+  "id": "mdl-e-manifest-fn",
+  "kind": "depends",
+  "label": "declares functions",
+  "to": "mdl-fn-counter"
+}

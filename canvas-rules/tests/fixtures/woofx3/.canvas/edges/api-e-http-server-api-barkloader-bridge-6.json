@@ -1,0 +1,7 @@
+{
+  "from": "api-http-server",
+  "id": "api-e-http-server-api-barkloader-bridge-6",
+  "kind": "calls",
+  "label": "POST /webhooks/barkloader/processing",
+  "to": "api-barkloader-bridge"
+}

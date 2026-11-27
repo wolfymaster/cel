@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/platform-gateway-client.ts",
+      "symbol": "PlatformGatewayClient"
+    }
+  ],
+  "contract": "Sends platform.gateway.send requests via NATS to the connectors platform gateway and maps every failure to a coded result.",
+  "id": "api-platform-gateway-client",
+  "kind": "module",
+  "name": "Platform gateway client",
+  "parent_id": "grp-api-emitters",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

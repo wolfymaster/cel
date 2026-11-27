@@ -1,0 +1,7 @@
+{
+  "from": "svc-workflow",
+  "id": "wf-e-sub-db",
+  "kind": "subscribes",
+  "label": "db.workflow.*, db.viewer.fact.>, db.module.trigger.>",
+  "to": "svc-nats"
+}

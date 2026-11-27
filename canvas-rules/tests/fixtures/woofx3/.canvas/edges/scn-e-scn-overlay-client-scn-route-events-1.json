@@ -1,0 +1,7 @@
+{
+  "from": "scn-overlay-client",
+  "id": "scn-e-scn-overlay-client-scn-route-events-1",
+  "kind": "calls",
+  "label": "SSE stream and acks",
+  "to": "scn-route-events"
+}

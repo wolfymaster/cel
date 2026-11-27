@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/callback.rs",
+      "symbol": "ProcessingCallback"
+    }
+  ],
+  "contract": "POSTs asynchronous asset-processing results to the api's callback_url with an origin check and timeouts.",
+  "id": "bk-callback",
+  "kind": "module",
+  "name": "API callback client",
+  "parent_id": "grp-bk-http",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

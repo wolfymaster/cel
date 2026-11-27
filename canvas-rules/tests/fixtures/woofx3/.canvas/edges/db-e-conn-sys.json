@@ -1,0 +1,7 @@
+{
+  "from": "db-database-conn",
+  "id": "db-e-conn-sys",
+  "kind": "depends",
+  "label": "opens",
+  "to": "db-store-system"
+}

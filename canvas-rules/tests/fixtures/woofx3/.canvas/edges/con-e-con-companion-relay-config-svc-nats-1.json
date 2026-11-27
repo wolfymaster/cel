@@ -1,0 +1,7 @@
+{
+  "from": "con-companion-relay-config",
+  "id": "con-e-con-companion-relay-config-svc-nats-1",
+  "kind": "subscribes",
+  "label": "engine.companion.relay_config.set",
+  "to": "svc-nats"
+}

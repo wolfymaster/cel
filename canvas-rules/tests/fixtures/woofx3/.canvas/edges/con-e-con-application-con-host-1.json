@@ -1,0 +1,7 @@
+{
+  "from": "con-application",
+  "id": "con-e-con-application-con-host-1",
+  "kind": "depends",
+  "label": "builds and starts",
+  "to": "con-host"
+}

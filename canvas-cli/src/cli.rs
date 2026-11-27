@@ -1,0 +1,247 @@
+//! Command line shape of `canvas`. Parsing only; behaviour lives in the command modules.
+
+use std::path::PathBuf;
+
+use crate::diff::DiffFormat;
+use crate::rules::RuleSelection;
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+
+#[derive(Debug, Parser)]
+#[command(name = "canvas", version, about = "Describe a repository's architecture in .canvas/")]
+pub struct Cli {
+    /// Any directory inside the repository to work on.
+    #[arg(long, global = true, default_value = ".")]
+    pub repo: PathBuf,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Create .canvas/canvas.json and .canvas/guide.md from the repository's facts.
+    Init,
+    /// Print deterministic facts about the repository as JSON.
+    Scan,
+    /// Split the repository into curation units and store the plan in the git directory.
+    Plan,
+    /// Validate .canvas/ and resolve every code ref at HEAD.
+    ///
+    /// A code ref resolves when its path is a file at HEAD, or a directory holding a file; with a
+    /// symbol, the symbol must be an exported symbol of an extracted language (TypeScript, Go, Rust)
+    /// defined in that file, a markdown heading, or text in the file (any file under a directory). A glob path resolves when it matches a file.
+    ///
+    /// With --rules, the architecture rules of .canvas/rules/ (all, or the comma-separated names given) also run
+    /// over the model. --json then prints {"findings": <the usual report>, "violations": [...]}.
+    ///
+    /// With --ci, every file under .canvas/ must also be byte-identical to what the canonical
+    /// serializer writes (sorted keys, 2-space indent, trailing newline), with none missing or
+    /// extra; each difference is an error naming the file (rule not-canonical). --ci works offline
+    /// on the working tree and HEAD only: it never fetches or contacts a remote.
+    ///
+    /// Exit status: 0 when nothing is at error severity (warnings are allowed); 1 otherwise, and
+    /// also when a `must` rule is violated (a `should` violation is only printed); 2 when the
+    /// command could not run, including an unknown rule name.
+    Check(CheckArgs),
+    /// Print the JSON schemas of the .canvas/ format.
+    Schema(SchemaArgs),
+    /// Compare the model at one revision with another.
+    ///
+    /// Also lists the rule violations the head has and the base does not, judged by the rules in
+    /// the head's .canvas/rules/. A head rule that names an engine this build lacks makes the
+    /// command fail (exit 2) rather than skip the rule.
+    ///
+    /// --format markdown prints a report for a pull request comment: new rule violations first,
+    /// then the added, modified and removed elements.
+    ///
+    /// Exit status: 0 whenever the comparison ran, whatever it found; 2 when it could not run.
+    Diff(DiffArgs),
+    /// Re-resolve code refs after the default branch moved.
+    ///
+    /// Compares the commit recorded in the git directory (canvas/sync.json) with HEAD and reports
+    /// each code ref into an extracted language (TypeScript, Go, Rust) that drifted (body changed),
+    /// moved, became ambiguous or is missing. The first run records HEAD as the baseline and rewrites nothing.
+    ///
+    /// With --apply, refs that moved to exactly one certain place are rewritten in .canvas/. The
+    /// baseline then moves to HEAD only if nothing is left unresolved; otherwise the same report
+    /// repeats on the next run until the remaining refs are fixed by hand.
+    ///
+    /// Exit status: 0 when no ref is missing, ambiguous or invalid; 1 when one is; 2 when the
+    /// command could not run.
+    Sync(SyncArgs),
+    /// Describe plan units in the model with an agent; only validated results are written.
+    ///
+    /// The agent is the command configured in the user-level config; it runs in the repository
+    /// with the user's own environment and permissions, and is expected only to print its answer.
+    /// A run that changes .canvas/ is rejected. Each unit gets a few attempts, with the errors of
+    /// the last one fed back; a unit that never validates writes nothing and the exit status is 1.
+    Curate(CurateArgs),
+    /// Import and export invariants.
+    Invariants {
+        #[command(subcommand)]
+        command: InvariantsCommand,
+    },
+    /// Serve the repository's model and branch layers as a live diagram, with MCP at /mcp.
+    ///
+    /// Options are checked and defaulted by the server itself. SIGINT and SIGTERM stop it
+    /// gracefully and exit 0.
+    Serve(ServeArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InvariantsCommand {
+    /// Extract the invariants a document states into invariant nodes.
+    Import(ImportArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+    /// CI mode: also require every .canvas/ file to be in canonical form. Offline: no fetch.
+    #[arg(long)]
+    pub ci: bool,
+    /// Also run architecture rules: all of them (bare --rules), or only the comma-separated names
+    /// (--rules=a,b).
+    #[arg(long, num_args = 0..=1, require_equals = true, value_name = "NAMES")]
+    pub rules: Option<Option<RuleSelection>>,
+    /// Load more rule files from this directory, same format as .canvas/rules/. A rule name that
+    /// is also in .canvas/rules/ is an error.
+    #[arg(long, requires = "rules", value_name = "DIR")]
+    pub rules_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SchemaKind {
+    Manifest,
+    Node,
+    Edge,
+    Machine,
+    Ops,
+    Rule,
+}
+
+impl SchemaKind {
+    /// The key `canvas_core::format_schemas` files the schema under.
+    pub fn key(self) -> &'static str {
+        match self {
+            SchemaKind::Manifest => "manifest",
+            SchemaKind::Node => "node",
+            SchemaKind::Edge => "edge",
+            SchemaKind::Machine => "machine",
+            SchemaKind::Ops => "ops",
+            SchemaKind::Rule => "rule",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct SchemaArgs {
+    /// Print only this schema.
+    #[arg(long, value_enum)]
+    pub kind: Option<SchemaKind>,
+}
+
+#[derive(Debug, Args)]
+pub struct DiffArgs {
+    /// One revision (compared with the default branch) or two (base, then head).
+    #[arg(required = true, num_args = 1..=2)]
+    pub revisions: Vec<String>,
+    /// Same as --format json; kept so existing scripts keep working.
+    #[arg(long, hide = true, conflicts_with = "format")]
+    json: bool,
+    /// Output format: text (default), json or markdown.
+    #[arg(long, value_name = "FORMAT")]
+    format: Option<DiffFormat>,
+}
+
+impl DiffArgs {
+    /// The chosen format, with the `--json` alias folded in.
+    pub fn format(&self) -> DiffFormat {
+        match (self.format, self.json) {
+            (Some(format), _) => format,
+            (None, true) => DiffFormat::Json,
+            (None, false) => DiffFormat::Text,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    /// Rewrite refs that moved to exactly one certain place, then record HEAD as synced.
+    #[arg(long)]
+    pub apply: bool,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Where the agent command comes from.
+#[derive(Debug, Args)]
+pub struct AgentArgs {
+    /// Config file with the `[agent]` section; default `$XDG_CONFIG_HOME/canvas/config.toml`,
+    /// else `~/.config/canvas/config.toml`.
+    #[arg(long)]
+    pub agent_config: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("selection").required(true).args(["unit", "all"])))]
+pub struct CurateArgs {
+    /// A unit id (component:web) or id prefix (web) from the plan.
+    pub unit: Option<String>,
+    /// Curate every unit of the plan.
+    #[arg(long)]
+    pub all: bool,
+    /// The unit is already in the model: revise it and keep its ids.
+    #[arg(long)]
+    pub update: bool,
+    /// Print the summary and ops without writing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+    #[command(flatten)]
+    pub agent: AgentArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct ImportArgs {
+    /// A document in the repository (CLAUDE.md, AGENTS.md, CONTRIBUTING.md, ...).
+    pub file: PathBuf,
+    /// Print the summary and ops without writing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+    #[command(flatten)]
+    pub agent: AgentArgs,
+}
+
+/// The repo-mode options of the server, passed through to its own parser.
+#[derive(Debug, Args)]
+pub struct ServeArgs {
+    /// Address to listen on; default 127.0.0.1:7878.
+    #[arg(long, value_name = "ADDR")]
+    pub bind: Option<String>,
+    /// Seconds between two polls of the repository, 1 to 3600; default 2.
+    #[arg(long, value_name = "SECS")]
+    pub poll_interval: Option<String>,
+    /// Also offer remote-tracking branches as layers.
+    #[arg(long)]
+    pub include_remote: bool,
+    /// Also offer the uncommitted .canvas/ of the working tree as a layer.
+    #[arg(long)]
+    pub include_working_tree: bool,
+    /// Name of the default branch, overriding the manifest and git's own hints.
+    #[arg(long, value_name = "BRANCH")]
+    pub default_branch: Option<String>,
+    /// Seconds between two fetches of origin, 0 to 86400; default 0, which never fetches.
+    #[arg(long, value_name = "SECS")]
+    pub fetch_interval: Option<String>,
+    /// Where layer state is kept: memory (lost on restart, the default) or git (survives restarts).
+    #[arg(long, value_name = "STORE")]
+    pub layer_store: Option<String>,
+}

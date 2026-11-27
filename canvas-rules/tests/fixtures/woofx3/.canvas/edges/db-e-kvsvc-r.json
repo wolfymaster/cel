@@ -1,0 +1,7 @@
+{
+  "from": "db-svc-kv-storage",
+  "id": "db-e-kvsvc-r",
+  "kind": "reads",
+  "label": "",
+  "to": "db-store-module-kv"
+}

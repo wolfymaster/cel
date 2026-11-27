@@ -1,0 +1,7 @@
+{
+  "from": "con-host",
+  "id": "con-e-con-host-con-platform-gateway-1",
+  "kind": "depends",
+  "label": "constructed by Host",
+  "to": "con-platform-gateway"
+}

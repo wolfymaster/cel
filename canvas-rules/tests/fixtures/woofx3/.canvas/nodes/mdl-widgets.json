@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "modules/woofx3/widgets",
+      "symbol": ""
+    }
+  ],
+  "contract": "HTML widgets: audio, counter, image, lottie, queue, record, text, timer, video.",
+  "id": "mdl-widgets",
+  "kind": "module",
+  "name": "Overlay widgets",
+  "parent_id": "svc-bundled-module",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

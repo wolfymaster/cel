@@ -1,0 +1,37 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/services/module_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/module_setting_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/module_resource_instance_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/resource_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/database_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/database_record_service.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Service layer for installed modules, module settings, module resource instances, generic resources and user-defined database tables and records with column validation.",
+  "id": "db-svc-modules",
+  "kind": "module",
+  "name": "Module and resource services",
+  "parent_id": "grp-db-services",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

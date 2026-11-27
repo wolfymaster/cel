@@ -1,0 +1,7 @@
+{
+  "from": "con-settings-watcher",
+  "id": "con-e-con-settings-watcher-svc-nats-1",
+  "kind": "subscribes",
+  "label": "setting.integration.enabled.updated, setting.integration.token.updated, db.module.installed.*, db.module.deleted.*",
+  "to": "svc-nats"
+}

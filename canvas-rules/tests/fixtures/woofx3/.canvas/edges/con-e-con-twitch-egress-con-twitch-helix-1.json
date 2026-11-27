@@ -1,0 +1,7 @@
+{
+  "from": "con-twitch-egress",
+  "id": "con-e-con-twitch-egress-con-twitch-helix-1",
+  "kind": "depends",
+  "label": "Helix writes",
+  "to": "con-twitch-helix"
+}

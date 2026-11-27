@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow",
+      "symbol": ""
+    }
+  ],
+  "contract": "What a run leaves behind or reaches out to: run recording, platform gateway calls and scene and widget helpers.",
+  "id": "grp-wf-outputs",
+  "kind": "subsystem",
+  "name": "Run recording and outputs",
+  "parent_id": "svc-workflow",
+  "tags": [
+    "area:workflow"
+  ]
+}

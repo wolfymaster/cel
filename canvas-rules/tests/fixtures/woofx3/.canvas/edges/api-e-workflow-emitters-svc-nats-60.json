@@ -1,0 +1,7 @@
+{
+  "from": "api-workflow-emitters",
+  "id": "api-e-workflow-emitters-svc-nats-60",
+  "kind": "subscribes",
+  "label": "workflow.run.started/completed/failed/cancelled, workflow.health.changed/snapshot",
+  "to": "svc-nats"
+}

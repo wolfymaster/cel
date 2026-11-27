@@ -1,0 +1,162 @@
+//! Repo mode's polling: one task keeps the app, and the area colours of the base manifest, in
+//! step with the repository until shutdown.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use canvas_app::{LiveApp, RefreshReport, RepoWatcher, SystemClock};
+use canvas_core::Manifest;
+use tokio::time::{Instant, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
+
+use crate::render::area_slug;
+use crate::runtime::ServerError;
+use crate::server::ServerState;
+
+/// The manifest's declared area colours by area slug; empty without a manifest (a legacy v0
+/// base, or a default branch with no `.canvas/`). When two areas share a slug the first
+/// declaration wins; `shadowed_areas` names the others.
+pub fn area_colours(manifest: Option<&Manifest>) -> BTreeMap<String, String> {
+    let mut colours = BTreeMap::new();
+    for area in manifest.iter().flat_map(|m| &m.vocabulary().areas) {
+        colours.entry(area_slug(&area.name)).or_insert_with(|| area.color.clone());
+    }
+    colours
+}
+
+/// Declared areas whose slug an earlier area already took, so their colour is ignored.
+fn shadowed_areas(manifest: Option<&Manifest>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let areas = manifest.iter().flat_map(|m| &m.vocabulary().areas);
+    areas.filter(|a| !seen.insert(area_slug(&a.name))).map(|a| a.name.clone()).collect()
+}
+
+/// Installs the manifest's area colours in `state`, warning when two declared areas share a
+/// slug. The warning repeats only when the colours change, not on every poll.
+pub fn apply_manifest(state: &ServerState, manifest: Option<&Manifest>) {
+    if state.set_area_colours(area_colours(manifest)) {
+        for name in shadowed_areas(manifest) {
+            tracing::warn!(area = %name, "area name collides with an earlier area after slugging; its colour is ignored");
+        }
+    }
+}
+
+/// Logs what a refresh did: changes at info, anything unusable at warn. Quiet when nothing happened.
+pub fn log_report(report: &RefreshReport) {
+    if report.base_changed || !report.added.is_empty() || !report.updated.is_empty() || !report.retired.is_empty() {
+        tracing::info!(
+            base_changed = report.base_changed,
+            added = ?report.added,
+            updated = ?report.updated,
+            retired = ?report.retired,
+            "repository refreshed"
+        );
+    }
+    if !report.pruned.is_empty() {
+        tracing::info!(pruned = ?report.pruned, "layer records of deleted branches removed");
+    }
+    for (name, reason) in &report.skipped {
+        tracing::warn!(layer = %name, %reason, "branch skipped");
+    }
+    for (name, reason) in &report.stale {
+        tracing::warn!(layer = %name, %reason, "layer still diffed against the previous base");
+    }
+    for warning in &report.warnings {
+        tracing::warn!(%warning, "repository warning");
+    }
+}
+
+/// Refreshes `app` every `period` until `shutdown` is cancelled. A failed refresh leaves the app
+/// as it was and is retried on the next tick. Each refresh shells out to git, so it runs on a
+/// blocking thread; the watcher moves there and back. Cancelling `shutdown` while a refresh is in
+/// flight trips the watcher's cancel handle, which kills the git command it is running (a fetch stuck on
+/// a slow remote, say) and stops it starting more, so the refresh ends within moments instead of
+/// at its fetch deadline.
+///
+/// Fails when a refresh panics: the watcher is lost with it, and a server that kept serving a
+/// frozen model would look healthy.
+pub async fn poll(
+    app: Arc<LiveApp>,
+    mut watcher: RepoWatcher<SystemClock>,
+    state: ServerState,
+    period: Duration,
+    shutdown: CancellationToken,
+) -> Result<(), ServerError> {
+    let cancel = watcher.cancel_handle();
+    // The first refresh already ran at startup, so the first tick is one period away.
+    let mut ticker = tokio::time::interval_at(Instant::now() + period, period);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            _ = ticker.tick() => {}
+        }
+        let refreshed = {
+            let app = app.clone();
+            let mut refreshing = tokio::task::spawn_blocking(move || {
+                let result = watcher.refresh(&app);
+                (watcher, result)
+            });
+            tokio::select! {
+                done = &mut refreshing => done,
+                () = shutdown.cancelled() => {
+                    cancel.cancel();
+                    refreshing.await
+                }
+            }
+        };
+        let result = match refreshed {
+            Ok((returned, result)) => {
+                watcher = returned;
+                result
+            }
+            Err(error) => return Err(ServerError::RefreshTask(error)),
+        };
+        match result {
+            Ok(report) => {
+                apply_manifest(&state, watcher.manifest());
+                log_report(&report);
+            }
+            Err(error) => tracing::error!(%error, "repository refresh failed; keeping the previous state"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use canvas_core::{AreaDef, Conventions, ExtractSettings, Project, Vocabulary};
+
+    use super::*;
+
+    #[test]
+    fn test_area_colours_cases() {
+        let manifest = |areas: &[(&str, &str)]| {
+            let vocabulary = Vocabulary {
+                areas: areas
+                    .iter()
+                    .map(|(name, color)| AreaDef {
+                        name: (*name).to_owned(),
+                        color: (*color).to_owned(),
+                        description: String::new(),
+                    })
+                    .collect(),
+                ..Vocabulary::default()
+            };
+            let project = Project { name: "p".to_owned(), description: String::new(), default_branch: None };
+            Manifest::new(project, vocabulary, Conventions::default(), ExtractSettings::default()).expect("manifest")
+        };
+        assert!(area_colours(None).is_empty(), "no manifest");
+        let colliding = manifest(&[("a-b", "#111111"), ("a--b", "#222222")]);
+        assert_eq!(area_colours(Some(&colliding)), BTreeMap::from([("a-b".to_owned(), "#111111".to_owned())]));
+        assert_eq!(shadowed_areas(Some(&colliding)), ["a--b"]);
+        assert!(shadowed_areas(None).is_empty());
+        let cases: [(&str, &[(&str, &str)]); 2] =
+            [("no areas", &[]), ("areas", &[("core", "#112233"), ("edge", "#aabbcc")])];
+        for (name, areas) in cases {
+            let expected: BTreeMap<String, String> =
+                areas.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            assert_eq!(area_colours(Some(&manifest(areas))), expected, "{name}");
+        }
+    }
+}

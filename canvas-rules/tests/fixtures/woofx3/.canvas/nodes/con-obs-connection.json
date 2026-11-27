@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/adapters/obs/connection.ts",
+      "symbol": "ObsConnection"
+    },
+    {
+      "path": "connectors/src/adapters/obs/service.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Opens and keeps an obs-websocket v5 session, directly or through the companion route, with bounded connect and reconnect.",
+  "id": "con-obs-connection",
+  "kind": "module",
+  "name": "OBS WebSocket connection",
+  "parent_id": "grp-con-obs",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

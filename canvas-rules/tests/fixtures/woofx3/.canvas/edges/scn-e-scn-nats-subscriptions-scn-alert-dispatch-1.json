@@ -1,0 +1,7 @@
+{
+  "from": "scn-nats-subscriptions",
+  "id": "scn-e-scn-nats-subscriptions-scn-alert-dispatch-1",
+  "kind": "depends",
+  "label": "ui.notify.alert",
+  "to": "scn-alert-dispatch"
+}

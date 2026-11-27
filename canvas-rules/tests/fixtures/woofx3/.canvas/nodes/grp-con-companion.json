@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/companion",
+      "symbol": ""
+    }
+  ],
+  "contract": "The connection between the engine and the desktop companion: endpoint dialing and sessions, the gateway, module requests, relay config and route watching.",
+  "id": "grp-con-companion",
+  "kind": "subsystem",
+  "name": "Companion link",
+  "parent_id": "svc-connectors",
+  "tags": [
+    "area:platform"
+  ]
+}

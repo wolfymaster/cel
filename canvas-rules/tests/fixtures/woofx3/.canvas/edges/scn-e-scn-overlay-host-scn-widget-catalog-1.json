@@ -1,0 +1,7 @@
+{
+  "from": "scn-overlay-host",
+  "id": "scn-e-scn-overlay-host-scn-widget-catalog-1",
+  "kind": "depends",
+  "label": "resolves widgets",
+  "to": "scn-widget-catalog"
+}

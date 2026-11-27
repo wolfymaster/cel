@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene/scene-codec.ts",
+      "symbol": ""
+    },
+    {
+      "path": "sceneManager/src/scene/scene-rows.ts",
+      "symbol": ""
+    },
+    {
+      "path": "sceneManager/src/scene/held-scene.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Converts between stored scene rows and scene documents, including legacy migration and unreadable-entry reports.",
+  "id": "scn-scene-codec",
+  "kind": "module",
+  "name": "Scene codec and rows",
+  "parent_id": "grp-scn-documents",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

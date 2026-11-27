@@ -1,0 +1,7 @@
+{
+  "from": "svc-barkloader",
+  "id": "bk-e-common",
+  "kind": "depends",
+  "label": "runtime, logging, cloudevents; reserved-subjects.json",
+  "to": "lib-shared-common"
+}

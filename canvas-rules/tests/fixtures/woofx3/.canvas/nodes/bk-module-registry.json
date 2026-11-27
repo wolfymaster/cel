@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/lib_sandbox/src/module_registry.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "In-memory registry of loaded modules and functions available to sandboxes.",
+  "id": "bk-module-registry",
+  "kind": "store",
+  "name": "Sandbox module registry",
+  "parent_id": "grp-bk-sandbox",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

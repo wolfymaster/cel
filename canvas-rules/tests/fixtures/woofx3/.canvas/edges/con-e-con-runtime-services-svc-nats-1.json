@@ -1,0 +1,7 @@
+{
+  "from": "con-runtime-services",
+  "id": "con-e-con-runtime-services-svc-nats-1",
+  "kind": "publishes",
+  "label": "HEARTBEAT",
+  "to": "svc-nats"
+}

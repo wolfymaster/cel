@@ -1,0 +1,7 @@
+{
+  "from": "bk-lib-module",
+  "id": "bk-e-int-lib-module-repository",
+  "kind": "depends",
+  "label": "archives to",
+  "to": "bk-repository"
+}

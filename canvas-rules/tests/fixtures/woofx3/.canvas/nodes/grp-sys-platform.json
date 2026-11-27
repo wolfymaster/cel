@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "The infrastructure every service relies on: the system database proxy, the message bus, the process orchestrator, and the shared common and client libraries.",
+  "id": "grp-sys-platform",
+  "kind": "subsystem",
+  "name": "Platform and shared foundations",
+  "parent_id": "sys-engine",
+  "tags": [
+    "area:shared"
+  ]
+}

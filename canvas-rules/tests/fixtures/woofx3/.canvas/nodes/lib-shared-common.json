@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common",
+      "symbol": ""
+    }
+  ],
+  "contract": "Cross-cutting code every service reuses: CloudEvents types and subjects, runtime lifecycle, config loading, logging, condition operators, platform-gateway catalog, and the JSON contracts they are generated from.",
+  "id": "lib-shared-common",
+  "kind": "library",
+  "name": "Shared common libraries",
+  "parent_id": "grp-sys-platform",
+  "tags": [
+    "level:2",
+    "area:shared"
+  ]
+}

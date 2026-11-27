@@ -1,0 +1,7 @@
+{
+  "from": "api-application",
+  "id": "api-e-application-api-message-bus-78",
+  "kind": "calls",
+  "label": "connect",
+  "to": "api-message-bus"
+}

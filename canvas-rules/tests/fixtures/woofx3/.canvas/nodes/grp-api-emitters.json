@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Outbound delivery from the API: alert and storage-change emitters, event shipping to the dashboard, webhooks, workflow run emitters, relay and platform gateway calls.",
+  "id": "grp-api-emitters",
+  "kind": "subsystem",
+  "name": "Storage and emitters",
+  "parent_id": "svc-api",
+  "tags": [
+    "area:ui-bridge"
+  ]
+}

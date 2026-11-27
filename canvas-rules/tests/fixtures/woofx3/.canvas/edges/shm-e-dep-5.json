@@ -1,0 +1,7 @@
+{
+  "from": "svc-nats",
+  "id": "shm-e-dep-5",
+  "kind": "depends",
+  "label": "common/config, logging",
+  "to": "lib-shared-common"
+}

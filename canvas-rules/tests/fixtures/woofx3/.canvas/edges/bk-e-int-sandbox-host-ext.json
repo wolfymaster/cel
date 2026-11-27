@@ -1,0 +1,7 @@
+{
+  "from": "bk-sandbox",
+  "id": "bk-e-int-sandbox-host-ext",
+  "kind": "depends",
+  "label": "exposes",
+  "to": "bk-host-ext"
+}

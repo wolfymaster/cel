@@ -1,0 +1,7 @@
+{
+  "from": "bk-websocket",
+  "id": "bk-e-int-websocket-sandbox",
+  "kind": "depends",
+  "label": "creates sandbox",
+  "to": "bk-sandbox"
+}

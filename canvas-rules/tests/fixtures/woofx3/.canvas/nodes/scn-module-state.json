@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene/module-state.ts",
+      "symbol": "ModuleStateWatch"
+    }
+  ],
+  "contract": "Pushes module storage, resource and database record values to the scenes that asked for them.",
+  "id": "scn-module-state",
+  "kind": "module",
+  "name": "Module state watch",
+  "parent_id": "grp-scn-hosting",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

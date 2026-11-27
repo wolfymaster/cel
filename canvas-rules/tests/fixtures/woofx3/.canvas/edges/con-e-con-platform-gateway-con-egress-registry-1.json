@@ -1,0 +1,7 @@
+{
+  "from": "con-platform-gateway",
+  "id": "con-e-con-platform-gateway-con-egress-registry-1",
+  "kind": "depends",
+  "label": "resolves egress",
+  "to": "con-egress-registry"
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/routes/scene.ts",
+      "symbol": ""
+    },
+    {
+      "path": "sceneManager/src/routes/session.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "GET /scene/:id (token to session cookie and HTML shell), /config, /draft-config, POST /session/refresh.",
+  "id": "scn-route-overlay",
+  "kind": "handler",
+  "name": "Overlay scene and session routes",
+  "parent_id": "grp-scn-http",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

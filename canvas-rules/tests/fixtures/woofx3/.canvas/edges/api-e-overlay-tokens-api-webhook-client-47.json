@@ -1,0 +1,7 @@
+{
+  "from": "api-overlay-tokens",
+  "id": "api-e-overlay-tokens-api-webhook-client-47",
+  "kind": "calls",
+  "label": "overlay token minted/revoked",
+  "to": "api-webhook-client"
+}

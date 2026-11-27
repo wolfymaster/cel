@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/lib_module/src/module_manifest.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/lib_module/src/manifest_validate.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Parses module manifests (resources, functions, triggers, widgets) and validates function refs, resource kinds and declared event names.",
+  "id": "bk-manifest",
+  "kind": "module",
+  "name": "Manifest model and validation",
+  "parent_id": "grp-bk-lifecycle",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

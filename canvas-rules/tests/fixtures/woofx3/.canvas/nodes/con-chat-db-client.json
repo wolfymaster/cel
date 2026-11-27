@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/chat/db-client.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Typed Twirp calls to the db proxy for commands, groups and permissions.",
+  "id": "con-chat-db-client",
+  "kind": "module",
+  "name": "Chat db proxy client",
+  "parent_id": "grp-con-chat",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/pairing.ts",
+      "symbol": "PairingRegistry"
+    },
+    {
+      "path": "api/src/pairing-config.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/pairing.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Pairing registry: start, lookup, claim, decide and cancel pairing codes with verifier hashes; creates the paired client in the db and emits pairing webhook events.",
+  "id": "api-pairing",
+  "kind": "module",
+  "name": "Client pairing",
+  "parent_id": "grp-api-auth",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

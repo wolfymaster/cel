@@ -1,0 +1,7 @@
+{
+  "from": "bk-callback",
+  "id": "bk-e-api",
+  "kind": "calls",
+  "label": "POST callback_url (asset processing result)",
+  "to": "svc-api"
+}

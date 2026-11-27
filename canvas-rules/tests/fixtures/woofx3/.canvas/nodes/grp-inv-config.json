@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Rules about config precedence and failing fast on bad config or broken invariants.",
+  "id": "grp-inv-config",
+  "kind": "subsystem",
+  "name": "Configuration and failure",
+  "parent_id": "invariants",
+  "tags": [
+    "area:shared"
+  ]
+}

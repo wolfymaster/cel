@@ -1,0 +1,7 @@
+{
+  "from": "wf-engine",
+  "id": "wf-e-int-engine-run-table",
+  "kind": "depends",
+  "label": "writes",
+  "to": "wf-run-table"
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/websocket.rs",
+      "symbol": "WebSocketSession"
+    },
+    {
+      "path": "barkloader/app/src/routes/websocket.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "GET /ws: clients (workflow engine) send function execution messages; each session builds a sandbox.",
+  "id": "bk-websocket",
+  "kind": "protocol",
+  "name": "Websocket function channel",
+  "parent_id": "grp-bk-http",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

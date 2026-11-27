@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Services behind the module and workflow routes: the module install pipeline, the marketplace client and workflow definition validation.",
+  "id": "grp-api-modules",
+  "kind": "subsystem",
+  "name": "Modules and workflow services",
+  "parent_id": "svc-api",
+  "tags": [
+    "area:ui-bridge"
+  ]
+}

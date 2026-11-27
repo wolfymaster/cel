@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Code style and programming principles"
+    }
+  ],
+  "contract": "Comments contain no emojis because they can break tooling.",
+  "id": "inv-no-emoji-comments",
+  "kind": "invariant",
+  "name": "No emojis in comments",
+  "parent_id": "grp-inv-style",
+  "props": {
+    "check": "manual",
+    "severity": "should",
+    "source": "CLAUDE.md#Code style and programming principles"
+  },
+  "tags": [
+    "invariant"
+  ]
+}

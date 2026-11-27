@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/nats-subscriptions.ts",
+      "symbol": "subscribeJson"
+    }
+  ],
+  "contract": "Subscribes to alerts, widget events, storage, db change notifications and request subjects, dispatching each to its handler.",
+  "id": "scn-nats-subscriptions",
+  "kind": "module",
+  "name": "NATS subscriptions",
+  "parent_id": "grp-scn-delivery",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "api-auth-sessions",
+  "id": "api-e-auth-sessions-svc-db-31",
+  "kind": "calls",
+  "label": "ClientService auth and revoke",
+  "to": "svc-db"
+}

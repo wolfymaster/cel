@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/internal/engine/run_table.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Tracks in-flight executions for cancel, concurrency and manual runs.",
+  "id": "wf-run-table",
+  "kind": "store",
+  "name": "Active run table",
+  "parent_id": "grp-wf-engine",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

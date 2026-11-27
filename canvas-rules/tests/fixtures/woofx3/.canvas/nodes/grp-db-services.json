@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/services",
+      "symbol": ""
+    }
+  ],
+  "contract": "The service implementations behind the Twirp API, one per domain: automation, identity and settings, modules, scenes and streams, viewers, permissions and module storage.",
+  "id": "grp-db-services",
+  "kind": "subsystem",
+  "name": "Domain services",
+  "parent_id": "svc-db",
+  "tags": [
+    "area:storage"
+  ]
+}

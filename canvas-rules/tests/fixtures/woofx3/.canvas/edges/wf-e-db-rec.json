@@ -1,0 +1,7 @@
+{
+  "from": "wf-run-recorder",
+  "id": "wf-e-db-rec",
+  "kind": "calls",
+  "label": "run/step record RPCs (DatabaseRecordService)",
+  "to": "svc-db"
+}

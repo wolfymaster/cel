@@ -1,0 +1,7 @@
+{
+  "from": "con-companion-gateway",
+  "id": "con-e-con-companion-gateway-con-companion-relay-config-1",
+  "kind": "depends",
+  "label": "relay config",
+  "to": "con-companion-relay-config"
+}

@@ -1,0 +1,22 @@
+[package]
+name = "canvas-app"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+canvas-core = { path = "../canvas-core" }
+canvas-extract = { path = "../canvas-extract" }
+canvas-rules = { path = "../canvas-rules" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+getrandom = "0.4.3"
+thiserror = "2.0.21"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

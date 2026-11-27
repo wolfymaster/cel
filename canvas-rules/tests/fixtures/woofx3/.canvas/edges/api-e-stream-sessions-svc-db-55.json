@@ -1,0 +1,7 @@
+{
+  "from": "api-stream-sessions",
+  "id": "api-e-stream-sessions-svc-db-55",
+  "kind": "calls",
+  "label": "stream session records",
+  "to": "svc-db"
+}

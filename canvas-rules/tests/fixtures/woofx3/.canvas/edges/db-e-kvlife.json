@@ -1,0 +1,7 @@
+{
+  "from": "db-module-storage-svc",
+  "id": "db-e-kvlife",
+  "kind": "writes",
+  "label": "open/ensure schema",
+  "to": "db-store-module-kv"
+}

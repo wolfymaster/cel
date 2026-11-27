@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/internal/engine",
+      "symbol": ""
+    }
+  ],
+  "contract": "Runs workflow definitions: the run engine and its registry and run table, task types, built-in actions, the expression evaluator and shared types.",
+  "id": "grp-wf-engine",
+  "kind": "subsystem",
+  "name": "Execution engine",
+  "parent_id": "svc-workflow",
+  "tags": [
+    "area:workflow"
+  ]
+}

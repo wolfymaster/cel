@@ -1,0 +1,7 @@
+{
+  "from": "wf-manager",
+  "id": "wf-e-int-manager-health",
+  "kind": "depends",
+  "label": "tracks",
+  "to": "wf-health"
+}

@@ -1,0 +1,7 @@
+{
+  "from": "con-twitch-egress",
+  "id": "con-e-con-twitch-egress-con-egress-registry-1",
+  "kind": "depends",
+  "label": "registers handlers",
+  "to": "con-egress-registry"
+}

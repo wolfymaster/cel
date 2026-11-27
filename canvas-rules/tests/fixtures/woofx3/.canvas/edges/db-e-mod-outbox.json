@@ -1,0 +1,7 @@
+{
+  "from": "db-svc-modules",
+  "id": "db-e-mod-outbox",
+  "kind": "writes",
+  "label": "event with change",
+  "to": "db-outbox"
+}

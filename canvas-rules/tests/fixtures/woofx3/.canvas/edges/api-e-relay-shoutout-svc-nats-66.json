@@ -1,0 +1,7 @@
+{
+  "from": "api-relay-shoutout",
+  "id": "api-e-relay-shoutout-svc-nats-66",
+  "kind": "subscribes",
+  "label": "engine.companion.dashboard_credential, engine.shoutout.enqueue",
+  "to": "svc-nats"
+}

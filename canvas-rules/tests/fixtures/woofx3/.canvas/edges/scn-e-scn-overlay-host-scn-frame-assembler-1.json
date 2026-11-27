@@ -1,0 +1,7 @@
+{
+  "from": "scn-overlay-host",
+  "id": "scn-e-scn-overlay-host-scn-frame-assembler-1",
+  "kind": "depends",
+  "label": "frames placements",
+  "to": "scn-frame-assembler"
+}

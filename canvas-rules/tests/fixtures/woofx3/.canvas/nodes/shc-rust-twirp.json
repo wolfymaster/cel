@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/rust/twirp",
+      "symbol": ""
+    }
+  ],
+  "contract": "Rust Twirp helper crate (woofx3-twirp) with the workflow client used by barkloader.",
+  "id": "shc-rust-twirp",
+  "kind": "library",
+  "name": "Rust Twirp transport",
+  "parent_id": "grp-shc-db",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

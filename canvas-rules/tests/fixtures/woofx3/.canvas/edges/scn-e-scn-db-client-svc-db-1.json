@@ -1,0 +1,7 @@
+{
+  "from": "scn-db-client",
+  "id": "scn-e-scn-db-client-svc-db-1",
+  "kind": "calls",
+  "label": "SceneService, SceneEventService, AlertService, OverlayTokenService, ModuleService widgets/resources, ModuleSettingService, StorageService, DatabaseRecordService, WidgetStatusService, CommonService.Ping",
+  "to": "svc-db"
+}

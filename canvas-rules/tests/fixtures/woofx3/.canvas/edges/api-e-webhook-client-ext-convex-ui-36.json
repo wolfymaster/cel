@@ -1,0 +1,7 @@
+{
+  "from": "api-webhook-client",
+  "id": "api-e-webhook-client-ext-convex-ui-36",
+  "kind": "calls",
+  "label": "HTTP callback / event stream delivery",
+  "to": "ext-convex-ui"
+}

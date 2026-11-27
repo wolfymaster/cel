@@ -1,0 +1,7 @@
+{
+  "from": "wf-manager",
+  "id": "wf-e-int-manager-engine",
+  "kind": "depends",
+  "label": "registers workflows",
+  "to": "wf-engine"
+}

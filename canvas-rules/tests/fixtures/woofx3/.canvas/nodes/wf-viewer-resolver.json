@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/viewer_resolver.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Resolves viewer identity and facts for runs, reading triggers and viewer facts from the db proxy.",
+  "id": "wf-viewer-resolver",
+  "kind": "module",
+  "name": "Viewer resolver",
+  "parent_id": "grp-wf-triggers",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "svc-connectors",
+  "id": "shm-e-dep-4",
+  "kind": "depends",
+  "label": "@woofx3/common cloudevents",
+  "to": "lib-shared-common"
+}

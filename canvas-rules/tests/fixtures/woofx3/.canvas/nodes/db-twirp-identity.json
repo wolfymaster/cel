@@ -1,0 +1,37 @@
+{
+  "code_refs": [
+    {
+      "path": "db/proto/v1/user.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/permission.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/group.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/client.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/setting.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/overlay_token.proto",
+      "symbol": ""
+    }
+  ],
+  "contract": "Twirp services ClientService, UserService, GroupService, PermissionService, SettingService, LocalUISettingService and OverlayTokenService defined in proto/v1. Served over HTTP POST /twirp/<pkg>.<Service>/<Method>.",
+  "id": "db-twirp-identity",
+  "kind": "protocol",
+  "name": "Twirp API: identity and settings",
+  "parent_id": "grp-db-twirp",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "scn-nats-subscriptions",
+  "id": "scn-e-scn-nats-subscriptions-svc-nats-2",
+  "kind": "subscribes",
+  "label": "widget.queue.skip, widget.queue.clear, widget.queue.replay, widget.queue.state",
+  "to": "svc-nats"
+}

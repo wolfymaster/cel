@@ -1,0 +1,7 @@
+{
+  "from": "scn-nats-subscriptions",
+  "id": "scn-e-scn-nats-subscriptions-svc-nats-1",
+  "kind": "subscribes",
+  "label": "ui.notify.alert",
+  "to": "svc-nats"
+}

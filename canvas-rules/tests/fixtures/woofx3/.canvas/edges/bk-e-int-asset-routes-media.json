@@ -1,0 +1,7 @@
+{
+  "from": "bk-asset-routes",
+  "id": "bk-e-int-asset-routes-media",
+  "kind": "depends",
+  "label": "uses",
+  "to": "bk-media"
+}

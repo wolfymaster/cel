@@ -1,0 +1,7 @@
+{
+  "from": "scn-overlay-client",
+  "id": "scn-e-scn-overlay-client-scn-lib-runtime-1",
+  "kind": "depends",
+  "label": "renders",
+  "to": "scn-lib-runtime"
+}

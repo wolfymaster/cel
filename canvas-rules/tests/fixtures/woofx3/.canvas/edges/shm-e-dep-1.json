@@ -1,0 +1,7 @@
+{
+  "from": "svc-barkloader",
+  "id": "shm-e-dep-1",
+  "kind": "depends",
+  "label": "rust cloudevents, runtime, logging",
+  "to": "lib-shared-common"
+}

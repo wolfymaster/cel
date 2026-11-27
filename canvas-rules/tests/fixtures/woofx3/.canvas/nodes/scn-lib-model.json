@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/scene/model",
+      "symbol": ""
+    }
+  ],
+  "contract": "Composition document, type registry, timeline, placement and legacy alert conversion (@woofx3/scene/model).",
+  "id": "scn-lib-model",
+  "kind": "library",
+  "name": "Scene model",
+  "parent_id": "grp-scn-client",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "con-served-subjects",
+  "id": "con-e-con-served-subjects-svc-nats-1",
+  "kind": "subscribes",
+  "label": "twitchapi, engine.obs.command, engine.obs.options, engine.obs.status, engine.obs.browser_source.refresh",
+  "to": "svc-nats"
+}

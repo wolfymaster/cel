@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/golang/db",
+      "symbol": ""
+    },
+    {
+      "path": "shared/clients/golang/db/client.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Generated Twirp clients and protobuf types for every db service, plus a hand-written client wrapper (NewClient).",
+  "id": "shc-go-db",
+  "kind": "library",
+  "name": "Go db client",
+  "parent_id": "grp-shc-db",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

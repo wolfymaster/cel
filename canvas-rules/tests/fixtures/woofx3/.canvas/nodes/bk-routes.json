@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/routes",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/app/src/routes/functions.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "actix routes: /functions (upload, register, delete, list, versions, rollback), /widgets/{module}/{id}/frame, /themes, /storage/reload, /archives, /echo, /modules/{id}/oauth.",
+  "id": "bk-routes",
+  "kind": "handler",
+  "name": "HTTP routes",
+  "parent_id": "grp-bk-http",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

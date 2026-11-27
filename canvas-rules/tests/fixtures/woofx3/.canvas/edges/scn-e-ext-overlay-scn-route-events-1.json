@@ -1,0 +1,7 @@
+{
+  "from": "ext-overlay",
+  "id": "scn-e-ext-overlay-scn-route-events-1",
+  "kind": "calls",
+  "label": "GET /scene/:id/events SSE, POST acks",
+  "to": "scn-route-events"
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/contract",
+      "symbol": ""
+    }
+  ],
+  "contract": "Shared types for scene config, the SSE delivery stream and acknowledgement posts, media URLs and alert delivery.",
+  "id": "scn-overlay-contract",
+  "kind": "protocol",
+  "name": "Overlay wire contract",
+  "parent_id": "grp-scn-client",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

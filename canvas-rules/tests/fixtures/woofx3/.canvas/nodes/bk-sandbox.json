@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/lib_sandbox/src/sandbox.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/lib_sandbox/src/function_executor.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Executes module functions with per-module permissions and limits; host bindings expose only declared capabilities.",
+  "id": "bk-sandbox",
+  "kind": "library",
+  "name": "Sandbox (lib_sandbox)",
+  "parent_id": "grp-bk-sandbox",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

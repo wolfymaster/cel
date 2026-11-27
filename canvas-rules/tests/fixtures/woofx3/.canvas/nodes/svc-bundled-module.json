@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "modules/woofx3",
+      "symbol": ""
+    },
+    {
+      "path": "modules/woofx3/manifest.json",
+      "symbol": ""
+    }
+  ],
+  "contract": "System module declaring the engine's built-in resource kinds (counter, queue, timer, schedule), their functions and widgets, installed through the normal module path.",
+  "id": "svc-bundled-module",
+  "kind": "module",
+  "name": "Bundled woofx3 module",
+  "parent_id": "grp-sys-core",
+  "tags": [
+    "level:2",
+    "area:modules"
+  ]
+}

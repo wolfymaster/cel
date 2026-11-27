@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene/widget-catalog.ts",
+      "symbol": "WidgetCatalog"
+    }
+  ],
+  "contract": "Cached list of installed widgets from the db proxy used to resolve placements.",
+  "id": "scn-widget-catalog",
+  "kind": "module",
+  "name": "Widget catalog",
+  "parent_id": "grp-scn-hosting",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

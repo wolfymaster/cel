@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene/media-proxy.ts",
+      "symbol": "MediaProxy"
+    }
+  ],
+  "contract": "Signs proxy URLs for external media that barkloader fetches on behalf of sandboxed frames.",
+  "id": "scn-media-proxy",
+  "kind": "module",
+  "name": "Media proxy signer",
+  "parent_id": "grp-scn-hosting",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

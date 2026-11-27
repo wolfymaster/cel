@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host/served-subjects.ts",
+      "symbol": "ServedSubjects"
+    }
+  ],
+  "contract": "Holds each adapter's request subscriptions for the whole process lifetime and holds, answers or refuses each request by adapter state (twitchapi, engine.obs.command/options/status/browser_source.refresh).",
+  "id": "con-served-subjects",
+  "kind": "handler",
+  "name": "Adapter served subjects",
+  "parent_id": "grp-con-host-runtime",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

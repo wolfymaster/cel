@@ -1,0 +1,7 @@
+{
+  "from": "scn-nats-subscriptions",
+  "id": "scn-e-scn-nats-subscriptions-svc-nats-4",
+  "kind": "subscribes",
+  "label": "module.storage.*.changed",
+  "to": "svc-nats"
+}

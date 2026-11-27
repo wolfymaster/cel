@@ -1,0 +1,7 @@
+{
+  "from": "wf-facts",
+  "id": "wf-e-db-facts",
+  "kind": "calls",
+  "label": "ListFactDefinitions, ApplyFactDeltas",
+  "to": "svc-db"
+}

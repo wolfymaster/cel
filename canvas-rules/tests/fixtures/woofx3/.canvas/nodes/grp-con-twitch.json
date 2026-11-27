@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/adapters/twitch",
+      "symbol": ""
+    }
+  ],
+  "contract": "Twitch integration: EventSub subscriptions, Helix calls, egress handlers and the send, shoutout and ad-break queues.",
+  "id": "grp-con-twitch",
+  "kind": "subsystem",
+  "name": "Twitch adapter",
+  "parent_id": "svc-connectors",
+  "tags": [
+    "area:platform"
+  ]
+}

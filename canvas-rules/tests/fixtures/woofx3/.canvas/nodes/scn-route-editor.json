@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/routes/editor.ts",
+      "symbol": "editorSocketHandlers"
+    }
+  ],
+  "contract": "WebSocket /scene/:id/edit speaking the scene-editor protocol to SceneDocuments.",
+  "id": "scn-route-editor",
+  "kind": "handler",
+  "name": "Scene editor socket",
+  "parent_id": "grp-scn-http",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

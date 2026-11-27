@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host/host.ts",
+      "symbol": "Host"
+    }
+  ],
+  "contract": "Owns the host scope: builds the scoped bus, supervisor, served subjects, settings watcher, live status, platform gateway, companion gateway, chat and moderation, and starts them in order. Exposes Host start/stop.",
+  "id": "con-host",
+  "kind": "module",
+  "name": "Adapter host",
+  "parent_id": "grp-con-host-runtime",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/rust/cloudevents",
+      "symbol": ""
+    }
+  ],
+  "contract": "CloudEvent types for the Rust services (crate woofx3-cloudevents).",
+  "id": "shm-rust-cloudevents",
+  "kind": "library",
+  "name": "Rust CloudEvents",
+  "parent_id": "grp-shm-cloudevents",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

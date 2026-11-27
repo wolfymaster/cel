@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/moderation/service.ts",
+      "symbol": "ModerationService"
+    }
+  ],
+  "contract": "Evaluates each chat line against enabled filters and applies actions through the platform gateway; publishes moderation.action.taken.",
+  "id": "con-moderation-service",
+  "kind": "handler",
+  "name": "Moderation service",
+  "parent_id": "grp-con-moderation",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

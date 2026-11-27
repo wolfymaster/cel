@@ -1,0 +1,7 @@
+{
+  "from": "api-stream-sessions",
+  "id": "api-e-stream-sessions-svc-nats-54",
+  "kind": "publishes",
+  "label": "session started/ended, stream status requested, module.storage.<ns>.changed",
+  "to": "svc-nats"
+}

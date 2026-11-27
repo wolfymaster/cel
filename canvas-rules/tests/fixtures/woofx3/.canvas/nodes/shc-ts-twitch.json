@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/twitch",
+      "symbol": ""
+    }
+  ],
+  "contract": "Twitch OAuth, access token strategies and dashboard auth provider.",
+  "id": "shc-ts-twitch",
+  "kind": "library",
+  "name": "Twitch client",
+  "parent_id": "grp-shc-services",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

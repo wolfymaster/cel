@@ -1,0 +1,7 @@
+{
+  "from": "wf-actions",
+  "id": "wf-e-db-alert",
+  "kind": "calls",
+  "label": "AlertService, DbProxyClient",
+  "to": "svc-db"
+}

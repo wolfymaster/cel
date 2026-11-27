@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Takes engine events from the bus to the UI: the event stream and broadcaster, the event catalog, db change projection, user event recording and stream sessions.",
+  "id": "grp-api-events",
+  "kind": "subsystem",
+  "name": "Event pipeline",
+  "parent_id": "svc-api",
+  "tags": [
+    "area:ui-bridge"
+  ]
+}

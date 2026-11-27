@@ -1,0 +1,212 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use canvas_app::{Error as AppError, LayerStoreKind, NamedSource, RepoConfig, SourceSpec, check_unique};
+use clap::{ArgGroup, Parser};
+use thiserror::Error;
+
+use crate::layout::LayoutConfig;
+
+pub const DEFAULT_BIND: &str = "127.0.0.1:7878";
+/// How long open connections get to finish after a shutdown signal before the server gives up on them.
+pub const DEFAULT_SHUTDOWN_TIMEOUT_SECS: u64 = 10;
+/// Longest shutdown wait accepted; a typo like 100000 should not turn a stuck exit into a hang.
+pub const MAX_SHUTDOWN_TIMEOUT_SECS: u64 = 300;
+
+/// Longest repo poll interval accepted; a typo like 100000 would make branches look frozen for a day.
+pub const MAX_POLL_INTERVAL_SECS: u64 = 3600;
+
+/// Longest fetch interval accepted: a day. Larger values are almost certainly a typo for seconds.
+pub const MAX_FETCH_INTERVAL_SECS: u64 = 86_400;
+
+const DEFAULT_SSE_KEEP_ALIVE: Duration = Duration::from_secs(15);
+const DEFAULT_STREAM_QUEUE: usize = 64;
+
+/// Raw command line. Sources and layer names are parsed by clap through their `FromStr`;
+/// `ServerConfig::try_from` checks what spans arguments.
+#[derive(Debug, Parser)]
+#[command(
+    name = "canvas-server",
+    about = "Serves a canvas model and its branch layers as a live diagram",
+    group(ArgGroup::new("model").required(true).args(["base", "repo"])),
+)]
+pub struct Cli {
+    /// Model of main: a directory holding `.canvas/`, or `<repo-dir>@<rev>` for `.canvas/` at a git revision.
+    /// Layers are fixed at startup. Exclusive with --repo.
+    #[arg(long, value_name = "SOURCE")]
+    pub base: Option<SourceSpec>,
+
+    /// A branch layer, loaded from the same kinds of source as the base. Repeatable; only with --base.
+    #[arg(long = "layer", value_name = "NAME=SOURCE", conflicts_with = "repo")]
+    pub layers: Vec<NamedSource>,
+
+    /// Repo mode: a directory inside a git work tree. The default branch is the base; every other
+    /// branch whose `.canvas/` differs from it and is not merged into it is a live read-only layer,
+    /// found by polling. Exclusive with --base.
+    #[arg(long, value_name = "PATH")]
+    pub repo: Option<PathBuf>,
+
+    /// Name of the default branch, overriding the manifest and git's own hints. Only with --repo.
+    #[arg(long, value_name = "BRANCH", conflicts_with = "base")]
+    pub default_branch: Option<String>,
+
+    /// Also offer remote-tracking branches (`origin/x`) as layers. Only with --repo.
+    #[arg(long, conflicts_with = "base")]
+    pub include_remote: bool,
+
+    /// Also offer the uncommitted `.canvas/` of the working tree as the layer `HEAD`. Only with --repo.
+    #[arg(long, conflicts_with = "base")]
+    pub include_working_tree: bool,
+
+    /// Seconds between two polls of the repository; 1 to 3600, default 2. Only with --repo.
+    #[arg(
+        long,
+        value_name = "SECS",
+        conflicts_with = "base",
+        value_parser = clap::value_parser!(u64).range(1..=MAX_POLL_INTERVAL_SECS),
+    )]
+    pub poll_interval: Option<u64>,
+
+    /// Seconds between two fetches of `origin`, so branches pushed by others show up as layers;
+    /// 0 to 86400, default 0, which never fetches. A fetch never pushes. Only with --repo.
+    #[arg(
+        long,
+        value_name = "SECS",
+        conflicts_with = "base",
+        value_parser = clap::value_parser!(u64).range(0..=MAX_FETCH_INTERVAL_SECS),
+    )]
+    pub fetch_interval: Option<u64>,
+
+    /// Where layer state (lifecycle, specs, drafted changes) is kept: `memory`, lost on restart
+    /// (default), or `git`, in hidden refs of the repository so it survives restarts. Only with
+    /// --repo.
+    #[arg(long, value_name = "STORE", conflicts_with = "base")]
+    pub layer_store: Option<LayerStoreKind>,
+
+    #[arg(long, value_name = "ADDR", default_value = DEFAULT_BIND)]
+    pub bind: SocketAddr,
+
+    /// Extra `Host` header values the MCP endpoint accepts besides loopback and the bind address.
+    /// Needed when a non-loopback server is reached under another name.
+    #[arg(long = "allow-host", value_name = "HOST")]
+    pub allowed_hosts: Vec<String>,
+
+    /// Seconds to wait for open connections after SIGINT or SIGTERM.
+    #[arg(
+        long,
+        value_name = "SECS",
+        default_value_t = DEFAULT_SHUTDOWN_TIMEOUT_SECS,
+        value_parser = clap::value_parser!(u64).range(1..=MAX_SHUTDOWN_TIMEOUT_SECS),
+    )]
+    pub shutdown_timeout: u64,
+}
+
+/// Tunables of one SSE stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamConfig {
+    /// Interval of the comment lines that keep idle connections open through proxies.
+    pub keep_alive: Duration,
+    /// Events queued for a slow client before its stream task waits for it.
+    pub queue: usize,
+}
+
+impl Default for StreamConfig {
+    fn default() -> Self {
+        Self { keep_alive: DEFAULT_SSE_KEEP_ALIVE, queue: DEFAULT_STREAM_QUEUE }
+    }
+}
+
+impl StreamConfig {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.keep_alive.is_zero() {
+            return Err("stream keep_alive must be greater than zero");
+        }
+        if self.queue == 0 {
+            return Err("stream queue must be greater than zero");
+        }
+        Ok(())
+    }
+}
+
+/// Where the served model comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModelSource {
+    /// A base and branch layers fixed at startup.
+    Fixed { base: SourceSpec, layers: Vec<NamedSource> },
+    /// The default branch of a git repository as the base, other branches as layers kept current by polling.
+    Repo { path: PathBuf, config: RepoConfig },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerConfig {
+    pub source: ModelSource,
+    pub bind: SocketAddr,
+    pub allowed_hosts: Vec<String>,
+    pub shutdown_timeout: Duration,
+    pub layout: LayoutConfig,
+    pub stream: StreamConfig,
+}
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("--layer: {0}")]
+    Layers(#[source] Box<AppError>),
+    #[error("exactly one of --base and --repo is required")]
+    ModelSource,
+    #[error("--repo {0:?} is not a directory")]
+    RepoPath(PathBuf),
+    #[error("--layer-store {0} needs --repo: only a repository can hold layer state")]
+    LayerStoreNeedsRepo(LayerStoreKind),
+    #[error("repo options: {0}")]
+    Repo(#[source] Box<AppError>),
+    #[error("--allow-host {0:?} must be a bare host name or address, without scheme, path or spaces")]
+    AllowedHost(String),
+}
+
+impl TryFrom<Cli> for ServerConfig {
+    type Error = ConfigError;
+
+    fn try_from(cli: Cli) -> Result<Self, ConfigError> {
+        let source = match (cli.base, cli.repo) {
+            (Some(base), None) => {
+                if let Some(kind @ LayerStoreKind::Git) = cli.layer_store {
+                    return Err(ConfigError::LayerStoreNeedsRepo(kind));
+                }
+                check_unique(&cli.layers).map_err(|e| ConfigError::Layers(Box::new(e)))?;
+                ModelSource::Fixed { base, layers: cli.layers }
+            }
+            (None, Some(path)) => {
+                if !path.is_dir() {
+                    return Err(ConfigError::RepoPath(path));
+                }
+                let defaults = RepoConfig::default();
+                let config = RepoConfig {
+                    poll_interval: cli.poll_interval.map_or(defaults.poll_interval, Duration::from_secs),
+                    include_remote: cli.include_remote,
+                    include_working_tree: cli.include_working_tree,
+                    default_branch: cli.default_branch,
+                    // 0 turns fetching off.
+                    fetch_interval: cli.fetch_interval.filter(|secs| *secs > 0).map(Duration::from_secs),
+                    layer_store: cli.layer_store.unwrap_or(defaults.layer_store),
+                    ..defaults
+                };
+                config.validate().map_err(|e| ConfigError::Repo(Box::new(e)))?;
+                ModelSource::Repo { path, config }
+            }
+            // Clap's group prevents this for parsed arguments; a hand-built `Cli` can still get here.
+            _ => return Err(ConfigError::ModelSource),
+        };
+        if let Some(bad) = cli.allowed_hosts.iter().find(|h| h.is_empty() || h.contains(['/', ' ', '@'])) {
+            return Err(ConfigError::AllowedHost(bad.clone()));
+        }
+        Ok(Self {
+            source,
+            bind: cli.bind,
+            allowed_hosts: cli.allowed_hosts,
+            shutdown_timeout: Duration::from_secs(cli.shutdown_timeout),
+            layout: LayoutConfig::default(),
+            stream: StreamConfig::default(),
+        })
+    }
+}

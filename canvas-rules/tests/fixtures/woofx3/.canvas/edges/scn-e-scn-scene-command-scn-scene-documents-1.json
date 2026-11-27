@@ -1,0 +1,7 @@
+{
+  "from": "scn-scene-command",
+  "id": "scn-e-scn-scene-command-scn-scene-documents-1",
+  "kind": "depends",
+  "label": "applies ops",
+  "to": "scn-scene-documents"
+}

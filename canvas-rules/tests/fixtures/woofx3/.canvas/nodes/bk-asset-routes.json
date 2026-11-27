@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/routes/assets.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/app/src/routes/media.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/app/src/services/upload_token.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Signed upload URLs, PUT upload, /assets/process, media streaming and asset reads with token auth and upload limits.",
+  "id": "bk-asset-routes",
+  "kind": "handler",
+  "name": "Asset upload and media routes",
+  "parent_id": "grp-bk-http",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

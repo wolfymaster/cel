@@ -1,0 +1,7 @@
+{
+  "from": "db-repository",
+  "id": "db-e-repo-sys-w",
+  "kind": "writes",
+  "label": "",
+  "to": "db-store-system"
+}

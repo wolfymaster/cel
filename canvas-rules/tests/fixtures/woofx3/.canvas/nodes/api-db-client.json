@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/db-client.ts",
+      "symbol": "DbClient"
+    },
+    {
+      "path": "api/src/db-service.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "DbClient wraps the generated Twirp clients of the db proxy with unwrap/error mapping (DbError); DbService adapts it to the runtime Service lifecycle with ping health check.",
+  "id": "api-db-client",
+  "kind": "module",
+  "name": "DB proxy client wrapper",
+  "parent_id": "grp-api-core",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

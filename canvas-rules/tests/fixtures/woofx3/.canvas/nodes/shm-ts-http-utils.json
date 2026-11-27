@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/typescript/http",
+      "symbol": ""
+    },
+    {
+      "path": "shared/common/typescript/integrations",
+      "symbol": ""
+    },
+    {
+      "path": "shared/common/typescript/templates",
+      "symbol": ""
+    }
+  ],
+  "contract": "Request guard, secrets handling, integration settings, command-variable templates and shared types.",
+  "id": "shm-ts-http-utils",
+  "kind": "module",
+  "name": "TypeScript HTTP and misc helpers",
+  "parent_id": "grp-shm-runtime",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "api-convex-webhook-client",
+  "id": "api-e-convex-webhook-client-ext-convex-ui-37",
+  "kind": "calls",
+  "label": "HMAC-signed HTTP webhook",
+  "to": "ext-convex-ui"
+}

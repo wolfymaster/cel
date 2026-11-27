@@ -1,0 +1,7 @@
+{
+  "from": "api-rpc-session",
+  "id": "api-e-rpc-session-api-routes-core-7",
+  "kind": "depends",
+  "label": "route groups",
+  "to": "api-routes-core"
+}

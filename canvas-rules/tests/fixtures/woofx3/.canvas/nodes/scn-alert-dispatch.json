@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/events/alert-dispatch.ts",
+      "symbol": "presentAlertDeliveries"
+    }
+  ],
+  "contract": "Turns a ui.notify.alert envelope into per-placement deliveries and records alert lifecycle.",
+  "id": "scn-alert-dispatch",
+  "kind": "handler",
+  "name": "Alert dispatch",
+  "parent_id": "grp-scn-delivery",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

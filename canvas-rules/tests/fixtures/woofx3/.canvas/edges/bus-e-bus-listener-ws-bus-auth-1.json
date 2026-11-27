@@ -1,0 +1,7 @@
+{
+  "from": "bus-listener-ws",
+  "id": "bus-e-bus-listener-ws-bus-auth-1",
+  "kind": "depends",
+  "label": "token required",
+  "to": "bus-auth"
+}

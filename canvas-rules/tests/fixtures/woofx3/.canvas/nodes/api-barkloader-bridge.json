@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/barkloader-webhook-auth.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/context.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "WebSocket BarkloaderClient for running module functions plus bearer-authenticated HTTP to barkloader routes; verifies the barkloader processing webhook secret.",
+  "id": "api-barkloader-bridge",
+  "kind": "module",
+  "name": "Barkloader bridge",
+  "parent_id": "grp-api-auth",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

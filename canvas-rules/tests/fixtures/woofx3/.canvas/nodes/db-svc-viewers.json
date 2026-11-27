@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/services/user_event_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/viewer_fact_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/viewer_segment_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/user_page_submission_service.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Service layer for user events (aggregation and compaction), viewer facts and segments, user page form submissions and treats.",
+  "id": "db-svc-viewers",
+  "kind": "module",
+  "name": "Viewer and event services",
+  "parent_id": "grp-db-services",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

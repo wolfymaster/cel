@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": ""
+    }
+  ],
+  "contract": "Rules seeded from CLAUDE.md that constrain the components they connect to; each child is one checkable rule.",
+  "id": "invariants",
+  "kind": "group",
+  "name": "Invariants",
+  "parent_id": null,
+  "tags": [
+    "invariant"
+  ]
+}

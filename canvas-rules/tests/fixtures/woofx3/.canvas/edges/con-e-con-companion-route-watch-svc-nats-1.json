@@ -1,0 +1,7 @@
+{
+  "from": "con-companion-route-watch",
+  "id": "con-e-con-companion-route-watch-svc-nats-1",
+  "kind": "subscribes",
+  "label": "db.module.setting.updated.*",
+  "to": "svc-nats"
+}

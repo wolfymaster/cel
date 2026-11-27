@@ -1,0 +1,7 @@
+{
+  "from": "wf-viewer-resolver",
+  "id": "wf-e-db-viewer",
+  "kind": "calls",
+  "label": "ListTriggers, GetViewerFacts",
+  "to": "svc-db"
+}

@@ -1,0 +1,7 @@
+{
+  "from": "db-workers",
+  "id": "db-e-workers-outbox",
+  "kind": "reads",
+  "label": "poll pending events",
+  "to": "db-outbox"
+}

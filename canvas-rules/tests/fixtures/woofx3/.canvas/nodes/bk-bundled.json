@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/bundled_modules.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/app/src/services/bundled_reconciler.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/app/src/services/module_drift.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Installs and reconciles the bundled woofx3 module at startup and detects module drift.",
+  "id": "bk-bundled",
+  "kind": "module",
+  "name": "Bundled module reconciler",
+  "parent_id": "grp-bk-lifecycle",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

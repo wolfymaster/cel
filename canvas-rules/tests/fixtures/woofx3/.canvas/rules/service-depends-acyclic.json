@@ -1,0 +1,10 @@
+{
+  "engine": "predicate",
+  "format": 1,
+  "message": "service depends on itself through other services",
+  "name": "service-depends-acyclic",
+  "severity": "must",
+  "spec": {
+    "kind": "service-depends-acyclic"
+  }
+}

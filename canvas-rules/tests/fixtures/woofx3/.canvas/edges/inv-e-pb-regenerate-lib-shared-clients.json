@@ -1,0 +1,7 @@
+{
+  "from": "inv-pb-regenerate",
+  "id": "inv-e-pb-regenerate-lib-shared-clients",
+  "kind": "constrains",
+  "label": "",
+  "to": "lib-shared-clients"
+}

@@ -1,0 +1,22 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Architecture"
+    }
+  ],
+  "contract": "Inter-service communication is done via events on the message bus, which follows the NATS interface and runs locally. Events are formatted according to the CloudEvents specification.",
+  "id": "inv-bus-cloudevents",
+  "kind": "invariant",
+  "name": "Services talk over the bus in CloudEvents",
+  "parent_id": "grp-inv-contracts",
+  "props": {
+    "check": "rule:bus-cloudevents",
+    "severity": "must",
+    "source": "CLAUDE.md#Architecture"
+  },
+  "tags": [
+    "invariant",
+    "area:events"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene/token-resolver.ts",
+      "symbol": "OverlayTokenResolver"
+    }
+  ],
+  "contract": "Resolves opaque overlay tokens to a scene id through the db proxy with a TTL cache and uniform failure.",
+  "id": "scn-token-resolver",
+  "kind": "module",
+  "name": "Overlay token resolver",
+  "parent_id": "grp-scn-hosting",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

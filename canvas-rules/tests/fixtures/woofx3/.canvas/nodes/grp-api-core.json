@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Process wiring and the transports of the API: HTTP and WebSocket serving, the RPC session surface, the bus and db connections, and readiness.",
+  "id": "grp-api-core",
+  "kind": "subsystem",
+  "name": "Application and transport",
+  "parent_id": "svc-api",
+  "tags": [
+    "area:ui-bridge"
+  ]
+}

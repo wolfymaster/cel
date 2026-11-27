@@ -1,0 +1,7 @@
+{
+  "from": "con-companion-gateway",
+  "id": "con-e-con-companion-gateway-con-companion-route-watch-1",
+  "kind": "depends",
+  "label": "route watch",
+  "to": "con-companion-route-watch"
+}

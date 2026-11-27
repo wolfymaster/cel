@@ -1,0 +1,7 @@
+{
+  "from": "db-routes",
+  "id": "db-e-routes-scene",
+  "kind": "calls",
+  "label": "Twirp handlers",
+  "to": "db-svc-scene"
+}

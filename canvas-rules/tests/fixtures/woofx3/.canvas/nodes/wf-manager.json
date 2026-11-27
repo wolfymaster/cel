@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/manager.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Loads, registers and unregisters workflows and triggers; fronts health tracking.",
+  "id": "wf-manager",
+  "kind": "module",
+  "name": "Workflow manager",
+  "parent_id": "grp-wf-lifecycle",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

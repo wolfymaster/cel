@@ -1,0 +1,7 @@
+{
+  "from": "svc-db",
+  "id": "db-e-db-libs2",
+  "kind": "depends",
+  "label": "clients/db, clients/nats",
+  "to": "lib-shared-clients"
+}

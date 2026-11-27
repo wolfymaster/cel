@@ -1,0 +1,34 @@
+[package]
+name = "canvas-server"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+canvas-app = { path = "../canvas-app" }
+canvas-core = { path = "../canvas-core" }
+canvas-mcp = { path = "../canvas-mcp" }
+canvas-rules = { path = "../canvas-rules" }
+axum = "0.8.9"
+clap = { version = "4.6.8", features = ["derive"] }
+rmcp = { version = "=3.12.0", features = ["server", "transport-streamable-http-server"] }
+datastar = { version = "0.4.2", features = ["axum"] }
+graphlay = { version = "0.4.0", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-stream = "0.1.19"
+tokio-util = "0.7.20"
+tracing = "0.1"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+rmcp = { version = "=3.12.0", features = ["client", "transport-streamable-http-client-reqwest"] }
+proptest = "1.12.0"
+reqwest = { version = "0.12.28", default-features = false, features = ["json"] }
+tempfile = "3.27.0"

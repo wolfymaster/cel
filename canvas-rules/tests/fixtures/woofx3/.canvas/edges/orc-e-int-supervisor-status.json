@@ -1,0 +1,7 @@
+{
+  "from": "orc-supervisor",
+  "id": "orc-e-int-supervisor-status",
+  "kind": "depends",
+  "label": "reports",
+  "to": "orc-status"
+}

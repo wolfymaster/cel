@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "build/orchestrator",
+      "symbol": ""
+    },
+    {
+      "path": "build/orchestrator/main.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Supervisor for packaged builds: reads services.json, resolves secrets, starts services in dependency order, reports status and stops them on signal or stdin EOF.",
+  "id": "svc-orchestrator",
+  "kind": "service",
+  "name": "Process orchestrator",
+  "parent_id": "grp-sys-platform",
+  "tags": [
+    "level:2",
+    "area:infra"
+  ]
+}

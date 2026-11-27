@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Clients for the module host, the engine API and Twitch.",
+  "id": "grp-shc-services",
+  "kind": "subsystem",
+  "name": "Service clients",
+  "parent_id": "lib-shared-clients",
+  "tags": [
+    "area:shared"
+  ]
+}

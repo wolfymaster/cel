@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "services/nats/main.go",
+      "symbol": ""
+    },
+    {
+      "path": "services/nats/listen_test.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "WebSocket listener, default port 4225, with same-origin and allowed-origin checks; the transport the engine's clients use.",
+  "id": "bus-listener-ws",
+  "kind": "protocol",
+  "name": "NATS WebSocket listener",
+  "parent_id": "svc-nats",
+  "tags": [
+    "level:3",
+    "area:events"
+  ]
+}

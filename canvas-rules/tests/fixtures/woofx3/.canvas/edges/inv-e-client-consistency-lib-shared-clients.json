@@ -1,0 +1,7 @@
+{
+  "from": "inv-client-consistency",
+  "id": "inv-e-client-consistency-lib-shared-clients",
+  "kind": "constrains",
+  "label": "",
+  "to": "lib-shared-clients"
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/adapters/twitch/egress.ts",
+      "symbol": "twitchEgress"
+    }
+  ],
+  "contract": "Implements gateway egress actions on Twitch: chat.send/announce/pin/delete and moderation warn/timeout/ban.",
+  "id": "con-twitch-egress",
+  "kind": "handler",
+  "name": "Twitch egress handlers",
+  "parent_id": "grp-con-twitch",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "con-chat-dispatcher",
+  "id": "con-e-con-chat-dispatcher-svc-nats-1",
+  "kind": "subscribes",
+  "label": "user.message, command.created, command.updated, command.deleted",
+  "to": "svc-nats"
+}

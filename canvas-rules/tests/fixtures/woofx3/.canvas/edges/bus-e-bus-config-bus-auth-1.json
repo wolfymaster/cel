@@ -1,0 +1,7 @@
+{
+  "from": "bus-config",
+  "id": "bus-e-bus-config-bus-auth-1",
+  "kind": "depends",
+  "label": "token settings",
+  "to": "bus-auth"
+}

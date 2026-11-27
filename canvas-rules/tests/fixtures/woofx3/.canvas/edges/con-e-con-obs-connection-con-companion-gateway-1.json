@@ -1,0 +1,7 @@
+{
+  "from": "con-obs-connection",
+  "id": "con-e-con-obs-connection-con-companion-gateway-1",
+  "kind": "depends",
+  "label": "resolves OBS route",
+  "to": "con-companion-gateway"
+}

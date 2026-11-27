@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host/scoped-bus.ts",
+      "symbol": "ScopedBus"
+    }
+  ],
+  "contract": "Wraps the NATS client so each component may only publish, subscribe and request the subjects it was granted; counts traffic and refuses others.",
+  "id": "con-scoped-bus",
+  "kind": "module",
+  "name": "Scoped bus",
+  "parent_id": "grp-con-host-runtime",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

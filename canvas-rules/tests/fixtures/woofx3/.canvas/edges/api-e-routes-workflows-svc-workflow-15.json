@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-workflows",
+  "id": "api-e-routes-workflows-svc-workflow-15",
+  "kind": "calls",
+  "label": "execute/replay/cancel over NATS",
+  "to": "svc-workflow"
+}

@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host",
+      "symbol": ""
+    }
+  ],
+  "contract": "Starts, supervises and isolates adapters: the host, its supervisor, request and subject serving, and per-adapter scoped bus access.",
+  "id": "grp-con-host-runtime",
+  "kind": "subsystem",
+  "name": "Adapter host runtime",
+  "parent_id": "svc-connectors",
+  "tags": [
+    "area:platform"
+  ]
+}

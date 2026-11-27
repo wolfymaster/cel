@@ -1,0 +1,7 @@
+{
+  "from": "wf-triggers",
+  "id": "wf-e-sub-triggers",
+  "kind": "subscribes",
+  "label": "trigger event subjects",
+  "to": "svc-nats"
+}

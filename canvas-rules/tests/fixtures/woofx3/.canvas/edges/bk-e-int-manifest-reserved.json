@@ -1,0 +1,7 @@
+{
+  "from": "bk-manifest",
+  "id": "bk-e-int-manifest-reserved",
+  "kind": "depends",
+  "label": "checks events with",
+  "to": "bk-reserved"
+}

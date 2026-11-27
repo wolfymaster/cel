@@ -1,0 +1,7 @@
+{
+  "from": "db-svc-scene",
+  "id": "db-e-scene-repo",
+  "kind": "calls",
+  "label": "",
+  "to": "db-repository"
+}

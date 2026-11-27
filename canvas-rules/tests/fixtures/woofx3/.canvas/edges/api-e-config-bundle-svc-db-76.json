@@ -1,0 +1,7 @@
+{
+  "from": "api-config-bundle",
+  "id": "api-e-config-bundle-svc-db-76",
+  "kind": "calls",
+  "label": "read and write config resources",
+  "to": "svc-db"
+}

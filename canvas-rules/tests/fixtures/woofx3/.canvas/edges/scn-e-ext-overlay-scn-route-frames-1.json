@@ -1,0 +1,7 @@
+{
+  "from": "ext-overlay",
+  "id": "scn-e-ext-overlay-scn-route-frames-1",
+  "kind": "calls",
+  "label": "GET /frames/:moduleId/:manifestId",
+  "to": "scn-route-frames"
+}

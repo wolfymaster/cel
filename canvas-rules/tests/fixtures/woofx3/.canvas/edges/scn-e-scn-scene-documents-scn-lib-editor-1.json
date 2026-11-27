@@ -1,0 +1,7 @@
+{
+  "from": "scn-scene-documents",
+  "id": "scn-e-scn-scene-documents-scn-lib-editor-1",
+  "kind": "depends",
+  "label": "editor ops",
+  "to": "scn-lib-editor"
+}

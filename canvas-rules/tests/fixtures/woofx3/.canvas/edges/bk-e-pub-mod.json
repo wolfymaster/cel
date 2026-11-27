@@ -1,0 +1,7 @@
+{
+  "from": "bk-runtimes",
+  "id": "bk-e-pub-mod",
+  "kind": "publishes",
+  "label": "module events and module storage events",
+  "to": "svc-nats"
+}

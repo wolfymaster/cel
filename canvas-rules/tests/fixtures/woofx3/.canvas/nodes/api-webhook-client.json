@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/webhook-client.ts",
+      "symbol": "WebhookClient"
+    }
+  ],
+  "contract": "Delivers signed engine event envelopes to registered dashboard clients, preferring the live engine event stream and falling back to callback URLs with timeout and URL safety checks; supports request/reply to a client.",
+  "id": "api-webhook-client",
+  "kind": "module",
+  "name": "Dashboard webhook client",
+  "parent_id": "grp-api-emitters",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

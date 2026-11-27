@@ -1,0 +1,41 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/routes/resources.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/commands.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/ui-settings.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/analytics.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/inbound-webhooks.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/stream-sessions.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/viewer-facts.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "DB-backed routes for resources, actions, commands, databases, viewer facts, UI settings, user pages, events, dashboard stats, analytics, stream sessions and inbound webhooks.",
+  "id": "api-routes-data",
+  "kind": "handler",
+  "name": "Resource, settings and analytics routes",
+  "parent_id": "grp-api-routes",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

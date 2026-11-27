@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/projection.ts",
+      "symbol": "subscribeProjections"
+    },
+    {
+      "path": "api/src/outbox.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "subscribeProjections binds NATS db.* change subjects to mappers that turn a CloudEvent row into an engine webhook event, with malformed-payload handling; outbox helpers read rows from the envelope.",
+  "id": "api-projection",
+  "kind": "library",
+  "name": "Projection subscriber",
+  "parent_id": "grp-api-events",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

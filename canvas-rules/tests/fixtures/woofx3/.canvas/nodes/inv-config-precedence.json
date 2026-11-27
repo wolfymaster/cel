@@ -1,0 +1,22 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Configuration"
+    }
+  ],
+  "contract": "All services share .woofx3.json with the precedence environment variables, then ./.env, then .woofx3.json; a blank value never overrides a non-blank one from a lower source, and a missing file is not an error.",
+  "id": "inv-config-precedence",
+  "kind": "invariant",
+  "name": "One config file, fixed precedence",
+  "parent_id": "grp-inv-config",
+  "props": {
+    "check": "manual",
+    "severity": "must",
+    "source": "CLAUDE.md#Configuration"
+  },
+  "tags": [
+    "invariant",
+    "area:shared"
+  ]
+}

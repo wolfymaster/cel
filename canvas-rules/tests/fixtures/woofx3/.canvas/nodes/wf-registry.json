@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/internal/engine/registry.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "In-memory registry of validated workflow definitions, rejecting invalid publish steps and disabled workflows.",
+  "id": "wf-registry",
+  "kind": "store",
+  "name": "Workflow registry",
+  "parent_id": "grp-wf-engine",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

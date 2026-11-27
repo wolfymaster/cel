@@ -1,0 +1,49 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/command-event-handlers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/workflow-event-handlers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/workflow-group-event-handlers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/workflow-run-handlers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/scene-event-handlers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/widget-status-handlers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/module-event-handlers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/alert-log-handlers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/database-record-handlers.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Per-resource projections of db.<entity>.<verb>.* events (commands, workflows, groups, runs, scenes, widget status, modules, assets, resource instances, alerts, database records) into webhook events sent via the webhook client.",
+  "id": "api-projection-handlers",
+  "kind": "handler",
+  "name": "Db change projection handlers",
+  "parent_id": "grp-api-events",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

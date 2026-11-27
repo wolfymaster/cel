@@ -1,0 +1,7 @@
+{
+  "from": "svc-db",
+  "id": "db-e-db-libs",
+  "kind": "depends",
+  "label": "runtime, logging, config, cloudevents",
+  "to": "lib-shared-common"
+}

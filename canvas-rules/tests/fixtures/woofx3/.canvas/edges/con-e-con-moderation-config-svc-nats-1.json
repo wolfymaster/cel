@@ -1,0 +1,7 @@
+{
+  "from": "con-moderation-config",
+  "id": "con-e-con-moderation-config-svc-nats-1",
+  "kind": "subscribes",
+  "label": "moderation.config.updated",
+  "to": "svc-nats"
+}

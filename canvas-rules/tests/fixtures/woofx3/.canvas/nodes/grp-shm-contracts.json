@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/contracts",
+      "symbol": ""
+    }
+  ],
+  "contract": "JSON contracts and their generator, the platform gateway catalog and the condition operators shared by services.",
+  "id": "grp-shm-contracts",
+  "kind": "subsystem",
+  "name": "Contracts and conditions",
+  "parent_id": "lib-shared-common",
+  "tags": [
+    "area:shared"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/internal/types/types.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Workflow definition, event and execution types shared inside the engine.",
+  "id": "wf-types",
+  "kind": "library",
+  "name": "Workflow types",
+  "parent_id": "grp-wf-engine",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

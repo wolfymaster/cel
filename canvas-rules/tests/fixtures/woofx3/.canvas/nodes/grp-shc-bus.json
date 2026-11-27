@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Clients for the message bus in Go and TypeScript, and service discovery.",
+  "id": "grp-shc-bus",
+  "kind": "subsystem",
+  "name": "Bus and discovery clients",
+  "parent_id": "lib-shared-clients",
+  "tags": [
+    "area:shared"
+  ]
+}

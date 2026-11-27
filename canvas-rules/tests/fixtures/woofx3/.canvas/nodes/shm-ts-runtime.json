@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/typescript/runtime",
+      "symbol": ""
+    }
+  ],
+  "contract": "Application, runtime, config, data-dir, backoff and NATS monitor for TypeScript services.",
+  "id": "shm-ts-runtime",
+  "kind": "library",
+  "name": "TypeScript runtime lifecycle",
+  "parent_id": "grp-shm-runtime",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

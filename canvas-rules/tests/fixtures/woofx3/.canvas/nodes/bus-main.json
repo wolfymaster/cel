@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "services/nats/main.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Loads and validates config, builds the logger, starts the embedded nats-server, warns when unauthenticated and shuts down on SIGINT/SIGTERM.",
+  "id": "bus-main",
+  "kind": "module",
+  "name": "NATS server entrypoint",
+  "parent_id": "svc-nats",
+  "tags": [
+    "level:3",
+    "area:events"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/services/scene_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/scene_event_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/widget_status_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/stream_session_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/stream_gauge_service.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Service layer for scene documents and events, widget status, stream sessions (with compaction) and stream gauge samples.",
+  "id": "db-svc-scene",
+  "kind": "module",
+  "name": "Scene and stream services",
+  "parent_id": "grp-db-services",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

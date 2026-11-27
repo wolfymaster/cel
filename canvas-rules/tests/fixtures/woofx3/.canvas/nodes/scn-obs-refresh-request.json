@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/obs/refresh-request.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "On start, asks over the bus for OBS browser sources to refresh, with capped jittered retry.",
+  "id": "scn-obs-refresh-request",
+  "kind": "handler",
+  "name": "OBS refresh request",
+  "parent_id": "grp-scn-delivery",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

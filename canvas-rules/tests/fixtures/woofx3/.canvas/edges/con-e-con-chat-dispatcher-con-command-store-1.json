@@ -1,0 +1,7 @@
+{
+  "from": "con-chat-dispatcher",
+  "id": "con-e-con-chat-dispatcher-con-command-store-1",
+  "kind": "depends",
+  "label": "command lookup",
+  "to": "con-command-store"
+}

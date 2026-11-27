@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "docs/services/engine-callbacks.md",
+      "symbol": ""
+    }
+  ],
+  "contract": "The hosted woofx3-ui control plane (Convex plus React): registers engine instances, receives engine webhooks and proxies HTTP and WebSocket traffic to the engine.",
+  "id": "ext-convex-ui",
+  "kind": "actor",
+  "name": "Convex backend and UI",
+  "parent_id": null,
+  "tags": [
+    "area:ui-bridge",
+    "level:1"
+  ]
+}

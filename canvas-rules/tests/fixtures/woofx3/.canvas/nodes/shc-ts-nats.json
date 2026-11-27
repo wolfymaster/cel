@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/nats",
+      "symbol": ""
+    }
+  ],
+  "contract": "TypeScript NATS client (package @woofx3/nats): connection, messages, errors, typed publish/subscribe.",
+  "id": "shc-ts-nats",
+  "kind": "library",
+  "name": "TypeScript NATS client",
+  "parent_id": "grp-shc-bus",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

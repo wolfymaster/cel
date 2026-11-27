@@ -1,0 +1,7 @@
+{
+  "from": "db-workers",
+  "id": "db-e-workers-ack",
+  "kind": "subscribes",
+  "label": "db.ack.>",
+  "to": "svc-nats"
+}

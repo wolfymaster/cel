@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/nats_subscriber.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Adapts the shared NATS client to the triggers Subscriber interface.",
+  "id": "wf-nats-subscriber",
+  "kind": "module",
+  "name": "NATS subscriber adapter",
+  "parent_id": "grp-wf-triggers",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "db-repository",
+  "id": "db-e-repo-sys-r",
+  "kind": "reads",
+  "label": "",
+  "to": "db-store-system"
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host/host-requests.ts",
+      "symbol": "HostRequests"
+    }
+  ],
+  "contract": "Serves a bus request subject with a time budget, parse step, one reply per request and an error reply when it expires.",
+  "id": "con-host-requests",
+  "kind": "module",
+  "name": "Request/reply server",
+  "parent_id": "grp-con-host-runtime",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

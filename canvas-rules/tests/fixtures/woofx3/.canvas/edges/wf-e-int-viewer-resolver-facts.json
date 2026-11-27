@@ -1,0 +1,7 @@
+{
+  "from": "wf-viewer-resolver",
+  "id": "wf-e-int-viewer-resolver-facts",
+  "kind": "depends",
+  "label": "uses",
+  "to": "wf-facts"
+}

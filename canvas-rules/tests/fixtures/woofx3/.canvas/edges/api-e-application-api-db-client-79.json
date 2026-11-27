@@ -1,0 +1,7 @@
+{
+  "from": "api-application",
+  "id": "api-e-application-api-db-client-79",
+  "kind": "depends",
+  "label": "db service",
+  "to": "api-db-client"
+}

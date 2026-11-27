@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src",
+      "symbol": ""
+    }
+  ],
+  "contract": "One host process that supervises platform adapters (Twitch, OBS), the chat command pipeline, moderation, the platform gateway and the companion gateway. Exposes bus request/reply subjects (twitchapi, platform.gateway.*, engine.obs.*, engine.companion.*) and a health HTTP endpoint.",
+  "id": "svc-connectors",
+  "kind": "service",
+  "name": "Chat and platform connectors host",
+  "parent_id": "grp-sys-edge",
+  "tags": [
+    "level:2",
+    "area:platform"
+  ]
+}

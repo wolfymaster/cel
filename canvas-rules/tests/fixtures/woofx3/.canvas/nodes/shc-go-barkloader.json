@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/golang/barkloader",
+      "symbol": ""
+    }
+  ],
+  "contract": "Hand-written Go client for invoking functions on barkloader (client.go, config.go).",
+  "id": "shc-go-barkloader",
+  "kind": "library",
+  "name": "Go barkloader client",
+  "parent_id": "grp-shc-services",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

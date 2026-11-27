@@ -1,0 +1,7 @@
+{
+  "from": "wf-engine",
+  "id": "wf-e-int-engine-run-recorder",
+  "kind": "depends",
+  "label": "reports runs",
+  "to": "wf-run-recorder"
+}

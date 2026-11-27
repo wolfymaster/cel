@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/readiness.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/health.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Tracks HEARTBEAT bus messages and backs GET /ready: db proxy up, migrations applied, barkloader heartbeat fresh.",
+  "id": "api-readiness",
+  "kind": "handler",
+  "name": "Readiness and heartbeats",
+  "parent_id": "grp-api-core",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

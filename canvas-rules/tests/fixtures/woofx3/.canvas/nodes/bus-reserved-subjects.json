@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/contracts/reserved-subjects.json",
+      "symbol": ""
+    }
+  ],
+  "contract": "Shared JSON list of command, engine-asserted and upload-reserved subject prefixes, generated into Go, TypeScript and Rust consumers that enforce them.",
+  "id": "bus-reserved-subjects",
+  "kind": "protocol",
+  "name": "Reserved subjects contract",
+  "parent_id": "svc-nats",
+  "tags": [
+    "level:3",
+    "area:events"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene",
+      "symbol": ""
+    }
+  ],
+  "contract": "Loads, encodes, edits and persists scenes: the document model, codec, commands, writeback, repair backups and the db client.",
+  "id": "grp-scn-documents",
+  "kind": "subsystem",
+  "name": "Scene documents",
+  "parent_id": "svc-scenemanager",
+  "tags": [
+    "area:scene"
+  ]
+}

@@ -1,0 +1,33 @@
+[package]
+name = "canvas-cli"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lib]
+name = "canvas_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "canvas"
+path = "src/main.rs"
+
+[dependencies]
+canvas-app = { path = "../canvas-app" }
+canvas-core = { path = "../canvas-core" }
+canvas-extract = { path = "../canvas-extract" }
+canvas-rules = { path = "../canvas-rules" }
+canvas-server = { path = "../canvas-server" }
+globset = "0.4"
+clap = { version = "4.6.8", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "signal"] }
+toml = "1.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"

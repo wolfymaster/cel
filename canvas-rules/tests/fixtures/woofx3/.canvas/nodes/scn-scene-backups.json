@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene/scene-backups.ts",
+      "symbol": "dbSceneBackupStore"
+    }
+  ],
+  "contract": "Stores backups of stored scene columns before an engine.scene.repair.",
+  "id": "scn-scene-backups",
+  "kind": "store",
+  "name": "Scene repair backups",
+  "parent_id": "grp-scn-documents",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

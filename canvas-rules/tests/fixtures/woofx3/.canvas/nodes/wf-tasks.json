@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/internal/tasks",
+      "symbol": ""
+    }
+  ],
+  "contract": "Task implementations a step can use: action, condition, wait, log, nested workflow; registered in a task registry.",
+  "id": "wf-tasks",
+  "kind": "module",
+  "name": "Task types",
+  "parent_id": "grp-wf-engine",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "scn-nats-subscriptions",
+  "id": "scn-e-scn-nats-subscriptions-svc-nats-5",
+  "kind": "subscribes",
+  "label": "db.module.resource.instance.updated.*",
+  "to": "svc-nats"
+}

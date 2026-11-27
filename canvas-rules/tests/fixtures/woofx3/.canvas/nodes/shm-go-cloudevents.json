@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/golang/cloudevents",
+      "symbol": ""
+    },
+    {
+      "path": "shared/common/golang/cloudevents/reserved.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "CloudEvent envelope, subject builders, reserved-subject checks, heartbeat events and message bus helpers.",
+  "id": "shm-go-cloudevents",
+  "kind": "library",
+  "name": "Go CloudEvents",
+  "parent_id": "grp-shm-cloudevents",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "api-readiness",
+  "id": "api-e-readiness-svc-nats-74",
+  "kind": "subscribes",
+  "label": "HEARTBEAT",
+  "to": "svc-nats"
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/actions.go",
+      "symbol": ""
+    },
+    {
+      "path": "workflow/database_actions.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Engine action handlers (alerts, platform sends, scene commands, viewer facts, database actions) registered with the engine.",
+  "id": "wf-actions",
+  "kind": "module",
+  "name": "Built-in actions",
+  "parent_id": "grp-wf-engine",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

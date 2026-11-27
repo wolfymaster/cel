@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Code style and programming principles"
+    }
+  ],
+  "contract": "Tiger Style: use assertions and invariants so a service never continues in an undesirable or inconsistent state.",
+  "id": "inv-fail-fast",
+  "kind": "invariant",
+  "name": "Fail fast and assert invariants",
+  "parent_id": "grp-inv-config",
+  "props": {
+    "check": "manual",
+    "severity": "should",
+    "source": "CLAUDE.md#Code style and programming principles"
+  },
+  "tags": [
+    "invariant"
+  ]
+}

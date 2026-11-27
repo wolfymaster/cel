@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-data",
+  "id": "api-e-routes-data-svc-db-17",
+  "kind": "calls",
+  "label": "resource, command, ui-settings, analytics services",
+  "to": "svc-db"
+}

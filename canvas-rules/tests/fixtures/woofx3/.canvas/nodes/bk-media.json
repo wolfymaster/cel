@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/services/media_proxy.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/app/src/services/thumbnail.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/app/src/services/storage_settings.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Media proxy, frame cache, thumbnailing, media budget and storage settings for module assets.",
+  "id": "bk-media",
+  "kind": "module",
+  "name": "Media and thumbnails",
+  "parent_id": "grp-bk-services",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

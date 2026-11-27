@@ -1,0 +1,7 @@
+{
+  "from": "scn-route-assets",
+  "id": "scn-e-scn-route-assets-svc-barkloader-1",
+  "kind": "calls",
+  "label": "HTTP relay of storage, media and upload routes",
+  "to": "svc-barkloader"
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/scene_manager_url_resolver.go",
+      "symbol": ""
+    },
+    {
+      "path": "workflow/widget_visibility.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Resolves scene-manager URLs and widget visibility, emitting engine.scene.command messages.",
+  "id": "wf-scene-resolver",
+  "kind": "module",
+  "name": "Scene and widget helpers",
+  "parent_id": "grp-wf-outputs",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

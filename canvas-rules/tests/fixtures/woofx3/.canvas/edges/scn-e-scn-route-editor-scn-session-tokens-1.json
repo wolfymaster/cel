@@ -1,0 +1,7 @@
+{
+  "from": "scn-route-editor",
+  "id": "scn-e-scn-route-editor-scn-session-tokens-1",
+  "kind": "depends",
+  "label": "verifies editor token",
+  "to": "scn-session-tokens"
+}

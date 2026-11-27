@@ -1,0 +1,7 @@
+{
+  "from": "svc-db",
+  "id": "db-e-db-hb",
+  "kind": "publishes",
+  "label": "HEARTBEAT",
+  "to": "svc-nats"
+}

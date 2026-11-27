@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "db/database/models",
+      "symbol": ""
+    },
+    {
+      "path": "db/database/migrate",
+      "symbol": ""
+    }
+  ],
+  "contract": "Relational system database (PostgreSQL or SQLite) holding all engine entities and the db_events outbox table.",
+  "id": "db-store-system",
+  "kind": "store",
+  "name": "System database",
+  "parent_id": "grp-db-persistence",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

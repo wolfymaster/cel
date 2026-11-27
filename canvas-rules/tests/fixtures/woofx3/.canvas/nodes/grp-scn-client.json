@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/scene",
+      "symbol": ""
+    }
+  ],
+  "contract": "The browser side of an overlay: the page client, its wire contract, and the shared scene model, runtime renderer and editor core.",
+  "id": "grp-scn-client",
+  "kind": "subsystem",
+  "name": "Overlay client and scene library",
+  "parent_id": "svc-scenemanager",
+  "tags": [
+    "area:scene"
+  ]
+}

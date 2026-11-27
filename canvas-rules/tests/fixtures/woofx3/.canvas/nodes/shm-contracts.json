@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/contracts/reserved-subjects.json",
+      "symbol": ""
+    },
+    {
+      "path": "shared/common/contracts/platform-gateway.json",
+      "symbol": ""
+    },
+    {
+      "path": "shared/common/contracts/companion-gateway.json",
+      "symbol": ""
+    },
+    {
+      "path": "shared/common/contracts/testdata",
+      "symbol": ""
+    }
+  ],
+  "contract": "Source-of-truth contract files: reserved-subjects.json, platform-gateway.json, companion-gateway.json, with shared test fixtures.",
+  "id": "shm-contracts",
+  "kind": "module",
+  "name": "JSON contracts",
+  "parent_id": "grp-shm-contracts",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

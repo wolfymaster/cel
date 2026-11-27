@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/services/storage_schema.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "SQLite file with namespaced key/value rows for module storage, optionally replicated to S3-compatible storage.",
+  "id": "db-store-module-kv",
+  "kind": "store",
+  "name": "Module KV database",
+  "parent_id": "grp-db-persistence",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

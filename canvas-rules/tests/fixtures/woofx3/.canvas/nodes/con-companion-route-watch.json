@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/companion/route-watch.ts",
+      "symbol": "RouteWatch"
+    }
+  ],
+  "contract": "Watches module setting updates to re-evaluate endpoint routes.",
+  "id": "con-companion-route-watch",
+  "kind": "handler",
+  "name": "Companion route watch",
+  "parent_id": "grp-con-companion",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

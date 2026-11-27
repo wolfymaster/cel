@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "modules/woofx3/functions/timer.js",
+      "symbol": ""
+    }
+  ],
+  "contract": "Script implementing timer resource operations.",
+  "id": "mdl-fn-timer",
+  "kind": "module",
+  "name": "Timer function",
+  "parent_id": "svc-bundled-module",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

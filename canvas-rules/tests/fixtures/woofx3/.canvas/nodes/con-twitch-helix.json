@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/adapters/twitch/lib/helix.ts",
+      "symbol": "HELIX_OPERATIONS"
+    }
+  ],
+  "contract": "Validated Helix operation table and request builder used by twitchapi commands and egress.",
+  "id": "con-twitch-helix",
+  "kind": "module",
+  "name": "Twitch Helix operations",
+  "parent_id": "grp-con-twitch",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

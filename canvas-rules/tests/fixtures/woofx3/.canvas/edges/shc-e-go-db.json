@@ -1,0 +1,7 @@
+{
+  "from": "shc-go-db",
+  "id": "shc-e-go-db",
+  "kind": "calls",
+  "label": "Twirp client of every db service",
+  "to": "db-twirp-modules"
+}

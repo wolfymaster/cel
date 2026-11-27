@@ -1,0 +1,7 @@
+{
+  "from": "inv-bus-cloudevents",
+  "id": "inv-e-bus-cloudevents-lib-shared-common",
+  "kind": "constrains",
+  "label": "",
+  "to": "lib-shared-common"
+}

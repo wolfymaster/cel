@@ -1,0 +1,7 @@
+{
+  "from": "api-twitch-token-source",
+  "id": "api-e-twitch-token-source-ext-twitch-59",
+  "kind": "calls",
+  "label": "device login and token validation",
+  "to": "ext-twitch"
+}

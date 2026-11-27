@@ -1,0 +1,7 @@
+{
+  "from": "api-barkloader-bridge",
+  "id": "api-e-barkloader-bridge-svc-barkloader-73",
+  "kind": "calls",
+  "label": "WebSocket run function, HTTP routes",
+  "to": "svc-barkloader"
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "build/orchestrator/process_other.go",
+      "symbol": ""
+    },
+    {
+      "path": "build/orchestrator/process_windows.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Platform-specific child process setup and termination.",
+  "id": "orc-process",
+  "kind": "module",
+  "name": "Process control",
+  "parent_id": "svc-orchestrator",
+  "tags": [
+    "level:3",
+    "area:infra"
+  ]
+}

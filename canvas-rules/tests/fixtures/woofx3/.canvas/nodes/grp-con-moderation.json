@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/moderation",
+      "symbol": ""
+    }
+  ],
+  "contract": "Evaluates chat against configured moderation filters and stores the per-engine moderation settings.",
+  "id": "grp-con-moderation",
+  "kind": "subsystem",
+  "name": "Moderation",
+  "parent_id": "svc-connectors",
+  "tags": [
+    "area:platform"
+  ]
+}

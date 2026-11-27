@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Who may talk to the API: client auth and sessions, device pairing, overlay tokens, the barkloader webhook auth and the Twitch token source.",
+  "id": "grp-api-auth",
+  "kind": "subsystem",
+  "name": "Client auth and pairing",
+  "parent_id": "svc-api",
+  "tags": [
+    "area:ui-bridge"
+  ]
+}

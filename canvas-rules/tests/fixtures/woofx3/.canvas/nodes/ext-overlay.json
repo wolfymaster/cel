@@ -1,0 +1,12 @@
+{
+  "code_refs": [],
+  "contract": "Browser sources and widgets that render scenes and alerts, fed over WebSocket by the engine.",
+  "id": "ext-overlay",
+  "kind": "actor",
+  "name": "Overlay and browser-source clients",
+  "parent_id": null,
+  "tags": [
+    "area:scene",
+    "level:1"
+  ]
+}

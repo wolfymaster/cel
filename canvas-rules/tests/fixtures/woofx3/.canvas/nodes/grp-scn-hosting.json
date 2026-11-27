@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene",
+      "symbol": ""
+    }
+  ],
+  "contract": "Serves a scene to an overlay session: frame assembly, the widget catalog, module state, media proxying and overlay session tokens.",
+  "id": "grp-scn-hosting",
+  "kind": "subsystem",
+  "name": "Overlay hosting",
+  "parent_id": "svc-scenemanager",
+  "tags": [
+    "area:scene"
+  ]
+}

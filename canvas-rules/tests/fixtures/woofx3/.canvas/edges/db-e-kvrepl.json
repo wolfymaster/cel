@@ -1,0 +1,7 @@
+{
+  "from": "db-module-storage-svc",
+  "id": "db-e-kvrepl",
+  "kind": "calls",
+  "label": "",
+  "to": "db-replication"
+}

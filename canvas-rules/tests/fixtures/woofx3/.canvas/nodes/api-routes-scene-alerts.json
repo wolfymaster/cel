@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/routes/scenes.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/compositions.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/alerts.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/alert-overview.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Scene and composition documents via db, scene repair and composition preview token via NATS requests to sceneManager, alert replay/overview commands.",
+  "id": "api-routes-scene-alerts",
+  "kind": "handler",
+  "name": "Scene, composition and alert routes",
+  "parent_id": "grp-api-routes",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

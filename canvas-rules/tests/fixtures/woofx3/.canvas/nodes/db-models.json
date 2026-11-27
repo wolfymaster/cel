@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "db/database/models",
+      "symbol": ""
+    }
+  ],
+  "contract": "GORM models for every persisted entity (users, workflows, modules, scenes, stream sessions, outbox events, ...).",
+  "id": "db-models",
+  "kind": "module",
+  "name": "Data models",
+  "parent_id": "grp-db-persistence",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "api-db-client",
+  "id": "api-e-db-client-svc-db-34",
+  "kind": "calls",
+  "label": "Twirp RPC to db proxy",
+  "to": "svc-db"
+}

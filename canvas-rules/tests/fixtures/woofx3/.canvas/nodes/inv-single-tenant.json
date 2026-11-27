@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Configuration"
+    }
+  ],
+  "contract": "There is no application or tenant id to configure, pass or resolve: every table, storage key, event and RPC belongs to the one engine. Platform or channel differences belong in trigger conditions.",
+  "id": "inv-single-tenant",
+  "kind": "invariant",
+  "name": "An engine is single-tenant",
+  "parent_id": "grp-inv-architecture",
+  "props": {
+    "check": "manual",
+    "severity": "must",
+    "source": "CLAUDE.md#Configuration"
+  },
+  "tags": [
+    "invariant"
+  ]
+}

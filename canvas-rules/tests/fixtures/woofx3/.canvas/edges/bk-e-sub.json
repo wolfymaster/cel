@@ -1,0 +1,7 @@
+{
+  "from": "svc-barkloader",
+  "id": "bk-e-sub",
+  "kind": "subscribes",
+  "label": "session.started, barkloader.module.field_options",
+  "to": "svc-nats"
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/companion/companion-gateway.ts",
+      "symbol": "EngineCompanionGateway"
+    },
+    {
+      "path": "connectors/src/companion/claims.ts",
+      "symbol": "ClaimRegistry"
+    }
+  ],
+  "contract": "Always-on resolver of streamer-network endpoints, directly or via the companion relay bridge; checks claims and route policy.",
+  "id": "con-companion-gateway",
+  "kind": "module",
+  "name": "Companion gateway",
+  "parent_id": "grp-con-companion",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

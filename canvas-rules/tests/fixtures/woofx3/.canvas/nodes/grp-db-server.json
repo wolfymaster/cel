@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app",
+      "symbol": ""
+    }
+  ],
+  "contract": "How the proxy serves requests: environment config, the HTTP service, route registration, auth and permission middleware and secret sealing.",
+  "id": "grp-db-server",
+  "kind": "subsystem",
+  "name": "Server and middleware",
+  "parent_id": "svc-db",
+  "tags": [
+    "area:storage"
+  ]
+}

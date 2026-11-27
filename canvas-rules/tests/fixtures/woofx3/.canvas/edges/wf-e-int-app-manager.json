@@ -1,0 +1,7 @@
+{
+  "from": "wf-app",
+  "id": "wf-e-int-app-manager",
+  "kind": "depends",
+  "label": "owns",
+  "to": "wf-manager"
+}

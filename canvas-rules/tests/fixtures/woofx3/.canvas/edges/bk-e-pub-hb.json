@@ -1,0 +1,7 @@
+{
+  "from": "bk-nats",
+  "id": "bk-e-pub-hb",
+  "kind": "publishes",
+  "label": "service heartbeat (HEARTBEAT_SUBJECT)",
+  "to": "svc-nats"
+}

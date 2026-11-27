@@ -1,0 +1,7 @@
+{
+  "from": "svc-scenemanager",
+  "id": "shm-e-dep-2",
+  "kind": "depends",
+  "label": "@woofx3/common",
+  "to": "lib-shared-common"
+}

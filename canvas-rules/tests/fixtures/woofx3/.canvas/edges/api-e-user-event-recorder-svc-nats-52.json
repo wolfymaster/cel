@@ -1,0 +1,7 @@
+{
+  "from": "api-user-event-recorder",
+  "id": "api-e-user-event-recorder-svc-nats-52",
+  "kind": "subscribes",
+  "label": "logged event subjects",
+  "to": "svc-nats"
+}

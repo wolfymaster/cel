@@ -1,0 +1,7 @@
+{
+  "from": "ext-companion",
+  "id": "api-e-ext-companion-api-http-server-2",
+  "kind": "calls",
+  "label": "capnweb /api websocket",
+  "to": "api-http-server"
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/workers/publisher.go",
+      "symbol": "EventPublisher"
+    },
+    {
+      "path": "db/database/repository/db_event_repository.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "db_events rows written in the same transaction as an entity change by EventPublisher; each carries a NATS subject db.<entity>.<operation>.* and optional ack subject.",
+  "id": "db-outbox",
+  "kind": "queue",
+  "name": "Event outbox",
+  "parent_id": "grp-db-outbox",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

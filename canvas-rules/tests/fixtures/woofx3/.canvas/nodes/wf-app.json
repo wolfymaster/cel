@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/app.go",
+      "symbol": ""
+    },
+    {
+      "path": "workflow/main.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Builds the engine, registers services, subscribes to the workflow control subjects and db change feeds, owns shutdown.",
+  "id": "wf-app",
+  "kind": "module",
+  "name": "Workflow app wiring",
+  "parent_id": "grp-wf-lifecycle",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

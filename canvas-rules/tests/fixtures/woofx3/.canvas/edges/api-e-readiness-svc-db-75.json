@@ -1,0 +1,7 @@
+{
+  "from": "api-readiness",
+  "id": "api-e-readiness-svc-db-75",
+  "kind": "calls",
+  "label": "Ping and MigrationStatus",
+  "to": "svc-db"
+}

@@ -1,0 +1,7 @@
+{
+  "from": "bk-db-proxy",
+  "id": "bk-e-db",
+  "kind": "calls",
+  "label": "Twirp db proxy RPCs for modules, functions, resources",
+  "to": "svc-db"
+}

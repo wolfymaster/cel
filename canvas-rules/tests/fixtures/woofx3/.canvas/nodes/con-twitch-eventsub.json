@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/adapters/twitch/application.ts",
+      "symbol": "TwitchApplication"
+    },
+    {
+      "path": "connectors/src/adapters/twitch/lib/subscriptions",
+      "symbol": ""
+    }
+  ],
+  "contract": "One adapter run: turns EventSub notifications into bus events and answers twitchapi request/reply commands.",
+  "id": "con-twitch-eventsub",
+  "kind": "handler",
+  "name": "Twitch EventSub and twitchapi handler",
+  "parent_id": "grp-con-twitch",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

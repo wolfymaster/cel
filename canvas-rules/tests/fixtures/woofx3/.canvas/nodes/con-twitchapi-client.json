@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/chat/twitchapi-client.ts",
+      "symbol": "TwitchApiClient"
+    }
+  ],
+  "contract": "Typed request client for the Twitch adapter's twitchapi subject with failure classification.",
+  "id": "con-twitchapi-client",
+  "kind": "module",
+  "name": "twitchapi client",
+  "parent_id": "grp-con-chat",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/companion/dialer.ts",
+      "symbol": "EndpointDialer"
+    },
+    {
+      "path": "connectors/src/companion/endpoint-sessions.ts",
+      "symbol": "EndpointSessions"
+    },
+    {
+      "path": "connectors/src/companion/bridge-opens.ts",
+      "symbol": "BridgeOpens"
+    }
+  ],
+  "contract": "Dials endpoints directly or through the relay bridge and manages endpoint sessions and bridge opens.",
+  "id": "con-companion-dialer",
+  "kind": "module",
+  "name": "Endpoint dialer and sessions",
+  "parent_id": "grp-con-companion",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

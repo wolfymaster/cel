@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "db",
+      "symbol": ""
+    }
+  ],
+  "contract": "Twirp/HTTP proxy that owns the engine's relational system database and the module KV SQLite store. Exposes ~26 Twirp services under /twirp behind service-token auth and Casbin permission checks, and publishes entity-change events to NATS through an outbox.",
+  "id": "svc-db",
+  "kind": "service",
+  "name": "System database proxy",
+  "parent_id": "grp-sys-platform",
+  "tags": [
+    "level:2",
+    "area:storage"
+  ]
+}

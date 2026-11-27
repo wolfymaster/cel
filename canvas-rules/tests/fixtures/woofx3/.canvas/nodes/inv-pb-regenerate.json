@@ -1,0 +1,22 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Generating protobuf code"
+    }
+  ],
+  "contract": "When proto files change, the Go, TypeScript and Rust clients are regenerated with `bun run generate` in db/, and db and barkloader are rebuilt to catch compile errors.",
+  "id": "inv-pb-regenerate",
+  "kind": "invariant",
+  "name": "Regenerate proto clients and rebuild",
+  "parent_id": "grp-inv-contracts",
+  "props": {
+    "check": "After regenerating, run go build ./... in db/ and cargo build in barkloader/.",
+    "severity": "must",
+    "source": "CLAUDE.md#Generating protobuf code"
+  },
+  "tags": [
+    "invariant",
+    "area:storage"
+  ]
+}

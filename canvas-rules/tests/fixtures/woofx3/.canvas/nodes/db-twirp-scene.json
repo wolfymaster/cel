@@ -1,0 +1,33 @@
+{
+  "code_refs": [
+    {
+      "path": "db/proto/v1/scene.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/scene_event.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/widget_status.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/stream_session.proto",
+      "symbol": ""
+    },
+    {
+      "path": "db/proto/v1/stream_gauge.proto",
+      "symbol": ""
+    }
+  ],
+  "contract": "Twirp services SceneService, SceneEventService, WidgetStatusService, StreamSessionService and StreamGaugeService.",
+  "id": "db-twirp-scene",
+  "kind": "protocol",
+  "name": "Twirp API: scenes and streams",
+  "parent_id": "grp-db-twirp",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

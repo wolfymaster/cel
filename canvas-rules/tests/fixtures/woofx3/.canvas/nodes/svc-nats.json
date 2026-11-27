@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "services/nats",
+      "symbol": ""
+    }
+  ],
+  "contract": "Embeds nats-server with token auth and a WebSocket listener; every engine service connects to it through the shared NATS client. Reads its config from .woofx3.json and WOOFX3_MESSAGEBUS_* env.",
+  "id": "svc-nats",
+  "kind": "service",
+  "name": "Local NATS message bus server",
+  "parent_id": "grp-sys-platform",
+  "tags": [
+    "level:2",
+    "area:events"
+  ]
+}

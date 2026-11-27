@@ -1,0 +1,7 @@
+{
+  "from": "api-module-install",
+  "id": "api-e-module-install-svc-barkloader-68",
+  "kind": "calls",
+  "label": "hand archive bytes to barkloader install",
+  "to": "svc-barkloader"
+}

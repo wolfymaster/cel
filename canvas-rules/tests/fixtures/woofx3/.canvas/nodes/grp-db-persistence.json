@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "db/database",
+      "symbol": ""
+    }
+  ],
+  "contract": "Database access: connections, migrations, models, repositories and the two stores the proxy owns.",
+  "id": "grp-db-persistence",
+  "kind": "subsystem",
+  "name": "Persistence",
+  "parent_id": "svc-db",
+  "tags": [
+    "area:storage"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-platform",
+  "id": "api-e-routes-platform-svc-connectors-26",
+  "kind": "calls",
+  "label": "twitchapi, platform gateway, obs status via NATS",
+  "to": "svc-connectors"
+}

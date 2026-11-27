@@ -1,0 +1,7 @@
+{
+  "from": "svc-barkloader",
+  "id": "bk-e-clients",
+  "kind": "depends",
+  "label": "rust db and twirp clients",
+  "to": "lib-shared-clients"
+}

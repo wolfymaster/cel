@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/rust/db",
+      "symbol": ""
+    }
+  ],
+  "contract": "Generated Rust Twirp client modules per db service (crate woofx3), built on the woofx3-twirp crate.",
+  "id": "shc-rust-db",
+  "kind": "library",
+  "name": "Rust db client",
+  "parent_id": "grp-shc-db",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

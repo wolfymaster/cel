@@ -1,0 +1,7 @@
+{
+  "from": "inv-no-emoji-comments",
+  "id": "inv-e-no-emoji-comments-sys-engine",
+  "kind": "constrains",
+  "label": "",
+  "to": "sys-engine"
+}

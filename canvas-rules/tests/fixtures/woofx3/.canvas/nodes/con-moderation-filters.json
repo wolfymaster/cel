@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/moderation/registry.ts",
+      "symbol": "filterRegistry"
+    },
+    {
+      "path": "connectors/src/moderation/filters",
+      "symbol": ""
+    },
+    {
+      "path": "connectors/src/moderation/evaluator.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Filter registry and evaluator: banned phrases, links, repetition, caps, symbols, plus exemptions and permits.",
+  "id": "con-moderation-filters",
+  "kind": "module",
+  "name": "Moderation filters",
+  "parent_id": "grp-con-moderation",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

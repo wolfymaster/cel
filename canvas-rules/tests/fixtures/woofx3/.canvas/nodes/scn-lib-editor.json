@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/scene/editor",
+      "symbol": ""
+    }
+  ],
+  "contract": "Headless editor: ops, history, geometry and sync source (@woofx3/scene/editor).",
+  "id": "scn-lib-editor",
+  "kind": "library",
+  "name": "Scene editor core",
+  "parent_id": "grp-scn-client",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

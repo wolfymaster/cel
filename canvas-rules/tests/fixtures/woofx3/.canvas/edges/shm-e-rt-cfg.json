@@ -1,0 +1,7 @@
+{
+  "from": "shm-go-runtime",
+  "id": "shm-e-rt-cfg",
+  "kind": "depends",
+  "label": "",
+  "to": "shm-go-config"
+}

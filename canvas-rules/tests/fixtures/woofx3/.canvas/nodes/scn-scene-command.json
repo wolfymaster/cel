@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene/scene-command.ts",
+      "symbol": "parseSceneControlCommand"
+    }
+  ],
+  "contract": "Answers engine.scene.command: applies a workflow's scene change to the published version and replies with success or reason.",
+  "id": "scn-scene-command",
+  "kind": "handler",
+  "name": "Scene command handler",
+  "parent_id": "grp-scn-documents",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

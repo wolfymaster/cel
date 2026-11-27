@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Development"
+    }
+  ],
+  "contract": "Core services, which may be called hundreds of times per second, are written in Rust or Go; TypeScript is used on edge services and integration points.",
+  "id": "inv-language-split",
+  "kind": "invariant",
+  "name": "Core in Rust or Go, edges in TypeScript",
+  "parent_id": "grp-inv-architecture",
+  "props": {
+    "check": "manual",
+    "severity": "should",
+    "source": "CLAUDE.md#Development"
+  },
+  "tags": [
+    "invariant"
+  ]
+}

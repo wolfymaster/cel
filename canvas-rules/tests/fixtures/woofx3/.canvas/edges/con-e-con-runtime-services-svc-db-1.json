@@ -1,0 +1,7 @@
+{
+  "from": "con-runtime-services",
+  "id": "con-e-con-runtime-services-svc-db-1",
+  "kind": "calls",
+  "label": "CommonService.Ping health check",
+  "to": "svc-db"
+}

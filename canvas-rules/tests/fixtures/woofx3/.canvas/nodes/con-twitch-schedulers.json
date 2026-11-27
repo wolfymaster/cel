@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/adapters/twitch/lib/send-queue.ts",
+      "symbol": "SendQueue"
+    },
+    {
+      "path": "connectors/src/adapters/twitch/lib/shoutoutQueue.ts",
+      "symbol": "enqueueShoutoutOverNats"
+    },
+    {
+      "path": "connectors/src/adapters/twitch/lib/adBreakScheduler.ts",
+      "symbol": "AdBreakScheduler"
+    }
+  ],
+  "contract": "Rate-limited chat send queue, shoutout queue (engine.shoutout.enqueue) and the ad-break upcoming scheduler.",
+  "id": "con-twitch-schedulers",
+  "kind": "module",
+  "name": "Twitch send, shoutout and ad-break queues",
+  "parent_id": "grp-con-twitch",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "con-runtime-services",
+  "id": "con-e-con-runtime-services-svc-nats-2",
+  "kind": "depends",
+  "label": "connects with @woofx3/nats client",
+  "to": "svc-nats"
+}

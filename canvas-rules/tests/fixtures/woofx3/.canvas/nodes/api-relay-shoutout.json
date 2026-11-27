@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/relay-dashboard-edge.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/shoutout-queue.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Answers engine.companion.dashboard_credential and engine.shoutout.enqueue bus requests by asking the connected dashboard over the event stream.",
+  "id": "api-relay-shoutout",
+  "kind": "handler",
+  "name": "Companion relay and shoutout edge",
+  "parent_id": "grp-api-emitters",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

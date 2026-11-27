@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/internal/eventmatch",
+      "symbol": ""
+    }
+  ],
+  "contract": "Matches NATS-style event subjects and trigger conditions against incoming events.",
+  "id": "wf-eventmatch",
+  "kind": "module",
+  "name": "Event matcher",
+  "parent_id": "grp-wf-triggers",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

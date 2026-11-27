@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene/scene-writeback.ts",
+      "symbol": "SceneWriteback"
+    }
+  ],
+  "contract": "Debounced per-scene write of documents back to the db proxy with retry and flush on shutdown.",
+  "id": "scn-scene-writeback",
+  "kind": "module",
+  "name": "Scene writeback",
+  "parent_id": "grp-scn-documents",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

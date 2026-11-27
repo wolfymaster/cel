@@ -1,0 +1,7 @@
+{
+  "from": "svc-nats",
+  "id": "bus-e-svc-nats-lib-shared-common-1",
+  "kind": "depends",
+  "label": "logging and config location",
+  "to": "lib-shared-common"
+}

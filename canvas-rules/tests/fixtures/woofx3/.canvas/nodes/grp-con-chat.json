@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/chat",
+      "symbol": ""
+    }
+  ],
+  "contract": "Turns chat messages into commands: parsing and dispatch, the command table, permissions, built-ins, replies and derived group sync.",
+  "id": "grp-con-chat",
+  "kind": "subsystem",
+  "name": "Chat commands",
+  "parent_id": "svc-connectors",
+  "tags": [
+    "area:platform"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow",
+      "symbol": ""
+    }
+  ],
+  "contract": "Keeps the service and its definitions in order: app wiring, the workflow manager, definition reconciliation and the health tracker.",
+  "id": "grp-wf-lifecycle",
+  "kind": "subsystem",
+  "name": "Lifecycle and wiring",
+  "parent_id": "svc-workflow",
+  "tags": [
+    "area:workflow"
+  ]
+}

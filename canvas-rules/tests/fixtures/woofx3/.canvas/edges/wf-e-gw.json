@@ -1,0 +1,7 @@
+{
+  "from": "wf-platform-gateway-client",
+  "id": "wf-e-gw",
+  "kind": "calls",
+  "label": "platform.gateway.send request/reply",
+  "to": "svc-connectors"
+}

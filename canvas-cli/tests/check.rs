@@ -1,0 +1,412 @@
+mod common;
+
+use common::Fixture;
+
+fn repo_with_sources() -> Fixture {
+    let repo = Fixture::new();
+    repo.write("src/a.ts", "export function login(): void {}\nexport const x = 1;\n")
+        .write("docs/guide.md", "# Guide\n\n## Setup steps\n")
+        .write("lib/util.go", "package lib\n\nfunc Helper() {}\n");
+    repo.commit("sources");
+    repo.init_canvas();
+    repo
+}
+
+fn rules(run: &common::Run) -> Vec<String> {
+    run.json()["issues"].as_array().unwrap().iter().map(|i| i["rule"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn test_check_code_ref_resolution_table() {
+    let cases: [(&str, &str, &str, bool); 12] = [
+        ("file only", "src/a.ts", "", true),
+        ("ts symbol", "src/a.ts", "login", true),
+        ("ts symbol missing", "src/a.ts", "logout", false),
+        ("ts symbol only in text is not a symbol", "src/a.ts", "void", false),
+        ("markdown heading", "docs/guide.md", "Setup steps", true),
+        ("markdown heading with marks", "docs/guide.md", "## Setup steps", true),
+        ("markdown partial heading text", "docs/guide.md", "Setup", false),
+        ("text symbol", "lib/util.go", "Helper", true),
+        ("text symbol missing", "lib/util.go", "Nope", false),
+        ("missing file", "src/gone.ts", "", false),
+        ("outside the repository", "../escape.ts", "", false),
+        ("glob", "src/*.ts", "", true),
+    ];
+    for (name, path, symbol, resolves) in cases {
+        let repo = repo_with_sources();
+        repo.node("n1", "module", None, &[(path, symbol)]);
+        repo.commit("model");
+        let run = repo.canvas(&["check", "--json"]);
+        let found = rules(&run).contains(&"code-ref-unresolved".to_string());
+        assert_eq!(!found, resolves, "{name}: {}", run.stdout);
+        assert_eq!(run.code, i32::from(!resolves), "{name}");
+    }
+}
+
+#[test]
+fn test_check_resolves_against_head_not_the_working_tree() {
+    let repo = repo_with_sources();
+    repo.node("n1", "module", None, &[("src/new.ts", "")]);
+    repo.write("src/new.ts", "export const n = 1;\n");
+    let run = repo.canvas(&["check", "--json"]);
+    assert_eq!(run.code, 1, "uncommitted file is not at HEAD: {}", run.stdout);
+}
+
+#[test]
+fn test_check_reports_model_rule_findings() {
+    let repo = repo_with_sources();
+    repo.node("n1", "gizmo", None, &[]);
+    repo.commit("model");
+    let run = repo.canvas(&["check", "--json"]);
+    assert_eq!(run.code, 1);
+    assert!(rules(&run).contains(&"unknown-node-kind".to_string()), "{}", run.stdout);
+}
+
+#[test]
+fn test_check_warnings_alone_exit_zero() {
+    let repo = repo_with_sources();
+    repo.node("n1", "module", None, &[]);
+    repo.commit("model");
+    let run = repo.canvas(&["check", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert_eq!(run.json()["errors"], 0);
+}
+
+#[test]
+fn test_check_format_failures_exit_one() {
+    let cases: [(&str, &str, &str); 3] = [
+        ("malformed node", ".canvas/nodes/n1.json", "{ not json"),
+        ("stray file", ".canvas/notes.txt", "hello"),
+        ("bad manifest", ".canvas/canvas.json", "{\"format_version\": 9}"),
+    ];
+    for (name, path, body) in cases {
+        let repo = repo_with_sources();
+        repo.write(path, body);
+        let run = repo.canvas(&["check", "--json"]);
+        assert_eq!(run.code, 1, "{name}: {}{}", run.stdout, run.stderr);
+        assert_eq!(rules(&run), ["format"], "{name}");
+    }
+}
+
+#[test]
+fn test_check_rejects_symlinks_in_the_model() {
+    let repo = repo_with_sources();
+    std::os::unix::fs::symlink("/etc/hostname", repo.path().join(".canvas/nodes-link.json")).unwrap();
+    let run = repo.canvas(&["check", "--json"]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert_eq!(rules(&run), ["format"]);
+}
+
+#[test]
+fn test_check_legacy_v0_warns_and_still_checks_code_refs() {
+    let repo = repo_with_sources();
+    std::fs::remove_file(repo.path().join(".canvas/canvas.json")).unwrap();
+    std::fs::remove_file(repo.path().join(".canvas/guide.md")).unwrap();
+    repo.node("n1", "anything", None, &[("src/a.ts", "login")]);
+    repo.commit("v0 model");
+    let run = repo.canvas(&["check", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert_eq!(rules(&run), ["legacy-v0"]);
+    repo.node("n2", "anything", None, &[("src/gone.ts", "")]);
+    repo.commit("bad ref");
+    let run = repo.canvas(&["check", "--json"]);
+    assert_eq!(run.code, 1);
+    assert_eq!(rules(&run), ["legacy-v0", "code-ref-unresolved"]);
+}
+
+#[test]
+fn test_check_text_output_and_missing_canvas() {
+    let repo = repo_with_sources();
+    repo.node("n1", "module", None, &[("src/gone.ts", "")]);
+    let run = repo.canvas(&["check"]);
+    assert_eq!(run.code, 1);
+    assert!(
+        run.stdout
+            .contains("error[code-ref-unresolved] node:n1: code ref src/gone.ts: no such file or directory at HEAD"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.ends_with(" warnings\n"), "{}", run.stdout);
+
+    let bare = Fixture::new();
+    bare.write("a.txt", "x");
+    bare.commit("c");
+    let run = bare.canvas(&["check"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stderr.contains("canvas init"), "{}", run.stderr);
+}
+
+#[test]
+fn test_check_output_is_deterministic() {
+    let repo = repo_with_sources();
+    repo.node("b", "module", None, &[("src/gone.ts", "")]).node("a", "module", None, &[("src/gone2.ts", "")]);
+    repo.commit("model");
+    assert_eq!(repo.canvas(&["check", "--json"]).stdout, repo.canvas(&["check", "--json"]).stdout);
+}
+
+#[test]
+fn test_check_without_commits_skips_code_refs_with_a_warning() {
+    let repo = Fixture::new();
+    repo.write("a.txt", "x").init_canvas();
+    repo.node("n1", "module", None, &[("a.txt", "")]);
+    let run = repo.canvas(&["check", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert!(rules(&run).contains(&"code-refs-unchecked".to_string()));
+}
+
+fn tree_repo() -> Fixture {
+    let repo = Fixture::new();
+    repo.write("src/a.ts", "export function login(): void {}\n")
+        .write("src/deep/only.ts", "export const only = 1;\n")
+        .write("src/m.ts", "export default class SceneManager {}\n")
+        .write("svc/internal/engine/run.go", "package engine\n\nfunc Engine() {}\n")
+        .write("svc/internal/engine/deeper/x.go", "package deeper\n\nfunc Deep() {}\n")
+        .write("svc/README.md", "# Svc\n");
+    repo.commit("sources");
+    repo.init_canvas();
+    repo
+}
+
+fn resolves(repo: &Fixture, path: &str, symbol: &str) -> (bool, String) {
+    repo.node("n1", "module", None, &[(path, symbol)]);
+    let run = repo.canvas(&["check", "--json"]);
+    let ok = !rules(&run).contains(&"code-ref-unresolved".to_string());
+    (ok, run.stdout)
+}
+
+#[test]
+fn test_check_directory_and_glob_refs_table() {
+    let cases: [(&str, &str, &str, bool); 14] = [
+        ("dir without symbol", "svc", "", true),
+        ("nested dir without symbol", "svc/internal/engine", "", true),
+        ("dir with a symbol found as text", "svc/internal", "Engine", true),
+        ("dir with a symbol found in a nested file", "svc/internal/engine", "Deep", true),
+        ("dir with a TypeScript symbol", "src", "login", true),
+        ("dir with an absent symbol", "svc/internal/engine", "Nope", false),
+        ("dir that does not exist", "svc/nothing", "", false),
+        ("a path that only starts like a directory", "sv", "", false),
+        ("default-exported class by its declared name", "src/m.ts", "SceneManager", true),
+        ("default-exported class in a directory", "src", "SceneManager", true),
+        ("glob stays within one segment", "src/*.ts", "", true),
+        ("glob that only matches nested files", "svc/*.go", "", false),
+        ("recursive glob reaches nested files", "svc/**/*.go", "", true),
+        ("invalid glob", "src/[a.ts", "", false),
+    ];
+    for (name, path, symbol, want) in cases {
+        let repo = tree_repo();
+        let (ok, stdout) = resolves(&repo, path, symbol);
+        assert_eq!(ok, want, "{name}: {stdout}");
+    }
+}
+
+#[test]
+fn test_check_directory_ref_message_says_which_part_failed() {
+    let repo = tree_repo();
+    let (ok, stdout) = resolves(&repo, "svc/internal/engine", "Nope");
+    assert!(!ok);
+    assert!(
+        stdout.contains(
+            "neither an extracted symbol of a source module nor text in any file under directory svc/internal/engine"
+        ),
+        "{stdout}"
+    );
+    let repo = tree_repo();
+    let (_, stdout) = resolves(&repo, "src/[a.ts", "");
+    assert!(stdout.contains("invalid glob"), "{stdout}");
+    assert!(!stdout.contains("no such file"), "{stdout}");
+}
+
+#[test]
+fn test_check_skips_non_utf8_paths_with_a_warning() {
+    use std::os::unix::ffi::OsStrExt;
+    let repo = tree_repo();
+    std::fs::write(repo.path().join(std::ffi::OsStr::from_bytes(b"src/bad\xff.txt")), "x").unwrap();
+    repo.commit("bytes in a name");
+    let (ok, stdout) = resolves(&repo, "src/*.ts", "");
+    assert!(ok, "{stdout}");
+    let run = repo.canvas(&["check"]);
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("not valid UTF-8"), "{}", run.stderr);
+}
+
+fn problems(repo: &Fixture, path: &str, symbol: &str) -> Vec<String> {
+    repo.node("n1", "module", None, &[(path, symbol)]);
+    repo.commit("model");
+    let run = repo.canvas(&["check", "--json"]);
+    run.json()["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "code-ref-unresolved")
+        .map(|i| i["message"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn go_repo() -> Fixture {
+    let repo = Fixture::new();
+    repo.write("go.mod", "module example.com/m\n\ngo 1.22\n")
+        .write("db/app/a.go", "package app\n\nfunc Open() int {\n\treturn 1\n}\n")
+        .write("db/app/x.go", "package app\n\nfunc Foo() int {\n\treturn 2\n}\n")
+        .write("db/app/a_test.go", "package app\n\nfunc TestOpen() {}\n");
+    repo.commit("go sources");
+    repo.init_canvas();
+    repo
+}
+
+#[test]
+fn test_check_go_symbol_resolves_in_its_defining_file() {
+    let found = problems(&go_repo(), "db/app/x.go", "Foo");
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn test_check_go_symbol_in_another_file_names_the_defining_file() {
+    let found = problems(&go_repo(), "db/app/a.go", "Foo");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("is defined in db/app/x.go, not in this file"), "{}", found[0]);
+}
+
+#[test]
+fn test_check_go_test_file_is_searched_as_text_and_says_why_otherwise() {
+    let found = problems(&go_repo(), "db/app/a_test.go", "TestOpen");
+    assert!(found.is_empty(), "{found:?}");
+    let repo = go_repo();
+    let found = problems(&repo, "db/app/a_test.go", "Nope");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("the file is not extracted (a Go test file)"), "{}", found[0]);
+}
+
+fn rust_repo() -> Fixture {
+    let repo = Fixture::new();
+    repo.write("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+        .write("src/lib.rs", "pub mod a;\npub mod b;\n")
+        .write("src/a.rs", "pub struct Thing;\n")
+        .write("src/b.rs", "pub fn other() {}\n")
+        .write("src/orphan.rs", "pub fn lost() {}\n");
+    repo.commit("rust sources");
+    repo.init_canvas();
+    repo
+}
+
+#[test]
+fn test_check_rust_symbol_resolves_and_missing_fails() {
+    assert!(problems(&rust_repo(), "src/a.rs", "Thing").is_empty());
+    let found = problems(&rust_repo(), "src/a.rs", "Missing");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("not found in the file at HEAD"), "{}", found[0]);
+}
+
+#[test]
+fn test_check_rust_symbol_in_another_module_names_it() {
+    let found = problems(&rust_repo(), "src/a.rs", "other");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("is defined in src/b.rs, not in this file"), "{}", found[0]);
+}
+
+#[test]
+fn test_check_rust_orphan_file_says_it_is_not_extracted() {
+    assert!(problems(&rust_repo(), "src/orphan.rs", "lost").is_empty(), "text fallback");
+    let found = problems(&rust_repo(), "src/orphan.rs", "gone");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("the file is not extracted (no crate root reaches it"), "{}", found[0]);
+}
+
+#[test]
+fn test_check_go_duplicate_declaration_names_the_kept_file() {
+    let repo = go_repo();
+    repo.write("db/app/y.go", "//go:build other\n\npackage app\n\nfunc Foo() int {\n\treturn 9\n}\n");
+    repo.commit("duplicate");
+    let found = problems(&repo, "db/app/y.go", "Foo");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("duplicate of the declaration kept in db/app/x.go"), "{}", found[0]);
+}
+
+fn canonical_repo() -> Fixture {
+    let repo = repo_with_sources();
+    repo.commit("model");
+    repo
+}
+
+fn not_canonical_subjects(run: &common::Run) -> Vec<String> {
+    run.json()["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "not-canonical")
+        .map(|i| i["subject"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn test_check_ci_passes_on_a_canonical_canvas() {
+    let repo = canonical_repo();
+    let run = repo.canvas(&["check", "--ci", "--json"]);
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert_eq!(run.json(), repo.canvas(&["check", "--json"]).json(), "same report shape as without --ci");
+}
+
+#[test]
+fn test_check_ci_flags_each_kind_of_hand_edit_by_path() {
+    type Edit = fn(&str) -> String;
+    let cases: [(&str, Edit); 3] = [
+        ("reordered keys", |text| {
+            let value: serde_json::Value = serde_json::from_str(text).unwrap();
+            let map = value.as_object().unwrap();
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.reverse();
+            let body: Vec<String> = keys.iter().map(|k| format!("  {:?}: {}", k, map[*k])).collect();
+            format!("{{\n{}\n}}\n", body.join(",\n"))
+        }),
+        ("missing trailing newline", |text| text.trim_end().to_string()),
+        ("wrong indent", |text| text.replace("\n  ", "\n    ")),
+    ];
+    for (name, edit) in cases {
+        let repo = canonical_repo();
+        repo.node("n1", "module", None, &[]);
+        repo.commit("node");
+        let path = repo.path().join(".canvas/nodes/n1.json");
+        let edited = edit(&std::fs::read_to_string(&path).unwrap());
+        std::fs::write(&path, edited).unwrap();
+        let run = repo.canvas(&["check", "--ci", "--json"]);
+        assert_eq!(run.code, 1, "{name}: {}", run.stdout);
+        assert_eq!(not_canonical_subjects(&run), [".canvas/nodes/n1.json"], "{name}");
+        assert_eq!(repo.canvas(&["check"]).code, 0, "{name}: plain check still accepts it");
+    }
+}
+
+#[test]
+fn test_check_ci_rejects_a_file_with_fields_the_format_does_not_know() {
+    let repo = canonical_repo();
+    repo.write(
+        ".canvas/nodes/n1.json",
+        "{\"id\":\"n1\",\"kind\":\"module\",\"name\":\"n1\",\"parent_id\":null,\"tags\":[],\"contract\":\"\",\"code_refs\":[],\"extra\":1}\n",
+    );
+    let run = repo.canvas(&["check", "--ci", "--json"]);
+    assert_eq!(run.code, 1, "{}", run.stdout);
+    assert!(run.stdout.contains(".canvas/nodes/n1.json"), "{}", run.stdout);
+}
+
+#[test]
+fn test_check_ci_combines_with_rules_and_keeps_the_rules_json_shape() {
+    let repo = canonical_repo();
+    let path = repo.path().join(".canvas/guide.md");
+    std::fs::write(&path, "x").unwrap();
+    let run = repo.canvas(&["check", "--ci", "--rules", "--json"]);
+    assert_eq!(run.code, 0, "guide is verbatim, so any text is canonical: {}", run.stdout);
+    repo.node("n1", "module", None, &[]);
+    let node = repo.path().join(".canvas/nodes/n1.json");
+    let text = std::fs::read_to_string(&node).unwrap();
+    std::fs::write(&node, text.trim_end()).unwrap();
+    let run = repo.canvas(&["check", "--ci", "--rules", "--json"]);
+    assert_eq!(run.code, 1, "{}", run.stdout);
+    let got = run.json();
+    assert_eq!(got["findings"]["issues"][0]["rule"], "not-canonical");
+    assert_eq!(got["violations"], serde_json::json!([]));
+}
+
+#[test]
+fn test_check_ci_help_says_it_is_offline() {
+    let repo = canonical_repo();
+    let help = repo.canvas(&["check", "--help"]).stdout;
+    assert!(help.contains("never fetches"), "{help}");
+}

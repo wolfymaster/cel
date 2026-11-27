@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/db",
+      "symbol": ""
+    }
+  ],
+  "contract": "Generated protobuf-ts types and Twirp clients for every db service; package @woofx3/db.",
+  "id": "shc-ts-db",
+  "kind": "library",
+  "name": "TypeScript db client",
+  "parent_id": "grp-shc-db",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

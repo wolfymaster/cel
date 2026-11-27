@@ -1,0 +1,7 @@
+{
+  "from": "bus-main",
+  "id": "bus-e-bus-main-bus-listener-ws-1",
+  "kind": "depends",
+  "label": "starts",
+  "to": "bus-listener-ws"
+}

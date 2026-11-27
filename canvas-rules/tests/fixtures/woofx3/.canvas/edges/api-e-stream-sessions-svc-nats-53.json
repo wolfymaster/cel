@@ -1,0 +1,7 @@
+{
+  "from": "api-stream-sessions",
+  "id": "api-e-stream-sessions-svc-nats-53",
+  "kind": "subscribes",
+  "label": "stream.online, stream.offline, stream status observed, session ended",
+  "to": "svc-nats"
+}

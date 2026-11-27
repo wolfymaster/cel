@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/workflow-run-emitter.ts",
+      "symbol": "WorkflowRunEmitter"
+    },
+    {
+      "path": "api/src/workflow-health-emitter.ts",
+      "symbol": "WorkflowHealthEmitter"
+    }
+  ],
+  "contract": "Subscribes to workflow.run.* and workflow.health.* bus events and forwards them as webhook events; fetches an initial health snapshot with workflow.health.get.",
+  "id": "api-workflow-emitters",
+  "kind": "handler",
+  "name": "Workflow run and health emitters",
+  "parent_id": "grp-api-emitters",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

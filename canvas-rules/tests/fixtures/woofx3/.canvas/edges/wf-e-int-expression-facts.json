@@ -1,0 +1,7 @@
+{
+  "from": "wf-expression",
+  "id": "wf-e-int-expression-facts",
+  "kind": "depends",
+  "label": "reads facts",
+  "to": "wf-facts"
+}

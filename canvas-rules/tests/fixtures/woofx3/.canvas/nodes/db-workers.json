@@ -1,0 +1,33 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/workers/publisher_worker.go",
+      "symbol": "PublisherWorker"
+    },
+    {
+      "path": "db/app/workers/ack_worker.go",
+      "symbol": "AckWorker"
+    },
+    {
+      "path": "db/app/workers/cleanup_worker.go",
+      "symbol": "CleanupWorker"
+    },
+    {
+      "path": "db/app/workers/metrics_worker.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/worker_service.go",
+      "symbol": "NewWorkerService"
+    }
+  ],
+  "contract": "PublisherWorker polls the outbox and publishes to NATS with retry; AckWorker consumes db.ack.>; CleanupWorker prunes old rows; MetricsWorker reports. Started and stopped by WorkerService.",
+  "id": "db-workers",
+  "kind": "module",
+  "name": "Outbox workers",
+  "parent_id": "grp-db-outbox",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

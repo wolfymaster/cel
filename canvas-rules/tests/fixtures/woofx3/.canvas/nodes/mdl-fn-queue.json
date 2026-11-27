@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "modules/woofx3/functions/queue.js",
+      "symbol": ""
+    }
+  ],
+  "contract": "Script implementing queue resource operations.",
+  "id": "mdl-fn-queue",
+  "kind": "module",
+  "name": "Queue function",
+  "parent_id": "svc-bundled-module",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

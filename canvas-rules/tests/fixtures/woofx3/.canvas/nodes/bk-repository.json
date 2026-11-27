@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/lib_repository/src/repository.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/lib_repository/src/repositories/s3.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/lib_repository/src/repositories/file.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "File and S3 backed object repositories for module archives and function source.",
+  "id": "bk-repository",
+  "kind": "library",
+  "name": "Repository (lib_repository)",
+  "parent_id": "grp-bk-lifecycle",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

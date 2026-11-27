@@ -1,0 +1,7 @@
+{
+  "from": "api-projection-handlers",
+  "id": "api-e-projection-handlers-svc-db-44",
+  "kind": "calls",
+  "label": "read rows for snapshots",
+  "to": "svc-db"
+}

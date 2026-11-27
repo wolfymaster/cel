@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/http.ts",
+      "symbol": "createHttpServer"
+    },
+    {
+      "path": "api/src/server.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Bun server with host/origin request guard. Serves capnweb batch RPC and WebSocket upgrade on /api, GET /health, GET /ready and POST /webhooks/barkloader/processing.",
+  "id": "api-http-server",
+  "kind": "protocol",
+  "name": "HTTP and WebSocket transport",
+  "parent_id": "grp-api-core",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

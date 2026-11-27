@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/lib_sandbox/src",
+      "symbol": ""
+    }
+  ],
+  "contract": "Runs module code under host-defined limits: the sandbox, the Lua and QuickJS runtimes, host extensions, permissions and the module registry.",
+  "id": "grp-bk-sandbox",
+  "kind": "subsystem",
+  "name": "Sandbox",
+  "parent_id": "svc-barkloader",
+  "tags": [
+    "area:modules"
+  ]
+}

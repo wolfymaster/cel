@@ -1,0 +1,7 @@
+{
+  "from": "api-message-bus",
+  "id": "api-e-message-bus-svc-nats-35",
+  "kind": "depends",
+  "label": "connect with retry",
+  "to": "svc-nats"
+}

@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Rules about how the engine is shaped: single tenant, runs locally, modules request while the engine acts, only the db proxy touches data stores, supported targets and the language split.",
+  "id": "grp-inv-architecture",
+  "kind": "subsystem",
+  "name": "Architecture boundaries",
+  "parent_id": "invariants",
+  "tags": [
+    "area:infra"
+  ]
+}

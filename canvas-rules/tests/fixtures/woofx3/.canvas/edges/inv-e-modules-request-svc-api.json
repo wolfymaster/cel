@@ -1,0 +1,7 @@
+{
+  "from": "inv-modules-request",
+  "id": "inv-e-modules-request-svc-api",
+  "kind": "constrains",
+  "label": "",
+  "to": "svc-api"
+}

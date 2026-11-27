@@ -1,0 +1,7 @@
+{
+  "from": "api-pairing",
+  "id": "api-e-pairing-svc-db-32",
+  "kind": "calls",
+  "label": "client create and pairing lookups",
+  "to": "svc-db"
+}

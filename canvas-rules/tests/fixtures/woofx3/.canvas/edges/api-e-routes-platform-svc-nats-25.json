@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-platform",
+  "id": "api-e-routes-platform-svc-nats-25",
+  "kind": "publishes",
+  "label": "twitchapi, engine.obs.status, engine.companion.relay_config.set (request)",
+  "to": "svc-nats"
+}

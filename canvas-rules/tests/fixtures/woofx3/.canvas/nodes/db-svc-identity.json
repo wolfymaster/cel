@@ -1,0 +1,41 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/services/user_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/client_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/group_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/settings_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/local_ui_setting_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/overlay_token_service.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/sealed_settings.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Service layer for users, clients, groups, engine and local UI settings and overlay tokens; sealed settings are encrypted via the secrets box.",
+  "id": "db-svc-identity",
+  "kind": "module",
+  "name": "Identity and settings services",
+  "parent_id": "grp-db-services",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

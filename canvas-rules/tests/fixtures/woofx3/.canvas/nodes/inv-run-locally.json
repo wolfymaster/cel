@@ -1,0 +1,22 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Dependencies"
+    }
+  ],
+  "contract": "The project must run locally when compiled and cannot depend on third-party services; only libraries that can be included in the compiled binary are allowed.",
+  "id": "inv-run-locally",
+  "kind": "invariant",
+  "name": "Must run locally without third-party services",
+  "parent_id": "grp-inv-architecture",
+  "props": {
+    "check": "manual",
+    "severity": "must",
+    "source": "CLAUDE.md#Dependencies"
+  },
+  "tags": [
+    "invariant",
+    "area:infra"
+  ]
+}

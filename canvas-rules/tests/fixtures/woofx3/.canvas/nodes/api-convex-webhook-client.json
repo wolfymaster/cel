@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/convex-webhook-client.ts",
+      "symbol": "ConvexWebhookClient"
+    }
+  ],
+  "contract": "Ships alert and OBS command webhooks to the Convex backend, HMAC-signed using settings convex.webhook_url and convex.signing_secret read from the db, with retry schedule (1s..30m), TTL and dedup.",
+  "id": "api-convex-webhook-client",
+  "kind": "module",
+  "name": "Convex webhook shipper",
+  "parent_id": "grp-api-emitters",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

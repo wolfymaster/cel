@@ -1,0 +1,488 @@
+//! Turns app events into the smallest Datastar patch sets.
+//!
+//! Every connection remembers the fragments it last sent, keyed by DOM id. On each event the
+//! diagram is recomputed and `patches` diffs old against new: changed ids are morphed, new ids
+//! appended to their group, gone ids removed. SVG content always carries the SVG namespace,
+//! otherwise the browser would create HTML elements.
+
+use canvas_app::{AppEvent, Error as AppError};
+use datastar::consts::{ElementPatchMode, Namespace};
+use datastar::prelude::{PatchElements, PatchSignals};
+use serde_json::json;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::sync::{broadcast, mpsc, watch};
+
+use axum::response::sse::Event;
+
+use crate::render::Fragments;
+use crate::server::AreaColours;
+use crate::server::{ServerState, View};
+
+fn svg(elements: String) -> PatchElements {
+    PatchElements::new(elements).namespace(Namespace::Svg)
+}
+
+fn append(selector: &str, elements: String) -> PatchElements {
+    svg(elements).selector(selector).mode(ElementPatchMode::Append)
+}
+
+/// Everything a client needs from nothing: the style block, the extent, the selection ring, every group,
+/// wholesale. Morphing by id makes it safe to send over a view the client already holds.
+pub fn snapshot(fragments: &Fragments) -> Vec<PatchElements> {
+    let mut out = vec![svg(fragments.style.clone()), svg(fragments.extent.clone()), svg(fragments.selection.clone())];
+    out.extend(fragments.group_elements().into_iter().map(svg));
+    out.push(PatchElements::new(fragments.problems.clone()));
+    out.push(PatchElements::new(fragments.sidebar.clone()));
+    out
+}
+
+/// What turns a client holding `prev` into one holding `next`; empty when nothing changed.
+pub fn patches(prev: &Fragments, next: &Fragments) -> Vec<PatchElements> {
+    let mut out = Vec::new();
+    for (before, after) in
+        [(&prev.style, &next.style), (&prev.extent, &next.extent), (&prev.selection, &next.selection)]
+    {
+        if before != after {
+            out.push(svg(after.clone()));
+        }
+    }
+    for (before, after) in [(&prev.problems, &next.problems), (&prev.sidebar, &next.sidebar)] {
+        if before != after {
+            out.push(PatchElements::new(after.clone()));
+        }
+    }
+    let groups: Vec<_> =
+        prev.groups().into_iter().zip(next.groups()).map(|((id, before), (_, after))| (id, before, after)).collect();
+    for (id, before, after) in &groups {
+        let added: String =
+            after.iter().filter(|(dom, _)| !before.contains_key(*dom)).map(|(_, html)| html.as_str()).collect();
+        if !added.is_empty() {
+            out.push(append(&format!("#{id}"), added));
+        }
+    }
+    let changed: String = groups
+        .iter()
+        .flat_map(|(_, before, after)| {
+            after.iter().filter(move |(dom, html)| before.get(*dom).is_some_and(|old| old != *html))
+        })
+        .map(|(_, html)| html.as_str())
+        .collect();
+    if !changed.is_empty() {
+        out.push(svg(changed));
+    }
+    for (_, before, after) in &groups {
+        out.extend(
+            before
+                .keys()
+                .filter(|dom| !after.contains_key(*dom))
+                .map(|dom| PatchElements::new_remove(format!("#{dom}"))),
+        );
+    }
+    out
+}
+
+/// Why the stream task ended; only used for the log line.
+#[derive(Debug, PartialEq, Eq)]
+enum Stop {
+    ClientGone,
+    Shutdown,
+    AppClosed,
+    ViewFailed,
+}
+
+/// The signal patch that moves the page to a view that renders: no focus, no selection, and only
+/// the requested layers that exist, each once. It always differs from the request that failed, so the page's
+/// stream effect re-runs instead of retrying the same bad request.
+pub(crate) fn view_reset_event(state: &ServerState, requested_layers: &[String]) -> Result<Event, AppError> {
+    let known: Vec<String> = state.app().layers()?.into_iter().map(|layer| layer.name).collect();
+    let mut kept: Vec<&String> = Vec::new();
+    for name in requested_layers {
+        if known.contains(name) && !kept.contains(&name) {
+            kept.push(name);
+        }
+    }
+    Ok(PatchSignals::new(json!({"focus": "", "layers": kept, "selected": ""}).to_string()).write_as_axum_sse_event())
+}
+
+/// Sends `events` in order. Returns why it stopped early: the client left or the server is shutting down.
+async fn send_all(state: &ServerState, tx: &mpsc::Sender<Event>, events: Vec<Event>) -> Option<Stop> {
+    for event in events {
+        tokio::select! {
+            sent = tx.send(event) => if sent.is_err() { return Some(Stop::ClientGone); },
+            () = state.shutdown().cancelled() => return Some(Stop::Shutdown),
+        }
+    }
+    None
+}
+
+fn to_events(patches: Vec<PatchElements>) -> Vec<Event> {
+    patches.iter().map(PatchElements::write_as_axum_sse_event).collect()
+}
+
+/// Consumes every event already queued so a burst costs one render. True when events were lost
+/// to lag along the way.
+fn drain_pending(events: &mut broadcast::Receiver<AppEvent>) -> Result<bool, Stop> {
+    let mut lagged = false;
+    loop {
+        match events.try_recv() {
+            Ok(_) => {}
+            Err(TryRecvError::Empty) => return Ok(lagged),
+            Err(TryRecvError::Lagged(missed)) => {
+                tracing::warn!(missed, "stream lagged; resending everything");
+                lagged = true;
+            }
+            Err(TryRecvError::Closed) => return Err(Stop::AppClosed),
+        }
+    }
+}
+
+/// Waits for the next change of the app or of the area colours, then coalesces whatever else is
+/// queued. Ok(true) means events were lost and the client needs a snapshot.
+async fn wait_for_change(
+    state: &ServerState,
+    tx: &mpsc::Sender<Event>,
+    events: &mut broadcast::Receiver<AppEvent>,
+    colours: &mut watch::Receiver<AreaColours>,
+) -> Result<bool, Stop> {
+    let lagged = tokio::select! {
+        received = events.recv() => match received {
+            Ok(_) => false,
+            Err(RecvError::Lagged(missed)) => {
+                tracing::warn!(missed, "stream lagged; resending everything");
+                true
+            }
+            Err(RecvError::Closed) => return Err(Stop::AppClosed),
+        },
+        // Colours change outside the app (the base manifest), so they get their own wake-up.
+        changed = colours.changed() => match changed {
+            Ok(()) => false,
+            Err(_) => return Err(Stop::AppClosed),
+        },
+        () = tx.closed() => return Err(Stop::ClientGone),
+        () = state.shutdown().cancelled() => return Err(Stop::Shutdown),
+    };
+    Ok(drain_pending(events)? || lagged)
+}
+
+/// One connection's life: snapshot, then a patch set per burst of app events, until the client
+/// leaves, the server shuts down, or the app's event channel closes. Lagging behind the channel
+/// resends a snapshot, since events were lost and the diff base can no longer be trusted to be
+/// the client's.
+pub(crate) async fn run(
+    state: ServerState,
+    view: View,
+    mut events: broadcast::Receiver<AppEvent>,
+    mut colours: watch::Receiver<AreaColours>,
+    first: Fragments,
+    tx: mpsc::Sender<Event>,
+) {
+    match drive(&state, &view, &mut events, &mut colours, first, &tx).await {
+        Stop::ClientGone | Stop::Shutdown => tracing::debug!("stream closed"),
+        Stop::AppClosed => tracing::warn!("app event channel closed; ending stream"),
+        Stop::ViewFailed => tracing::warn!("view no longer renders; ending stream"),
+    }
+}
+
+async fn drive(
+    state: &ServerState,
+    view: &View,
+    events: &mut broadcast::Receiver<AppEvent>,
+    colours: &mut watch::Receiver<AreaColours>,
+    first: Fragments,
+    tx: &mpsc::Sender<Event>,
+) -> Stop {
+    let mut panel = match state.layers_panel() {
+        Ok(panel) => panel,
+        Err(error) => {
+            tracing::error!(%error, "could not list layers");
+            return Stop::ViewFailed;
+        }
+    };
+    let mut initial = to_events(snapshot(&first));
+    initial.push(PatchElements::new(panel.clone()).write_as_axum_sse_event());
+    if let Some(stop) = send_all(state, tx, initial).await {
+        return stop;
+    }
+    let mut prev = first;
+    loop {
+        let resend = match wait_for_change(state, tx, events, colours).await {
+            Ok(resend) => resend,
+            Err(stop) => return stop,
+        };
+        let next = match state.render_view_blocking(view).await {
+            Ok(next) => next,
+            Err(error) => {
+                if error.is_bad_view() {
+                    // The page must leave the vanished view; the reset re-opens the stream at one that renders.
+                    match view_reset_event(state, &view.layers) {
+                        // Best effort: if the client is already gone there is nobody to tell.
+                        Ok(reset) => {
+                            let _ = send_all(state, tx, vec![reset]).await;
+                        }
+                        Err(reset_error) => tracing::error!(error = %reset_error, "could not build a view reset"),
+                    }
+                } else {
+                    tracing::error!(%error, "could not render view");
+                }
+                return Stop::ViewFailed;
+            }
+        };
+        let mut out = to_events(if resend { snapshot(&next) } else { patches(&prev, &next) });
+        match state.layers_panel() {
+            Ok(fresh) if fresh != panel => {
+                out.push(PatchElements::new(fresh.clone()).write_as_axum_sse_event());
+                panel = fresh;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(%error, "could not list layers");
+                return Stop::ViewFailed;
+            }
+        }
+        prev = next;
+        if let Some(stop) = send_all(state, tx, out).await {
+            return stop;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn frags(style: &str, edges: &[(&str, &str)], nodes: &[(&str, &str)]) -> Fragments {
+        let map = |items: &[(&str, &str)]| {
+            items.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<BTreeMap<_, _>>()
+        };
+        Fragments {
+            style: style.to_owned(),
+            extent: "x".to_owned(),
+            selection: String::new(),
+            sidebar: String::new(),
+            problems: String::new(),
+            containers: BTreeMap::new(),
+            edges: map(edges),
+            nodes: map(nodes),
+        }
+    }
+
+    fn describe(patches: &[PatchElements]) -> Vec<String> {
+        patches
+            .iter()
+            .map(|p| {
+                format!("{:?} {} {}", p.mode, p.selector.as_deref().unwrap_or("-"), p.elements.as_deref().unwrap_or(""))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_patches_cases() {
+        let base = frags(
+            "s",
+            &[("e-1", "<g id=\"e-1\">a</g>")],
+            &[("n-a", "<g id=\"n-a\">1</g>"), ("n-b", "<g id=\"n-b\">1</g>")],
+        );
+        let cases: Vec<(&str, Fragments, Vec<&str>)> = vec![
+            ("unchanged", base.clone(), vec![]),
+            (
+                "node added",
+                frags(
+                    "s",
+                    &[("e-1", "<g id=\"e-1\">a</g>")],
+                    &[("n-a", "<g id=\"n-a\">1</g>"), ("n-b", "<g id=\"n-b\">1</g>"), ("n-c", "<g id=\"n-c\">1</g>")],
+                ),
+                vec![r##"Append #nodes <g id="n-c">1</g>"##],
+            ),
+            (
+                "edge added",
+                frags(
+                    "s",
+                    &[("e-1", "<g id=\"e-1\">a</g>"), ("e-2", "<g id=\"e-2\">b</g>")],
+                    &[("n-a", "<g id=\"n-a\">1</g>"), ("n-b", "<g id=\"n-b\">1</g>")],
+                ),
+                vec![r##"Append #edges <g id="e-2">b</g>"##],
+            ),
+            (
+                "node modified",
+                frags(
+                    "s",
+                    &[("e-1", "<g id=\"e-1\">a</g>")],
+                    &[("n-a", "<g id=\"n-a\">2</g>"), ("n-b", "<g id=\"n-b\">1</g>")],
+                ),
+                vec![r#"Outer - <g id="n-a">2</g>"#],
+            ),
+            (
+                "node and edge removed",
+                frags("s", &[], &[("n-a", "<g id=\"n-a\">1</g>")]),
+                vec!["Remove #e-1 ", "Remove #n-b "],
+            ),
+            ("selection changed", Fragments { selection: "sel".to_owned(), ..base.clone() }, vec!["Outer - sel"]),
+            ("sidebar changed", Fragments { sidebar: "side".to_owned(), ..base.clone() }, vec!["Outer - side"]),
+            (
+                "style changed",
+                frags(
+                    "t",
+                    &[("e-1", "<g id=\"e-1\">a</g>")],
+                    &[("n-a", "<g id=\"n-a\">1</g>"), ("n-b", "<g id=\"n-b\">1</g>")],
+                ),
+                vec!["Outer - t"],
+            ),
+        ];
+        for (name, next, expected) in cases {
+            let out = patches(&base, &next);
+            assert_eq!(describe(&out), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn test_patches_every_non_remove_patch_is_svg() {
+        let prev = frags("s", &[("e-1", "x")], &[("n-a", "1"), ("n-b", "1")]);
+        let next = frags("t", &[("e-2", "y")], &[("n-a", "2"), ("n-c", "1")]);
+        let all: Vec<PatchElements> = patches(&prev, &next).into_iter().chain(snapshot(&next)).collect();
+        assert!(all.len() > 4);
+        for patch in all {
+            // The rule-problems badge and the sidebar live outside the drawing, which is HTML.
+            if patch.mode == ElementPatchMode::Remove || patch.namespace == Namespace::Html {
+                continue;
+            }
+            assert_eq!(patch.namespace, Namespace::Svg, "{patch:?}");
+        }
+    }
+
+    #[test]
+    fn test_snapshot_sends_style_extent_selection_groups_and_sidebar_wholesale() {
+        let next =
+            frags("<style id=\"area-style\"></style>", &[("e-1", "<g id=\"e-1\"/>")], &[("n-a", "<g id=\"n-a\"/>")]);
+        let out = describe(&snapshot(&next));
+        assert_eq!(out.len(), 8, "style, extent, selection, three groups, the header badge and the sidebar");
+        assert!(out[3].ends_with(r#"<g id="containers"></g>"#), "{}", out[3]);
+        assert!(out[4].ends_with(r#"<g id="edges"><g id="e-1"/></g>"#), "{}", out[4]);
+        assert!(out[5].ends_with(r#"<g id="nodes"><g id="n-a"/></g>"#), "{}", out[5]);
+    }
+
+    use std::time::Duration;
+
+    use canvas_app::{AppChange, AppConfig};
+    use canvas_core::Op;
+
+    use crate::config::StreamConfig;
+    use crate::layout::LayoutConfig;
+    use crate::testing::{app, id, node, wire_text};
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn state(app: std::sync::Arc<canvas_app::LiveApp>) -> ServerState {
+        ServerState::new(app, LayoutConfig::default(), StreamConfig::default()).expect("state")
+    }
+
+    fn base_set() -> AppEvent {
+        AppEvent { layer: None, version: None, change: AppChange::BaseSet }
+    }
+
+    async fn texts_until(out: &mut mpsc::Receiver<Event>, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+        let mut seen = Vec::new();
+        while !done(&seen) {
+            let event = tokio::time::timeout(WAIT, out.recv()).await.expect("event in time").expect("stream open");
+            seen.push(wire_text(vec![event]).await);
+        }
+        seen
+    }
+
+    fn count(seen: &[String], needle: &str) -> usize {
+        seen.iter().filter(|text| text.contains(needle)).count()
+    }
+
+    #[tokio::test]
+    async fn test_run_resends_snapshot_after_lag() {
+        let state = state(app(AppConfig::default()));
+        let view = View::new(None, vec![], true);
+        let first = state.render_view_blocking(&view).await.expect("render");
+        let (sender, events) = broadcast::channel(2);
+        for _ in 0..5 {
+            sender.send(base_set()).expect("receiver exists");
+        }
+        let (tx, mut out) = mpsc::channel(64);
+        let task = tokio::spawn(run(state.clone(), view, events, state.subscribe_colours(), first, tx));
+        let seen = texts_until(&mut out, |seen| count(seen, r#"<g id="nodes">"#) >= 2).await;
+        assert_eq!(count(&seen, r#"<g id="edges">"#), 2, "the second snapshot is complete");
+        state.shutdown_token().cancel();
+        tokio::time::timeout(WAIT, task).await.expect("stops").expect("join");
+    }
+
+    #[tokio::test]
+    async fn test_run_ends_when_the_event_channel_closes() {
+        let state = state(app(AppConfig::default()));
+        let view = View::new(None, vec![], true);
+        let first = state.render_view_blocking(&view).await.expect("render");
+        let (sender, events) = broadcast::channel::<AppEvent>(2);
+        drop(sender);
+        let (tx, mut out) = mpsc::channel(64);
+        let task = tokio::spawn(run(state.clone(), view, events, state.subscribe_colours(), first, tx));
+        tokio::time::timeout(WAIT, task).await.expect("stops without a shutdown").expect("join");
+        let mut frames = 0;
+        while out.recv().await.is_some() {
+            frames += 1;
+        }
+        assert_eq!(frames, 9, "snapshot (8) and layers panel, then the stream closes");
+    }
+
+    #[tokio::test]
+    async fn test_run_resets_the_view_when_the_focus_vanishes() {
+        let app = app(AppConfig::default());
+        app.create_layer("rel").expect("layer");
+        app.apply_ops("rel", &[Op::AddNode { node: node("x") }]).expect("add");
+        let state = state(app.clone());
+        let view = View::new(Some(id("x")), vec!["rel".to_owned(), "gone".to_owned()], true);
+        let events = app.subscribe();
+        let first =
+            state.render_view_blocking(&View { layers: vec!["rel".to_owned()], ..view.clone() }).await.expect("render");
+        let (tx, mut out) = mpsc::channel(64);
+        let task = tokio::spawn(run(
+            state.clone(),
+            View { layers: vec!["rel".to_owned()], ..view },
+            events,
+            state.subscribe_colours(),
+            first,
+            tx,
+        ));
+        texts_until(&mut out, |seen| count(seen, r#"id="layers""#) >= 1).await;
+        app.apply_ops("rel", &[Op::RemoveNode { id: id("x") }]).expect("remove");
+        let seen = texts_until(&mut out, |seen| count(seen, "datastar-patch-signals") >= 1).await;
+        let reset = seen.last().expect("reset");
+        assert!(reset.contains(r#"signals {"focus":"","layers":["rel"],"selected":""}"#), "{reset}");
+        tokio::time::timeout(WAIT, task).await.expect("stops").expect("join");
+    }
+
+    #[tokio::test]
+    async fn test_view_reset_event_keeps_only_known_distinct_layers() {
+        let app = app(AppConfig::default());
+        app.create_layer("rel").expect("layer");
+        let state = state(app);
+        let requested = ["gone".to_owned(), "rel".to_owned(), "rel".to_owned()];
+        let text = wire_text(vec![view_reset_event(&state, &requested).expect("event")]).await;
+        assert!(text.contains(r#"signals {"focus":"","layers":["rel"],"selected":""}"#), "{text}");
+    }
+
+    #[test]
+    fn test_drain_pending_consumes_the_burst() {
+        let (sender, mut events) = broadcast::channel(8);
+        for _ in 0..3 {
+            sender.send(base_set()).expect("receiver exists");
+        }
+        assert_eq!(drain_pending(&mut events), Ok(false));
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn test_drain_pending_reports_lag_and_close() {
+        let (sender, mut events) = broadcast::channel(2);
+        for _ in 0..5 {
+            sender.send(base_set()).expect("receiver exists");
+        }
+        assert_eq!(drain_pending(&mut events), Ok(true));
+        drop(sender);
+        assert_eq!(drain_pending(&mut events), Err(Stop::AppClosed));
+    }
+}

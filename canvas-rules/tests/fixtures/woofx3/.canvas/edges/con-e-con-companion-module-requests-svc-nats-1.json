@@ -1,0 +1,7 @@
+{
+  "from": "con-companion-module-requests",
+  "id": "con-e-con-companion-module-requests-svc-nats-1",
+  "kind": "subscribes",
+  "label": "engine.companion.module.request",
+  "to": "svc-nats"
+}

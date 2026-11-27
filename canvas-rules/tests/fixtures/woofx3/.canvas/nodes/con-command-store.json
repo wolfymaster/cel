@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/chat/command-store.ts",
+      "symbol": "CommandStore"
+    },
+    {
+      "path": "connectors/src/chat/commands.ts",
+      "symbol": "CommandTable"
+    }
+  ],
+  "contract": "In-memory command table reloaded from stored commands on command.created/updated/deleted.",
+  "id": "con-command-store",
+  "kind": "store",
+  "name": "Command table and store",
+  "parent_id": "grp-con-chat",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

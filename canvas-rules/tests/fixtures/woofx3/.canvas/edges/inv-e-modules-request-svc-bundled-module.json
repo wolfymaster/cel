@@ -1,0 +1,7 @@
+{
+  "from": "inv-modules-request",
+  "id": "inv-e-modules-request-svc-bundled-module",
+  "kind": "constrains",
+  "label": "",
+  "to": "svc-bundled-module"
+}

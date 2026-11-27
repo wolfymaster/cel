@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Rules that keep cross-service contracts consistent: CloudEvents on the bus, shared clients and regenerated proto clients.",
+  "id": "grp-inv-contracts",
+  "kind": "subsystem",
+  "name": "Contracts and clients",
+  "parent_id": "invariants",
+  "tags": [
+    "area:shared"
+  ]
+}

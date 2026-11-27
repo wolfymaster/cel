@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/module-install.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/module-archive.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/guarded-download.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/stored-manifest.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Server-side install shared by marketplace and upload paths: archive checks, guarded download, manifest extraction, install webhooks and handoff of archive bytes to barkloader.",
+  "id": "api-module-install",
+  "kind": "module",
+  "name": "Module install pipeline",
+  "parent_id": "grp-api-modules",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/scene",
+      "symbol": ""
+    }
+  ],
+  "contract": "Package @woofx3/scene: scene composition model, preview/runtime planner and scheduler, and editor operations shared by overlay and UI.",
+  "id": "shc-ts-scene",
+  "kind": "library",
+  "name": "Scene model, runtime and editor",
+  "parent_id": "grp-shc-sdks",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

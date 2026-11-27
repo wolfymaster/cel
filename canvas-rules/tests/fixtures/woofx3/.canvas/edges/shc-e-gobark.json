@@ -1,0 +1,7 @@
+{
+  "from": "shc-go-barkloader",
+  "id": "shc-e-gobark",
+  "kind": "calls",
+  "label": "invoke function",
+  "to": "svc-barkloader"
+}

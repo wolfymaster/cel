@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Rules about how code reads: comments that say why, no emoji in comments and braces on every block.",
+  "id": "grp-inv-style",
+  "kind": "subsystem",
+  "name": "Code style",
+  "parent_id": "invariants",
+  "tags": [
+    "invariant"
+  ]
+}

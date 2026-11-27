@@ -1,0 +1,7 @@
+{
+  "from": "con-companion-dialer",
+  "id": "con-e-con-companion-dialer-ext-companion-1",
+  "kind": "calls",
+  "label": "relay bridge WebSocket/HTTP",
+  "to": "ext-companion"
+}

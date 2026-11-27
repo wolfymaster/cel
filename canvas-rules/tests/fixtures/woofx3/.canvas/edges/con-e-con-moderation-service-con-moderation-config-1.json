@@ -1,0 +1,7 @@
+{
+  "from": "con-moderation-service",
+  "id": "con-e-con-moderation-service-con-moderation-config-1",
+  "kind": "depends",
+  "label": "reads config",
+  "to": "con-moderation-config"
+}

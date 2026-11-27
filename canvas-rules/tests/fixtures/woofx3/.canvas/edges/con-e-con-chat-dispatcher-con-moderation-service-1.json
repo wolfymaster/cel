@@ -1,0 +1,7 @@
+{
+  "from": "con-chat-dispatcher",
+  "id": "con-e-con-chat-dispatcher-con-moderation-service-1",
+  "kind": "depends",
+  "label": "moderates lines",
+  "to": "con-moderation-service"
+}

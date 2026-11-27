@@ -1,0 +1,7 @@
+{
+  "from": "db-mw-casbin",
+  "id": "db-e-casbin-perm",
+  "kind": "calls",
+  "label": "HasPermission",
+  "to": "db-svc-permissions"
+}

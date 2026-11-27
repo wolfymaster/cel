@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/events",
+      "symbol": ""
+    }
+  ],
+  "contract": "Queues and delivers alerts to overlays: subscriptions to bus events, dispatch and queue controls, the delivery store, status reports and OBS refresh requests.",
+  "id": "grp-scn-delivery",
+  "kind": "subsystem",
+  "name": "Alert delivery",
+  "parent_id": "svc-scenemanager",
+  "tags": [
+    "area:scene"
+  ]
+}

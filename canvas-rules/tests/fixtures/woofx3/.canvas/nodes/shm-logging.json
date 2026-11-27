@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/golang/logging",
+      "symbol": ""
+    },
+    {
+      "path": "shared/common/typescript/logging",
+      "symbol": ""
+    },
+    {
+      "path": "shared/common/rust/logging",
+      "symbol": ""
+    }
+  ],
+  "contract": "Structured logging with file output and OpenTelemetry in Go, TypeScript and Rust.",
+  "id": "shm-logging",
+  "kind": "library",
+  "name": "Logging",
+  "parent_id": "grp-shm-runtime",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

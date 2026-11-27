@@ -1,0 +1,7 @@
+{
+  "from": "wf-actions",
+  "id": "wf-e-pub-alert",
+  "kind": "publishes",
+  "label": "ui.notify.alert",
+  "to": "svc-nats"
+}

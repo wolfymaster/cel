@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "build/orchestrator/main.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Loads services.json, expands health endpoints, skips prebuilt services whose binary is missing.",
+  "id": "orc-config",
+  "kind": "module",
+  "name": "Service config loader",
+  "parent_id": "svc-orchestrator",
+  "tags": [
+    "level:3",
+    "area:infra"
+  ]
+}

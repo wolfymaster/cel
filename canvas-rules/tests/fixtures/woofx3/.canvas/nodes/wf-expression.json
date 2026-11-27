@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/internal/expression",
+      "symbol": ""
+    }
+  ],
+  "contract": "Parses and evaluates condition and templating expressions with functions, compound logic and variable resolution.",
+  "id": "wf-expression",
+  "kind": "module",
+  "name": "Expression evaluator",
+  "parent_id": "grp-wf-engine",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

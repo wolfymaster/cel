@@ -1,0 +1,7 @@
+{
+  "from": "con-twitch-schedulers",
+  "id": "con-e-con-twitch-schedulers-svc-nats-2",
+  "kind": "publishes",
+  "label": "channel.ad_break.upcoming",
+  "to": "svc-nats"
+}

@@ -1,0 +1,7 @@
+{
+  "from": "con-application",
+  "id": "con-e-con-application-con-link-readers-1",
+  "kind": "depends",
+  "label": "db link store",
+  "to": "con-link-readers"
+}

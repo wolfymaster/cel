@@ -1,0 +1,22 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Client consistency"
+    }
+  ],
+  "contract": "Client APIs change in TypeScript, Go and Rust together: generated clients are regenerated, hand-written ones (such as the barkloader clients) are updated manually to match.",
+  "id": "inv-client-consistency",
+  "kind": "invariant",
+  "name": "Clients stay consistent across three languages",
+  "parent_id": "grp-inv-contracts",
+  "props": {
+    "check": "manual",
+    "severity": "must",
+    "source": "CLAUDE.md#Client consistency"
+  },
+  "tags": [
+    "invariant",
+    "area:shared"
+  ]
+}

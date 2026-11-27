@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/golang/conditions",
+      "symbol": "Canonical"
+    }
+  ],
+  "contract": "Canonical condition operator names, spellings and expected-value validation shared by workflow and db.",
+  "id": "shm-go-conditions",
+  "kind": "library",
+  "name": "Condition operators",
+  "parent_id": "grp-shm-contracts",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

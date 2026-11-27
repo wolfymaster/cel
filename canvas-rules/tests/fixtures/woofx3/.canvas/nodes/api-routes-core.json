@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/routes/context.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/helpers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/index.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Shared RouteContext base class holding db, NATS, barkloader/marketplace config; provides barkloaderFetch/barkloaderRequest, requestJson/publishEvent over NATS, and common helpers for all route groups.",
+  "id": "api-routes-core",
+  "kind": "module",
+  "name": "Route handler base and context",
+  "parent_id": "grp-api-routes",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

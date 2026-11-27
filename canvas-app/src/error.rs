@@ -1,0 +1,95 @@
+use std::io;
+use std::time::Duration;
+
+use canvas_core::{ApplyError, LifecycleState};
+use thiserror::Error;
+
+/// Every way the app layer can refuse a request. One enum for the crate, so adapters map it to
+/// transport errors in one place. Core refusals arrive wrapped in `Core` and `Apply`.
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error(transparent)]
+    Core(#[from] canvas_core::Error),
+    #[error(transparent)]
+    Apply(#[from] ApplyError),
+    #[error(transparent)]
+    Extract(#[from] canvas_extract::Error),
+    #[error(transparent)]
+    Rules(#[from] canvas_rules::Error),
+    #[error("invalid layer name {name:?}: {reason}")]
+    InvalidLayerName { name: String, reason: String },
+    #[error("unknown layer {0}")]
+    UnknownLayer(String),
+    #[error("layer {0} already exists")]
+    LayerExists(String),
+    #[error("layer {0} listed more than once")]
+    DuplicateLayer(String),
+    #[error("the ref of layer {layer} moved while its version stayed the same")]
+    RefMovedUnderVersion { layer: String },
+    #[error("layer {name} is at version {actual}, but the write was based on version {expected}")]
+    StaleVersion { name: String, expected: u64, actual: u64 },
+    #[error("layer {layer} is {state}: edits are only accepted while drafting or implementing")]
+    LayerNotEditable { layer: String, state: LifecycleState },
+    #[error("layer {layer} is {state}, which is terminal")]
+    LayerTerminal { layer: String, state: LifecycleState },
+    #[error("search query must not be empty")]
+    EmptyQuery,
+    #[error("invalid config: {0}")]
+    InvalidConfig(&'static str),
+    #[error("invalid source {input:?}: {reason}")]
+    InvalidSource { input: String, reason: &'static str },
+    #[error("{0:?} is not NAME=SOURCE: the '=' is missing")]
+    MissingSeparator(String),
+    #[error("loading the base failed")]
+    BaseSource(#[source] Box<Error>),
+    #[error("loading layer {layer} failed")]
+    LayerSource {
+        layer: String,
+        #[source]
+        source: Box<Error>,
+    },
+    #[error("no .canvas directory in {0}")]
+    MissingCanvas(String),
+    #[error("could not run git: {0}")]
+    GitSpawn(#[source] io::Error),
+    #[error("git {command} exited with {code:?}: {stderr}")]
+    GitFailed { command: String, code: Option<i32>, stderr: String },
+    #[error("git {command} did not finish within {timeout:?}")]
+    GitTimeout { command: String, timeout: Duration },
+    #[error("{path}: {source}")]
+    Io { path: String, source: io::Error },
+    #[error("{0}: not valid UTF-8")]
+    NotUtf8(String),
+    #[error("system clock reads before the Unix epoch")]
+    ClockBeforeEpoch,
+    #[error("operating system randomness is unavailable: {0}")]
+    EntropyUnavailable(String),
+    #[error("{0}: only regular files and directories are allowed under .canvas, not symlinks or special files")]
+    UnsupportedEntry(String),
+    #[error("{path}: not a usable git repository: {reason}")]
+    InvalidRepo { path: String, reason: String },
+    #[error("no default branch: none of the override, the manifest, origin/HEAD, main or master exists")]
+    NoDefaultBranch,
+    #[error("revision {rev:?} must not be empty or start with '-'")]
+    InvalidRev { rev: String },
+    #[error("path {path:?} {reason}")]
+    InvalidPath { path: String, reason: &'static str },
+    #[error("default branch names itself through manifests in a cycle: {0}")]
+    DefaultBranchCycle(String),
+    #[error("branch {0} does not exist")]
+    BranchNotFound(String),
+    #[error("{0:?} is not a git tree hash (40 or 64 lowercase hex digits)")]
+    InvalidTreeHash(String),
+    #[error("git {command} printed something unexpected: {reason}")]
+    GitOutput { command: String, reason: String },
+    #[error("layer record {layer} uses schema {schema:?} version {version}, which this build cannot read")]
+    UnsupportedRecord { layer: String, schema: String, version: u64 },
+    #[error("layer record {layer} is unusable: {reason}")]
+    CorruptRecord { layer: String, reason: String },
+    #[error("unknown layer store {0:?}: expected \"memory\" or \"git\"")]
+    UnknownLayerStore(String),
+    #[error("layer store failed")]
+    Store(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("fact source failed")]
+    Facts(#[source] Box<dyn std::error::Error + Send + Sync>),
+}

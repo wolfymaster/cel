@@ -1,0 +1,7 @@
+{
+  "from": "api-twitch-token-source",
+  "id": "api-e-twitch-token-source-svc-nats-57",
+  "kind": "subscribes",
+  "label": "engine.twitch.token",
+  "to": "svc-nats"
+}

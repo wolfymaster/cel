@@ -1,0 +1,7 @@
+{
+  "from": "wf-engine",
+  "id": "wf-e-int-engine-registry",
+  "kind": "depends",
+  "label": "reads",
+  "to": "wf-registry"
+}

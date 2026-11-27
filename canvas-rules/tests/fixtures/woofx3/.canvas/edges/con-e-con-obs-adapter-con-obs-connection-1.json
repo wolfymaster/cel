@@ -1,0 +1,7 @@
+{
+  "from": "con-obs-adapter",
+  "id": "con-e-con-obs-adapter-con-obs-connection-1",
+  "kind": "depends",
+  "label": "connection",
+  "to": "con-obs-connection"
+}

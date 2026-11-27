@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/reconcile.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Reconciles workflow definitions and triggers held in the db with the in-memory engine after change events.",
+  "id": "wf-reconcile",
+  "kind": "module",
+  "name": "Definition reconciler",
+  "parent_id": "grp-wf-lifecycle",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

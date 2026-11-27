@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Libraries that module and overlay code builds on: the module SDK, the scene model, runtime and editor, and the widget host.",
+  "id": "grp-shc-sdks",
+  "kind": "subsystem",
+  "name": "Module and overlay SDKs",
+  "parent_id": "lib-shared-clients",
+  "tags": [
+    "area:shared"
+  ]
+}

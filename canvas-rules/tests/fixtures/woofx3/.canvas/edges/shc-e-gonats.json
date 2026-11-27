@@ -1,0 +1,7 @@
+{
+  "from": "shc-go-nats",
+  "id": "shc-e-gonats",
+  "kind": "calls",
+  "label": "NATS connection",
+  "to": "svc-nats"
+}

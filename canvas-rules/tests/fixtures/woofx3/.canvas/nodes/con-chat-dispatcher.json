@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/chat/dispatcher.ts",
+      "symbol": "ChatDispatcher"
+    }
+  ],
+  "contract": "Reads chat lines, matches commands, checks permissions and cooldowns, replies, and publishes chat.command.*, action.execute or workflow.command.execute.",
+  "id": "con-chat-dispatcher",
+  "kind": "handler",
+  "name": "Chat command dispatcher",
+  "parent_id": "grp-con-chat",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "scn-application",
+  "id": "scn-e-scn-application-svc-nats-1",
+  "kind": "depends",
+  "label": "connects with @woofx3/nats client",
+  "to": "svc-nats"
+}

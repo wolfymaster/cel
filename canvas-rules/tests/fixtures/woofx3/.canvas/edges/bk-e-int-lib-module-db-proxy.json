@@ -1,0 +1,7 @@
+{
+  "from": "bk-lib-module",
+  "id": "bk-e-int-lib-module-db-proxy",
+  "kind": "depends",
+  "label": "persists via",
+  "to": "bk-db-proxy"
+}

@@ -1,0 +1,7 @@
+{
+  "from": "db-routes",
+  "id": "db-e-routes-authmw",
+  "kind": "depends",
+  "label": "wraps handlers",
+  "to": "db-mw-casbin"
+}

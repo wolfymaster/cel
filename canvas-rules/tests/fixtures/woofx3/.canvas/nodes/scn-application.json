@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/application.ts",
+      "symbol": "SceneManager"
+    },
+    {
+      "path": "sceneManager/src/server.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Runtime application: builds the db client, scene documents, token services, delivery store and NATS subscriptions, and starts the HTTP server.",
+  "id": "scn-application",
+  "kind": "module",
+  "name": "Scene manager application",
+  "parent_id": "grp-scn-http",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

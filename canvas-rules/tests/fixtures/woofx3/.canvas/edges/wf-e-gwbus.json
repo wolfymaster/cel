@@ -1,0 +1,7 @@
+{
+  "from": "wf-platform-gateway-client",
+  "id": "wf-e-gwbus",
+  "kind": "publishes",
+  "label": "platform.gateway.send",
+  "to": "svc-nats"
+}

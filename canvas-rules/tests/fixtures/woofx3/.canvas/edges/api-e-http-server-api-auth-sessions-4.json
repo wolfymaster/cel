@@ -1,0 +1,7 @@
+{
+  "from": "api-http-server",
+  "id": "api-e-http-server-api-auth-sessions-4",
+  "kind": "calls",
+  "label": "authenticate client",
+  "to": "api-auth-sessions"
+}

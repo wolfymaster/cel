@@ -1,0 +1,7 @@
+{
+  "from": "con-obs-adapter",
+  "id": "con-e-con-obs-adapter-con-obs-control-1",
+  "kind": "depends",
+  "label": "served handlers",
+  "to": "con-obs-control"
+}

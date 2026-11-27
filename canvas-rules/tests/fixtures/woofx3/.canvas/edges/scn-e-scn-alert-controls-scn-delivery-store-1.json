@@ -1,0 +1,7 @@
+{
+  "from": "scn-alert-controls",
+  "id": "scn-e-scn-alert-controls-scn-delivery-store-1",
+  "kind": "depends",
+  "label": "queue state",
+  "to": "scn-delivery-store"
+}

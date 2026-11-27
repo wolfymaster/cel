@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/adapters/twitch/adapter.ts",
+      "symbol": "TwitchAdapter"
+    }
+  ],
+  "contract": "Adapter manifest for Twitch: publishes one subject per Twitch event type, serves twitchapi, requests engine.twitch.token and engine.shoutout.enqueue.",
+  "id": "con-twitch-adapter",
+  "kind": "module",
+  "name": "Twitch adapter",
+  "parent_id": "grp-con-twitch",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

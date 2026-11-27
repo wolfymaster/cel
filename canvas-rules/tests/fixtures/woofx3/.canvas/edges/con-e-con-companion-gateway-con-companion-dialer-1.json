@@ -1,0 +1,7 @@
+{
+  "from": "con-companion-gateway",
+  "id": "con-e-con-companion-gateway-con-companion-dialer-1",
+  "kind": "depends",
+  "label": "dials",
+  "to": "con-companion-dialer"
+}

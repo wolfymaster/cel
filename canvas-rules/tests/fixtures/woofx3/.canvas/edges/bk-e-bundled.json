@@ -1,0 +1,7 @@
+{
+  "from": "bk-bundled",
+  "id": "bk-e-bundled",
+  "kind": "reads",
+  "label": "bundled woofx3 module manifest and assets",
+  "to": "svc-bundled-module"
+}

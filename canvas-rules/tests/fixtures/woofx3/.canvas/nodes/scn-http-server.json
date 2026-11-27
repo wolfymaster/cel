@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/http.ts",
+      "symbol": "createHttpServer"
+    },
+    {
+      "path": "sceneManager/src/routes/route-table.ts",
+      "symbol": "routeTable"
+    }
+  ],
+  "contract": "Bun HTTP server with a data-driven route table (CORS policy, 404/405, preflight) and the editor WebSocket upgrade at /scene/:id/edit; GET /health.",
+  "id": "scn-http-server",
+  "kind": "module",
+  "name": "HTTP server and route table",
+  "parent_id": "grp-scn-http",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

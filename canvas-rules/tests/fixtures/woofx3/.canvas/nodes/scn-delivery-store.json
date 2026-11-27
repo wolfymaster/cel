@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/events/delivery-store.ts",
+      "symbol": "DeliveryStore"
+    }
+  ],
+  "contract": "Tracks open deliveries per scene, replays them to new streams, records delivered/started/completed in the db.",
+  "id": "scn-delivery-store",
+  "kind": "store",
+  "name": "Delivery store",
+  "parent_id": "grp-scn-delivery",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

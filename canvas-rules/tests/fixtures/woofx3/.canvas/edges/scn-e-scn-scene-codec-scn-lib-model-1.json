@@ -1,0 +1,7 @@
+{
+  "from": "scn-scene-codec",
+  "id": "scn-e-scn-scene-codec-scn-lib-model-1",
+  "kind": "depends",
+  "label": "document model",
+  "to": "scn-lib-model"
+}

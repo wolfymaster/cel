@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-scene-alerts",
+  "id": "api-e-routes-scene-alerts-svc-nats-22",
+  "kind": "publishes",
+  "label": "engine.scene.repair, engine.scene.composition-preview-token (request)",
+  "to": "svc-nats"
+}

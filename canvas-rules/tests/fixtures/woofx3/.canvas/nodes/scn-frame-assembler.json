@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene/frame-assembler.ts",
+      "symbol": "FrameAssembler"
+    },
+    {
+      "path": "sceneManager/src/scene/frame-catalog.ts",
+      "symbol": "FrameCatalog"
+    }
+  ],
+  "contract": "Builds widget frame documents from barkloader frame info and versions them for caching.",
+  "id": "scn-frame-assembler",
+  "kind": "module",
+  "name": "Frame assembler and catalog",
+  "parent_id": "grp-scn-hosting",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

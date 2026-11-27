@@ -1,0 +1,7 @@
+{
+  "from": "db-routes",
+  "id": "db-e-routes-kv",
+  "kind": "calls",
+  "label": "StorageService",
+  "to": "db-svc-kv-storage"
+}

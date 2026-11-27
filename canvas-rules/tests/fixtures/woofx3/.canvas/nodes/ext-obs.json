@@ -1,0 +1,12 @@
+{
+  "code_refs": [],
+  "contract": "Streaming software controlled over obs-websocket; scene switching, source toggles and stream state.",
+  "id": "ext-obs",
+  "kind": "actor",
+  "name": "OBS Studio",
+  "parent_id": null,
+  "tags": [
+    "area:platform",
+    "level:1"
+  ]
+}

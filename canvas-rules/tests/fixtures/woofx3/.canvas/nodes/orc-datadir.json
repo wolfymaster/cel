@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "build/orchestrator/datadir.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Copies legacy working-directory data into the data dir once.",
+  "id": "orc-datadir",
+  "kind": "module",
+  "name": "Data directory migration",
+  "parent_id": "svc-orchestrator",
+  "tags": [
+    "level:3",
+    "area:infra"
+  ]
+}

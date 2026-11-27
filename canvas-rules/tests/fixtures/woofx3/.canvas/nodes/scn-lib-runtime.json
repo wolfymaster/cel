@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/scene/runtime",
+      "symbol": ""
+    }
+  ],
+  "contract": "Overlay renderer: plan, diff, DOM and scheduler for playing compositions (@woofx3/scene/runtime).",
+  "id": "scn-lib-runtime",
+  "kind": "library",
+  "name": "Scene runtime renderer",
+  "parent_id": "grp-scn-client",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

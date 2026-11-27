@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/middleware/service_auth.go",
+      "symbol": "NewServiceAuth"
+    }
+  ],
+  "contract": "Middleware that admits a request only with an allowed Host header (DNS-rebinding guard) and the engine's db-proxy bearer token, compared in constant time. Built by NewServiceAuth.",
+  "id": "db-mw-service-auth",
+  "kind": "handler",
+  "name": "Service token and Host auth",
+  "parent_id": "grp-db-server",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

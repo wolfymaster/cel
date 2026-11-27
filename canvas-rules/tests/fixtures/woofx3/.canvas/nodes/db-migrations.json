@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "db/database/migrate/migrations/registry.go",
+      "symbol": "For"
+    },
+    {
+      "path": "db/database/migrate/migrate.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Gormigrate chains per dialect (postgres and sqlite) plus data-migration packages; shared by the migrate tool and by db-proxy's migration-status report.",
+  "id": "db-migrations",
+  "kind": "module",
+  "name": "Migrations",
+  "parent_id": "grp-db-persistence",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "db/database/db.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/database/dsn.go",
+      "symbol": ""
+    },
+    {
+      "path": "db/app/services/database_service.go",
+      "symbol": "NewDatabaseService"
+    }
+  ],
+  "contract": "Opens the system database from a DSN (Postgres or SQLite), wires GORM logging, ID generation and SQLite time handling; wrapped by the DatabaseService runtime service.",
+  "id": "db-database-conn",
+  "kind": "module",
+  "name": "Database connection",
+  "parent_id": "grp-db-persistence",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

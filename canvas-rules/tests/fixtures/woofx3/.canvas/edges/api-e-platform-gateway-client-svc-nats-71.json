@@ -1,0 +1,7 @@
+{
+  "from": "api-platform-gateway-client",
+  "id": "api-e-platform-gateway-client-svc-nats-71",
+  "kind": "publishes",
+  "label": "platform.gateway.send (request)",
+  "to": "svc-nats"
+}

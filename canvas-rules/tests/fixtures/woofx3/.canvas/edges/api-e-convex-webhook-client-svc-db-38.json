@@ -1,0 +1,7 @@
+{
+  "from": "api-convex-webhook-client",
+  "id": "api-e-convex-webhook-client-svc-db-38",
+  "kind": "calls",
+  "label": "read convex.webhook_url / signing_secret settings",
+  "to": "svc-db"
+}

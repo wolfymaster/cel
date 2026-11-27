@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/user-event-recorder.ts",
+      "symbol": "UserEventRecorder"
+    }
+  ],
+  "contract": "Records attributed user events from bus traffic to the db via RecordUserEvent for analytics.",
+  "id": "api-user-event-recorder",
+  "kind": "handler",
+  "name": "User event recorder",
+  "parent_id": "grp-api-events",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

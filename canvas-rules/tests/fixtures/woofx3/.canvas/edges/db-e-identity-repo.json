@@ -1,0 +1,7 @@
+{
+  "from": "db-svc-identity",
+  "id": "db-e-identity-repo",
+  "kind": "calls",
+  "label": "",
+  "to": "db-repository"
+}

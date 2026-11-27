@@ -1,0 +1,7 @@
+{
+  "from": "bk-asset-routes",
+  "id": "bk-e-int-asset-routes-repository",
+  "kind": "depends",
+  "label": "stores in",
+  "to": "bk-repository"
+}

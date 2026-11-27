@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/services",
+      "symbol": ""
+    }
+  ],
+  "contract": "Background services of the module host: the NATS bridge, the schedule runner, the module db proxy client and media handling.",
+  "id": "grp-bk-services",
+  "kind": "subsystem",
+  "name": "Host services",
+  "parent_id": "svc-barkloader",
+  "tags": [
+    "area:modules"
+  ]
+}

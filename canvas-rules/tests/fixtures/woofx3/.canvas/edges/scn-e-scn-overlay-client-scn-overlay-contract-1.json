@@ -1,0 +1,7 @@
+{
+  "from": "scn-overlay-client",
+  "id": "scn-e-scn-overlay-client-scn-overlay-contract-1",
+  "kind": "depends",
+  "label": "wire types",
+  "to": "scn-overlay-contract"
+}

@@ -1,0 +1,7 @@
+{
+  "from": "con-live-status",
+  "id": "con-e-con-live-status-svc-nats-1",
+  "kind": "publishes",
+  "label": "stream.status.observed",
+  "to": "svc-nats"
+}

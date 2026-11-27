@@ -1,0 +1,7 @@
+{
+  "from": "ext-overlay",
+  "id": "scn-e-ext-overlay-scn-route-overlay-1",
+  "kind": "calls",
+  "label": "GET /scene/:id, config, session refresh",
+  "to": "scn-route-overlay"
+}

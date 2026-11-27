@@ -1,0 +1,399 @@
+//! The tool catalogue: wire names, input schemas, typed arguments and handlers. Handlers are
+//! plain synchronous functions over the app so they can run on a blocking thread; they hold no
+//! business logic, only argument parsing and result mapping.
+
+use std::str::FromStr;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use canvas_app::{App, Error as AppError};
+use canvas_core::{Clock, Entropy, Id, LifecycleEvent, RuleName};
+use rmcp::handler::server::common::schema_for_type;
+use rmcp::model::{JsonObject, Tool};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::error::ToolError;
+use crate::render::{diagram_json, diff_json, hits_json, layer_json, rule_report_json};
+
+pub const TOOL_LIST_LAYERS: &str = "list_layers";
+pub const TOOL_CREATE_LAYER: &str = "create_layer";
+pub const TOOL_SELECT_LAYER: &str = "select_layer";
+pub const TOOL_DIAGRAM: &str = "diagram";
+pub const TOOL_SEARCH: &str = "search";
+pub const TOOL_CHECK_RULES: &str = "check_rules";
+pub const TOOL_DIFF: &str = "diff";
+pub const TOOL_NEW_ID: &str = "new_id";
+pub const TOOL_APPLY_OPS: &str = "apply_ops";
+pub const TOOL_GENERATE_SPEC: &str = "generate_spec";
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LayerNameArgs {
+    /// Layer name, e.g. `feat/billing`.
+    name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DiagramArgs {
+    /// Id of the node whose children to show; omit for the top level.
+    focus: Option<String>,
+    /// Layers composed over the base, in order; later layers win. Empty shows the base alone.
+    #[serde(default)]
+    layers: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CheckRulesArgs {
+    /// Layers merged onto the base, in order; later layers win. Empty checks the base alone.
+    #[serde(default)]
+    layers: Vec<String>,
+    /// Names of the rules to run; empty runs every rule of the base.
+    #[serde(default)]
+    rules: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SearchArgs {
+    /// Text matched against node ids, names, kinds and tags.
+    query: String,
+    /// Layers composed over the base, in order; later layers win.
+    #[serde(default)]
+    layers: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DiffArgs {
+    /// Layer to show; defaults to the active layer.
+    layer: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ApplyOpsArgs {
+    /// Ops applied atomically to the active layer, e.g. `{"op": "add_node", "node": {...}}`.
+    ops: Vec<Value>,
+}
+
+/// What a handler returns on success.
+pub enum Reply {
+    Json(Value),
+    Text(String),
+}
+
+/// Why a call did not produce a reply.
+#[derive(Debug)]
+pub enum Failure {
+    /// The arguments do not match the tool's schema: a protocol error.
+    BadArgs(String),
+    /// No tool has this name: a protocol error.
+    UnknownTool(String),
+    /// The request was understood and refused: a tool result with `is_error`.
+    Refused(ToolError),
+}
+
+impl From<ToolError> for Failure {
+    fn from(error: ToolError) -> Self {
+        Failure::Refused(error)
+    }
+}
+
+impl From<AppError> for Failure {
+    /// Internal errors are logged and redacted by `ToolError::from`.
+    fn from(error: AppError) -> Self {
+        Failure::Refused(error.into())
+    }
+}
+
+/// The app plus the session's active layer, as handlers see them.
+///
+/// The active layer is a name behind a `Mutex` that is never held across an await or an app
+/// call: reads copy the name out, `set_active` replaces it.
+pub struct Ctx<'a, C: Clock + Clone, E: Entropy> {
+    pub app: &'a App<C, E>,
+    pub active: &'a Mutex<Option<String>>,
+}
+
+impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
+    pub fn active_name(&self) -> Option<String> {
+        // A poisoned lock still holds a whole `Option<String>`: writes are a single assignment.
+        self.active.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn require_active(&self) -> Result<String, ToolError> {
+        self.active_name().ok_or_else(ToolError::no_active_layer)
+    }
+
+    fn set_active(&self, name: &str) {
+        *self.active.lock().unwrap_or_else(PoisonError::into_inner) = Some(name.to_owned());
+    }
+}
+
+type Handler<C, E> = fn(&Ctx<'_, C, E>, JsonObject) -> Result<Reply, Failure>;
+
+#[derive(Clone, Copy)]
+enum Shows {
+    Always,
+    WhenEditable,
+    WhenNotTerminal,
+}
+
+struct ToolSpec<C: Clock + Clone, E: Entropy> {
+    name: &'static str,
+    description: &'static str,
+    schema: fn() -> Arc<JsonObject>,
+    handler: Handler<C, E>,
+    shows: Shows,
+}
+
+fn schema<T: JsonSchema + std::any::Any>() -> Arc<JsonObject> {
+    schema_for_type::<T>()
+}
+
+fn parse_args<T: DeserializeOwned>(args: JsonObject) -> Result<T, Failure> {
+    serde_json::from_value(Value::Object(args)).map_err(|e| Failure::BadArgs(e.to_string()))
+}
+
+/// The fixed tools, as a table from wire name to handler.
+fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
+    vec![
+        ToolSpec {
+            name: TOOL_LIST_LAYERS,
+            description: "List every layer with its lifecycle state, and the active layer.",
+            schema: schema::<NoArgs>,
+            handler: list_layers,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_CREATE_LAYER,
+            description: "Create a drafting layer and make it the active layer.",
+            schema: schema::<LayerNameArgs>,
+            handler: create_layer,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_SELECT_LAYER,
+            description: "Make an existing layer the active layer.",
+            schema: schema::<LayerNameArgs>,
+            handler: select_layer,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_DIAGRAM,
+            description: "One level of the base with the given layers composed over it.",
+            schema: schema::<DiagramArgs>,
+            handler: diagram,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_CHECK_RULES,
+            description: "Run the base's architecture rules over the base, or over the base with the given layers merged onto it. Returns every violation; with layers, also `new_violations`, the ones the base does not have.",
+            schema: schema::<CheckRulesArgs>,
+            handler: check_rules,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_SEARCH,
+            description: "Find nodes by id, name, kind or tag in the base with the given layers composed over it.",
+            schema: schema::<SearchArgs>,
+            handler: search,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_DIFF,
+            description: "The elements a layer adds, modifies or removes against the base.",
+            schema: schema::<DiffArgs>,
+            handler: diff,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_NEW_ID,
+            description: "A fresh, unique element id for a new node or edge.",
+            schema: schema::<NoArgs>,
+            handler: new_id,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_APPLY_OPS,
+            description: "Apply a batch of ops to the active layer, all or nothing.",
+            schema: schema::<ApplyOpsArgs>,
+            handler: apply_ops,
+            shows: Shows::WhenEditable,
+        },
+        ToolSpec {
+            name: TOOL_GENERATE_SPEC,
+            description: "Write the implementation spec of the active layer's changes and return it as Markdown text, not JSON.",
+            schema: schema::<NoArgs>,
+            handler: generate_spec,
+            shows: Shows::WhenNotTerminal,
+        },
+    ]
+}
+
+/// The tool table, built once per handler.
+pub struct Toolbox<C: Clock + Clone, E: Entropy> {
+    specs: Vec<ToolSpec<C, E>>,
+}
+
+impl<C: Clock + Clone, E: Entropy> Toolbox<C, E> {
+    pub fn new() -> Self {
+        Self { specs: specs() }
+    }
+
+    /// Names of the tools offered with no active layer.
+    pub fn fixed_names(&self) -> Vec<&'static str> {
+        self.specs.iter().filter(|spec| matches!(spec.shows, Shows::Always)).map(|spec| spec.name).collect()
+    }
+
+    /// Names of the tools offered right now, in listing order: the fixed tools the active layer's
+    /// state allows, then one tool per lifecycle event the app accepts for it.
+    pub fn visible_names(&self, ctx: &Ctx<'_, C, E>) -> Result<Vec<&'static str>, AppError> {
+        let active = ctx.active_name();
+        let mut names = Vec::new();
+        for spec in &self.specs {
+            let shown = match (spec.shows, &active) {
+                (Shows::Always, _) => true,
+                (Shows::WhenEditable, Some(layer)) => ctx.app.is_editable(layer)?,
+                (Shows::WhenNotTerminal, Some(layer)) => !ctx.app.layer(layer)?.terminal,
+                (Shows::WhenEditable | Shows::WhenNotTerminal, None) => false,
+            };
+            if shown {
+                names.push(spec.name);
+            }
+        }
+        if let Some(layer) = &active {
+            names.extend(ctx.app.valid_events(layer)?.into_iter().map(LifecycleEvent::as_str));
+        }
+        Ok(names)
+    }
+
+    /// The MCP descriptor of a tool name.
+    pub fn descriptor(&self, name: &'static str) -> Option<Tool> {
+        if let Some(spec) = self.specs.iter().find(|spec| spec.name == name) {
+            return Some(Tool::new(spec.name, spec.description, (spec.schema)()));
+        }
+        let event = LifecycleEvent::from_str(name).ok()?;
+        let description = format!("Take the `{event}` lifecycle step on the active layer.");
+        Some(Tool::new(event.as_str(), description, schema::<NoArgs>()))
+    }
+
+    /// Runs the tool called `name`. Lifecycle events are dispatched by name even when they are not
+    /// listed, so the app's own refusal (a failed guard, an invalid step) reaches the agent.
+    pub fn dispatch(&self, ctx: &Ctx<'_, C, E>, name: &str, args: JsonObject) -> Result<Reply, Failure> {
+        if let Some(spec) = self.specs.iter().find(|spec| spec.name == name) {
+            return (spec.handler)(ctx, args);
+        }
+        match LifecycleEvent::from_str(name) {
+            Ok(event) => take_step(ctx, event, args),
+            Err(_) => Err(Failure::UnknownTool(name.to_owned())),
+        }
+    }
+}
+
+fn list_layers<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    parse_args::<NoArgs>(args)?;
+    let layers: Vec<Value> = ctx.app.layers()?.iter().map(layer_json).collect();
+    Ok(Reply::Json(json!({ "active_layer": ctx.active_name(), "layers": layers })))
+}
+
+fn create_layer<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let LayerNameArgs { name } = parse_args(args)?;
+    let info = ctx.app.create_layer(&name)?;
+    ctx.set_active(&info.name);
+    Ok(Reply::Json(layer_json(&info)))
+}
+
+fn select_layer<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let LayerNameArgs { name } = parse_args(args)?;
+    let info = ctx.app.layer(&name)?;
+    ctx.set_active(&info.name);
+    Ok(Reply::Json(layer_json(&info)))
+}
+
+fn diagram<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let DiagramArgs { focus, layers } = parse_args(args)?;
+    let focus = focus.map(|raw| Id::from_str(&raw).map_err(|e| Failure::BadArgs(format!("focus: {e}")))).transpose()?;
+    Ok(Reply::Json(diagram_json(&ctx.app.diagram(focus.as_ref(), &layers)?)))
+}
+
+fn check_rules<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let CheckRulesArgs { layers, rules } = parse_args(args)?;
+    let selection = rules.into_iter().map(RuleName::new).collect::<Result<Vec<_>, _>>().map_err(AppError::from)?;
+    let report = ctx.app.check_rules(&layers, &selection)?;
+    Ok(Reply::Json(rule_report_json(&report)))
+}
+
+fn search<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let SearchArgs { query, layers } = parse_args(args)?;
+    Ok(Reply::Json(hits_json(&ctx.app.search(&query, &layers)?)))
+}
+
+fn diff<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let DiffArgs { layer } = parse_args(args)?;
+    let layer = match layer {
+        Some(layer) => layer,
+        None => ctx.require_active()?,
+    };
+    let info = ctx.app.layer(&layer)?;
+    Ok(Reply::Json(diff_json(&info, &ctx.app.diff(&layer)?)))
+}
+
+fn new_id<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    parse_args::<NoArgs>(args)?;
+    Ok(Reply::Json(json!({ "id": ctx.app.next_id()? })))
+}
+
+fn apply_ops<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let ApplyOpsArgs { ops } = parse_args(args)?;
+    let layer = ctx.require_active()?;
+    let applied = ctx.app.apply_raw_ops(&layer, &ops)?;
+    let touched: Vec<String> = applied.touched.iter().map(ToString::to_string).collect();
+    Ok(Reply::Json(json!({ "layer": layer_json(&applied.layer), "touched": touched })))
+}
+
+fn generate_spec<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    parse_args::<NoArgs>(args)?;
+    let layer = ctx.require_active()?;
+    Ok(Reply::Text(ctx.app.generate_spec(&layer)?))
+}
+
+fn take_step<C: Clock + Clone, E: Entropy>(
+    ctx: &Ctx<'_, C, E>,
+    event: LifecycleEvent,
+    args: JsonObject,
+) -> Result<Reply, Failure> {
+    parse_args::<NoArgs>(args)?;
+    let layer = ctx.require_active()?;
+    ctx.app.transition(&layer, event)?;
+    let info = ctx.app.layer(&layer)?;
+    let next: Vec<&str> = ctx.app.valid_events(&layer)?.into_iter().map(LifecycleEvent::as_str).collect();
+    Ok(Reply::Json(json!({ "layer": layer_json(&info), "valid_events": next })))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use canvas_app::{OsEntropy, SystemClock};
+
+    use super::*;
+
+    #[test]
+    fn test_fixed_tool_names_are_unique_and_disjoint_from_events() {
+        let toolbox = Toolbox::<SystemClock, OsEntropy>::new();
+        let all: Vec<&str> = toolbox.specs.iter().map(|spec| spec.name).collect();
+        assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len(), "duplicate tool name");
+        for event in LifecycleEvent::ALL {
+            assert!(!all.contains(&event.as_str()), "{event} collides with a fixed tool");
+        }
+    }
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/internal/facts",
+      "symbol": ""
+    },
+    {
+      "path": "workflow/viewer_facts.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "In-memory projection of viewer fact definitions/values used by conditions; projected from db.viewer.fact.> events.",
+  "id": "wf-facts",
+  "kind": "module",
+  "name": "Viewer facts index",
+  "parent_id": "grp-wf-triggers",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "svc-api",
+  "id": "shc-e-dep-3",
+  "kind": "depends",
+  "label": "@woofx3/* path alias",
+  "to": "lib-shared-clients"
+}

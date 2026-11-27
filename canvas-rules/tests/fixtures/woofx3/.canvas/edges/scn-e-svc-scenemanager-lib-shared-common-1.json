@@ -1,0 +1,7 @@
+{
+  "from": "svc-scenemanager",
+  "id": "scn-e-svc-scenemanager-lib-shared-common-1",
+  "kind": "depends",
+  "label": "cloudevents, runtime, request guard",
+  "to": "lib-shared-common"
+}

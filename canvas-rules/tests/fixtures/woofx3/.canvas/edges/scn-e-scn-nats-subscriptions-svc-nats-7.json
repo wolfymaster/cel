@@ -1,0 +1,7 @@
+{
+  "from": "scn-nats-subscriptions",
+  "id": "scn-e-scn-nats-subscriptions-svc-nats-7",
+  "kind": "subscribes",
+  "label": "db.module.setting.updated.*, db.scene.updated.*, db.overlay_token.updated.*",
+  "to": "svc-nats"
+}

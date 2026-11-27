@@ -1,0 +1,7 @@
+{
+  "from": "api-workflow-emitters",
+  "id": "api-e-workflow-emitters-svc-nats-61",
+  "kind": "publishes",
+  "label": "workflow.health.get (request)",
+  "to": "svc-nats"
+}

@@ -1,0 +1,7 @@
+{
+  "from": "bk-asset-routes",
+  "id": "bk-e-int-asset-routes-callback",
+  "kind": "depends",
+  "label": "reports via",
+  "to": "bk-callback"
+}

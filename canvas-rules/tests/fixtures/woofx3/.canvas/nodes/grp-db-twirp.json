@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "db/proto/v1",
+      "symbol": ""
+    }
+  ],
+  "contract": "The generated Twirp server and the proto contracts for every domain the db proxy exposes.",
+  "id": "grp-db-twirp",
+  "kind": "subsystem",
+  "name": "Twirp API",
+  "parent_id": "svc-db",
+  "tags": [
+    "area:storage"
+  ]
+}

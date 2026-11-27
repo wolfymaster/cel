@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Where automations run and modules execute: the workflow engine, the module host and sandbox, and the bundled woofx3 module.",
+  "id": "grp-sys-core",
+  "kind": "subsystem",
+  "name": "Engine core",
+  "parent_id": "sys-engine",
+  "tags": [
+    "area:modules"
+  ]
+}

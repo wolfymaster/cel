@@ -1,0 +1,7 @@
+{
+  "from": "api-overlay-tokens",
+  "id": "api-e-overlay-tokens-svc-nats-45",
+  "kind": "subscribes",
+  "label": "db.overlay_token.created.*, db.overlay_token.updated.*",
+  "to": "svc-nats"
+}

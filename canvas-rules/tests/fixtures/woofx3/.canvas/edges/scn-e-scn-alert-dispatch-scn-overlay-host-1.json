@@ -1,0 +1,7 @@
+{
+  "from": "scn-alert-dispatch",
+  "id": "scn-e-scn-alert-dispatch-scn-overlay-host-1",
+  "kind": "depends",
+  "label": "resolves placements",
+  "to": "scn-overlay-host"
+}

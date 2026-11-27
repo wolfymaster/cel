@@ -1,0 +1,7 @@
+{
+  "from": "con-companion-gateway",
+  "id": "con-e-con-companion-gateway-con-companion-endpoint-store-1",
+  "kind": "depends",
+  "label": "endpoint reads",
+  "to": "con-companion-endpoint-store"
+}

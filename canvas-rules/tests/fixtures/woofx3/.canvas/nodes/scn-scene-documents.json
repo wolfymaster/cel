@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/scene/scene-documents.ts",
+      "symbol": "SceneDocuments"
+    }
+  ],
+  "contract": "Sequenced in-memory scene documents shared by editors and overlays, applying ops and fanning out changes.",
+  "id": "scn-scene-documents",
+  "kind": "module",
+  "name": "Scene documents",
+  "parent_id": "grp-scn-documents",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

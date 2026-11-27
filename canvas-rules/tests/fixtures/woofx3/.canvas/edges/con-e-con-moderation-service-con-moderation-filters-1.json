@@ -1,0 +1,7 @@
+{
+  "from": "con-moderation-service",
+  "id": "con-e-con-moderation-service-con-moderation-filters-1",
+  "kind": "depends",
+  "label": "evaluates",
+  "to": "con-moderation-filters"
+}

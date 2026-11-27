@@ -1,0 +1,7 @@
+{
+  "from": "inv-db-only",
+  "id": "inv-e-db-only-svc-barkloader",
+  "kind": "constrains",
+  "label": "",
+  "to": "svc-barkloader"
+}

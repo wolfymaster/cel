@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/golang/platformgateway",
+      "symbol": ""
+    }
+  ],
+  "contract": "Generated Go catalog of platform-gateway subjects, reply types, actions and payload validators.",
+  "id": "shm-go-platformgateway",
+  "kind": "library",
+  "name": "Platform gateway catalog (Go)",
+  "parent_id": "grp-shm-contracts",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

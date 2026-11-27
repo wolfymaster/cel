@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "services/nats/configuration.go",
+      "symbol": "Configuration"
+    },
+    {
+      "path": "services/nats/env.go",
+      "symbol": "LoadConfig"
+    }
+  ],
+  "contract": "Typed configuration (host, TCP and WebSocket ports, token, WebSocket origin rules) validated at start; loopback by default.",
+  "id": "bus-config",
+  "kind": "module",
+  "name": "Bus configuration",
+  "parent_id": "svc-nats",
+  "tags": [
+    "level:3",
+    "area:events"
+  ]
+}

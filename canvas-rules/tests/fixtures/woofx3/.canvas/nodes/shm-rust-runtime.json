@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/rust/runtime",
+      "symbol": ""
+    }
+  ],
+  "contract": "Runtime helpers for Rust services (crate woofx3-runtime).",
+  "id": "shm-rust-runtime",
+  "kind": "library",
+  "name": "Rust runtime lifecycle",
+  "parent_id": "grp-shm-runtime",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

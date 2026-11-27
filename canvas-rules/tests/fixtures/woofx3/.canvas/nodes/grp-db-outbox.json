@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/workers",
+      "symbol": ""
+    }
+  ],
+  "contract": "Reliable event publishing from db changes (the outbox and its workers) and SQLite replication.",
+  "id": "grp-db-outbox",
+  "kind": "subsystem",
+  "name": "Outbox and replication",
+  "parent_id": "svc-db",
+  "tags": [
+    "area:storage"
+  ]
+}

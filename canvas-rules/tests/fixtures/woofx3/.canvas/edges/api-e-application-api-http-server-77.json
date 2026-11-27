@@ -1,0 +1,7 @@
+{
+  "from": "api-application",
+  "id": "api-e-application-api-http-server-77",
+  "kind": "calls",
+  "label": "create server",
+  "to": "api-http-server"
+}

@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-scene-alerts",
+  "id": "api-e-routes-scene-alerts-svc-scenemanager-23",
+  "kind": "calls",
+  "label": "scene repair and preview token over NATS",
+  "to": "svc-scenemanager"
+}

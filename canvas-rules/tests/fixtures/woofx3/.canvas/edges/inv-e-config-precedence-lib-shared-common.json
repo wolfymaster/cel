@@ -1,0 +1,7 @@
+{
+  "from": "inv-config-precedence",
+  "id": "inv-e-config-precedence-lib-shared-common",
+  "kind": "constrains",
+  "label": "",
+  "to": "lib-shared-common"
+}

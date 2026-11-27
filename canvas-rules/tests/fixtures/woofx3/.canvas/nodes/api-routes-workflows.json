@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/routes/workflows.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/workflows-execution.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/workflow-groups.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/triggers.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "CRUD for workflows, groups and triggers via db proxy, definition validation, and execution control: requests NATS workflow.execute, workflow.replay and workflow.cancel and reads runs from the db.",
+  "id": "api-routes-workflows",
+  "kind": "handler",
+  "name": "Workflow definition and execution routes",
+  "parent_id": "grp-api-routes",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

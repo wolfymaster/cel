@@ -1,0 +1,7 @@
+{
+  "from": "scn-nats-subscriptions",
+  "id": "scn-e-scn-nats-subscriptions-scn-module-state-1",
+  "kind": "depends",
+  "label": "storage changes",
+  "to": "scn-module-state"
+}

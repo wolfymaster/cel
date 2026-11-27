@@ -1,0 +1,7 @@
+{
+  "from": "db-svc-scene",
+  "id": "db-e-scene-outbox",
+  "kind": "writes",
+  "label": "event with change",
+  "to": "db-outbox"
+}

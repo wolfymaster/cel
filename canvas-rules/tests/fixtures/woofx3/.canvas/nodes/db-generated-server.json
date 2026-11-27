@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/server",
+      "symbol": ""
+    },
+    {
+      "path": "db/buf.gen.yaml",
+      "symbol": ""
+    }
+  ],
+  "contract": "protoc-generated *.pb.go and *.twirp.go for every proto/v1 service (buf.gen.yaml). Never hand-edited; the Go, TypeScript and Rust clients in shared/clients are generated from the same protos.",
+  "id": "db-generated-server",
+  "kind": "library",
+  "name": "Generated Twirp server code",
+  "parent_id": "grp-db-twirp",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

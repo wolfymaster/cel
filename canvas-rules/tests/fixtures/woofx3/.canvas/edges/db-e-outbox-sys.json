@@ -1,0 +1,7 @@
+{
+  "from": "db-outbox",
+  "id": "db-e-outbox-sys",
+  "kind": "writes",
+  "label": "db_events table",
+  "to": "db-store-system"
+}

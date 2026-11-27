@@ -1,0 +1,7 @@
+{
+  "from": "shm-contracts-gen",
+  "id": "shm-e-gen-contracts",
+  "kind": "reads",
+  "label": "",
+  "to": "shm-contracts"
+}

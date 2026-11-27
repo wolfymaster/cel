@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/health.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Tracks per-workflow health, answers workflow.health.get requests and announces changes on the bus.",
+  "id": "wf-health",
+  "kind": "module",
+  "name": "Health tracker",
+  "parent_id": "grp-wf-lifecycle",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

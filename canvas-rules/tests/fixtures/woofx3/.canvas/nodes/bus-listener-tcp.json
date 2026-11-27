@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "services/nats/main.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Plain NATS client listener, default 127.0.0.1:4222; can be disabled.",
+  "id": "bus-listener-tcp",
+  "kind": "protocol",
+  "name": "NATS TCP listener",
+  "parent_id": "svc-nats",
+  "tags": [
+    "level:3",
+    "area:events"
+  ]
+}

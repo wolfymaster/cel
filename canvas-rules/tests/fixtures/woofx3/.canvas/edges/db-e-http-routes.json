@@ -1,0 +1,7 @@
+{
+  "from": "db-http-server",
+  "id": "db-e-http-routes",
+  "kind": "calls",
+  "label": "SetupAllRoutes",
+  "to": "db-routes"
+}

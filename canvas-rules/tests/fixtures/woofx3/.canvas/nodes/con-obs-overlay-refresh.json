@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/adapters/obs/refresh-overlays.ts",
+      "symbol": ""
+    },
+    {
+      "path": "connectors/src/adapters/obs/refresh-latch.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Presses the refresh button on OBS browser sources showing engine overlay URLs, latched per boot id.",
+  "id": "con-obs-overlay-refresh",
+  "kind": "handler",
+  "name": "OBS overlay refresh",
+  "parent_id": "grp-con-obs",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

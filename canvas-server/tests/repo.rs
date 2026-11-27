@@ -1,0 +1,313 @@
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use canvas_core::AreaDef;
+use canvas_core::{Canvas, Conventions, ExtractSettings, Manifest, Model, Project, Vocabulary, serialize_canvas};
+use canvas_server::{Cli, ServerConfig};
+use clap::Parser;
+use common::*;
+use rmcp::model::{CallToolRequestParams, JsonObject};
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::{ClientHandler, ServiceExt};
+use serde_json::{Value, json};
+
+fn write_canvas(dir: &Path, model: &Model, core_colour: &str) {
+    let canvas = dir.join(".canvas");
+    if canvas.exists() {
+        fs::remove_dir_all(&canvas).expect("clear");
+    }
+    let project = Project { name: "demo".to_owned(), description: String::new(), default_branch: None };
+    let vocabulary = Vocabulary {
+        areas: vec![AreaDef { name: "core".to_owned(), color: core_colour.to_owned(), description: String::new() }],
+        ..Vocabulary::default()
+    };
+    let manifest =
+        Manifest::new(project, vocabulary, Conventions::default(), ExtractSettings::default()).expect("manifest");
+    let files = serialize_canvas(&Canvas {
+        model: model.clone(),
+        manifest: Some(manifest),
+        guide: None,
+        rules: Default::default(),
+    })
+    .expect("serialize");
+    for (path, text) in files {
+        let target = dir.join(path);
+        fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
+        fs::write(target, text).expect("write");
+    }
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+fn commit_all(repo: &Path, message: &str) {
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", message]);
+}
+
+/// `main` holds the base with an `area:core` node; branch `feature` adds `cache`.
+fn repo_with_feature_branch() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().expect("tempdir");
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    let base = base_model();
+    write_canvas(repo.path(), &base, "#112233");
+    commit_all(repo.path(), "base");
+    git(repo.path(), &["checkout", "-q", "-b", "feature"]);
+    let mut changed = base;
+    let extra = node("cache", None, &["area:core"]);
+    changed.nodes.insert(extra.id.clone(), extra);
+    write_canvas(repo.path(), &changed, "#112233");
+    commit_all(repo.path(), "feature");
+    git(repo.path(), &["checkout", "-q", "main"]);
+    repo
+}
+
+async fn stop(served: Served) {
+    served.shutdown.cancel();
+    tokio::time::timeout(WAIT, served.task).await.expect("exits in time").expect("join").expect("clean exit");
+}
+
+/// Whether the page lists `layer` as a toggle.
+async fn page_lists(served: &Served, layer: &str) -> bool {
+    let page = reqwest::get(served.url("/")).await.expect("page").text().await.expect("text");
+    page.contains(&format!("includes(&quot;{layer}&quot;)"))
+}
+
+/// Polls the page until `layer` is listed (or not), for at most `WAIT`; panics otherwise.
+async fn wait_for_layer(served: &Served, layer: &str, listed: bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while page_lists(served, layer).await != listed {
+        assert!(tokio::time::Instant::now() < deadline, "layer {layer} never became listed={listed}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+async fn serve_repo(repo: &Path, extra_args: &[&str]) -> Served {
+    let cli = Cli::try_parse_from(
+        ["canvas-server", "--bind", "127.0.0.1:0", "--repo", repo.to_str().expect("utf8"), "--poll-interval", "1"]
+            .into_iter()
+            .chain(extra_args.iter().copied()),
+    )
+    .expect("cli parses");
+    let config = ServerConfig::try_from(cli).expect("config validates");
+    let prepared =
+        tokio::time::timeout(WAIT, canvas_server::prepare(&config)).await.expect("prepares in time").expect("prepares");
+    let addr = prepared.local_addr().expect("addr");
+    let shutdown = prepared.shutdown_token();
+    let stop = shutdown.clone();
+    let task = tokio::spawn(prepared.serve(async move { stop.cancelled().await }));
+    Served { addr, shutdown, task }
+}
+
+#[tokio::test]
+async fn test_repo_mode_serves_default_branch_and_lists_branch_layers() {
+    let repo = repo_with_feature_branch();
+    let served = serve_repo(repo.path(), &[]).await;
+
+    let page = reqwest::get(served.url("/")).await.expect("page").text().await.expect("text");
+    assert!(page.contains("includes(&quot;feature&quot;)"), "the branch is a layer: {page}");
+
+    let mut base = SseReader::open(&served, json!({"layers": [], "focus": ""})).await;
+    let nodes = base.until(r#"<g id="nodes">"#).await;
+    assert!(has_classes(&nodes, "n-db", &["node", "status-unchanged"]), "{nodes}");
+    assert!(!nodes.contains("n-cache"), "the default branch has no cache node: {nodes}");
+
+    let mut layered = SseReader::open(&served, json!({"layers": ["feature"], "focus": ""})).await;
+    let nodes = layered.until(r#"<g id="nodes">"#).await;
+    assert!(has_classes(&nodes, "n-cache", &["node", "status-added", "area-core"]), "{nodes}");
+
+    stop(served).await;
+}
+
+#[tokio::test]
+async fn test_repo_mode_area_colours_follow_the_base_manifest() {
+    let repo = repo_with_feature_branch();
+    let served = serve_repo(repo.path(), &[]).await;
+    let mut sse = SseReader::open(&served, json!({"layers": [], "focus": ""})).await;
+    let style = sse.until(r#"id="area-style""#).await;
+    assert!(style.contains(".area-core .body{fill:#112233;"), "declared colour at startup: {style}");
+
+    write_canvas(repo.path(), &base_model(), "#445566");
+    commit_all(repo.path(), "recolour core");
+    let style = sse.until("#445566").await;
+    assert!(style.contains(".area-core .body{fill:#445566;"), "colour after the next poll: {style}");
+
+    stop(served).await;
+}
+
+#[tokio::test]
+async fn test_repo_mode_recovers_after_a_failed_refresh() {
+    let repo = repo_with_feature_branch();
+    let served = serve_repo(repo.path(), &[]).await;
+    wait_for_layer(&served, "feature", true).await;
+
+    let bad = repo.path().join(".canvas/nodes/bad.json");
+    fs::write(&bad, "{").expect("write");
+    commit_all(repo.path(), "break the base");
+    git(repo.path(), &["branch", "late", "feature"]);
+    // Two polls with the base broken: the model stays as it was and the new branch is not seen.
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    assert!(page_lists(&served, "feature").await && !page_lists(&served, "late").await);
+
+    fs::remove_file(&bad).expect("remove");
+    commit_all(repo.path(), "fix the base");
+    wait_for_layer(&served, "late", true).await;
+    stop(served).await;
+}
+
+#[tokio::test]
+async fn test_repo_mode_resets_a_view_whose_layer_was_deleted() {
+    let repo = repo_with_feature_branch();
+    let served = serve_repo(repo.path(), &[]).await;
+    let mut sse = SseReader::open(&served, json!({"layers": ["feature"], "focus": ""})).await;
+    sse.until(r#"<g id="nodes">"#).await;
+
+    git(repo.path(), &["branch", "-D", "feature"]);
+    let reset = sse.until("datastar-patch-signals").await;
+    assert!(reset.contains(r#""layers":[]"#), "{reset}");
+    wait_for_layer(&served, "feature", false).await;
+    stop(served).await;
+}
+
+#[tokio::test]
+async fn test_repo_mode_working_tree_flag_adds_the_head_layer() {
+    let repo = repo_with_feature_branch();
+    let mut edited = base_model();
+    let extra = node("scratch", None, &[]);
+    edited.nodes.insert(extra.id.clone(), extra);
+    write_canvas(repo.path(), &edited, "#112233");
+
+    let without = serve_repo(repo.path(), &[]).await;
+    assert!(!page_lists(&without, "HEAD").await);
+    stop(without).await;
+
+    let served = serve_repo(repo.path(), &["--include-working-tree"]).await;
+    assert!(page_lists(&served, "HEAD").await);
+    let mut sse = SseReader::open(&served, json!({"layers": ["HEAD"], "focus": ""})).await;
+    let nodes = sse.until(r#"<g id="nodes">"#).await;
+    assert!(has_classes(&nodes, "n-scratch", &["node", "status-added"]), "{nodes}");
+    stop(served).await;
+}
+
+#[derive(Clone, Default)]
+struct Quiet;
+
+impl ClientHandler for Quiet {}
+
+/// Calls the MCP tool `name` on `served` in a fresh session and returns the reply as JSON text.
+async fn mcp_session(served: &Served, calls: &[(&'static str, Value)]) -> String {
+    let transport = StreamableHttpClientTransport::from_uri(served.url("/mcp"));
+    let client = tokio::time::timeout(WAIT, Quiet.serve(transport)).await.expect("handshake in time").expect("client");
+    let mut last = String::new();
+    for (name, args) in calls {
+        let Value::Object(arguments) = args.clone() else {
+            panic!("arguments are an object: {args}");
+        };
+        let arguments: JsonObject = arguments;
+        let result = client
+            .call_tool(CallToolRequestParams::new(*name).with_arguments(arguments))
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(result.is_error, Some(false), "{name}: {result:?}");
+        last = serde_json::to_string(&result.content).expect("content json");
+    }
+    last
+}
+
+#[tokio::test]
+async fn test_git_layer_store_keeps_layer_state_across_a_server_restart() {
+    let repo = repo_with_feature_branch();
+    let served = serve_repo(repo.path(), &["--layer-store", "git"]).await;
+    let proposed = mcp_session(
+        &served,
+        &[
+            ("select_layer", json!({"name": "feature"})),
+            ("propose", json!({})),
+            ("create_layer", json!({"name": "idea"})),
+        ],
+    )
+    .await;
+    assert!(proposed.contains("idea"), "{proposed}");
+    stop(served).await;
+
+    let served = serve_repo(repo.path(), &["--layer-store", "git"]).await;
+    let layers = mcp_session(&served, &[("list_layers", json!({}))]).await;
+    assert!(layers.contains(r#"state\":\"proposed"#), "the branch layer is still proposed: {layers}");
+    assert!(layers.contains("idea"), "the draft is still there: {layers}");
+    stop(served).await;
+
+    let forgetful = serve_repo(repo.path(), &[]).await;
+    let layers = mcp_session(&forgetful, &[("list_layers", json!({}))]).await;
+    assert!(!layers.contains("proposed") && !layers.contains("idea"), "the memory store starts clean: {layers}");
+    stop(forgetful).await;
+}
+
+#[tokio::test]
+async fn test_fetch_interval_brings_in_branches_pushed_to_origin() {
+    let repo = repo_with_feature_branch();
+    let bare = tempfile::tempdir().expect("tempdir");
+    git(bare.path(), &["init", "-q", "--bare", "-b", "main"]);
+    git(repo.path(), &["remote", "add", "origin", bare.path().to_str().expect("utf8")]);
+    git(repo.path(), &["push", "-q", "origin", "main"]);
+    let teammate = tempfile::tempdir().expect("tempdir");
+    let status = Command::new("git").args(["clone", "-q"]).arg(bare.path()).arg(teammate.path()).status().expect("git");
+    assert!(status.success());
+    let served = serve_repo(repo.path(), &["--include-remote", "--fetch-interval", "1"]).await;
+    assert!(!page_lists(&served, "origin/pushed").await);
+
+    let mut model = base_model();
+    let extra = node("queue", None, &["area:core"]);
+    model.nodes.insert(extra.id.clone(), extra);
+    git(teammate.path(), &["checkout", "-q", "-b", "pushed"]);
+    write_canvas(teammate.path(), &model, "#112233");
+    commit_all(teammate.path(), "pushed work");
+    git(teammate.path(), &["push", "-q", "origin", "pushed"]);
+
+    wait_for_layer(&served, "origin/pushed", true).await;
+    stop(served).await;
+}
+
+#[tokio::test]
+async fn test_shutdown_cancels_a_fetch_stuck_on_a_slow_remote_and_leaves_no_child() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = repo_with_feature_branch();
+    let served = serve_repo(repo.path(), &["--fetch-interval", "1"]).await;
+
+    // Point `origin` at a transport that never answers, after startup so the first refresh is not
+    // the one that hangs.
+    let pid_file = repo.path().join(".git/hang.pid");
+    let script = repo.path().join(".git/hang.sh");
+    fs::write(&script, format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid_file.display())).expect("script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    git(repo.path(), &["config", "protocol.ext.allow", "always"]);
+    git(repo.path(), &["remote", "add", "origin", &format!("ext::{}", script.display())]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !pid_file.exists() {
+        assert!(tokio::time::Instant::now() < deadline, "the fetch never started");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    stop(served).await;
+    let pid = fs::read_to_string(&pid_file).expect("pid").trim().to_owned();
+    let gone = |pid: &str| match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')),
+        Err(_) => true,
+    };
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !gone(&pid) {
+        assert!(tokio::time::Instant::now() < deadline, "the fetch child {pid} outlived the server");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}

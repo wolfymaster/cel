@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/application.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/config.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Entrypoint shell: loads config, connects NATS best-effort, builds clients and emitters, starts the HTTP server.",
+  "id": "api-application",
+  "kind": "module",
+  "name": "Application wiring",
+  "parent_id": "grp-api-core",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

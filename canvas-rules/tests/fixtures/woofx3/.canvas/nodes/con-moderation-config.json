@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/moderation/config-store.ts",
+      "symbol": "ModerationConfigStore"
+    }
+  ],
+  "contract": "Loads the moderation.config setting from the db and reloads it on moderation.config.updated.",
+  "id": "con-moderation-config",
+  "kind": "store",
+  "name": "Moderation config store",
+  "parent_id": "grp-con-moderation",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

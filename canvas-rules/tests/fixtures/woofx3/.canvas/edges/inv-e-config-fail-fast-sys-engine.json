@@ -1,0 +1,7 @@
+{
+  "from": "inv-config-fail-fast",
+  "id": "inv-e-config-fail-fast-sys-engine",
+  "kind": "constrains",
+  "label": "",
+  "to": "sys-engine"
+}

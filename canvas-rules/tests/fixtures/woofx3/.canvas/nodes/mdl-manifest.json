@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "modules/woofx3/manifest.json",
+      "symbol": ""
+    }
+  ],
+  "contract": "manifest.json (id woofx3, category system): resource kinds with schemas, triggers and actions.",
+  "id": "mdl-manifest",
+  "kind": "store",
+  "name": "Module manifest",
+  "parent_id": "svc-bundled-module",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

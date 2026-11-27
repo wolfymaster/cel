@@ -1,0 +1,22 @@
+{
+  "code_refs": [
+    {
+      "path": "CLAUDE.md",
+      "symbol": "Dependencies"
+    }
+  ],
+  "contract": "The major targeted platforms are Windows and Linux.",
+  "id": "inv-targets",
+  "kind": "invariant",
+  "name": "Windows and Linux are the major targets",
+  "parent_id": "grp-inv-architecture",
+  "props": {
+    "check": "manual",
+    "severity": "should",
+    "source": "CLAUDE.md#Dependencies"
+  },
+  "tags": [
+    "invariant",
+    "area:infra"
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/engine-event-stream.ts",
+      "symbol": "EngineEventStream"
+    },
+    {
+      "path": "api/src/stream-event-broadcaster.ts",
+      "symbol": "StreamEventBroadcaster"
+    },
+    {
+      "path": "api/src/routes/engine-events.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/stream-events.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Fan-out of engine events to subscribed client sessions (engine-events route) and of stream events to widgets/overlays, filtered by type and module.",
+  "id": "api-engine-event-stream",
+  "kind": "module",
+  "name": "Engine event stream and broadcaster",
+  "parent_id": "grp-api-events",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

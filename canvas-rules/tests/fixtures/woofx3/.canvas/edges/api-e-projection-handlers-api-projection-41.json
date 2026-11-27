@@ -1,0 +1,7 @@
+{
+  "from": "api-projection-handlers",
+  "id": "api-e-projection-handlers-api-projection-41",
+  "kind": "depends",
+  "label": "subscribeProjections",
+  "to": "api-projection"
+}

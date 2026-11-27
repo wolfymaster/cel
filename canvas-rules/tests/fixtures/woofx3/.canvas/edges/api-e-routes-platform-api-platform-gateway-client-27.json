@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-platform",
+  "id": "api-e-routes-platform-api-platform-gateway-client-27",
+  "kind": "calls",
+  "label": "send",
+  "to": "api-platform-gateway-client"
+}

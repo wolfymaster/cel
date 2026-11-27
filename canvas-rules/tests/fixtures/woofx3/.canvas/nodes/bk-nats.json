@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/app/src/services/nats.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/app/src/services/session.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/app/src/services/field_options.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/app/src/services/heartbeat.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "NatsPublisher host binding plus subscribers for session.started and barkloader.module.field_options, and the readiness heartbeat.",
+  "id": "bk-nats",
+  "kind": "module",
+  "name": "NATS bridge and services",
+  "parent_id": "grp-bk-services",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

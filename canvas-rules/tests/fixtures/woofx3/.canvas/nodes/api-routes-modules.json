@@ -1,0 +1,33 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/routes/modules.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/marketplace.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/marketplace-catalog.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/module-uploads.ts",
+      "symbol": ""
+    },
+    {
+      "path": "api/src/routes/module-oauth.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Module list/install/delete, module settings and OAuth, marketplace catalog browsing and acquire, and custom module uploads; delegates archive work to barkloader over HTTP and to the module install helpers.",
+  "id": "api-routes-modules",
+  "kind": "handler",
+  "name": "Module, marketplace and upload routes",
+  "parent_id": "grp-api-routes",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "api-platform-gateway-client",
+  "id": "api-e-platform-gateway-client-svc-connectors-72",
+  "kind": "calls",
+  "label": "platform gateway",
+  "to": "svc-connectors"
+}

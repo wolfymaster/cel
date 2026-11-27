@@ -1,0 +1,7 @@
+{
+  "from": "api-http-server",
+  "id": "api-e-http-server-api-rpc-session-3",
+  "kind": "calls",
+  "label": "ApiSession per connection",
+  "to": "api-rpc-session"
+}

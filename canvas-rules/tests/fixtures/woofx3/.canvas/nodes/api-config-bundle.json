@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/config-bundle/apply.ts",
+      "symbol": "applyImport"
+    },
+    {
+      "path": "api/src/routes/config-bundles.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Exports and applies engine config bundles (plan, schema, state) through a ConfigWriter over the db.",
+  "id": "api-config-bundle",
+  "kind": "module",
+  "name": "Config bundle export and import",
+  "parent_id": "grp-api-routes",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

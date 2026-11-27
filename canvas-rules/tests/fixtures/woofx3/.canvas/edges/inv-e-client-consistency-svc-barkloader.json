@@ -1,0 +1,7 @@
+{
+  "from": "inv-client-consistency",
+  "id": "inv-e-client-consistency-svc-barkloader",
+  "kind": "constrains",
+  "label": "",
+  "to": "svc-barkloader"
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/companion/endpoint-store.ts",
+      "symbol": "dbProxyEndpointStore"
+    }
+  ],
+  "contract": "Endpoint, module and setting reads over the db proxy for route decisions.",
+  "id": "con-companion-endpoint-store",
+  "kind": "store",
+  "name": "Companion endpoint store",
+  "parent_id": "grp-con-companion",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

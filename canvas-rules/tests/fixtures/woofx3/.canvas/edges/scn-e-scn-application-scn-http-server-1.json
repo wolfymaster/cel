@@ -1,0 +1,7 @@
+{
+  "from": "scn-application",
+  "id": "scn-e-scn-application-scn-http-server-1",
+  "kind": "depends",
+  "label": "starts",
+  "to": "scn-http-server"
+}

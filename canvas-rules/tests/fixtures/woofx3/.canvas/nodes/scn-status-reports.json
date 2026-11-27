@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/events/handlers.ts",
+      "symbol": ""
+    },
+    {
+      "path": "sceneManager/src/events/removed-placements.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Records widget status reports and closes deliveries to removed placements.",
+  "id": "scn-status-reports",
+  "kind": "handler",
+  "name": "Widget status reports",
+  "parent_id": "grp-scn-delivery",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

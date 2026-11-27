@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/adapters/obs/control.ts",
+      "symbol": "parseObsControlCommand"
+    },
+    {
+      "path": "connectors/src/adapters/obs/options.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Decodes engine.obs.command and engine.obs.options CloudEvents, runs scene/source/input operations against OBS and lists scenes, sources and inputs.",
+  "id": "con-obs-control",
+  "kind": "handler",
+  "name": "OBS control and options",
+  "parent_id": "grp-con-obs",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

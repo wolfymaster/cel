@@ -1,0 +1,7 @@
+{
+  "from": "wf-health",
+  "id": "wf-e-pub-health",
+  "kind": "publishes",
+  "label": "workflow health change events",
+  "to": "svc-nats"
+}

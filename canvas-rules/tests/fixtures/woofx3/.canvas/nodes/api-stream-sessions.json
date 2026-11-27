@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/stream-session-resolver.ts",
+      "symbol": "StreamSessionResolver"
+    },
+    {
+      "path": "api/src/stream-gauge-sampler.ts",
+      "symbol": "StreamGaugeSampler"
+    },
+    {
+      "path": "api/src/session-summary-emitter.ts",
+      "symbol": "SessionSummaryEmitter"
+    },
+    {
+      "path": "api/src/stream-session-policy.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Resolves stream sessions from stream online/offline/status events, publishes session.started/ended events, samples Twitch gauges, and emits per-session summaries and module storage change events.",
+  "id": "api-stream-sessions",
+  "kind": "module",
+  "name": "Stream session resolver and gauges",
+  "parent_id": "grp-api-events",
+  "tags": [
+    "level:3",
+    "area:ui-bridge"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "build/orchestrator/supervision.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Starts services by dependency order, run-once steps, health waits, staged stop with grace periods.",
+  "id": "orc-supervisor",
+  "kind": "module",
+  "name": "Supervisor",
+  "parent_id": "svc-orchestrator",
+  "tags": [
+    "level:3",
+    "area:infra"
+  ]
+}

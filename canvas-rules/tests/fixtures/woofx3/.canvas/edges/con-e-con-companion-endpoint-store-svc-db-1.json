@@ -1,0 +1,7 @@
+{
+  "from": "con-companion-endpoint-store",
+  "id": "con-e-con-companion-endpoint-store-svc-db-1",
+  "kind": "calls",
+  "label": "ModuleService.GetModuleByModuleId, ModuleSettingService.ListModuleSettings/GetModuleSecretValues, SettingService.Get/Set/DeleteSetting",
+  "to": "svc-db"
+}

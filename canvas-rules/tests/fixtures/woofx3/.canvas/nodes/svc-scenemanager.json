@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src",
+      "symbol": ""
+    }
+  ],
+  "contract": "Serves overlay scenes to OBS browser sources over HTTP/SSE, holds scene documents for the live editor over WebSocket, and delivers alerts to placed widgets with delivery acks. Reads and writes engine state only through the db proxy.",
+  "id": "svc-scenemanager",
+  "kind": "service",
+  "name": "Scene and alert composition and delivery service",
+  "parent_id": "grp-sys-edge",
+  "tags": [
+    "level:2",
+    "area:scene"
+  ]
+}

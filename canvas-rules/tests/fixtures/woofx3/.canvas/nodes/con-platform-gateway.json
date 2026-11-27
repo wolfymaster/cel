@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/gateway/platform-gateway.ts",
+      "symbol": "PlatformGateway"
+    },
+    {
+      "path": "connectors/src/gateway/targets.ts",
+      "symbol": ""
+    },
+    {
+      "path": "connectors/src/gateway/idempotency.ts",
+      "symbol": "IdempotencyCache"
+    }
+  ],
+  "contract": "Serves platform.gateway.send: validates the request, resolves the target platform egress, dedupes by idempotency key and replies with the outcome.",
+  "id": "con-platform-gateway",
+  "kind": "handler",
+  "name": "Platform gateway",
+  "parent_id": "grp-con-gateway",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

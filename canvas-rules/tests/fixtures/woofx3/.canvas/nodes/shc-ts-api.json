@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/api",
+      "symbol": ""
+    }
+  ],
+  "contract": "Package @woofx3/api: typed engine API client, platform-gateway and moderation contract types, capabilities, config bundles, marketplace catalog.",
+  "id": "shc-ts-api",
+  "kind": "library",
+  "name": "API client",
+  "parent_id": "grp-shc-services",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

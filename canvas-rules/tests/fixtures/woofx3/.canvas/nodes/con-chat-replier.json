@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/chat/replier.ts",
+      "symbol": "GatewayReplier"
+    }
+  ],
+  "contract": "Sends chat replies through platform.gateway.send with an idempotency key and length cap.",
+  "id": "con-chat-replier",
+  "kind": "module",
+  "name": "Gateway replier",
+  "parent_id": "grp-con-chat",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

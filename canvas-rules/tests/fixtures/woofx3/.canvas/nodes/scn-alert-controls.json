@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/events/alert-controls.ts",
+      "symbol": "AlertReplays"
+    }
+  ],
+  "contract": "Answers widget.queue.skip/clear/replay/state requests from the api.",
+  "id": "scn-alert-controls",
+  "kind": "handler",
+  "name": "Alert queue controls",
+  "parent_id": "grp-scn-delivery",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

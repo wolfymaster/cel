@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host",
+      "symbol": ""
+    }
+  ],
+  "contract": "Process startup for the connectors service: application wiring, validated config, runtime services, settings watching, health and live status.",
+  "id": "grp-con-host-boot",
+  "kind": "subsystem",
+  "name": "Boot and configuration",
+  "parent_id": "svc-connectors",
+  "tags": [
+    "area:platform"
+  ]
+}

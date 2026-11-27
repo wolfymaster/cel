@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "sceneManager/src/routes/composition-preview.ts",
+      "symbol": ""
+    }
+  ],
+  "contract": "Page and frames routes the dashboard alert editor embeds to play a posted composition, opened with an api-minted token.",
+  "id": "scn-route-preview",
+  "kind": "handler",
+  "name": "Composition preview route",
+  "parent_id": "grp-scn-http",
+  "tags": [
+    "level:3",
+    "area:scene"
+  ]
+}

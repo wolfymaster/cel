@@ -1,0 +1,7 @@
+{
+  "from": "con-link-readers",
+  "id": "con-e-con-link-readers-svc-db-1",
+  "kind": "calls",
+  "label": "ModuleService.ListModules, SettingService.GetSetting",
+  "to": "svc-db"
+}

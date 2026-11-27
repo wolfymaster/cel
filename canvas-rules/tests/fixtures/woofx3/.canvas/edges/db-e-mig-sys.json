@@ -1,0 +1,7 @@
+{
+  "from": "db-migrations",
+  "id": "db-e-mig-sys",
+  "kind": "writes",
+  "label": "schema",
+  "to": "db-store-system"
+}

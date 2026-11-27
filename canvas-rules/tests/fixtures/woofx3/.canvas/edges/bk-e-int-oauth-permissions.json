@@ -1,0 +1,7 @@
+{
+  "from": "bk-oauth",
+  "id": "bk-e-int-oauth-permissions",
+  "kind": "depends",
+  "label": "feeds tokens to",
+  "to": "bk-permissions"
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "services/nats/configuration.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Requires WOOFX3_MESSAGEBUS_TOKEN from every client on both listeners unless unauthenticated is explicitly allowed.",
+  "id": "bus-auth",
+  "kind": "module",
+  "name": "Token authentication",
+  "parent_id": "svc-nats",
+  "tags": [
+    "level:3",
+    "area:events"
+  ]
+}

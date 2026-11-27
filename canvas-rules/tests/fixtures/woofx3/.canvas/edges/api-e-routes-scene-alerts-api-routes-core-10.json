@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-scene-alerts",
+  "id": "api-e-routes-scene-alerts-api-routes-core-10",
+  "kind": "depends",
+  "label": "extends route context",
+  "to": "api-routes-core"
+}

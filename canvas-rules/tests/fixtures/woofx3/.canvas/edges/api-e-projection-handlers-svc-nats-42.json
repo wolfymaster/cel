@@ -1,0 +1,7 @@
+{
+  "from": "api-projection-handlers",
+  "id": "api-e-projection-handlers-svc-nats-42",
+  "kind": "subscribes",
+  "label": "db.command.*, db.workflow.*, db.workflow_group.*, db.scene.*, db.module.*, db.alert.*, db.widget_status.updated.*, database.record.changed",
+  "to": "svc-nats"
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "db/app/services/storage_service.go",
+      "symbol": "NewStorageService"
+    },
+    {
+      "path": "db/app/services/storage_schema.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "StorageService implementation: namespaced Get/Set/Delete/List with TTLs on the SQLite KV tables, addressed by namespace and key prefix.",
+  "id": "db-svc-kv-storage",
+  "kind": "handler",
+  "name": "Module KV storage service",
+  "parent_id": "grp-db-services",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

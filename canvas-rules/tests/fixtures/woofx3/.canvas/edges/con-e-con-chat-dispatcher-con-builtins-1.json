@@ -1,0 +1,7 @@
+{
+  "from": "con-chat-dispatcher",
+  "id": "con-e-con-chat-dispatcher-con-builtins-1",
+  "kind": "depends",
+  "label": "built-in commands",
+  "to": "con-builtins"
+}

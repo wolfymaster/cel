@@ -1,0 +1,7 @@
+{
+  "from": "svc-connectors",
+  "id": "con-e-svc-connectors-lib-shared-common-1",
+  "kind": "depends",
+  "label": "cloudevents, runtime, logging",
+  "to": "lib-shared-common"
+}

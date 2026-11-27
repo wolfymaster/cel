@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "db/database/replication/replication.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Opens an embedded SQLite database optionally streamed to S3-compatible storage by Litestream; the only package importing Litestream.",
+  "id": "db-replication",
+  "kind": "module",
+  "name": "SQLite replication",
+  "parent_id": "grp-db-outbox",
+  "tags": [
+    "level:3",
+    "area:storage"
+  ]
+}

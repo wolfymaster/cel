@@ -1,0 +1,7 @@
+{
+  "from": "scn-route-frames",
+  "id": "scn-e-scn-route-frames-scn-frame-assembler-1",
+  "kind": "depends",
+  "label": "frame documents",
+  "to": "scn-frame-assembler"
+}

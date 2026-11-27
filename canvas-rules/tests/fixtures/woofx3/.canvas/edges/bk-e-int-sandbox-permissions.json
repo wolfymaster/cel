@@ -1,0 +1,7 @@
+{
+  "from": "bk-sandbox",
+  "id": "bk-e-int-sandbox-permissions",
+  "kind": "depends",
+  "label": "enforces",
+  "to": "bk-permissions"
+}

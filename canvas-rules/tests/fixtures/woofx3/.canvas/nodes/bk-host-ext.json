@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/lib_sandbox/src/extensions",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/lib_sandbox/src/host",
+      "symbol": ""
+    }
+  ],
+  "contract": "Capability extensions for sandboxed code: twitch, obs, local endpoints, in-flight tracking.",
+  "id": "bk-host-ext",
+  "kind": "module",
+  "name": "Host extensions",
+  "parent_id": "grp-bk-sandbox",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}

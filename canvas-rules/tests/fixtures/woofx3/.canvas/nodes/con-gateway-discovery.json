@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/gateway/discovery.ts",
+      "symbol": "GatewayDiscovery"
+    }
+  ],
+  "contract": "Serves platform.gateway.capabilities and platform.gateway.field_options: which platforms exist, what each can do and whether it is usable now.",
+  "id": "con-gateway-discovery",
+  "kind": "handler",
+  "name": "Gateway discovery",
+  "parent_id": "grp-con-gateway",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

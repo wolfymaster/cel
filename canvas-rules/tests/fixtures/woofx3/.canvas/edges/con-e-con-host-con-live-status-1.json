@@ -1,0 +1,7 @@
+{
+  "from": "con-host",
+  "id": "con-e-con-host-con-live-status-1",
+  "kind": "depends",
+  "label": "constructed by Host",
+  "to": "con-live-status"
+}

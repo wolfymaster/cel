@@ -1,0 +1,7 @@
+{
+  "from": "wf-engine",
+  "id": "wf-e-int-engine-tasks",
+  "kind": "depends",
+  "label": "runs steps",
+  "to": "wf-tasks"
+}

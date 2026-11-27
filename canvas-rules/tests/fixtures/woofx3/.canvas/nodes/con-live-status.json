@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/host/live-status.ts",
+      "symbol": "LiveStatusBoard"
+    }
+  ],
+  "contract": "Tracks per-platform stream live state, publishes stream.status.observed and answers stream.status.requested.",
+  "id": "con-live-status",
+  "kind": "module",
+  "name": "Live status board",
+  "parent_id": "grp-con-host-boot",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

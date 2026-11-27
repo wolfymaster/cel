@@ -1,0 +1,21 @@
+{
+  "engine": "predicate",
+  "format": 1,
+  "message": "edge into a database store starts outside svc-db",
+  "name": "db-only",
+  "severity": "must",
+  "spec": {
+    "kind": "edge-filter",
+    "unless": [
+      {
+        "src_owner": "svc-db"
+      }
+    ],
+    "when": [
+      {
+        "dst_area": "storage",
+        "dst_kind": "store"
+      }
+    ]
+  }
+}

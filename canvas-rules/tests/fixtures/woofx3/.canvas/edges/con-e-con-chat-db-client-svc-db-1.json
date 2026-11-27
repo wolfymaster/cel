@@ -1,0 +1,7 @@
+{
+  "from": "con-chat-db-client",
+  "id": "con-e-con-chat-db-client-svc-db-1",
+  "kind": "calls",
+  "label": "CommandService.ListCommands, GroupService.ListGroups/AddUserToGroup, PermissionService.HasPermission/AddUserToResource",
+  "to": "svc-db"
+}

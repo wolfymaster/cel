@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/adapters/obs/adapter.ts",
+      "symbol": "ObsAdapter"
+    }
+  ],
+  "contract": "Adapter manifest for OBS: serves engine.obs.command, engine.obs.options, engine.obs.status and engine.obs.browser_source.refresh, and claims the OBS local endpoint.",
+  "id": "con-obs-adapter",
+  "kind": "module",
+  "name": "OBS adapter",
+  "parent_id": "grp-con-obs",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

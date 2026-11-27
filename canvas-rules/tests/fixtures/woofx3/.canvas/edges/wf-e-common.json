@@ -1,0 +1,7 @@
+{
+  "from": "svc-workflow",
+  "id": "wf-e-common",
+  "kind": "depends",
+  "label": "logging, runtime, cloudevents, platformgateway",
+  "to": "lib-shared-common"
+}

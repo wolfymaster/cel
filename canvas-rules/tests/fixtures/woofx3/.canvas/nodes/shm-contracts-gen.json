@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/common/contracts/gen/main.go",
+      "symbol": ""
+    },
+    {
+      "path": "shared/common/contracts/gen",
+      "symbol": ""
+    }
+  ],
+  "contract": "Command that reads each contract JSON and writes Go, TypeScript and Rust code; rejects unknown keys and contradictory entries.",
+  "id": "shm-contracts-gen",
+  "kind": "module",
+  "name": "Contract generator",
+  "parent_id": "grp-shm-contracts",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

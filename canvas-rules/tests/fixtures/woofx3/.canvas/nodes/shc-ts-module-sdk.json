@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "shared/clients/typescript/module-sdk",
+      "symbol": ""
+    }
+  ],
+  "contract": "Package @woofx3/module-sdk: widget host shim, bindings, assets and fonts protocol, function context typings.",
+  "id": "shc-ts-module-sdk",
+  "kind": "library",
+  "name": "Module SDK",
+  "parent_id": "grp-shc-sdks",
+  "tags": [
+    "level:3",
+    "area:shared"
+  ]
+}

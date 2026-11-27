@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "api/src/routes",
+      "symbol": ""
+    }
+  ],
+  "contract": "The REST route handlers the UI calls, grouped by domain, plus the config bundle import and export.",
+  "id": "grp-api-routes",
+  "kind": "subsystem",
+  "name": "HTTP routes",
+  "parent_id": "svc-api",
+  "tags": [
+    "area:ui-bridge"
+  ]
+}

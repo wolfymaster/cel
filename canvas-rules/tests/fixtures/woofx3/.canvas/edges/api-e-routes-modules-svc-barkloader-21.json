@@ -1,0 +1,7 @@
+{
+  "from": "api-routes-modules",
+  "id": "api-e-routes-modules-svc-barkloader-21",
+  "kind": "calls",
+  "label": "HTTP module routes with bearer",
+  "to": "svc-barkloader"
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "build/orchestrator/supervision.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Machine-readable JSONL status on stdout or a file, for desktop shells.",
+  "id": "orc-status",
+  "kind": "protocol",
+  "name": "Status reporting",
+  "parent_id": "svc-orchestrator",
+  "tags": [
+    "level:3",
+    "area:infra"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "workflow/run_recorder.go",
+      "symbol": ""
+    },
+    {
+      "path": "workflow/async_run_recorder.go",
+      "symbol": ""
+    }
+  ],
+  "contract": "Persists run and step outcomes to the db proxy; an async variant queues writes off the execution path.",
+  "id": "wf-run-recorder",
+  "kind": "module",
+  "name": "Run recorder",
+  "parent_id": "grp-wf-outputs",
+  "tags": [
+    "level:3",
+    "area:workflow"
+  ]
+}

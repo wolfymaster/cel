@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "connectors/src/config.ts",
+      "symbol": ""
+    },
+    {
+      "path": "connectors/src/config",
+      "symbol": ""
+    }
+  ],
+  "contract": "Typed env schema and per-area config (bus, chat, twitch, obs, companion, gateway, host) validated at startup.",
+  "id": "con-config",
+  "kind": "module",
+  "name": "Connectors config",
+  "parent_id": "grp-con-host-boot",
+  "tags": [
+    "level:3",
+    "area:platform"
+  ]
+}

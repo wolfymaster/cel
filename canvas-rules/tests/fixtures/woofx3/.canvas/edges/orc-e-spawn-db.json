@@ -1,0 +1,7 @@
+{
+  "from": "orc-supervisor",
+  "id": "orc-e-spawn-db",
+  "kind": "depends",
+  "label": "spawns and supervises process",
+  "to": "svc-db"
+}

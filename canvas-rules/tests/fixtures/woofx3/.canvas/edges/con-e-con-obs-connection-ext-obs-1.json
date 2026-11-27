@@ -1,0 +1,7 @@
+{
+  "from": "con-obs-connection",
+  "id": "con-e-con-obs-connection-ext-obs-1",
+  "kind": "calls",
+  "label": "obs-websocket v5",
+  "to": "ext-obs"
+}

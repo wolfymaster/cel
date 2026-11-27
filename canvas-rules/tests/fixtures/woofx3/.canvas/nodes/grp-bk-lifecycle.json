@@ -1,0 +1,16 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/lib_module/src",
+      "symbol": ""
+    }
+  ],
+  "contract": "Installing and keeping modules: the module library, manifest model and validation, the repository backends, reserved subjects and bundled module reconciliation.",
+  "id": "grp-bk-lifecycle",
+  "kind": "subsystem",
+  "name": "Module management",
+  "parent_id": "svc-barkloader",
+  "tags": [
+    "area:modules"
+  ]
+}

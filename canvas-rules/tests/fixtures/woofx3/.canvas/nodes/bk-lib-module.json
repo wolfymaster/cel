@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "barkloader/lib_module/src/module_service.rs",
+      "symbol": ""
+    },
+    {
+      "path": "barkloader/lib_module/src/module_install.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Module install/delete/service logic, manifest parsing and validation, canonical ids, reserved subject contract, registry loader and db proxy client.",
+  "id": "bk-lib-module",
+  "kind": "library",
+  "name": "Module library (lib_module)",
+  "parent_id": "grp-bk-lifecycle",
+  "tags": [
+    "level:3",
+    "area:modules"
+  ]
+}
