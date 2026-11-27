@@ -120,6 +120,10 @@ pub fn code_of(error: &AppError) -> &'static str {
         AppError::LayerNotEditable { .. } => "layer_not_editable",
         AppError::LayerTerminal { .. } => "layer_terminal",
         AppError::EmptyQuery => "empty_query",
+        AppError::StaleModel { .. }
+        | AppError::ModelExists(_)
+        | AppError::Locked { .. }
+        | AppError::BranchNameClash { .. } => "model_conflict",
         AppError::Rules(rules) => rules_code(rules),
         AppError::InvalidConfig(_)
         | AppError::InvalidSource { .. }
@@ -156,15 +160,12 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::StoreConfigFile { .. }
         | AppError::InvalidStoreValue { .. }
         | AppError::InvalidBranch { .. }
-        | AppError::StaleModel { .. }
-        | AppError::ModelExists(_)
         | AppError::NoStoredModel { .. }
         | AppError::ReadOnlyBranch { .. }
         | AppError::DetachedHead
         | AppError::UnsafeCanvasDir(_)
         | AppError::StoreLayout { .. }
-        | AppError::Locked { .. }
-        | AppError::BranchNameClash { .. }
+        | AppError::ModelTooLarge { .. }
         | AppError::UnsupportedModelAt { .. }
         | AppError::InvalidTrailer { .. } => CODE_INTERNAL,
     }
@@ -234,6 +235,11 @@ mod tests {
             ("invalid_value", CoreError::InvalidRuleName("!".into()).into()),
             ("invalid_value", canvas_rules::Error::UnknownRule(rule("nope")).into()),
             ("internal", canvas_rules::Error::UnknownEngine(canvas_core::EngineId::new("x").expect("engine")).into()),
+            ("model_conflict", AppError::StaleModel { branch: "main".into() }),
+            ("model_conflict", AppError::ModelExists(".canvas/x".into())),
+            ("model_conflict", AppError::Locked { branch: "main".into(), expires_ms: 1 }),
+            ("model_conflict", AppError::BranchNameClash { branch: "a/b".into(), existing: "a".into() }),
+            ("internal", AppError::ModelTooLarge { what: "files", limit: 1 }),
             ("internal", AppError::Store("disk".into())),
             ("internal", AppError::InvalidPath { path: "../x".into(), reason: "r" }),
         ];
