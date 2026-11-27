@@ -142,8 +142,16 @@ impl ModelStore for InRepoStore {
         }
     }
 
+    /// Only the checked-out branch's model is writable: the working tree holds exactly that one.
+    /// A detached `HEAD` or a branch name `BranchName` refuses has no name to compare, so any
+    /// request is taken as the working tree's.
     fn write(&self, req: &WriteRequest<'_>) -> Result<Revision, Error> {
         check_canvas_files(req.files)?;
+        if let Ok(current) = self.project.current_branch()
+            && BranchName::new(&current).is_ok_and(|current| current != *req.branch)
+        {
+            return Err(Error::ReadOnlyBranch { branch: req.branch.to_string() });
+        }
         let _held = self.write_lock.lock().unwrap_or_else(PoisonError::into_inner);
         self.require_plain_canvas_dir()?;
         match req.expected {

@@ -108,7 +108,10 @@ pub enum Error {
     ModelExists(String),
     #[error("no model is stored for branch {branch}")]
     NoStoredModel { branch: String },
-    #[error("the model of branch {branch} is history in git and cannot be removed through a store")]
+    #[error(
+        "the model of branch {branch} cannot be changed through this store: only the checked-out branch's working \
+         tree is writable, and history is changed with git"
+    )]
     ReadOnlyBranch { branch: String },
     #[error("the {backend} store cannot read {what}")]
     UnsupportedModelAt { backend: String, what: &'static str },

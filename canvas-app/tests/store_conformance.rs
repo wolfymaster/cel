@@ -711,3 +711,13 @@ fn test_model_store_local_dir_stops_reading_a_hostile_tree() {
     let result = rig.store.read(&ModelAt::Working { branch: &rig.home });
     assert!(matches!(result, Err(Error::ModelTooLarge { what: "directory levels", .. })), "{result:?}");
 }
+
+#[test]
+fn test_in_repo_writes_only_the_checked_out_branch() {
+    let rig = make_in_repo();
+    let other = branch("other");
+    let refused = put(&*rig.store, &other, &model_files("one"), None, &Expected::Absent);
+    assert!(matches!(refused, Err(Error::ReadOnlyBranch { .. })), "{refused:?}");
+    assert!(get(&*rig.store, &rig.home).is_none(), "nothing was written");
+    put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect("the checked-out branch");
+}
