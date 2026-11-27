@@ -1,34 +1,6 @@
 mod common;
 
-use std::path::Path;
-use std::process::Command;
-
-use common::{Fixture, Run};
-
-fn ts_repo() -> Fixture {
-    let repo = Fixture::new();
-    repo.write("package.json", "{\"name\": \"@acme/widgets\"}\n").write("src/a.ts", "export const a = 1;\n");
-    repo.commit("fixture");
-    repo
-}
-
-/// Runs `canvas` from `cwd` with `args` verbatim, so flags are the test's to choose. `HOME` and
-/// `XDG_CONFIG_HOME` point at an empty directory: the user's own stores.toml must not matter.
-fn canvas_in(cwd: &Path, args: &[&str]) -> Run {
-    let empty_home = tempfile::tempdir().expect("temp dir");
-    let out = Command::new(env!("CARGO_BIN_EXE_canvas"))
-        .current_dir(cwd)
-        .env("HOME", empty_home.path())
-        .env("XDG_CONFIG_HOME", empty_home.path())
-        .args(args)
-        .output()
-        .expect("run canvas");
-    Run {
-        code: out.status.code().expect("canvas exited by signal"),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    }
-}
+use common::{canvas_in, ts_repo};
 
 #[test]
 fn test_store_flag_keeps_the_model_out_of_the_worktree() {
