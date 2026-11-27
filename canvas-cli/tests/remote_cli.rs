@@ -627,3 +627,18 @@ fn test_import_of_a_directory_that_is_not_a_store_is_refused_before_anything_is_
     assert_eq!(full.code, 2, "{}{}", full.stdout, full.stderr);
     assert!(full.stderr.contains("not a canvas store"), "{}", full.stderr);
 }
+
+#[test]
+fn test_the_help_of_the_store_commands_says_what_they_do_in_plain_words() {
+    let project = in_repo_project();
+    let cases = [
+        (vec!["backend", "set", "--help"], "nothing is fetched"),
+        (vec!["export", "--help"], "does not exist yet or is empty"),
+        (vec!["import", "--help"], "a directory `canvas export` wrote"),
+    ];
+    for (args, expected) in cases {
+        let run = project.canvas(&args);
+        assert_eq!(run.code, 0, "{args:?}: {}", run.stderr);
+        assert!(run.stdout.contains(expected), "{args:?}: {}", run.stdout);
+    }
+}

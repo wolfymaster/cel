@@ -156,7 +156,8 @@ pub enum BackendCommand {
     ///
     /// Without --committed the choice goes into the user's stores.toml, keyed by the project, and
     /// affects only this machine. With --committed it goes into the project's canvas.toml, which
-    /// is committed and shared. The spec must open; credentials never belong in it.
+    /// is committed and shared. The store's kind and location are checked; nothing is fetched.
+    /// Credentials never belong in the spec.
     Set(BackendSetArgs),
 }
 
@@ -194,11 +195,13 @@ pub struct ForceUnlockArgs {
 
 #[derive(Debug, Args)]
 pub struct ExportModelArgs {
+    /// Where to write the export: a directory that does not exist yet or is empty.
     pub dir: PathBuf,
 }
 
 #[derive(Debug, Args)]
 pub struct ImportModelArgs {
+    /// The export to read: a directory `canvas export` wrote.
     pub dir: PathBuf,
     /// Overwrite branches whose model differs, and settle their conflicts.
     #[arg(long)]
@@ -359,7 +362,8 @@ pub struct ServeArgs {
     /// Seconds between two fetches of origin, 0 to 86400; default 0, which never fetches.
     #[arg(long, value_name = "SECS")]
     pub fetch_interval: Option<String>,
-    /// Where layer state is kept: memory (lost on restart, the default) or store (the model store's own place; survives restarts). git is an alias of store.
+    /// Where layer state is kept: memory (lost on restart, the default) or store (the model
+    /// store's own place; survives restarts). git is an alias of store.
     #[arg(long, value_name = "STORE")]
     pub layer_store: Option<String>,
 }

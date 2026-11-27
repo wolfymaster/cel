@@ -82,8 +82,8 @@ pub enum LayerStoreKind {
     #[default]
     Memory,
     /// The model store's own records (`ModelStore::layer_store`): hidden refs for the git-held
-    /// stores, a directory for local-dir. Survives restarts. Spelled `store`; `git` is an alias
-    /// kept for existing command lines, from when the repository was the only such place.
+    /// stores, a directory for local-dir. Survives restarts. Spelled `store`; `git` is accepted as
+    /// an alias.
     Store,
 }
 
