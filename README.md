@@ -155,6 +155,20 @@ command = ["claude", "-p", "--tools", ""]
 timeout_secs = 600
 ```
 
+## Working on canvas with canvas
+
+canvas describes itself in `.canvas/`, and every task branch is a layer of that model.
+
+1. Start a task: `scripts/new-task feat/my-change` makes the branch from `main` and a worktree
+   in `../wt/canvas-spike/feat-my-change`. Build there with `CARGO_TARGET_DIR` set to the main
+   checkout's `target/` (the script prints the line to export), so all worktrees share one
+   build cache.
+2. Change the code, then bring the model along before opening the PR: `canvas sync --apply`
+   for moved code refs, `canvas curate <unit> --update` for changed structure.
+3. `canvas check --ci --rules` must pass on the branch.
+4. While it is open, `canvas-server --repo . --default-branch main` shows the branch as a
+   layer. Merging it into `main` retires the layer on its own.
+
 ## Crates
 
 Dependencies point downward:

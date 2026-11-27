@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Creates a branch for one task and checks it out in its own worktree, so several tasks can be
+# worked on side by side while every branch shows up as a layer of the repo-mode server.
+#
+# Usage: scripts/new-task <branch> [<base>]
+#   <branch>  new branch name, such as feat/sidebar-filter
+#   <base>    branch to start from (default: main)
+#
+# The worktree lands in $CANVAS_WORKTREES/<slug>, where <slug> is the branch with every "/"
+# turned into "-". CANVAS_WORKTREES defaults to the wt/canvas-spike folder beside this repo.
+set -euo pipefail
+
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+  echo "usage: scripts/new-task <branch> [<base>]" >&2
+  exit 2
+fi
+
+branch="$1"
+base="${2:-main}"
+repo="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+worktrees="${CANVAS_WORKTREES:-$(dirname "$repo")/wt/canvas-spike}"
+slug="${branch//\//-}"
+dir="$worktrees/$slug"
+
+if ! git -C "$repo" check-ref-format --branch "$branch" >/dev/null; then
+  echo "new-task: $branch is not a valid branch name" >&2
+  exit 2
+fi
+if [[ -e "$dir" ]]; then
+  echo "new-task: $dir already exists" >&2
+  exit 1
+fi
+
+mkdir -p "$worktrees"
+git -C "$repo" worktree add -b "$branch" "$dir" "$base"
+
+# Every worktree shares the main checkout's target directory: one build cache, no second copy.
+echo "worktree: $dir"
+echo "build with: export CARGO_TARGET_DIR=$repo/target"
