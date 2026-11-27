@@ -55,14 +55,20 @@ pub(crate) fn render(branch: &str, meta: Option<&StateMeta>) -> Result<String, E
 pub(crate) fn parse(commit: &str, message: &str) -> Result<Option<StateMeta>, Error> {
     let bad = |reason: String| Error::InvalidTrailer { commit: commit.to_owned(), reason };
     let (mut lineage, mut serial, mut describes, mut project) = (None, None, None, None);
-    let mut lines = message.lines();
-    // The subject paragraph is free text; trailers come after the first blank line.
-    for _subject in lines.by_ref().take_while(|line| !line.trim().is_empty()) {}
-    for line in lines {
-        let Some((key, value)) = line.split_once(':').filter(|(key, _)| key.starts_with(KEY_PREFIX)) else {
-            continue;
-        };
-        let value = value.trim();
+    // Trailers are the last paragraph, after a subject paragraph, as git reads them.
+    let mut lines: Vec<&str> = message.lines().collect();
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    let trailers: &[&str] = match lines.iter().rposition(|line| line.trim().is_empty()) {
+        Some(blank) => &lines[blank + 1..],
+        None => &[],
+    };
+    for line in trailers.iter().filter(|line| line.starts_with(KEY_PREFIX)) {
+        let (key, value) = line.split_once(": ").ok_or_else(|| bad(format!("{line:?} is not <key>: <value>")))?;
+        if value.trim() != value {
+            return Err(bad(format!("{key}: the value has leading or trailing whitespace")));
+        }
         let slot = match key {
             LINEAGE => &mut lineage,
             SERIAL => &mut serial,
@@ -83,7 +89,11 @@ pub(crate) fn parse(commit: &str, message: &str) -> Result<Option<StateMeta>, Er
             };
         }
         (Some(lineage), Some(serial)) => {
-            let number = serial.parse::<u64>().map_err(|_| bad(format!("{SERIAL}: {serial:?} is not a number")))?;
+            let number = serial
+                .parse::<u64>()
+                .ok()
+                .filter(|number| number.to_string() == serial)
+                .ok_or_else(|| bad(format!("{SERIAL}: {serial:?} is not a plain decimal number")))?;
             StateMeta {
                 lineage: lineage.parse::<Lineage>().map_err(|e| invalid(LINEAGE, e))?,
                 serial: Serial::new(number).map_err(|e| invalid(SERIAL, e))?,
@@ -150,9 +160,8 @@ mod tests {
 
     #[test]
     fn test_parse_accepts_crlf_and_foreign_trailers() {
-        let message = format!(
-            "subject\r\n\r\nSigned-off-by: someone\r\nCanvas-Lineage: {LINEAGE_HEX}\r\nCanvas-Serial: 7\r\n\r\nfree text\r\n"
-        );
+        let message =
+            format!("subject\r\n\r\nSigned-off-by: someone\r\nCanvas-Lineage: {LINEAGE_HEX}\r\nCanvas-Serial: 7\r\n");
         assert_eq!(parse("c", &message).unwrap(), Some(meta(7, false)));
     }
 
@@ -178,6 +187,11 @@ mod tests {
             ("serial not a number", vec![l.clone(), "Canvas-Serial: one".to_owned()]),
             ("serial zero", vec![l.clone(), "Canvas-Serial: 0".to_owned()]),
             ("serial negative", vec![l.clone(), "Canvas-Serial: -1".to_owned()]),
+            ("serial with a leading zero", vec![l.clone(), "Canvas-Serial: 01".to_owned()]),
+            ("serial with a plus sign", vec![l.clone(), "Canvas-Serial: +1".to_owned()]),
+            ("serial with trailing space", vec![l.clone(), "Canvas-Serial: 1 ".to_owned()]),
+            ("separator without a space", vec![l.clone(), "Canvas-Serial:1".to_owned()]),
+            ("project with trailing space", vec![l.clone(), s.clone(), d.clone(), "Canvas-Project: x ".to_owned()]),
             ("lineage alone", vec![l.clone()]),
             ("serial alone", vec![s.clone()]),
             ("describes without project", vec![l.clone(), s.clone(), d.clone()]),
@@ -197,6 +211,14 @@ mod tests {
                 "{why}: {result:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_parse_reads_only_the_last_paragraph() {
+        let middle = format!("subject\n\nCanvas-Lineage: {LINEAGE_HEX}\nCanvas-Serial: 7\n\nfree text\n");
+        assert_eq!(parse("c", &middle).unwrap(), None, "a Canvas- line in a middle paragraph is just text");
+        let lone = format!("Canvas-Lineage: {LINEAGE_HEX}\nCanvas-Serial: 7\n");
+        assert_eq!(parse("c", &lone).unwrap(), None, "a message of one paragraph has no trailers");
     }
 
     #[test]
