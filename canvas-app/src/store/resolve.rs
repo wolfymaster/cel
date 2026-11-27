@@ -658,6 +658,11 @@ mod tests {
         let table = [
             ("/home/me/code/models", "code/models"),
             ("/home/me/models", "me/models"),
+            ("file:///home/me/code/models", "code/models"),
+            ("/home/other/code/models", "code/models"),
+            ("/Users/other/code/models", "code/models"),
+            ("/root/code/models", "code/models"),
+            ("file:///srv/models", "/srv/models"),
             ("/srv/models/x", "/srv/models/x"),
             ("https://user@host/o/r?token=1", "https://host/o/r"),
             ("git@host:o/r.git", "git@host:o/r.git"),
@@ -666,7 +671,8 @@ mod tests {
         for (input, want) in table {
             assert_eq!(display_location(input, Some(home)), want, "{input}");
         }
-        assert_eq!(display_location("/home/me/code/models", None), "/home/me/code/models");
+        assert_eq!(display_location("/home/me/code/models", None), "code/models", "home-looking whatever HOME says");
+        assert_eq!(display_location("/srv/code/models", None), "/srv/code/models");
     }
 
     #[test]

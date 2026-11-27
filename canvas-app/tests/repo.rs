@@ -1147,6 +1147,7 @@ fn test_refresh_retires_the_layer_of_a_branch_deleted_upstream_after_a_pruning_f
 fn test_refresh_fetch_failure_is_a_warning_reported_once_and_does_not_fail_the_refresh() {
     let fixture = Fixture::new("main", None);
     fixture.branch_with_node("feat", "n1", "main");
+    fixture.git(&["remote", "add", "origin", "/definitely/not/there"]);
     let mut rig = Rig::new(fixture, fetching(false));
 
     let report = rig.refresh();
@@ -1158,12 +1159,21 @@ fn test_refresh_fetch_failure_is_a_warning_reported_once_and_does_not_fail_the_r
     let report = rig.refresh();
     assert!(report.warnings.iter().all(|w| !w.contains("fetch")), "the same failure is not repeated: {report:?}");
 
+    rig.fixture.git(&["remote", "remove", "origin"]);
     let bare = add_origin(&rig.fixture);
     rig.clock.set(1_000 + 120_000);
-    assert!(rig.refresh().fetched, "recovers once origin exists");
+    assert!(rig.refresh().fetched, "recovers once origin works");
     drop(bare);
     rig.clock.set(1_000 + 180_000);
     assert!(rig.refresh().warnings.iter().any(|w| w.starts_with("fetch failed")), "a new failure is reported again");
+}
+
+#[test]
+fn test_refresh_without_an_origin_has_nothing_to_fetch_and_says_nothing() {
+    let fixture = Fixture::new("main", None);
+    let mut rig = Rig::new(fixture, fetching(false));
+    let report = rig.refresh();
+    assert!(!report.fetched && report.warnings.iter().all(|w| !w.contains("fetch")), "{report:?}");
 }
 
 #[test]
