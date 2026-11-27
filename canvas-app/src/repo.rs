@@ -194,11 +194,23 @@ struct DirNode {
 }
 
 impl DirNode {
-    fn insert(&mut self, path: &str, blob: String) {
+    /// Fails with `InvalidPath` when a name would be both a file and a directory, which `mktree`
+    /// accepts and writes as a corrupt tree.
+    fn insert(&mut self, path: &str, blob: String) -> Result<(), Error> {
+        let clash = |name: &str| Error::InvalidPath { path: name.to_owned(), reason: "is both a file and a directory" };
         match path.split_once('/') {
-            Some((dir, rest)) => self.dirs.entry(dir.to_owned()).or_default().insert(rest, blob),
+            Some((dir, rest)) => {
+                if self.blobs.contains_key(dir) {
+                    return Err(clash(dir));
+                }
+                self.dirs.entry(dir.to_owned()).or_default().insert(rest, blob)
+            }
             None => {
+                if self.dirs.contains_key(path) {
+                    return Err(clash(path));
+                }
                 self.blobs.insert(path.to_owned(), blob);
+                Ok(())
             }
         }
     }
@@ -580,7 +592,7 @@ impl GitRepo {
             let relative = path
                 .strip_prefix(CANVAS_DIR_PREFIX)
                 .ok_or(Error::InvalidPath { path: path.clone(), reason: "must be under .canvas/" })?;
-            root.insert(relative, blob);
+            root.insert(relative, blob)?;
         }
         let canvas = self.write_dir(&root)?;
         let top = self.write_tree(&[(CANVAS_DIR, TreeKind::Tree, canvas.as_str())])?;

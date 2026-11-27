@@ -195,3 +195,20 @@ impl ModelStore for GitModelStore {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repo::ReusableBlobs;
+    use crate::store::testutil::scratch_repo;
+
+    #[test]
+    fn test_write_canvas_tree_refuses_a_name_that_is_a_file_and_a_directory() {
+        let (_dir, repo) = scratch_repo();
+        for paths in [[".canvas/a", ".canvas/a/b"], [".canvas/a/b", ".canvas/a"]] {
+            let files = paths.iter().map(|path| ((*path).to_owned(), "x".to_owned())).collect();
+            let result = repo.write_canvas_tree(&files, &ReusableBlobs::default());
+            assert!(matches!(result, Err(Error::InvalidPath { .. })), "{paths:?}: {result:?}");
+        }
+    }
+}
