@@ -164,9 +164,6 @@ fn render_pull(branch: &BranchName, report: &PullReport) -> String {
         PullOutcome::Restored => "deleted here, but the remote changed it meanwhile: the remote's version is back",
     };
     let mut text = format!("pull {branch}: {what}\n");
-    for issue in &report.issues {
-        text.push_str(&format!("issue: {}\n", tame(&issue.to_string())));
-    }
     for violation in &report.new_violations {
         text.push_str(&format!("new rule violation: {} {}\n", violation.rule, tame(&violation.message)));
     }

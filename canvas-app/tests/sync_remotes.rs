@@ -79,6 +79,11 @@ impl Dev {
         });
     }
 
+    fn has_node(&self, node: &str) -> bool {
+        let canvas = deserialize_canvas(&self.model().expect("model").files).expect("load").canvas;
+        canvas.model.nodes.contains_key(&common::id(node))
+    }
+
     fn node_name(&self, node: &str) -> String {
         let canvas = deserialize_canvas(&self.model().expect("model").files).expect("load").canvas;
         canvas.model.nodes[&common::id(node)].name.clone()
@@ -451,4 +456,68 @@ fn test_remote_stores_without_a_remote_say_so() {
     assert!(matches!(sync.pull(&on, false), Err(Error::NoRemote { .. })));
     assert!(matches!(sync.push(&on), Err(Error::NoRemote { .. })));
     assert!(matches!(sync.status(&on, false, None), Err(Error::NoRemote { .. })));
+}
+
+/// Two developers who share a model with a leaf node `cache`.
+fn synced_with_cache(kind: WorldKind) -> (World, Dev, Dev) {
+    let (world, a, b) = synced(kind);
+    a.edit(|canvas| {
+        let cache = common::node("cache", "component", None, &[]);
+        canvas.model.nodes.insert(cache.id.clone(), cache);
+    });
+    a.sync().push(&a.main).expect("push the node");
+    b.sync().pull(&b.main, false).expect("pull the node");
+    (world, a, b)
+}
+
+fn add_edge_to_cache(dev: &Dev) {
+    dev.edit(|canvas| {
+        let edge = common::edge("e9", "handler", "cache");
+        canvas.model.edges.insert(edge.id.clone(), edge);
+    });
+}
+
+fn remove_cache(dev: &Dev) {
+    dev.edit(|canvas| {
+        canvas.model.nodes.remove(&common::id("cache"));
+    });
+}
+
+#[test]
+fn test_remote_an_edge_into_a_node_the_other_side_removed_keeps_the_node_as_a_conflict() {
+    for kind in WorldKind::ALL {
+        let name = kind.name();
+        // We removed the node, they added an edge into it.
+        let (_world, a, b) = synced_with_cache(kind);
+        remove_cache(&b);
+        add_edge_to_cache(&a);
+        a.sync().push(&a.main).expect("push");
+        let pull = b.sync().pull(&b.main, false).expect("the merge must not fail");
+        assert_eq!(pull.outcome, PullOutcome::Merged, "{name}");
+        let found: Vec<_> = pull.conflicts.iter().map(|c| (c.target.as_str(), c.ours, c.theirs)).collect();
+        assert_eq!(found, [("node:cache", ConflictChange::Removed, ConflictChange::Modified)], "{name}");
+        assert!(b.has_node("cache"), "{name}: the node the edge needs is back");
+        assert!(matches!(b.sync().push(&b.main), Err(Error::UnresolvedConflicts { .. })), "{name}");
+        assert!(b.sync().pull(&b.main, true).expect("resolve").conflicts.is_empty(), "{name}");
+        assert_eq!(
+            b.sync().push(&b.main).expect("nothing left to push: the resolved model is the remote one"),
+            PushOutcome::UpToDate,
+            "{name}"
+        );
+
+        // They removed the node, we added an edge into it.
+        let (_world, a, b) = synced_with_cache(kind);
+        remove_cache(&a);
+        add_edge_to_cache(&b);
+        a.sync().push(&a.main).expect("push");
+        let pull = b.sync().pull(&b.main, false).expect("the merge must not fail");
+        let found: Vec<_> = pull.conflicts.iter().map(|c| (c.target.as_str(), c.ours, c.theirs)).collect();
+        assert_eq!(found, [("node:cache", ConflictChange::Modified, ConflictChange::Removed)], "{name}");
+        assert!(b.has_node("cache"), "{name}");
+
+        // Taking their removal cannot work while our edge needs the node: the conflict stays.
+        let taken = b.sync().pull(&b.main, true).expect("pull --theirs");
+        assert_eq!(taken.conflicts.len(), 1, "{name}: {taken:?}");
+        assert!(b.has_node("cache"), "{name}: a model that does not load is never written");
+    }
 }

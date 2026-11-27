@@ -6,7 +6,6 @@
 //! known without a history. A pull merges the two sides from that common version, a push goes
 //! through only when the remote still is at it, and a conflict stops a push until it is resolved.
 
-use canvas_core::Issue;
 use canvas_rules::{EngineRegistry, Violation};
 
 use super::model_merge::{Keep, merge_models, take_theirs};
@@ -76,8 +75,6 @@ pub struct PullReport {
     pub outcome: PullOutcome,
     /// Everything left unresolved on the branch after the pull.
     pub conflicts: Vec<ElementConflict>,
-    /// Broken invariants of the merged model, such as an edge into a node the other side removed.
-    pub issues: Vec<Issue>,
     /// Rule violations the merge introduced.
     pub new_violations: Vec<Violation>,
 }
@@ -261,12 +258,7 @@ impl<'a> Syncer<'a> {
     fn pull_locked(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
         remote.fetch()?;
         let state = remote.working_state(branch)?;
-        let report = |outcome| PullReport {
-            outcome,
-            conflicts: state.conflicts.clone(),
-            issues: Vec::new(),
-            new_violations: Vec::new(),
-        };
+        let report = |outcome| PullReport { outcome, conflicts: state.conflicts.clone(), new_violations: Vec::new() };
         match (self.local(branch)?, remote.read_remote(branch)?) {
             (None, None) if state.tombstone => {
                 remote.set_working_state(branch, &WorkingState::default())?;
@@ -290,7 +282,6 @@ impl<'a> Syncer<'a> {
             return Ok(PullReport {
                 outcome: PullOutcome::StaysDeleted,
                 conflicts: Vec::new(),
-                issues: Vec::new(),
                 new_violations: Vec::new(),
             });
         }
@@ -301,7 +292,7 @@ impl<'a> Syncer<'a> {
             &WorkingState { pulled: Some(pulled_of(theirs, "the remote model")?), ..WorkingState::default() },
         )?;
         let outcome = if state.tombstone { PullOutcome::Restored } else { PullOutcome::Adopted };
-        Ok(PullReport { outcome, conflicts: Vec::new(), issues: Vec::new(), new_violations: Vec::new() })
+        Ok(PullReport { outcome, conflicts: Vec::new(), new_violations: Vec::new() })
     }
 
     fn pull_deleted_remote(
@@ -311,8 +302,7 @@ impl<'a> Syncer<'a> {
         state: &WorkingState,
         local: &StoredModel,
     ) -> Result<PullReport, Error> {
-        let report =
-            |outcome, conflicts| PullReport { outcome, conflicts, issues: Vec::new(), new_violations: Vec::new() };
+        let report = |outcome, conflicts| PullReport { outcome, conflicts, new_violations: Vec::new() };
         let Some(pulled) = &state.pulled else {
             return Ok(report(PullOutcome::UpToDate, state.conflicts.clone()));
         };
@@ -344,7 +334,6 @@ impl<'a> Syncer<'a> {
         let remote_changed = pulled.is_none_or(|p| p.content != theirs.content);
         let wants_theirs = keep == Keep::Theirs;
         let mut outcome = PullOutcome::UpToDate;
-        let mut issues = Vec::new();
         let mut new_violations = Vec::new();
         // What the model is after this pull, and what is still unresolved.
         let mut files: CanvasFiles = (*local.files).clone();
@@ -365,18 +354,16 @@ impl<'a> Syncer<'a> {
             files = merge.files;
             conflicts.retain(|old| merge.conflicts.iter().all(|new| new.target != old.target));
             conflicts.extend(merge.conflicts);
-            issues = merge.issues;
             new_violations = merge.new_violations;
             outcome = PullOutcome::Merged;
         }
         if wants_theirs && !conflicts.is_empty() {
-            files = take_theirs(&files, &theirs.files, &conflicts)?;
+            let taken = take_theirs(&files, &theirs.files, &conflicts)?;
+            files = taken.files;
+            conflicts = taken.unresolved;
             if outcome == PullOutcome::UpToDate {
                 outcome = PullOutcome::Merged;
             }
-        }
-        if wants_theirs {
-            conflicts.clear();
         }
 
         if files != *local.files {
@@ -399,7 +386,7 @@ impl<'a> Syncer<'a> {
             branch,
             &WorkingState { pulled: pulled_now, conflicts: conflicts.clone(), tombstone: false },
         )?;
-        Ok(PullReport { outcome, conflicts, issues, new_violations })
+        Ok(PullReport { outcome, conflicts, new_violations })
     }
 
     /// Makes the remote's model of `branch` the local one, if the remote still is at the version
