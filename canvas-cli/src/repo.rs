@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use canvas_app::{
-    AppConfig, BackendId, BranchName, CanvasFiles, Describes, Expected, GitRepo, InRepoStore, ModelAt, ModelStore,
+    AppConfig, BranchName, CanvasFiles, Describes, Expected, GitRepo, InRepoStore, ModelAt, ModelStore,
     ProjectIdentity, RepoConfig, Serial, Services, StateMeta, StoreConfig, StoreEnv, StoreRegistry, StoreSpec,
     WriteRequest, load_store_choice,
 };
@@ -37,6 +37,8 @@ pub struct Repo {
     /// Chosen with `--branch`: the branch whose stored model commands use, whatever is checked out.
     branch_override: Option<BranchName>,
     services: Services,
+    /// Built once; every store and freshness check of this run uses it.
+    store_config: StoreConfig,
 }
 
 /// The model of the working branch as one read saw it: a write built on it is refused when the
@@ -97,6 +99,7 @@ impl Repo {
             store,
             branch_override: None,
             services,
+            store_config: StoreConfig::default(),
         })
     }
 
@@ -116,7 +119,7 @@ impl Repo {
             &resolved.spec,
             repo.app.clone(),
             resolved.working_copy,
-            StoreConfig::default(),
+            repo.store_config.clone(),
             services,
         )?;
         repo.branch_override = branch;
@@ -134,6 +137,10 @@ impl Repo {
     /// canvas-app's reader for `.canvas/` at any revision and in the working tree.
     pub fn canvas_repo(&self) -> &GitRepo {
         &self.app
+    }
+
+    pub fn store_config(&self) -> &StoreConfig {
+        &self.store_config
     }
 
     pub fn git_config(&self) -> &GitConfig {
@@ -175,20 +182,21 @@ impl Repo {
         Ok(listing)
     }
 
-    /// The branch whose model commands work on: `--branch`, else the checked-out one. Only the
-    /// in-repo store may work on a detached `HEAD` (or a branch name `BranchName` refuses): it
-    /// addresses the working tree, not a name. Every other store needs a name it can keep.
+    /// The branch whose model commands work on: `--branch`, else the checked-out one. Only a store
+    /// that tracks the checkout may work on a detached `HEAD` (or a branch name `BranchName`
+    /// refuses): it addresses the working tree, not a name. Every other store needs a name it can
+    /// keep.
     fn working_branch(&self) -> Result<BranchName, Error> {
         if let Some(branch) = &self.branch_override {
             return Ok(branch.clone());
         }
-        let in_repo = self.store.backend() == BackendId::IN_REPO;
+        let tracks_checkout = self.store.tracks_checkout();
         match self.app.current_branch() {
             Ok(name) => match BranchName::new(&name) {
-                Err(_) if in_repo => Ok(BranchName::new(DETACHED_BRANCH)?),
+                Err(_) if tracks_checkout => Ok(BranchName::new(DETACHED_BRANCH)?),
                 other => Ok(other?),
             },
-            Err(canvas_app::Error::DetachedHead) if in_repo => Ok(BranchName::new(DETACHED_BRANCH)?),
+            Err(canvas_app::Error::DetachedHead) if tracks_checkout => Ok(BranchName::new(DETACHED_BRANCH)?),
             Err(canvas_app::Error::DetachedHead) => Err(Error::DetachedHead),
             Err(other) => Err(other.into()),
         }
@@ -209,7 +217,7 @@ impl Repo {
             let expected = Expected::At(stored.revision.clone());
             return Ok(Some(model(branch, stored, expected)));
         }
-        if ![BackendId::HIDDEN_REFS, BackendId::SIDECAR].contains(&self.store.backend()) {
+        if !self.store.forks_base_model() {
             return Ok(None);
         }
         let base = match self.app.default_branch(None, None) {
@@ -234,10 +242,10 @@ impl Repo {
         self.working()
     }
 
-    /// The model at `rev`: any project revision for the in-repo store, a branch name for the
-    /// others. `None` when there is none.
+    /// The model at `rev`: any project revision for a store that tracks the checkout, a branch
+    /// name for the others. `None` when there is none.
     pub fn canvas_at(&self, rev: &str) -> Result<Option<Arc<CanvasFiles>>, Error> {
-        let model = if self.store.backend() == BackendId::IN_REPO {
+        let model = if self.store.tracks_checkout() {
             self.store.read(&ModelAt::ProjectRev(rev))?
         } else {
             self.store.read(&ModelAt::Branch(&BranchName::new(rev)?))?
@@ -313,14 +321,31 @@ impl Repo {
         })
     }
 
-    /// The commit of `HEAD` and the project it belongs to, when there is a commit.
+    /// The commit of the code the working branch's model describes: the head of `--branch` when
+    /// given (which fails with `BranchNotFound` for a branch the project lacks), else `HEAD`.
+    /// `None` in a repository without commits.
+    pub fn code_head(&self) -> Result<Option<String>, Error> {
+        match &self.branch_override {
+            Some(branch) => match self.app.local_branch_commit(branch.as_str())? {
+                Some(commit) => Ok(Some(commit)),
+                None => Err(canvas_app::Error::BranchNotFound(branch.to_string()).into()),
+            },
+            None => self.head(),
+        }
+    }
+
+    /// The identity of this project, as models and stores name it.
+    pub fn identity(&self) -> Result<ProjectIdentity, Error> {
+        let origin = self.app.origin_url()?;
+        Ok(ProjectIdentity::of_project(origin.as_deref(), &self.toplevel)?)
+    }
+
+    /// The code head and the project it belongs to, when there is a commit.
     fn describes(&self) -> Result<Option<Describes>, Error> {
-        let Some(head) = self.head()? else {
+        let Some(head) = self.code_head()? else {
             return Ok(None);
         };
-        let origin = self.app.origin_url()?;
-        let project = ProjectIdentity::of_project(origin.as_deref(), &self.toplevel)?;
-        Ok(Some(Describes::new(project, &head)?))
+        Ok(Some(Describes::new(self.identity()?, &head)?))
     }
 
     /// Reads a working-tree file inside the repository; `None` when it does not exist. Fails with

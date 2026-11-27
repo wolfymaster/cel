@@ -129,7 +129,7 @@ fn test_diff_and_the_model_refs_read_stored_models_unchanged() {
 }
 
 #[test]
-fn test_a_branch_without_a_model_reads_the_default_branch_and_its_first_write_creates_it() {
+fn test_canvas_cli_branch_without_a_model_reads_the_default_and_first_write_creates_it() {
     let repo = ts_repo();
     let project = repo.path().to_str().expect("utf8");
     let init = canvas_in(repo.path(), &["--project", project, "--store", "hidden-refs:", "init"]);
@@ -178,7 +178,7 @@ fn test_a_branch_without_a_model_reads_the_default_branch_and_its_first_write_cr
 }
 
 #[test]
-fn test_a_detached_head_needs_branch_for_every_store_but_in_repo() {
+fn test_canvas_cli_detached_head_needs_branch_for_every_store_but_in_repo() {
     let repo = ts_repo();
     let store = tempfile::tempdir().expect("temp dir");
     let spec = format!("local-dir:{}", store.path().display());
@@ -207,4 +207,52 @@ fn test_branch_flag_conflicts_with_repo() {
     let path = repo.path().to_str().expect("utf8");
     let run = canvas_in(repo.path(), &["--repo", path, "--branch", "main", "scan"]);
     assert_eq!(run.code, 2, "{}", run.stderr);
+}
+
+#[test]
+fn test_check_judges_a_branch_flag_by_that_branchs_head() {
+    let repo = ts_repo();
+    let project = repo.path().to_str().expect("utf8");
+    repo.git(&["branch", "feature", "HEAD"]);
+    repo.write("src/b.ts", "export const b = 2;\n");
+    let main_head = repo.commit("more code");
+    let feature_head = repo.git(&["rev-parse", "feature"]).trim().to_owned();
+    let args = |tail: &[&'static str]| {
+        let mut full = vec!["--project", project, "--store", "hidden-refs:", "--branch", "feature"];
+        full.extend_from_slice(tail);
+        full
+    };
+
+    let init = canvas_in(repo.path(), &args(&["init"]));
+    assert_eq!(init.code, 0, "{}", init.stderr);
+    let trailers = repo.git(&["log", "-1", "--format=%B", "refs/canvas/models/feature"]);
+    assert!(trailers.contains(&format!("Canvas-Describes: {feature_head}")), "{trailers}");
+    assert!(!trailers.contains(&main_head), "{trailers}");
+    let check = canvas_in(repo.path(), &args(&["check"]));
+    assert_eq!(check.code, 0, "{}{}", check.stdout, check.stderr);
+    assert!(!check.stdout.contains("stale-model"), "the model is current for the branch it names: {}", check.stdout);
+
+    let missing =
+        canvas_in(repo.path(), &["--project", project, "--store", "hidden-refs:", "--branch", "nowhere", "init"]);
+    assert_eq!(missing.code, 2, "{}", missing.stderr);
+}
+
+#[test]
+fn test_check_says_when_a_shallow_clone_cannot_judge_freshness() {
+    let source = ts_repo();
+    let parent = tempfile::tempdir().expect("temp dir");
+    let target = parent.path().join("shallow");
+    let url = format!("file://{}", source.path().display());
+    Fixture::git_at(parent.path(), &["clone", "-q", "--depth", "1", &url, target.to_str().expect("utf8")]);
+    let project = target.to_str().expect("utf8");
+    let run = |tail: &[&str]| {
+        let mut full = vec!["--project", project, "--store", "hidden-refs:"];
+        full.extend_from_slice(tail);
+        canvas_in(&target, &full)
+    };
+    assert_eq!(run(&["init"]).code, 0);
+    Fixture::git_at(&target, &["commit", "-q", "--allow-empty", "-m", "later"]);
+    let check = run(&["check"]);
+    assert_eq!(check.code, 0, "{}{}", check.stdout, check.stderr);
+    assert!(check.stdout.contains("shallow clone"), "{}", check.stdout);
 }

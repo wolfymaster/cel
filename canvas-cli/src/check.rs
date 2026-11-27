@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-use canvas_app::{Describes, Freshness, StoreConfig, TreeEntry, TreeListing, freshness};
+use canvas_app::{Describes, Freshness, TreeEntry, TreeListing, freshness};
 use canvas_core::{
     Canvas, CodeRef, Loaded, Manifest, Model, RULES_PATH, Rule, RuleName, Warning, deserialize_canvas, serialize_canvas,
 };
@@ -188,27 +188,37 @@ fn canonical_issues(files: &BTreeMap<String, String>, canvas: &Canvas) -> Result
         .collect())
 }
 
-/// A warning when the stored model describes other code than the checked-out `HEAD`, saying how
-/// the two relate. The in-repo model is committed with its code and never has this to say.
+/// A warning when the stored model describes other code than the working branch's head, saying
+/// how the two relate, or that this could not be judged. Never an error: freshness is advice. The
+/// in-repo model is committed with its code and never has this to say.
 fn stale_model_issue(repo: &Repo, describes: &Describes) -> Result<Option<Issue>, Error> {
-    let Some(head) = repo.head()? else {
+    let Some(head) = repo.code_head()? else {
         return Ok(None);
     };
     let (described, short_head) = (describes.commit(), short(&head));
-    let found = freshness(repo.canvas_repo(), describes, &head, &StoreConfig::default())?;
-    let message = match found {
-        Freshness::Current => return Ok(None),
-        Freshness::Behind { commits } => {
+    let message = match freshness(repo.canvas_repo(), describes, &head, repo.store_config()) {
+        Ok(Freshness::Current) => return Ok(None),
+        Ok(Freshness::Behind { commits }) => {
             format!("model describes {}, code is at {short_head} ({commits} commits later)", short(described))
         }
-        Freshness::Rebased { equivalent } => format!(
+        Ok(Freshness::Rebased { equivalent }) => format!(
             "model describes {}, which was rebased to {}; code is at {short_head}",
             short(described),
             short(&equivalent)
         ),
-        Freshness::Unknown => {
+        Ok(Freshness::ForeignProject) => format!("model describes {}, a commit of another project", short(described)),
+        Ok(Freshness::CommitMissing) => {
+            format!("model describes {}, which is not in this repository; fetch it to compare", short(described))
+        }
+        Ok(Freshness::NotInHistory) => {
             format!("model describes {}, which is not in the history of the code at {short_head}", short(described))
         }
+        Ok(Freshness::Shallow) => {
+            "cannot judge whether the model is current: this is a shallow clone (fetch the full history, for \
+             example fetch-depth: 0)"
+                .to_owned()
+        }
+        Err(e) => format!("cannot judge whether the model is current: {e}"),
     };
     Ok(Some(issue(RuleId::StaleModel, Severity::Warning, None, message)))
 }
