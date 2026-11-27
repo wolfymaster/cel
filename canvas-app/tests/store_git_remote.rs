@@ -372,3 +372,12 @@ fn test_remote_none_for_a_hidden_refs_store_without_a_remote_name() {
         .expect("store");
     assert!(store.remote().is_none());
 }
+
+#[test]
+fn test_store_refs_in_project_is_true_only_where_the_refs_are_the_projects() {
+    let shared = bare_remote();
+    for (name, kind, expected) in [("hidden-refs", GitKind::HiddenRefs, true), ("sidecar", GitKind::Sidecar, false)] {
+        let peer = git_peer(kind, shared.path(), 1);
+        assert_eq!(peer.store.refs_in_project(), expected, "{name}");
+    }
+}

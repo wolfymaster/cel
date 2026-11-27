@@ -165,6 +165,10 @@ impl ModelStore for GitModelStore {
         &self.location
     }
 
+    fn refs_in_project(&self) -> bool {
+        self.backend == BackendId::HIDDEN_REFS
+    }
+
     fn keeps_meta(&self) -> bool {
         true
     }

@@ -28,6 +28,11 @@ pub trait ModelStore: Send + Sync {
     /// building one.
     fn keeps_meta(&self) -> bool;
 
+    /// Whether the store's refs (models and layer records) live in the project's own repository,
+    /// so that fetching the project's remote has to carry them. Stores in a place of their own (a
+    /// sidecar, a directory) fetch from there.
+    fn refs_in_project(&self) -> bool;
+
     /// Whether the model is the project's own checked-out `.canvas/`, versioned with the code: it
     /// then needs no branch name to be addressed (a detached `HEAD` works), and any project
     /// revision names a model (`ModelAt::ProjectRev`).

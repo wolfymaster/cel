@@ -386,6 +386,10 @@ impl ModelStore for LocalDirStore {
         false
     }
 
+    fn refs_in_project(&self) -> bool {
+        false
+    }
+
     fn keeps_meta(&self) -> bool {
         true
     }

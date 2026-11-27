@@ -111,6 +111,10 @@ impl ModelStore for InRepoStore {
         false
     }
 
+    fn refs_in_project(&self) -> bool {
+        true
+    }
+
     fn keeps_meta(&self) -> bool {
         false
     }

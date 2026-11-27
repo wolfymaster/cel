@@ -99,10 +99,7 @@ pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter, services: Servic
         Command::Init => {
             // First, so running init again in a repository that already has a model still ensures
             // the refspecs before it refuses to overwrite the model.
-            // Only a store whose refs live in the project's own repository is fetched with it: the
-            // sidecar and a local directory have no refs there to fetch.
-            let backend = repo.store().backend();
-            if backend == BackendId::IN_REPO || backend == BackendId::HIDDEN_REFS {
+            if repo.store().refs_in_project() {
                 init::add_canvas_refspecs(&repo, reporter)?;
             }
             let facts = scan::scan(&repo, reporter)?;

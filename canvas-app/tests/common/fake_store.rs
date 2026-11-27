@@ -133,6 +133,10 @@ impl ModelStore for FakeStore {
         false
     }
 
+    fn refs_in_project(&self) -> bool {
+        false
+    }
+
     fn keeps_meta(&self) -> bool {
         true
     }
