@@ -12,7 +12,7 @@ use crate::facts::GitFacts;
 use crate::repo::{Branch, GitRepo, REMOTE_LAYER_NAME_PREFIX, load_canvas};
 use crate::store::{
     BranchName, ContentId, Freshness, LayerBranch, LayerSeed, LayerVerdict, ModelAt, ModelStore, Services, StoredModel,
-    SyncState, Syncer, freshness, layer_branches, strip_userinfo, validate_layer_name,
+    SyncState, Syncer, WorkingState, freshness, layer_branches, strip_userinfo, validate_layer_name,
 };
 
 /// Name of the layer holding the uncommitted `.canvas/` of the working tree. `HEAD` passes
@@ -126,6 +126,7 @@ pub struct RepoWatcher<C: Clock> {
     store: Arc<dyn ModelStore>,
     sync: Option<SyncContext>,
     standing: StoreStanding,
+    standing_key: Option<StandingKey>,
     config: RepoConfig,
     clock: C,
     last_refresh_ms: Option<u64>,
@@ -182,6 +183,14 @@ pub struct StoreStanding {
     pub problem: Option<String>,
 }
 
+/// What `stand` last worked a standing out from; the standing holds while this does.
+#[derive(PartialEq)]
+struct StandingKey {
+    local: Option<ContentId>,
+    bookkeeping: Option<WorkingState>,
+    head: Option<String>,
+}
+
 /// The default branch head a branch is judged against.
 struct BaseRef<'a> {
     commit: &'a str,
@@ -234,6 +243,7 @@ impl<C: Clock> RepoWatcher<C> {
             store,
             sync: None,
             standing: StoreStanding::default(),
+            standing_key: None,
             config,
             clock,
             last_refresh_ms: None,
@@ -648,7 +658,7 @@ impl<C: Clock> RepoWatcher<C> {
         rediff: bool,
         report: &mut RefreshReport,
     ) {
-        let Candidate { name, content, seed, read } = candidate;
+        let Candidate { name, mut content, seed, read } = candidate;
         let current = self.layers.get(name).filter(|t| t.tree.as_ref() == Some(&content));
         let needs_install = current.is_none() || rediff || current.is_some_and(|t| t.stale);
         if !needs_install || self.failed.get(name).is_some_and(|fingerprint| fingerprint == content.as_str()) {
@@ -661,11 +671,12 @@ impl<C: Clock> RepoWatcher<C> {
             None => {
                 let loaded = read().and_then(|stored| {
                     let stored = stored.ok_or_else(|| Error::NoStoredModel { branch: name.to_owned() })?;
-                    load_canvas(&stored.files)
+                    Ok((stored.content, load_canvas(&stored.files)?))
                 });
                 match loaded {
-                    Ok(loaded) => {
+                    Ok((read_content, loaded)) => {
                         report.warnings.extend(loaded.warnings.iter().map(|w| format!("{name}: {w}")));
+                        content = read_content;
                         loaded.model
                     }
                     Err(e) => {
@@ -852,6 +863,7 @@ impl<C: Clock> RepoWatcher<C> {
         if self.store.remote().is_none() {
             return;
         }
+        self.standing_key = None;
         let syncer = Self::syncer(&*self.store, &self.repo, sync);
         self.pull_problem = match syncer.fast_forward_all() {
             Ok(done) => {
@@ -877,34 +889,58 @@ impl<C: Clock> RepoWatcher<C> {
 
     /// How the store's model of the watched branch (the default branch unless the settings name
     /// another) stands. Never fails: a standing that cannot be worked out says so in `problem`.
-    fn stand(&self, default: &str, report: &mut RefreshReport) -> StoreStanding {
+    /// A store with no remote that records no metadata has no standing to work out. For the others
+    /// the standing is recomputed only when the branch's local model, its sync bookkeeping or the
+    /// code head moved, or a fetch tick ran (which can move the remote): reading models on every
+    /// poll would cost a full read each time.
+    fn stand(&mut self, default: &str, report: &mut RefreshReport) -> StoreStanding {
         let Some(sync) = &self.sync else {
             return StoreStanding::default();
         };
-        let mut standing = StoreStanding { problem: self.pull_problem.clone(), ..StoreStanding::default() };
+        if self.store.remote().is_none() && !self.store.keeps_meta() {
+            return StoreStanding::default();
+        }
         let named = sync.settings.branch.as_ref().map_or_else(|| BranchName::new(default), |b| Ok(b.clone()));
         let found = named.and_then(|branch| {
             let head = self.repo.local_branch_commit(branch.as_str())?;
-            match self.store.remote() {
+            let key = StandingKey {
+                local: self.store.content_at(&ModelAt::Working { branch: &branch })?,
+                bookkeeping: match self.store.remote() {
+                    Some(remote) => Some(remote.working_state(&branch)?),
+                    None => None,
+                },
+                head: head.clone(),
+            };
+            if self.standing_key.as_ref() == Some(&key) {
+                return Ok(None);
+            }
+            let found = match self.store.remote() {
                 Some(_) => {
                     let status =
                         Self::syncer(&*self.store, &self.repo, sync).status(&branch, false, head.as_deref())?;
-                    Ok((Some(status.sync), status.freshness))
+                    (Some(status.sync), status.freshness)
                 }
-                None => self.local_freshness(sync, &branch, head.as_deref()).map(|fresh| (None, fresh)),
-            }
+                None => (None, self.local_freshness(sync, &branch, head.as_deref())?),
+            };
+            Ok(Some((key, found)))
         });
+        let mut standing = StoreStanding { problem: self.pull_problem.clone(), ..self.standing.clone() };
         match found {
-            Ok((state, fresh)) => {
+            Ok(None) => {}
+            Ok(Some((key, (state, fresh)))) => {
+                self.standing_key = Some(key);
                 standing.sync = state;
                 standing.freshness = fresh;
+                standing.problem = self.pull_problem.clone();
             }
             Err(e) => {
+                self.standing_key = None;
                 let problem = format!("standing unknown: {}", redact(&e.to_string()));
                 if self.standing.problem.as_ref() != Some(&problem) {
                     report.warnings.push(problem.clone());
                 }
-                standing.problem = standing.problem.or(Some(problem));
+                standing =
+                    StoreStanding { problem: self.pull_problem.clone().or(Some(problem)), ..StoreStanding::default() };
             }
         }
         standing

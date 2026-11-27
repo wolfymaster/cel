@@ -5,6 +5,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use canvas_app::{
@@ -15,6 +16,7 @@ use canvas_app::{
 use canvas_core::{deserialize_canvas, serialize_canvas};
 use canvas_rules::EngineRegistry;
 use common::remote_rig::{GitKind, Peer, World, WorldKind, git_peer};
+use common::spy_store::SpyStore;
 use common::store_support::{branch, commit_file, git_in, model_files_with_elements};
 use common::{CountingEntropy, FakeClock, TestApp};
 
@@ -335,4 +337,32 @@ fn test_store_watcher_standing_says_when_the_model_is_stale_against_the_code() {
     b.refresh();
     let StoreStanding { freshness, .. } = b.watcher.sync_status().clone();
     assert_eq!(freshness, Some(Freshness::Behind { commits: 1 }));
+}
+
+#[test]
+fn test_store_watcher_standing_is_not_recomputed_while_nothing_moved() {
+    let world = World::new(WorldKind::HiddenRefs);
+    let mut peer = git_peer(GitKind::HiddenRefs, world.bare_path(), 1);
+    project_with_main(&peer);
+    put_model(&peer, "main", "guide", None);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    peer.store = Arc::new(SpyStore::new(Arc::clone(&peer.store), move |at| {
+        if matches!(at, ModelAt::Working { .. }) {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    let mut rig = Rig::new(peer, RepoConfig::default(), true);
+
+    rig.refresh();
+    let after_first = reads.load(Ordering::SeqCst);
+    assert!(after_first > 0, "the first refresh works the standing out");
+    rig.clock.set(10_000);
+    rig.refresh();
+    assert_eq!(reads.load(Ordering::SeqCst), after_first, "nothing moved: no model was read again");
+
+    put_model(&rig.peer, "main", "edited", None);
+    rig.clock.set(20_000);
+    rig.refresh();
+    assert!(reads.load(Ordering::SeqCst) > after_first, "a local edit recomputes it");
 }

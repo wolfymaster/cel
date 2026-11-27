@@ -4,6 +4,7 @@
 
 pub mod fake_store;
 pub mod remote_rig;
+pub mod spy_store;
 pub mod store_support;
 
 use std::collections::BTreeMap;

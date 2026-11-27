@@ -8,13 +8,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use canvas_app::{
-    BackendId, BranchName, CanvasFiles, ConflictChange, ContentId, Error, Expected, LayerOrigin, LayerRecord,
-    LayerStore, LockId, LockOperation, LockRequest, ModelAt, ModelStore, PullOutcome, PushOutcome, RemoteState,
-    StateMeta, StoredModel, SyncState, Syncer, WorkingState, WriteRequest,
+    BranchName, CanvasFiles, ConflictChange, Error, Expected, LayerOrigin, LayerRecord, LockId, LockOperation,
+    LockRequest, ModelAt, PullOutcome, PushOutcome, StateMeta, StoredModel, SyncState, Syncer, WorkingState,
+    WriteRequest,
 };
 use canvas_core::{LifecycleState, deserialize_canvas, serialize_canvas};
 use canvas_rules::EngineRegistry;
 use common::remote_rig::{Peer, World, WorldKind};
+use common::spy_store::SpyStore;
 use common::store_support::{branch, git_in, model_files_with_elements};
 
 type Row = (String, ConflictChange, ConflictChange);
@@ -149,59 +150,6 @@ fn test_remote_pull_fast_forwards_and_both_sides_are_in_sync() {
     }
 }
 
-/// A store that lets one local edit land right after the first time the working model is read:
-/// the gap between a caller's check and its action.
-struct EditAfterFirstRead {
-    inner: Arc<dyn ModelStore>,
-    edit: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-}
-
-impl ModelStore for EditAfterFirstRead {
-    fn backend(&self) -> BackendId {
-        self.inner.backend()
-    }
-    fn location(&self) -> &str {
-        self.inner.location()
-    }
-    fn keeps_meta(&self) -> bool {
-        self.inner.keeps_meta()
-    }
-    fn refs_in_project(&self) -> bool {
-        self.inner.refs_in_project()
-    }
-    fn tracks_checkout(&self) -> bool {
-        self.inner.tracks_checkout()
-    }
-    fn forks_base_model(&self) -> bool {
-        self.inner.forks_base_model()
-    }
-    fn branches(&self) -> Result<Vec<BranchName>, Error> {
-        self.inner.branches()
-    }
-    fn content_at(&self, at: &ModelAt<'_>) -> Result<Option<ContentId>, Error> {
-        self.inner.content_at(at)
-    }
-    fn read(&self, at: &ModelAt<'_>) -> Result<Option<StoredModel>, Error> {
-        let model = self.inner.read(at)?;
-        if let Some(edit) = self.edit.lock().expect("lock").take() {
-            edit();
-        }
-        Ok(model)
-    }
-    fn write(&self, req: &WriteRequest<'_>) -> Result<canvas_app::Revision, Error> {
-        self.inner.write(req)
-    }
-    fn delete(&self, branch: &BranchName, expected: &canvas_app::Revision, when_ms: u64) -> Result<(), Error> {
-        self.inner.delete(branch, expected, when_ms)
-    }
-    fn layer_store(&self) -> Result<Arc<dyn LayerStore>, Error> {
-        self.inner.layer_store()
-    }
-    fn remote(&self) -> Option<&dyn RemoteState> {
-        self.inner.remote()
-    }
-}
-
 #[test]
 fn test_fast_forward_never_merges_when_a_local_edit_lands_after_its_check() {
     for kind in WorldKind::ALL {
@@ -231,7 +179,14 @@ fn test_fast_forward_never_merges_when_a_local_edit_lands_after_its_check() {
                 })
                 .expect("local edit");
         };
-        let racing = EditAfterFirstRead { inner: Arc::clone(&b.peer.store), edit: Mutex::new(Some(Box::new(edit))) };
+        let pending: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(Some(Box::new(edit)));
+        let racing = SpyStore::new(Arc::clone(&b.peer.store), move |at| {
+            if matches!(at, ModelAt::Working { .. })
+                && let Some(edit) = pending.lock().expect("lock").take()
+            {
+                edit();
+            }
+        });
         let engines = EngineRegistry::with_defaults().expect("engines");
         let syncer = Syncer::new(&racing, &b.peer.project, &b.peer.services, &b.peer.config, &engines, "b");
 
