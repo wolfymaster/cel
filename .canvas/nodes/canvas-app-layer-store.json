@@ -1,15 +1,19 @@
 {
   "code_refs": [
     {
-      "path": "canvas-app/src/store.rs",
+      "path": "canvas-app/src/store/layers.rs",
       "symbol": "LayerStore"
+    },
+    {
+      "path": "canvas-app/src/store/file_layers.rs",
+      "symbol": "FileLayerStore"
     },
     {
       "path": "canvas-app/src/namespace.rs",
       "symbol": ""
     }
   ],
-  "contract": "Layer records and their state, in memory or under hidden git refs.",
+  "contract": "Layer records and their state, in memory, in files or under hidden git refs, kept in the place the model store names.",
   "id": "canvas-app-layer-store",
   "kind": "store",
   "name": "Layer store",

@@ -7,9 +7,13 @@
     {
       "path": "canvas-server/src/refresh.rs",
       "symbol": "apply_manifest"
+    },
+    {
+      "path": "canvas-server/src/badge.rs",
+      "symbol": "StoreBadge"
     }
   ],
-  "contract": "Patches between rendered fragments and the repo-mode refresh loop.",
+  "contract": "Patches between rendered fragments, the repo-mode refresh loop and the store indicator the header shows, patched live.",
   "id": "canvas-server-sse-stream-and-refresh",
   "kind": "module",
   "name": "SSE stream and refresh",

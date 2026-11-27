@@ -54,7 +54,7 @@
       },
       {
         "color": "#2dd4bf",
-        "description": "canvas-app: the use-case layer behind every delivery shell: App, layer store, sources and the repo watcher.",
+        "description": "canvas-app: the use-case layer behind every delivery shell: App, layer store, model stores and their remote state, sources and the repo watcher.",
         "name": "app"
       },
       {
