@@ -63,6 +63,8 @@ pub enum Error {
     UnsafePath(String),
     #[error("{0}")]
     Usage(String),
+    #[error("{0}")]
+    Refused(String),
     #[error(transparent)]
     ServerConfig(#[from] canvas_server::ConfigError),
     #[error(transparent)]
@@ -74,11 +76,21 @@ pub enum Error {
 }
 
 impl Error {
-    /// 1 for an init that refuses to overwrite, 2 for everything that means the command could not
-    /// run. Validation findings are results of a command, not errors, and carry their own code.
+    /// 1 for a command that refuses to overwrite or to sync (a stale push, open conflicts, a held
+    /// lock), 2 for everything that means the command could not run. Validation findings are
+    /// results of a command, not errors, and carry their own code.
     pub fn exit_code(&self) -> u8 {
+        use canvas_app::Error as App;
         match self {
-            Error::AlreadyExists(_) => EXIT_FINDINGS,
+            Error::AlreadyExists(_) | Error::Refused(_) => EXIT_FINDINGS,
+            Error::App(
+                App::StalePush { .. }
+                | App::UnresolvedConflicts { .. }
+                | App::RemoteLocked { .. }
+                | App::PushRejected { .. }
+                | App::LineageMismatch { .. }
+                | App::LocksAtomic { .. },
+            ) => EXIT_FINDINGS,
             _ => EXIT_USAGE,
         }
     }

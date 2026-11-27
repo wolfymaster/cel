@@ -1,0 +1,551 @@
+//! The commands that choose a model store and move models between stores and remotes: `backend`,
+//! `pull`, `push`, `status`, `force-unlock`, `export` and `import`. The work is canvas-app's
+//! (`Syncer`, the stores, `set_store_choice`); this module turns it into command line behaviour.
+//!
+//! Text from a remote or a store location is untrusted: it is shown through `tame`, which keeps
+//! control characters off the terminal.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use canvas_app::{
+    BackendId, BranchName, ChoiceFile, ConfigOrigin, ElementConflict, Expected, Freshness, LayerRecord, LockId,
+    LockInfo, LockMode, ModelAt, ModelStore, PullOutcome, PullReport, PushOutcome, ResolvedStore, Serial, StateMeta,
+    Status, StoreEnv, StoreRegistry, StoreSpec, StoredModel, SyncState, Syncer, WriteRequest, display_location,
+    load_store_choice, set_store_choice,
+};
+use canvas_rules::EngineRegistry;
+use serde_json::{Value, json};
+
+use crate::error::Error;
+use crate::exit::{EXIT_FINDINGS, EXIT_OK};
+use crate::repo::Repo;
+use crate::report::Reporter;
+use crate::{print_json, print_text};
+
+/// Marker file of a local-dir store, which `import` requires so a stray directory is not read.
+const LOCAL_DIR_MARKER: &str = "canvas-store.json";
+
+/// `text` with control characters replaced, so a hostile remote cannot move the cursor or retitle
+/// the terminal through a lock owner or a conflict target.
+fn tame(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
+}
+
+fn show_spec(spec: &StoreSpec, home: Option<&Path>) -> String {
+    if spec.location().is_empty() {
+        spec.backend().to_owned()
+    } else {
+        tame(&format!("{}:{}", spec.backend(), display_location(spec.location(), home)))
+    }
+}
+
+fn show_path(path: &Path, home: Option<&Path>) -> String {
+    tame(&display_location(&path.display().to_string(), home))
+}
+
+fn open_store(repo: &Repo, resolved: &ResolvedStore) -> Result<std::sync::Arc<dyn ModelStore>, Error> {
+    Ok(StoreRegistry::builtin().open(
+        &resolved.spec,
+        repo.canvas_repo().clone(),
+        resolved.working_copy.clone(),
+        repo.store_config().clone(),
+        repo.services().clone(),
+    )?)
+}
+
+/// What `backend show` prints: the choice, where it came from and what the store can do. A store
+/// that does not open is reported, with exit 1, after the facts that do not need it.
+pub fn backend_show(
+    repo: &Repo,
+    resolved: &ResolvedStore,
+    env: &StoreEnv,
+    out: &mut dyn Write,
+    reporter: &Reporter,
+) -> Result<u8, Error> {
+    let home = env.home.as_deref();
+    let origin = match &resolved.origin {
+        ConfigOrigin::Flag => "the --store or --repo flag".to_owned(),
+        ConfigOrigin::ProjectFile(path) => format!("the project's canvas.toml ({})", show_path(path, home)),
+        ConfigOrigin::UserFile(path) => format!("your stores.toml ({})", show_path(path, home)),
+        ConfigOrigin::Default => "the default: the project's own .canvas/".to_owned(),
+    };
+    let mut text = format!("store: {}\nchosen by: {origin}\n", show_spec(&resolved.spec, home));
+    if let Some(copy) = &resolved.working_copy {
+        text.push_str(&format!("working copy: {}\n", show_path(copy, home)));
+    }
+    let opened = open_store(repo, resolved);
+    if let Ok(store) = &opened {
+        let (locks, remote) = match store.remote() {
+            Some(remote) => match remote.lock_mode() {
+                LockMode::Atomic => ("atomic (a ref update is the lock; nothing to clear)", "yes"),
+                LockMode::Explicit => ("explicit (locks expire; force-unlock clears one)", "yes"),
+            },
+            None => ("none (nothing is shared)", "no"),
+        };
+        text.push_str(&format!("locks: {locks}\nremote: {remote}\n"));
+    }
+    print_text(out, &text)?;
+    match opened {
+        Ok(_) => Ok(EXIT_OK),
+        Err(e) => {
+            reporter.error(&format!("the store does not open: {e}"));
+            Ok(EXIT_FINDINGS)
+        }
+    }
+}
+
+/// Records `spec_text` as this project's store, after checking it names a backend that opens.
+pub fn backend_set(
+    repo: &Repo,
+    spec_text: &str,
+    committed: bool,
+    env: &StoreEnv,
+    out: &mut dyn Write,
+) -> Result<u8, Error> {
+    let spec: StoreSpec = spec_text.parse()?;
+    if spec.backend() == BackendId::HIDDEN_REFS.as_str() && !spec.location().is_empty() {
+        let remotes = repo.git_text(&["remote"])?;
+        if !remotes.lines().any(|name| name == spec.location()) {
+            return Err(Error::Usage(format!("the project has no remote named {}", tame(spec.location()))));
+        }
+    }
+    let resolved = load_store_choice(Some(&spec), repo.canvas_repo(), env)?;
+    open_store(repo, &resolved)?;
+    let file = if committed { ChoiceFile::Project } else { ChoiceFile::User };
+    let path = set_store_choice(file, &spec, repo.canvas_repo(), env)?;
+    let line = format!(
+        "store set to {} in {}\n",
+        show_spec(&spec, env.home.as_deref()),
+        show_path(&path, env.home.as_deref())
+    );
+    print_text(out, &line)?;
+    Ok(EXIT_OK)
+}
+
+/// Runs `work` with a `Syncer` over the repository's store and the branch commands work on.
+fn with_syncer<T>(
+    repo: &Repo,
+    owner: &str,
+    work: impl FnOnce(&Syncer<'_>, &BranchName) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let engines = EngineRegistry::with_defaults()?;
+    let branch = repo.working_branch()?;
+    let syncer =
+        Syncer::new(repo.store().as_ref(), repo.canvas_repo(), repo.services(), repo.store_config(), &engines, owner);
+    work(&syncer, &branch)
+}
+
+fn conflict_line(conflict: &ElementConflict) -> String {
+    format!("  {} (you {}, the remote {})", tame(&conflict.target), conflict.ours, conflict.theirs)
+}
+
+fn conflict_lines(conflicts: &[ElementConflict]) -> String {
+    conflicts.iter().map(|c| conflict_line(c) + "\n").collect()
+}
+
+pub fn pull(repo: &Repo, owner: &str, theirs: bool, out: &mut dyn Write) -> Result<u8, Error> {
+    let (branch, report) =
+        with_syncer(repo, owner, |syncer, branch| Ok((branch.clone(), syncer.pull(branch, theirs)?)))?;
+    print_text(out, &render_pull(&branch, &report))?;
+    Ok(if report.conflicts.is_empty() { EXIT_OK } else { EXIT_FINDINGS })
+}
+
+fn render_pull(branch: &BranchName, report: &PullReport) -> String {
+    let what = match report.outcome {
+        PullOutcome::UpToDate => "already up to date",
+        PullOutcome::Adopted => "took the remote's model",
+        PullOutcome::Merged => "merged the remote's changes into yours",
+        PullOutcome::Deleted => "the remote deleted this model, and so did the pull",
+        PullOutcome::KeptLocal => "the remote deleted this model, but yours has changes: it stays, local only",
+        PullOutcome::StaysDeleted => "deleted here, and it stays deleted: the next push removes it from the remote",
+        PullOutcome::Restored => "deleted here, but the remote changed it meanwhile: the remote's version is back",
+    };
+    let mut text = format!("pull {branch}: {what}\n");
+    for issue in &report.issues {
+        text.push_str(&format!("issue: {}\n", tame(&issue.to_string())));
+    }
+    for violation in &report.new_violations {
+        text.push_str(&format!("new rule violation: {} {}\n", violation.rule, tame(&violation.message)));
+    }
+    if !report.conflicts.is_empty() {
+        text.push_str(&format!(
+            "{} conflict(s), your version kept; push is blocked until they are resolved:\n{}",
+            report.conflicts.len(),
+            conflict_lines(&report.conflicts)
+        ));
+        text.push_str(
+            "resolve with `canvas pull --theirs` (take the remote's), or export, edit and `canvas import --replace`\n",
+        );
+    }
+    text
+}
+
+pub fn push(repo: &Repo, owner: &str, out: &mut dyn Write) -> Result<u8, Error> {
+    with_syncer(repo, owner, |syncer, branch| {
+        let status = syncer.status(branch, false, None)?;
+        if !status.conflicts.is_empty() {
+            let text = format!(
+                "push {branch}: blocked by {} unresolved conflict(s):\n{}resolve them with `canvas pull --theirs`, or export, edit and `canvas import --replace`\n",
+                status.conflicts.len(),
+                conflict_lines(&status.conflicts)
+            );
+            print_text(out, &text)?;
+            return Ok(EXIT_FINDINGS);
+        }
+        let what = match syncer.push(branch)? {
+            PushOutcome::Pushed => "pushed",
+            PushOutcome::UpToDate => "the remote already has this model",
+            PushOutcome::Deleted => "deleted the remote's model",
+        };
+        print_text(out, &format!("push {branch}: {what}\n"))?;
+        Ok(EXIT_OK)
+    })
+}
+
+fn sync_name(state: SyncState) -> &'static str {
+    match state {
+        SyncState::InSync => "in-sync",
+        SyncState::Ahead => "ahead",
+        SyncState::Behind => "behind",
+        SyncState::Diverged => "diverged",
+        SyncState::LocalOnly => "local-only",
+        SyncState::RemoteOnly => "remote-only",
+    }
+}
+
+fn sync_meaning(state: SyncState) -> &'static str {
+    match state {
+        SyncState::InSync => "the remote has the same model",
+        SyncState::Ahead => "you changed the model; push publishes it",
+        SyncState::Behind => "the remote changed the model; pull brings it in",
+        SyncState::Diverged => "both sides changed; pull merges them",
+        SyncState::LocalOnly => "the remote has no model for this branch; push publishes it",
+        SyncState::RemoteOnly => "only the remote has a model for this branch; pull brings it in",
+    }
+}
+
+fn freshness_json(freshness: &Freshness) -> Value {
+    match freshness {
+        Freshness::Current => json!({"state": "current"}),
+        Freshness::Behind { commits } => json!({"state": "behind", "commits": commits}),
+        Freshness::Rebased { equivalent } => json!({"state": "rebased", "equivalent": equivalent}),
+        Freshness::ForeignProject => json!({"state": "foreign-project"}),
+        Freshness::CommitMissing => json!({"state": "commit-missing"}),
+        Freshness::NotInHistory => json!({"state": "not-in-history"}),
+        Freshness::Shallow => json!({"state": "shallow"}),
+    }
+}
+
+fn freshness_text(freshness: &Freshness) -> String {
+    match freshness {
+        Freshness::Current => "the model describes the code at HEAD".to_owned(),
+        Freshness::Behind { commits } => format!("the code is {commits} commit(s) ahead of what the model describes"),
+        Freshness::Rebased { equivalent } => {
+            format!("the model describes a commit that was rebased (now {})", &equivalent[..equivalent.len().min(8)])
+        }
+        Freshness::ForeignProject => "the model describes another project".to_owned(),
+        Freshness::CommitMissing => "the commit the model describes is not in this clone".to_owned(),
+        Freshness::NotInHistory => "the commit the model describes is not in this branch's history".to_owned(),
+        Freshness::Shallow => "this is a shallow clone: it cannot tell whether the model is current".to_owned(),
+    }
+}
+
+fn lock_json(lock: &LockInfo) -> Value {
+    json!({
+        "id": lock.id.as_str(),
+        "owner": tame(&lock.owner),
+        "operation": tame(&lock.operation),
+        "created_ms": lock.created_ms,
+        "expires_ms": lock.expires_ms,
+    })
+}
+
+fn lock_mode_name(mode: LockMode) -> &'static str {
+    match mode {
+        LockMode::Atomic => "atomic",
+        LockMode::Explicit => "explicit",
+    }
+}
+
+fn status_json(branch: &BranchName, status: &Status) -> Value {
+    json!({
+        "branch": branch.as_str(),
+        "sync": sync_name(status.sync),
+        "freshness": status.freshness.as_ref().map(freshness_json),
+        "lock": status.lock.as_ref().map(lock_json),
+        "lock_mode": lock_mode_name(status.lock_mode),
+        "conflicts": status.conflicts.iter().map(|c| json!({
+            "target": tame(&c.target),
+            "ours": c.ours.as_str(),
+            "theirs": c.theirs.as_str(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn render_status(branch: &BranchName, status: &Status, now_ms: u64) -> String {
+    let mut text = format!("branch {branch}\nsync: {} ({})\n", sync_name(status.sync), sync_meaning(status.sync));
+    if let Some(freshness) = &status.freshness {
+        text.push_str(&format!("code: {}\n", freshness_text(freshness)));
+    }
+    match &status.lock {
+        Some(lock) => text.push_str(&format!(
+            "lock: held by {} for {} (id {}), {}s left\n",
+            tame(&lock.owner),
+            tame(&lock.operation),
+            lock.id,
+            lock.expires_ms.saturating_sub(now_ms) / 1000
+        )),
+        None => text.push_str(&format!("lock: none ({})\n", lock_mode_name(status.lock_mode))),
+    }
+    if status.conflicts.is_empty() {
+        text.push_str("conflicts: none\n");
+    } else {
+        text.push_str(&format!("conflicts: {}\n{}", status.conflicts.len(), conflict_lines(&status.conflicts)));
+    }
+    text
+}
+
+/// Offline unless `fetch`. Exit status is 0 whatever the state: it reports, it does not judge.
+pub fn status(repo: &Repo, owner: &str, json: bool, fetch: bool, out: &mut dyn Write) -> Result<u8, Error> {
+    let head = repo.code_head()?;
+    let (branch, status) = with_syncer(repo, owner, |syncer, branch| {
+        Ok((branch.clone(), syncer.status(branch, fetch, head.as_deref())?))
+    })?;
+    if json {
+        print_json(out, &status_json(&branch, &status))?;
+    } else {
+        print_text(out, &render_status(&branch, &status, repo.services().now_millis()))?;
+    }
+    Ok(EXIT_OK)
+}
+
+pub fn force_unlock(repo: &Repo, owner: &str, id: &str, out: &mut dyn Write) -> Result<u8, Error> {
+    let id: LockId = id.parse()?;
+    let cleared = with_syncer(repo, owner, |syncer, _| Ok(syncer.force_unlock(&id)?))?;
+    let line = format!(
+        "cleared lock {} on {}: held by {} for {}\n",
+        cleared.id,
+        cleared.branch,
+        tame(&cleared.owner),
+        tame(&cleared.operation)
+    );
+    print_text(out, &line)?;
+    Ok(EXIT_OK)
+}
+
+/// An absolute path for a directory the user named, relative to where the command runs.
+fn absolute(dir: &Path) -> Result<PathBuf, Error> {
+    std::path::absolute(dir).map_err(|source| Error::Io { path: dir.to_path_buf(), source })
+}
+
+fn open_local_dir(repo: &Repo, dir: &Path) -> Result<std::sync::Arc<dyn ModelStore>, Error> {
+    let spec = StoreSpec::new(BackendId::LOCAL_DIR.as_str(), &dir.display().to_string())?;
+    let resolved = ResolvedStore { spec, origin: ConfigOrigin::Flag, working_copy: None };
+    open_store(repo, &resolved)
+}
+
+/// The branches of the repository's store that hold a model: what the store lists, plus the
+/// working tree's own model for a store that keeps it there, which no commit lists yet.
+fn model_branches(repo: &Repo) -> Result<BTreeSet<BranchName>, Error> {
+    let mut branches: BTreeSet<BranchName> = repo.store().branches()?.into_iter().collect();
+    if repo.store().tracks_checkout() {
+        let working = repo.working_branch()?;
+        if repo.store().read(&ModelAt::Working { branch: &working })?.is_some() {
+            branches.insert(working);
+        }
+    }
+    Ok(branches)
+}
+
+fn read_branch(repo: &Repo, branch: &BranchName) -> Result<StoredModel, Error> {
+    let at = if repo.store().tracks_checkout() && repo.working_branch()? == *branch {
+        ModelAt::Working { branch }
+    } else {
+        ModelAt::Branch(branch)
+    };
+    repo.store().read(&at)?.ok_or_else(|| canvas_app::Error::NoStoredModel { branch: branch.to_string() }.into())
+}
+
+pub fn export(repo: &Repo, dir: &Path, out: &mut dyn Write, reporter: &Reporter) -> Result<u8, Error> {
+    let dir = absolute(dir)?;
+    match fs::read_dir(&dir) {
+        Ok(entries) => {
+            if entries.count() > 0 {
+                return Err(Error::Refused(format!("{} is not empty: export writes a new store", dir.display())));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(Error::Io { path: dir, source }),
+    }
+    let target = open_local_dir(repo, &dir)?;
+    // One lineage for every branch of a source that keeps none, so the copies belong together.
+    let lineage = repo.services().lineage();
+    let branches = model_branches(repo)?;
+    for branch in &branches {
+        let model = read_branch(repo, branch)?;
+        let meta = match &model.meta {
+            Some(meta) => meta.clone(),
+            None => {
+                StateMeta { lineage: lineage.clone(), serial: Serial::FIRST, describes: repo.describes_of(branch)? }
+            }
+        };
+        target.write(&WriteRequest {
+            branch,
+            files: &model.files,
+            meta: Some(&meta),
+            expected: &Expected::Absent,
+            merged_from: None,
+            when_ms: repo.services().now_millis(),
+        })?;
+    }
+    let records = copy_layers(repo.store().as_ref(), target.as_ref(), reporter)?;
+    print_text(
+        out,
+        &format!("exported {} branch(es) and {records} layer record(s) to {}\n", branches.len(), dir.display()),
+    )?;
+    Ok(EXIT_OK)
+}
+
+/// Copies every readable layer record of `from` into `to`, which must not have them. Records that
+/// cannot be read are reported and left behind.
+fn copy_layers(from: &dyn ModelStore, to: &dyn ModelStore, reporter: &Reporter) -> Result<usize, Error> {
+    let listing = from.layer_store()?.list()?;
+    for (name, error) in &listing.unreadable {
+        reporter.warn(&format!("layer record {} was not copied: {error}", tame(name)));
+    }
+    let target = to.layer_store()?;
+    for record in &listing.records {
+        target.put(LayerRecord { version: 0, ..record.clone() })?;
+    }
+    Ok(listing.records.len())
+}
+
+/// What an import does with one branch.
+enum BranchPlan {
+    Create,
+    Replace(StoredModel),
+    Same,
+}
+
+fn same_record(a: &LayerRecord, b: &LayerRecord) -> bool {
+    LayerRecord { version: 0, ..a.clone() } == LayerRecord { version: 0, ..b.clone() }
+}
+
+pub fn import(
+    repo: &Repo,
+    owner: &str,
+    dir: &Path,
+    replace: bool,
+    out: &mut dyn Write,
+    reporter: &Reporter,
+) -> Result<u8, Error> {
+    let dir = absolute(dir)?;
+    if !dir.join(LOCAL_DIR_MARKER).is_file() {
+        return Err(Error::Usage(format!("{} is not a canvas local-dir store (no {LOCAL_DIR_MARKER})", dir.display())));
+    }
+    let source = open_local_dir(repo, &dir)?;
+    let source_branches = source.branches()?;
+    if source_branches.is_empty() {
+        return Err(Error::Usage(format!("{} holds no model to import", dir.display())));
+    }
+    let store = repo.store();
+    let working = if store.tracks_checkout() { Some(repo.working_branch()?) } else { None };
+    let mut plan = Vec::new();
+    let mut refused = Vec::new();
+    for branch in &source_branches {
+        let incoming = source
+            .read(&ModelAt::Branch(branch))?
+            .ok_or_else(|| canvas_app::Error::NoStoredModel { branch: branch.to_string() })?;
+        if working.as_ref().is_some_and(|working| working != branch) {
+            refused.push(format!(
+                "{branch}: the {} store keeps only the checked-out branch's model in the working tree",
+                store.backend()
+            ));
+            continue;
+        }
+        let existing = store.read(&ModelAt::Working { branch })?;
+        match existing {
+            None => plan.push((branch.clone(), incoming, BranchPlan::Create)),
+            Some(found) if *found.files == *incoming.files => plan.push((branch.clone(), incoming, BranchPlan::Same)),
+            Some(found) if replace => plan.push((branch.clone(), incoming, BranchPlan::Replace(found))),
+            Some(_) => {
+                refused.push(format!("{branch}: the store has a different model (use --replace to overwrite it)"))
+            }
+        }
+    }
+    let source_layers = source.layer_store()?.list()?;
+    for (name, error) in &source_layers.unreadable {
+        reporter.warn(&format!("layer record {} was not imported: {error}", tame(name)));
+    }
+    let layers = store.layer_store()?;
+    let mut layer_plan = Vec::new();
+    for record in &source_layers.records {
+        match layers.get(&record.name)? {
+            None => layer_plan.push(LayerRecord { version: 0, ..record.clone() }),
+            Some(found) if same_record(&found, record) => {}
+            Some(found) if replace => layer_plan.push(LayerRecord { version: found.version, ..record.clone() }),
+            Some(_) => {
+                refused.push(format!("layer {}: the store has a different record (use --replace)", tame(&record.name)))
+            }
+        }
+    }
+    if !refused.is_empty() {
+        let list: String = refused.iter().map(|line| format!("\n  {}", tame(line))).collect();
+        return Err(Error::Refused(format!("nothing was imported:{list}")));
+    }
+    let mut text = String::new();
+    for (branch, incoming, how) in plan {
+        let verb = match &how {
+            BranchPlan::Create => "created",
+            BranchPlan::Replace(_) => "replaced",
+            BranchPlan::Same => "unchanged",
+        };
+        text.push_str(&format!("{branch}: {verb}\n"));
+        let existing = match how {
+            BranchPlan::Same => continue,
+            BranchPlan::Create => None,
+            BranchPlan::Replace(found) => Some(found),
+        };
+        write_imported(repo, &branch, &incoming, existing.as_ref())?;
+        if existing.is_some() && store.remote().is_some() {
+            with_syncer(repo, owner, |syncer, _| Ok(syncer.resolve(&branch)?))?;
+        }
+    }
+    for record in layer_plan {
+        layers.put(record)?;
+    }
+    print_text(out, &text)?;
+    Ok(EXIT_OK)
+}
+
+/// Stores `incoming` as a new local version of `branch`: the lineage of what is stored (else the
+/// import's), a serial above both, and the code head the branch has here.
+fn write_imported(
+    repo: &Repo,
+    branch: &BranchName,
+    incoming: &StoredModel,
+    existing: Option<&StoredModel>,
+) -> Result<(), Error> {
+    let meta = if repo.store().keeps_meta() {
+        let kept = existing.and_then(|found| found.meta.as_ref());
+        let lineage = kept.or(incoming.meta.as_ref()).map_or_else(|| repo.services().lineage(), |m| m.lineage.clone());
+        let serial = [kept, incoming.meta.as_ref()].into_iter().flatten().map(|m| m.serial).max();
+        let serial = serial.map_or(Ok(Serial::FIRST), Serial::next)?;
+        Some(StateMeta { lineage, serial, describes: repo.describes_of(branch)? })
+    } else {
+        None
+    };
+    let expected = existing.map_or(Expected::Absent, |found| Expected::At(found.revision.clone()));
+    repo.store().write(&WriteRequest {
+        branch,
+        files: &incoming.files,
+        meta: meta.as_ref(),
+        expected: &expected,
+        merged_from: None,
+        when_ms: repo.services().now_millis(),
+    })?;
+    Ok(())
+}

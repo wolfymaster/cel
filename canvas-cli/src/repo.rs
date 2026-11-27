@@ -139,6 +139,14 @@ impl Repo {
         &self.app
     }
 
+    pub fn store(&self) -> &Arc<dyn ModelStore> {
+        &self.store
+    }
+
+    pub fn services(&self) -> &Services {
+        &self.services
+    }
+
     pub fn store_config(&self) -> &StoreConfig {
         &self.store_config
     }
@@ -186,7 +194,7 @@ impl Repo {
     /// that tracks the checkout may work on a detached `HEAD` (or a branch name `BranchName`
     /// refuses): it addresses the working tree, not a name. Every other store needs a name it can
     /// keep.
-    fn working_branch(&self) -> Result<BranchName, Error> {
+    pub fn working_branch(&self) -> Result<BranchName, Error> {
         if let Some(branch) = &self.branch_override {
             return Ok(branch.clone());
         }
@@ -334,6 +342,18 @@ impl Repo {
             },
             None => self.head(),
         }
+    }
+
+    /// The commit of the code the model of `branch` describes: the head of the working branch's
+    /// code for the working branch itself, the project branch of that name otherwise. `None` when
+    /// the project has no such branch.
+    pub fn describes_of(&self, branch: &BranchName) -> Result<Option<Describes>, Error> {
+        let head = if self.working_branch()? == *branch {
+            self.code_head()?
+        } else {
+            self.app.local_branch_commit(branch.as_str())?
+        };
+        head.map(|commit| Ok(Describes::new(self.identity()?, &commit)?)).transpose()
     }
 
     /// The identity of this project, as models and stores name it.

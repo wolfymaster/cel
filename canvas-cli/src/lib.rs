@@ -16,6 +16,7 @@ pub mod init;
 pub mod invariants;
 pub mod plan;
 pub mod prompt;
+pub mod remote;
 pub mod repo;
 pub mod report;
 pub mod rules;
@@ -26,7 +27,9 @@ pub mod sync;
 use std::io::Write;
 use std::path::Path;
 
-use canvas_app::{BranchName, Services, StoreEnv, StoreSpec};
+use canvas_app::{
+    BackendId, BranchName, ConfigOrigin, ResolvedStore, Services, StoreEnv, StoreSpec, load_store_choice,
+};
 
 use canvas_core::format_schemas;
 use serde::Serialize;
@@ -36,7 +39,7 @@ pub use error::Error;
 pub use repo::Repo;
 pub use report::Reporter;
 
-use crate::cli::InvariantsCommand;
+use crate::cli::{BackendCommand, InvariantsCommand};
 use crate::diff::DiffFormat;
 use crate::exit::{EXIT_FINDINGS, EXIT_OK};
 
@@ -57,25 +60,51 @@ pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter, services: Servic
     if let Command::Schema(args) = &cli.command {
         return schema(args.kind, out);
     }
+    let env = StoreEnv::from_process();
+    let store: Option<StoreSpec> = cli.store.as_deref().map(str::parse).transpose()?;
+    if let Command::Backend { command } = &cli.command {
+        // Choosing a store must work while the chosen one is broken, so the store is not opened.
+        let project = Repo::open(cli.repo.as_deref().or(cli.project.as_deref()).unwrap_or(Path::new(".")), services)?;
+        return match command {
+            BackendCommand::Show => {
+                let resolved = if cli.repo.is_some() {
+                    ResolvedStore {
+                        spec: StoreSpec::new(BackendId::IN_REPO.as_str(), "")?,
+                        origin: ConfigOrigin::Flag,
+                        working_copy: None,
+                    }
+                } else {
+                    load_store_choice(store.as_ref(), project.canvas_repo(), &env)?
+                };
+                remote::backend_show(&project, &resolved, &env, out, reporter)
+            }
+            BackendCommand::Set(args) => remote::backend_set(&project, &args.spec, args.committed, &env, out),
+        };
+    }
     let repo = match &cli.repo {
         Some(path) => Repo::open(path, services)?,
         None => {
-            let store: Option<StoreSpec> = cli.store.as_deref().map(str::parse).transpose()?;
             let branch: Option<BranchName> = cli.branch.as_deref().map(str::parse).transpose()?;
             Repo::open_resolved(
                 cli.project.as_deref().unwrap_or(Path::new(".")),
                 store.as_ref(),
                 branch,
-                &StoreEnv::from_process(),
+                &env,
                 services,
             )?
         }
     };
+    let owner = lock_owner();
     match &cli.command {
         Command::Init => {
             // First, so running init again in a repository that already has a model still ensures
             // the refspecs before it refuses to overwrite the model.
-            init::add_canvas_refspecs(&repo, reporter)?;
+            // Only a store whose refs live in the project's own repository is fetched with it: the
+            // sidecar and a local directory have no refs there to fetch.
+            let backend = repo.store().backend();
+            if backend == BackendId::IN_REPO || backend == BackendId::HIDDEN_REFS {
+                init::add_canvas_refspecs(&repo, reporter)?;
+            }
             let facts = scan::scan(&repo, reporter)?;
             for path in init::init(&repo, &facts)? {
                 print_text(out, &format!("{path}\n"))?;
@@ -160,8 +189,21 @@ pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter, services: Servic
             serve::serve(&config, reporter)?;
             Ok(EXIT_OK)
         }
+        Command::Backend { .. } => Err(Error::InvalidConfig("backend is answered before the store is opened".into())),
+        Command::Pull(args) => remote::pull(&repo, &owner, args.theirs, out),
+        Command::Push => remote::push(&repo, &owner, out),
+        Command::Status(args) => remote::status(&repo, &owner, args.json, args.fetch, out),
+        Command::ForceUnlock(args) => remote::force_unlock(&repo, &owner, &args.id, out),
+        Command::Export(args) => remote::export(&repo, &args.dir, out, reporter),
+        Command::Import(args) => remote::import(&repo, &owner, &args.dir, args.replace, out, reporter),
         Command::Schema(_) => Err(Error::InvalidConfig("schema is answered before the repository is opened".into())),
     }
+}
+
+/// Who a lock on a shared model is taken as: the login name, so a teammate who finds it knows whom
+/// to ask.
+fn lock_owner() -> String {
+    std::env::var("USER").ok().filter(|name| !name.is_empty()).unwrap_or_else(|| "canvas".to_owned())
 }
 
 /// Prints one schema, or all of them as one JSON object keyed by kind.
