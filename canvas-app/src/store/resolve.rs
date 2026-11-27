@@ -448,13 +448,16 @@ pub fn set_store_choice(
     Ok(path)
 }
 
-/// A store location made short and safe to show: URL userinfo and query removed, and a path under
-/// `home` reduced to its last two segments. The result is still untrusted text.
+/// A store location made short and safe to show: a `file://` prefix, URL userinfo and query
+/// removed, and a path that looks like it is in someone's home directory (under `home`, or under
+/// `/home/<user>`, `/Users/<user>` or `/root`, whoever is asking) reduced to its last two segments.
+/// The result is still untrusted text.
 pub fn display_location(location: &str, home: Option<&Path>) -> String {
     let stripped = strip_userinfo(location);
     let shown = stripped.split(['?', '#']).next().unwrap_or("");
+    let shown = shown.strip_prefix("file://").unwrap_or(shown);
     let path = Path::new(shown);
-    if path.is_absolute() && home.is_some_and(|home| path.starts_with(home)) {
+    if path.is_absolute() && (home.is_some_and(|home| path.starts_with(home)) || looks_like_home(path)) {
         let segments: Vec<_> = path
             .components()
             .filter_map(|c| match c {
@@ -465,6 +468,16 @@ pub fn display_location(location: &str, home: Option<&Path>) -> String {
         return segments[segments.len().saturating_sub(SHOWN_SEGMENTS)..].join("/");
     }
     shown.to_owned()
+}
+
+/// Whether `path` is under a home directory by convention, so a badge made on another machine
+/// (or with a different `HOME`) does not disclose the user name either.
+fn looks_like_home(path: &Path) -> bool {
+    let mut parts = path.components().filter_map(|c| match c {
+        Component::Normal(name) => name.to_str(),
+        _ => None,
+    });
+    matches!((parts.next(), parts.next()), (Some("home" | "Users"), Some(_)) | (Some("root"), _))
 }
 
 #[cfg(test)]
