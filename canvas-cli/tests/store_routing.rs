@@ -28,18 +28,30 @@ fn test_store_flag_keeps_the_model_out_of_the_worktree() {
 #[test]
 fn test_committed_config_chooses_the_store_without_flags() {
     let repo = ts_repo();
-    let store = tempfile::tempdir().expect("temp dir");
-    repo.write("canvas.toml", &format!("[store]\nspec = \"local-dir:{}\"\n", store.path().display()));
+    repo.write("canvas.toml", "[store]\nspec = \"local-dir:models\"\n");
     repo.commit("choose a store");
 
     let init = canvas_in(repo.path(), &["init"]);
     assert_eq!(init.code, 0, "{}", init.stderr);
     assert!(!repo.path().join(".canvas").exists());
+    assert!(repo.path().join("models/canvas-store.json").is_file(), "a committed location is inside the project");
     let check = canvas_in(repo.path(), &["check"]);
     assert_eq!(check.code, 0, "{}{}", check.stdout, check.stderr);
 
     let forced = canvas_in(repo.path(), &["--repo", repo.path().to_str().expect("utf8"), "check"]);
     assert_eq!(forced.code, 2, "--repo forces the in-repo model, which does not exist: {}", forced.stderr);
+}
+
+#[test]
+fn test_committed_config_refuses_a_directory_outside_the_project() {
+    let repo = ts_repo();
+    let outside = tempfile::tempdir().expect("temp dir");
+    repo.write("canvas.toml", &format!("[store]\nspec = \"local-dir:{}\"\n", outside.path().display()));
+    repo.commit("choose a store");
+
+    let run = canvas_in(repo.path(), &["check"]);
+    assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("canvas.toml") && run.stderr.contains("stores.toml"), "{}", run.stderr);
 }
 
 #[test]

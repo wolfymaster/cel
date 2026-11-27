@@ -26,6 +26,7 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
+use toml_edit::{DocumentMut, Item, Table, TableLike, value};
 use xxhash_rust::xxh3::xxh3_128;
 
 use super::types::{BackendId, ProjectIdentity, StoreSpec, strip_userinfo};
@@ -177,6 +178,12 @@ fn clone_path(file: &ConfigText<'_>, spec: &StoreSpec, clone: Option<&str>) -> R
     Ok(Some(path.to_path_buf()))
 }
 
+/// Whether `location` names a place inside the project: relative, with no `..` component.
+fn is_project_relative(location: &str) -> bool {
+    let path = Path::new(location);
+    path.is_relative() && !path.components().any(|part| matches!(part, Component::ParentDir))
+}
+
 /// The choice the project's `canvas.toml` makes, or `None` when it has no `[store]`: the file is
 /// the adopter's and may configure other things, so a missing table falls through to the user's
 /// file.
@@ -189,6 +196,13 @@ fn project_choice(file: &ConfigText<'_>) -> Result<Option<ResolvedStore>, Error>
         return Err(config_error(file, "clone may only be set in the user's stores.toml"));
     }
     let spec = parse_spec(file, &entry.spec)?;
+    if spec.backend() == BackendId::LOCAL_DIR.as_str() && !is_project_relative(spec.location()) {
+        return Err(config_error(
+            file,
+            "a local-dir location committed with the project must be relative and stay inside it: an absolute \
+             path belongs in the user's stores.toml",
+        ));
+    }
     Ok(Some(ResolvedStore { spec, origin: ConfigOrigin::ProjectFile(file.path.to_path_buf()), working_copy: None }))
 }
 
@@ -310,62 +324,103 @@ pub enum ChoiceFile {
     Project,
 }
 
-fn table_of(file: &ConfigText<'_>) -> Result<toml::Table, Error> {
-    parse_toml(file)
+fn document_of(file: &ConfigText<'_>) -> Result<DocumentMut, Error> {
+    file.text.parse().map_err(|e: toml_edit::TomlError| config_error(file, e.message()))
 }
 
-fn spec_table(spec: &StoreSpec, clone: Option<toml::Value>) -> toml::Value {
-    let mut entry = toml::Table::new();
-    entry.insert("spec".to_owned(), toml::Value::String(spec.written()));
-    if let Some(clone) = clone {
-        entry.insert("clone".to_owned(), clone);
+/// Sets `spec` in `entry` and leaves the comments around the old key and value where they were.
+fn set_spec(entry: &mut dyn TableLike, spec: &StoreSpec) {
+    let mut new = value(spec.written());
+    match entry.get_mut("spec") {
+        Some(old) => {
+            if let (Some(old_value), Some(new_value)) = (old.as_value(), new.as_value_mut()) {
+                *new_value.decor_mut() = old_value.decor().clone();
+            }
+            *old = new;
+        }
+        None => {
+            entry.insert("spec", new);
+        }
     }
-    toml::Value::Table(entry)
+}
+
+fn spec_entry(spec: &StoreSpec, clone: Option<&str>) -> Table {
+    let mut entry = Table::new();
+    entry.insert("spec", value(spec.written()));
+    if let Some(clone) = clone {
+        entry.insert("clone", value(clone));
+    }
+    entry
 }
 
 /// `text` (the user's `stores.toml`, possibly empty) with the entry of `identity` set to `spec`.
-/// Other projects' entries are kept as they are; an entry for the same project under another
-/// spelling of its key is replaced by one under the normalised key. A `clone` survives only when
-/// the spec does not change: it belongs to one sidecar. The file is checked first, so a file that
-/// does not load is not rewritten. Comments are not preserved.
+/// Other projects' entries, comments and layout are kept as they are; an entry for the same project
+/// under another spelling of its key is replaced by one under the normalised key. A `clone`
+/// survives only when the spec does not change: it belongs to one sidecar. The file is checked
+/// first, so a file that does not load is not rewritten.
 pub(super) fn user_file_with(
     file: &ConfigText<'_>,
     identity: &ProjectIdentity,
     spec: &StoreSpec,
 ) -> Result<String, Error> {
     user_choice(file, identity)?;
-    let mut table = table_of(file)?;
-    let projects = table.entry("projects").or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let toml::Value::Table(projects) = projects else {
-        return Err(config_error(file, "projects must be a table"));
-    };
-    let mut kept_clone = None;
+    let mut document = document_of(file)?;
+    if !document.contains_key("projects") {
+        let mut projects = Table::new();
+        projects.set_implicit(true);
+        document.insert("projects", Item::Table(projects));
+    }
+    let projects = document
+        .get_mut("projects")
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| config_error(file, "projects must be a table"))?;
     let same_project: Vec<String> = projects
-        .keys()
+        .iter()
+        .map(|(key, _)| key.to_owned())
         .filter(|key| ProjectIdentity::from_config_key(key).is_ok_and(|found| found == *identity))
-        .cloned()
         .collect();
+    let normalised = identity.to_string();
+    if let [only] = same_project.as_slice()
+        && *only == normalised
+        && let Some(entry) = projects.get_mut(only).and_then(Item::as_table_like_mut)
+    {
+        let unchanged = entry.get("spec").and_then(Item::as_str).and_then(|text| text.parse::<StoreSpec>().ok());
+        if unchanged.as_ref() != Some(spec) {
+            entry.remove("clone");
+        }
+        set_spec(entry, spec);
+        return Ok(document.to_string());
+    }
+    let mut kept_clone = None;
     for key in same_project {
-        let Some(toml::Value::Table(old)) = projects.remove(&key) else {
+        let Some(old) = projects.remove(&key) else {
             continue;
         };
-        if old.get("spec").and_then(toml::Value::as_str).and_then(|text| text.parse::<StoreSpec>().ok()).as_ref()
-            == Some(spec)
-        {
-            kept_clone = old.get("clone").cloned();
+        let Some(old) = old.as_table_like() else {
+            continue;
+        };
+        let old_spec = old.get("spec").and_then(Item::as_str).and_then(|text| text.parse::<StoreSpec>().ok());
+        if old_spec.as_ref() == Some(spec) {
+            kept_clone = old.get("clone").and_then(Item::as_str).map(str::to_owned);
         }
     }
-    projects.insert(identity.to_string(), spec_table(spec, kept_clone));
-    toml::to_string_pretty(&table).map_err(|e| config_error(file, e))
+    projects.insert(&normalised, Item::Table(spec_entry(spec, kept_clone.as_deref())));
+    Ok(document.to_string())
 }
 
-/// `text` (the project's `canvas.toml`, possibly empty) with `[store]` set to `spec`. Never
-/// writes a `clone`: a committed file must not choose where on a machine a repository is made.
+/// `text` (the project's `canvas.toml`, possibly empty) with `[store]` set to `spec`, the rest of
+/// the file untouched. Never writes a `clone`: a committed file must not choose where on a machine
+/// a repository is made.
 pub(super) fn project_file_with(file: &ConfigText<'_>, spec: &StoreSpec) -> Result<String, Error> {
     project_choice(file)?;
-    let mut table = table_of(file)?;
-    table.insert("store".to_owned(), spec_table(spec, None));
-    toml::to_string_pretty(&table).map_err(|e| config_error(file, e))
+    let mut document = document_of(file)?;
+    match document.get_mut("store").and_then(Item::as_table_like_mut) {
+        Some(store) => set_spec(store, spec),
+        None => {
+            document.insert("store", Item::Table(spec_entry(spec, None)));
+        }
+    }
+    Ok(document.to_string())
 }
 
 /// Records `spec` as the project's store in `file`, atomically, and returns the path written. Fails
@@ -378,10 +433,7 @@ pub fn set_store_choice(
 ) -> Result<PathBuf, Error> {
     let path = match file {
         ChoiceFile::Project => project.toplevel().join(PROJECT_CONFIG_FILE),
-        ChoiceFile::User => env.user_config_path().ok_or_else(|| Error::InvalidStoreSpec {
-            input: spec.to_string(),
-            reason: "no user config directory: set XDG_CONFIG_HOME or HOME",
-        })?,
+        ChoiceFile::User => env.user_config_path().ok_or(Error::NoUserConfigDir)?,
     };
     let current = read_config(&path)?.unwrap_or_default();
     let text = ConfigText { path: &path, text: &current };
@@ -427,7 +479,7 @@ mod tests {
         text.parse().unwrap()
     }
 
-    const PROJECT: &str = "[store]\nspec = \"local-dir:/p\"\n";
+    const PROJECT: &str = "[store]\nspec = \"local-dir:p\"\n";
     const USER: &str = "[projects.\"github.com/o/r\"]\nspec = \"local-dir:/u\"\n[projects.\"github.com/o/other\"]\nspec = \"in-repo\"\n";
 
     fn run(flag: Option<&str>, project: Option<&str>, user: Option<&str>) -> Result<ResolvedStore, Error> {
@@ -446,7 +498,7 @@ mod tests {
     fn test_resolve_store_precedence() {
         let table = [
             (Some("local-dir:/f"), Some(PROJECT), Some(USER), "local-dir:/f", ConfigOrigin::Flag),
-            (None, Some(PROJECT), Some(USER), "local-dir:/p", ConfigOrigin::ProjectFile("/p/canvas.toml".into())),
+            (None, Some(PROJECT), Some(USER), "local-dir:p", ConfigOrigin::ProjectFile("/p/canvas.toml".into())),
             (None, None, Some(USER), "local-dir:/u", ConfigOrigin::UserFile("/h/stores.toml".into())),
             (None, None, None, "in-repo", ConfigOrigin::Default),
             (
@@ -645,7 +697,7 @@ mod tests {
                 "same spec: clone kept",
                 existing,
                 "sidecar:/r",
-                "[projects.\"github.com/o/other\"]\nspec = \"in-repo\"\n\n[projects.\"github.com/o/r\"]\nclone = \"/abs/c\"\nspec = \"sidecar:/r\"\n",
+                "[projects.\"github.com/o/other\"]\nspec = \"in-repo\"\n\n[projects.\"github.com/o/r\"]\nspec = \"sidecar:/r\"\nclone = \"/abs/c\"\n",
             ),
             (
                 "ssh user name is kept",
@@ -663,6 +715,56 @@ mod tests {
             let result = user_file_with(&ConfigText { path, text: broken }, &identity(), &spec("in-repo"));
             assert!(matches!(result, Err(Error::StoreConfigFile { .. })), "{broken:?}: {result:?}");
         }
+    }
+
+    #[test]
+    fn test_config_rewrites_keep_comments_and_other_entries_as_written() {
+        let path = Path::new("/h/stores.toml");
+        let user = "# my stores\n[projects.\"github.com/o/other\"] # not this one\nspec = \"in-repo\"\n\n\
+                    # this project\n[projects.\"github.com/o/r\"]\n# which store\nspec = \"local-dir:/u\" # here\n";
+        let got = user_file_with(&ConfigText { path, text: user }, &identity(), &spec("local-dir:/v")).unwrap();
+        assert_eq!(got, user.replace("local-dir:/u", "local-dir:/v"));
+
+        let path = Path::new("/p/canvas.toml");
+        let project = "# the project\n\n# where models live\n[store]\nspec = \"in-repo\" # default\n";
+        let got = project_file_with(&ConfigText { path, text: project }, &spec("sidecar:/r")).unwrap();
+        assert_eq!(got, project.replace("\"in-repo\"", "\"sidecar:/r\""));
+        let added = project_file_with(&ConfigText { path, text: "# keep\n" }, &spec("in-repo")).unwrap();
+        assert!(added.contains("# keep\n") && added.contains("[store]\nspec = \"in-repo\"\n"), "{added}");
+    }
+
+    #[test]
+    fn test_a_committed_local_dir_location_must_stay_inside_the_project() {
+        let table = [
+            ("local-dir:models", true),
+            ("local-dir:a/b", true),
+            ("local-dir:/abs", false),
+            ("local-dir:../up", false),
+            ("local-dir:a/../../up", false),
+            ("sidecar:/abs/elsewhere", true),
+        ];
+        for (spec_text, ok) in table {
+            let project = format!("[store]\nspec = \"{spec_text}\"\n");
+            let got = run(None, Some(&project), None);
+            match (ok, got) {
+                (true, Ok(_)) => {}
+                (false, Err(Error::StoreConfigFile { path, reason })) => {
+                    assert_eq!(path, "/p/canvas.toml", "{spec_text}");
+                    assert!(reason.contains("stores.toml"), "{reason}");
+                }
+                (_, other) => panic!("{spec_text}: {other:?}"),
+            }
+        }
+        // The user's own file may name any directory.
+        let user = "[projects.\"github.com/o/r\"]\nspec = \"local-dir:/abs\"\n";
+        assert_eq!(run(None, None, Some(user)).unwrap().spec, spec("local-dir:/abs"));
+    }
+
+    #[test]
+    fn test_choosing_a_user_store_without_a_config_directory_says_so() {
+        let (_dir, project) = crate::store::testutil::scratch_repo();
+        let result = set_store_choice(ChoiceFile::User, &spec("in-repo"), &project, &StoreEnv::default());
+        assert!(matches!(result, Err(Error::NoUserConfigDir)), "{result:?}");
     }
 
     #[test]

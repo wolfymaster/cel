@@ -175,6 +175,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::ModelTooLarge { .. }
         | AppError::UnsupportedModelAt { .. }
         | AppError::InvalidTrailer { .. }
+        | AppError::NoUserConfigDir
         | AppError::InvalidWorkingState { .. } => CODE_INTERNAL,
     }
 }

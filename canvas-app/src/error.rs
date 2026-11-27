@@ -119,6 +119,8 @@ pub enum Error {
     DetachedHead,
     #[error("{0} is not a plain directory; canvas will not write through it")]
     UnsafeCanvasDir(String),
+    #[error("no user config directory: set XDG_CONFIG_HOME or HOME")]
+    NoUserConfigDir,
     #[error("store {path} is unusable: {reason}")]
     StoreLayout { path: String, reason: String },
     #[error("the model has more than {limit} {what}: refusing to read it")]
