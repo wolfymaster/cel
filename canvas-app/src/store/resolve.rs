@@ -12,9 +12,11 @@
 //! clone = "/home/me/models-clone"
 //! ```
 //!
-//! `clone` (sidecar only) is where the sidecar's local working copy lives: absolute in the user's
-//! file, absolute or relative to the project in `canvas.toml`. Without it the working copy is a
-//! directory named after the project and the sidecar, under the user's data directory.
+//! `clone` (sidecar only) is where the sidecar's local working copy lives, an absolute path, and
+//! only the user's file may say it: a project's own file is whatever its authors (or a hostile
+//! checkout) wrote, and must not choose where on the machine a repository is created. Without it
+//! the working copy is a directory named after the project and the sidecar, under the user's data
+//! directory.
 //!
 //! Both files are strict (unknown keys are errors), size-capped and never followed through a
 //! symlink. A spec that carries a password is refused: configuration is not a place for secrets.
@@ -147,14 +149,8 @@ fn parse_spec(file: &ConfigText<'_>, spec: &str) -> Result<StoreSpec, Error> {
     spec.parse().map_err(|e: Error| config_error(file, e))
 }
 
-/// The `clone` of an entry as an absolute path: relative ones are taken from `base`, when the
-/// file allows that. Only a sidecar has a working copy to place.
-fn clone_path(
-    file: &ConfigText<'_>,
-    spec: &StoreSpec,
-    clone: Option<&str>,
-    base: Option<&Path>,
-) -> Result<Option<PathBuf>, Error> {
+/// The `clone` of an entry as an absolute path. Only a sidecar has a working copy to place.
+fn clone_path(file: &ConfigText<'_>, spec: &StoreSpec, clone: Option<&str>) -> Result<Option<PathBuf>, Error> {
     let Some(clone) = clone else {
         return Ok(None);
     };
@@ -165,24 +161,25 @@ fn clone_path(
         return Err(config_error(file, "clone must be a path without control characters"));
     }
     let path = Path::new(clone);
-    match (path.is_absolute(), base) {
-        (true, _) => Ok(Some(path.to_path_buf())),
-        (false, Some(base)) => Ok(Some(base.join(path))),
-        (false, None) => Err(config_error(file, "clone must be an absolute path here")),
+    if !path.is_absolute() {
+        return Err(config_error(file, "clone must be an absolute path"));
     }
+    Ok(Some(path.to_path_buf()))
 }
 
 /// The choice the project's `canvas.toml` makes, or `None` when it has no `[store]`: the file is
 /// the adopter's and may configure other things, so a missing table falls through to the user's
 /// file.
-fn project_choice(file: &ConfigText<'_>, project_root: &Path) -> Result<Option<ResolvedStore>, Error> {
+fn project_choice(file: &ConfigText<'_>) -> Result<Option<ResolvedStore>, Error> {
     let parsed: ProjectFile = parse_toml(file)?;
     let Some(entry) = parsed.store else {
         return Ok(None);
     };
+    if entry.clone.is_some() {
+        return Err(config_error(file, "clone may only be set in the user's stores.toml"));
+    }
     let spec = parse_spec(file, &entry.spec)?;
-    let working_copy = clone_path(file, &spec, entry.clone.as_deref(), Some(project_root))?;
-    Ok(Some(ResolvedStore { spec, origin: ConfigOrigin::ProjectFile(file.path.to_path_buf()), working_copy }))
+    Ok(Some(ResolvedStore { spec, origin: ConfigOrigin::ProjectFile(file.path.to_path_buf()), working_copy: None }))
 }
 
 /// The choice the user's `stores.toml` makes for `identity`. Every entry is checked, not only
@@ -194,7 +191,7 @@ fn user_choice(file: &ConfigText<'_>, identity: &ProjectIdentity) -> Result<Opti
         let project = ProjectIdentity::from_config_key(key)
             .map_err(|e| config_error(file, format!("project key {:?}: {e}", strip_userinfo(key))))?;
         let spec = parse_spec(file, &entry.spec)?;
-        let working_copy = clone_path(file, &spec, entry.clone.as_deref(), None)?;
+        let working_copy = clone_path(file, &spec, entry.clone.as_deref())?;
         if entries.insert(project.clone(), (spec, working_copy)).is_some() {
             return Err(config_error(file, format!("two entries name the project {project}")));
         }
@@ -210,19 +207,17 @@ fn default_choice() -> Result<ResolvedStore, Error> {
     Ok(ResolvedStore { spec: StoreSpec::new("in-repo", "")?, origin: ConfigOrigin::Default, working_copy: None })
 }
 
-/// The pure core of the choice. The flag wins without any file being looked at. A relative
-/// `clone` in the project's file is taken from `project_root`.
+/// The pure core of the choice. The flag wins without any file being looked at.
 pub fn resolve_store(
     flag: Option<&StoreSpec>,
     project: Option<ConfigText<'_>>,
     user: Option<ConfigText<'_>>,
     identity: &ProjectIdentity,
-    project_root: &Path,
 ) -> Result<ResolvedStore, Error> {
     if let Some(spec) = flag {
         return Ok(ResolvedStore { spec: spec.clone(), origin: ConfigOrigin::Flag, working_copy: None });
     }
-    if let Some(choice) = project.map(|file| project_choice(&file, project_root)).transpose()?.flatten() {
+    if let Some(choice) = project.map(|file| project_choice(&file)).transpose()?.flatten() {
         return Ok(choice);
     }
     if let Some(choice) = user.map(|file| user_choice(&file, identity)).transpose()?.flatten() {
@@ -268,7 +263,7 @@ pub fn load_store_choice(flag: Option<&StoreSpec>, project: &GitRepo, env: &Stor
         let project_text = read_config(&project_path)?;
         let from_project = project_text
             .as_deref()
-            .map(|text| project_choice(&ConfigText { path: &project_path, text }, project.toplevel()))
+            .map(|text| project_choice(&ConfigText { path: &project_path, text }))
             .transpose()?
             .flatten();
         match from_project {
@@ -281,7 +276,6 @@ pub fn load_store_choice(flag: Option<&StoreSpec>, project: &GitRepo, env: &Stor
                     None,
                     user_path.as_deref().zip(user_text.as_deref()).map(|(path, text)| ConfigText { path, text }),
                     &identity()?,
-                    project.toplevel(),
                 )?
             }
         }
@@ -335,7 +329,6 @@ mod tests {
             project.map(|text| ConfigText { path: project_path, text }),
             user.map(|text| ConfigText { path: user_path, text }),
             &identity(),
-            Path::new("/proj"),
         )
     }
 
@@ -362,18 +355,21 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_store_places_the_clone() {
-        let project = "[store]\nspec = \"sidecar:/r\"\nclone = \"../clone\"\n";
+    fn test_resolve_store_places_the_clone_from_the_user_file_only() {
         let user = "[projects.\"github.com/o/r\"]\nspec = \"sidecar:/r\"\nclone = \"/abs/clone\"\n";
-        let table = [
-            (Some(project), None, Some("/proj/../clone")),
-            (None, Some(user), Some("/abs/clone")),
-            (Some("[store]\nspec = \"sidecar:/r\"\nclone = \"/abs\"\n"), None, Some("/abs")),
-            (Some("[store]\nspec = \"sidecar:/r\"\n"), None, None),
-        ];
-        for (project, user, want) in table {
-            let got = run(None, project, user).unwrap();
-            assert_eq!(got.working_copy, want.map(PathBuf::from), "{project:?} {user:?}");
+        let got = run(None, None, Some(user)).unwrap();
+        assert_eq!(got.working_copy, Some(PathBuf::from("/abs/clone")));
+        let bare = "[projects.\"github.com/o/r\"]\nspec = \"sidecar:/r\"\n";
+        assert_eq!(run(None, None, Some(bare)).unwrap().working_copy, None);
+        for clone in ["../clone", "/abs", ""] {
+            let project = format!("[store]\nspec = \"sidecar:/r\"\nclone = \"{clone}\"\n");
+            match run(None, Some(&project), None) {
+                Err(Error::StoreConfigFile { path, reason }) => {
+                    assert_eq!(path, "/p/canvas.toml", "{clone:?}");
+                    assert!(reason.contains("stores.toml"), "{reason}");
+                }
+                other => panic!("{clone:?}: {other:?}"),
+            }
         }
     }
 
@@ -450,8 +446,6 @@ mod tests {
         let table = [
             ("syntax", Some("[store"), None, "/p/canvas.toml"),
             ("unknown key", Some("[store]\nspec = \"in-repo\"\nextra = \"x\"\n"), None, "/p/canvas.toml"),
-            ("clone on a non-sidecar", Some("[store]\nspec = \"in-repo\"\nclone = \"x\"\n"), None, "/p/canvas.toml"),
-            ("empty clone", Some("[store]\nspec = \"sidecar:/r\"\nclone = \"\"\n"), None, "/p/canvas.toml"),
             (
                 "relative clone in the user file",
                 None,
