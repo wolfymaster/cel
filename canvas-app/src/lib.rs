@@ -41,10 +41,11 @@ pub use repo::{Branch, BranchListing, CanvasRef, CanvasRefKind, GitRepo, TreeEnt
 pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};
 pub use store::{
-    BackendId, BranchName, CanvasFiles, ConfigOrigin, ConfigText, ContentId, Describes, Expected, Freshness,
-    GitLayerStore, GitModelStore, InMemoryLayerStore, InRepoStore, LayerBranch, LayerListing, LayerOrigin, LayerRecord,
-    LayerSeed, LayerStore, Lineage, LocalDirStore, ModelAt, ModelStore, ProjectIdentity, Pruned, ResolvedStore,
-    Revision, Serial, Services, StateMeta, StoreContext, StoreEnv, StoreFactory, StoreRegistry, StoreSpec, StoredModel,
+    BackendId, BranchName, CanvasFiles, ConfigOrigin, ConfigText, ConflictChange, ContentId, Describes,
+    ElementConflict, Expected, Freshness, GitLayerStore, GitModelStore, InMemoryLayerStore, InRepoStore, LayerBranch,
+    LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Lineage, LocalDirStore, LockId, LockInfo, LockMode,
+    LockRequest, ModelAt, ModelStore, ProjectIdentity, Pruned, Pulled, RemoteState, ResolvedStore, Revision, Serial,
+    Services, StateMeta, StoreContext, StoreEnv, StoreFactory, StoreRegistry, StoreSpec, StoredModel, WorkingState,
     WriteRequest, check_canvas_files, display_location, freshness, layer_branches, load_store_choice, resolve_store,
     validate_layer_name,
 };

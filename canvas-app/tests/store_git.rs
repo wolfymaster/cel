@@ -111,7 +111,14 @@ fn put(
     meta: Option<&StateMeta>,
 ) -> Result<canvas_app::Revision, Error> {
     let files = model_files_with_elements(guide);
-    rig.store.write(&WriteRequest { branch: &branch(on), files: &files, meta, expected, when_ms: NOW_MS })
+    rig.store.write(&WriteRequest {
+        branch: &branch(on),
+        files: &files,
+        meta,
+        expected,
+        merged_from: None,
+        when_ms: NOW_MS,
+    })
 }
 
 fn state(serial: u64, described: &str) -> StateMeta {
@@ -496,6 +503,7 @@ fn test_sidecar_first_writers_racing_share_one_working_copy() {
                     files: &files,
                     meta: None,
                     expected: &Expected::Absent,
+                    merged_from: None,
                     when_ms: NOW_MS,
                 };
                 store.write(&req).expect("every racer writes its branch");
@@ -541,6 +549,7 @@ fn put_to(store: &dyn ModelStore, on: &str) -> Result<canvas_app::Revision, Erro
         files: &files,
         meta: None,
         expected: &Expected::Absent,
+        merged_from: None,
         when_ms: NOW_MS,
     })
 }

@@ -123,6 +123,10 @@ pub fn code_of(error: &AppError) -> &'static str {
         AppError::StaleModel { .. }
         | AppError::ModelExists(_)
         | AppError::Locked { .. }
+        | AppError::RemoteLocked { .. }
+        | AppError::StalePush { .. }
+        | AppError::PushRejected { .. }
+        | AppError::UnresolvedConflicts { .. }
         | AppError::BranchNameClash { .. } => "model_conflict",
         AppError::Rules(rules) => rules_code(rules),
         AppError::InvalidConfig(_)
@@ -167,7 +171,12 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::StoreLayout { .. }
         | AppError::ModelTooLarge { .. }
         | AppError::UnsupportedModelAt { .. }
-        | AppError::InvalidTrailer { .. } => CODE_INTERNAL,
+        | AppError::InvalidTrailer { .. }
+        | AppError::NoRemote { .. }
+        | AppError::LineageMismatch { .. }
+        | AppError::UnknownLock(_)
+        | AppError::LocksAtomic { .. }
+        | AppError::InvalidWorkingState { .. } => CODE_INTERNAL,
     }
 }
 

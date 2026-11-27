@@ -223,13 +223,26 @@ impl ModelStore for GitModelStore {
         };
         let (root, canvas) = models.write_canvas_tree(req.files, &reusable)?;
         if let Some(commit) = &current
+            && req.merged_from.is_none()
             && self.canvas_tree_of(&models, commit)?.as_str() == canvas
             && self.meta_of(&models, commit)?.as_ref() == req.meta
         {
             return Revision::from_str(commit);
         }
         let message = trailers::render(req.branch.as_str(), req.meta)?;
-        let parents: Vec<&str> = current.as_deref().into_iter().collect();
+        let mut parents: Vec<&str> = current.as_deref().into_iter().collect();
+        if let Some(merged) = req.merged_from
+            && !parents.contains(&merged.as_str())
+        {
+            if merged.as_str().parse::<TreeHash>().is_err() || !models.commit_exists(merged.as_str())? {
+                return Err(Error::InvalidStoreValue {
+                    kind: "merged revision",
+                    value: merged.to_string(),
+                    reason: "is not a commit of this store",
+                });
+            }
+            parents.push(merged.as_str());
+        }
         let commit = models.write_commit(&root, &parents, req.when_ms, &message)?;
         let refname = self.ref_name(req.branch);
         let edit = RefEdit::Set { refname: &refname, new: &commit, expected: current.as_deref() };

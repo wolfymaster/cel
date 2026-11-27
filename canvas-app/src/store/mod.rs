@@ -8,6 +8,7 @@ mod layers;
 mod local_dir;
 mod model_store;
 mod registry;
+mod remote;
 mod resolve;
 mod services;
 mod sidecar;
@@ -25,14 +26,16 @@ pub use layers::{
 pub use local_dir::LocalDirStore;
 pub use model_store::{ModelStore, check_canvas_files};
 pub use registry::{StoreContext, StoreFactory, StoreRegistry};
+pub use remote::RemoteState;
 pub use resolve::{
     ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
 };
 pub use services::Services;
 pub use staleness::{Freshness, freshness};
 pub use types::{
-    BackendId, BranchName, CanvasFiles, ContentId, Describes, Expected, Lineage, ModelAt, ProjectIdentity, Revision,
-    Serial, StateMeta, StoreSpec, StoredModel, WriteRequest,
+    BackendId, BranchName, CanvasFiles, ConflictChange, ContentId, Describes, ElementConflict, Expected, Lineage,
+    LockId, LockInfo, LockMode, LockRequest, ModelAt, ProjectIdentity, Pulled, Revision, Serial, StateMeta, StoreSpec,
+    StoredModel, WorkingState, WriteRequest,
 };
 
 #[cfg(test)]

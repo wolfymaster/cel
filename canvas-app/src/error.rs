@@ -130,10 +130,40 @@ pub enum Error {
          once because one would be a directory inside the other"
     )]
     BranchNameClash { branch: String, existing: String },
+    #[error("the {backend} store has no remote: there is nothing to pull from or push to")]
+    NoRemote { backend: String },
+    #[error(
+        "the remote moved on since this model was last pulled (pulled serial {}, remote serial {}): run canvas pull \
+         first",
+        show_serial(.pulled_serial),
+        show_serial(.remote_serial)
+    )]
+    StalePush { pulled_serial: Option<u64>, remote_serial: Option<u64> },
+    #[error("the local and the remote model of {branch} have different lineages: they never shared a history")]
+    LineageMismatch { branch: String },
+    #[error("branch {branch} has {count} unresolved conflict(s): resolve them before pushing")]
+    UnresolvedConflicts { branch: String, count: usize },
+    #[error(
+        "branch {branch} is locked by {owner:?} for {operation:?} until {expires_ms} ms since the epoch: wait, or \
+         clear it with force-unlock"
+    )]
+    RemoteLocked { branch: String, owner: String, operation: String, expires_ms: u64 },
+    #[error("no lock with id {0} is held")]
+    UnknownLock(String),
+    #[error("the {backend} store takes no locks: its updates are atomic, so there is nothing to clear")]
+    LocksAtomic { backend: String },
+    #[error("the remote refused the push, probably because it changed meanwhile: run canvas pull ({reason})")]
+    PushRejected { reason: String },
+    #[error("working state of {branch} is unusable: {reason}")]
+    InvalidWorkingState { branch: String, reason: String },
     #[error("commit {commit} carries unusable model metadata: {reason}")]
     InvalidTrailer { commit: String, reason: String },
     #[error("layer store failed")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("fact source failed")]
     Facts(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+fn show_serial(serial: &Option<u64>) -> String {
+    serial.map_or_else(|| "none".to_owned(), |serial| serial.to_string())
 }

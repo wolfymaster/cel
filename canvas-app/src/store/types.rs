@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use canvas_core::Entropy;
 use xxhash_rust::xxh3::xxh3_128;
@@ -487,8 +488,143 @@ pub struct WriteRequest<'a> {
     pub files: &'a CanvasFiles,
     pub meta: Option<&'a StateMeta>,
     pub expected: &'a Expected,
+    /// The version of a remote's model this one merges in. A store that keeps history records it
+    /// as a second parent, so the remote's history stays reachable from the local one; the others
+    /// ignore it.
+    pub merged_from: Option<&'a Revision>,
     /// Milliseconds since the Unix epoch, from the caller's clock: stores read no clock.
     pub when_ms: u64,
+}
+
+/// How a store keeps writers apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockMode {
+    /// The store's own compare-and-swap is the lock: a write that lost the race fails, so there
+    /// is never a lock to hold, show or clear.
+    Atomic,
+    /// A lock object with an owner and an expiry, taken before the work and released after it.
+    Explicit,
+}
+
+/// Names one explicit lock: 32 lowercase hex digits drawn when the lock is taken, so a holder
+/// releases only its own lock and `force-unlock` names the one to clear.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockId(String);
+
+impl LockId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for LockId {
+    type Err = Error;
+
+    fn from_str(input: &str) -> Result<Self, Error> {
+        if input.len() != LINEAGE_HEX_LEN || !input.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+            return Err(invalid_value("lock id", input, "must be 32 lowercase hex digits"));
+        }
+        Ok(Self(input.to_owned()))
+    }
+}
+
+impl fmt::Display for LockId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A lock a remote holds on one branch's model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockInfo {
+    pub id: LockId,
+    pub branch: BranchName,
+    /// Who took it. Untrusted text on a shared remote: escape it before showing it.
+    pub owner: String,
+    /// What the holder is doing (`pull`, `push`).
+    pub operation: String,
+    pub created_ms: u64,
+    pub expires_ms: u64,
+}
+
+/// A request to take the lock on `branch`: held until `now_ms + ttl` unless released first.
+#[derive(Clone, Copy, Debug)]
+pub struct LockRequest<'a> {
+    pub id: &'a LockId,
+    pub branch: &'a BranchName,
+    pub owner: &'a str,
+    pub operation: &'a str,
+    pub now_ms: u64,
+    pub ttl: Duration,
+}
+
+/// What a branch's model looked like when it last matched the remote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pulled {
+    /// The remote's own name for that version: the guard of the next push.
+    pub revision: Revision,
+    /// Its content, so "changed since" needs no read of a version the remote may have pruned.
+    pub content: ContentId,
+    pub serial: Serial,
+}
+
+/// How an element or file was changed by one side of a conflict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictChange {
+    Added,
+    Modified,
+    Removed,
+}
+
+impl ConflictChange {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Removed => "removed",
+        }
+    }
+}
+
+impl FromStr for ConflictChange {
+    type Err = Error;
+
+    fn from_str(input: &str) -> Result<Self, Error> {
+        match input {
+            "added" => Ok(Self::Added),
+            "modified" => Ok(Self::Modified),
+            "removed" => Ok(Self::Removed),
+            _ => Err(invalid_value("conflict change", input, "must be added, modified or removed")),
+        }
+    }
+}
+
+impl fmt::Display for ConflictChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One thing both sides changed differently since they last agreed. The merged model kept the
+/// local side's value until the conflict is resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ElementConflict {
+    /// `node:<id>`, `edge:<id>`, `machine:<id>` or `file:<path>`.
+    pub target: String,
+    pub ours: ConflictChange,
+    pub theirs: ConflictChange,
+}
+
+/// What a store with a remote keeps beside each branch's model, locally and never shared.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkingState {
+    /// The version the model last matched; `None` before the first pull or push.
+    pub pulled: Option<Pulled>,
+    /// Conflicts a pull found, until they are resolved. A push is refused while there are any.
+    pub conflicts: Vec<ElementConflict>,
+    /// The model was deleted here while the remote still has it: the next fetch must not bring it
+    /// back, and the next push deletes the remote's copy.
+    pub tombstone: bool,
 }
 
 #[cfg(test)]
@@ -648,5 +784,18 @@ mod tests {
             assert!(bad.parse::<ContentId>().is_err(), "{bad:?}");
         }
         assert_eq!(Revision::of_version(7).as_str(), "s7");
+    }
+
+    #[test]
+    fn test_lock_id_and_conflict_change_parse_their_own_text_only() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert_eq!(id.parse::<LockId>().unwrap().to_string(), id);
+        for bad in ["", "0123", "0123456789ABCDEF0123456789ABCDEF", "g123456789abcdef0123456789abcdef"] {
+            assert!(matches!(bad.parse::<LockId>(), Err(Error::InvalidStoreValue { .. })), "{bad:?}");
+        }
+        for change in [ConflictChange::Added, ConflictChange::Modified, ConflictChange::Removed] {
+            assert_eq!(change.to_string().parse::<ConflictChange>().unwrap(), change);
+        }
+        assert!(matches!("deleted".parse::<ConflictChange>(), Err(Error::InvalidStoreValue { .. })));
     }
 }

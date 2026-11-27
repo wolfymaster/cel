@@ -134,7 +134,7 @@ fn put(
     meta: Option<&StateMeta>,
     expected: &Expected,
 ) -> Result<Revision, Error> {
-    store.write(&WriteRequest { branch: on, files, meta, expected, when_ms: NOW_MS })
+    store.write(&WriteRequest { branch: on, files, meta, expected, merged_from: None, when_ms: NOW_MS })
 }
 
 fn get(store: &dyn ModelStore, on: &BranchName) -> Option<canvas_app::StoredModel> {
@@ -488,6 +488,7 @@ fn test_local_dir_lock_blocks_until_it_expires() {
         files: &model_files("two"),
         meta: None,
         expected: &Expected::At(base),
+        merged_from: None,
         when_ms: NOW_MS + 1_000,
     };
     rig.store.write(&later).expect("an expired lock is taken over");

@@ -283,6 +283,7 @@ impl Repo {
             files: &files,
             meta: meta.as_ref(),
             expected: &base.expected,
+            merged_from: None,
             when_ms: self.services.now_millis(),
         };
         let revision = self.store.write(&req)?;
@@ -305,6 +306,7 @@ impl Repo {
             files,
             meta: meta.as_ref(),
             expected: &Expected::Absent,
+            merged_from: None,
             when_ms: self.services.now_millis(),
         };
         match self.store.write(&req) {

@@ -1,5 +1,6 @@
 //! The interface every model store implements.
 
+use super::remote::RemoteState;
 use super::types::{BackendId, BranchName, CanvasFiles, ContentId, ModelAt, Revision, StoredModel, WriteRequest};
 use crate::error::Error;
 use crate::repo::{check_repo_path, load_canvas};
@@ -50,6 +51,12 @@ pub trait ModelStore: Send + Sync {
     /// when there is none and `StaleModel` when it moved on. `when_ms` is the caller's clock, as in
     /// `WriteRequest`.
     fn delete(&self, branch: &BranchName, expected: &Revision, when_ms: u64) -> Result<(), Error>;
+
+    /// The store's link to a remote; `None` for a store that keeps its models in one place only
+    /// (pull and push then fail with `NoRemote`).
+    fn remote(&self) -> Option<&dyn RemoteState> {
+        None
+    }
 }
 
 /// Checks a file set before it is stored: every key is a safe `.canvas/` path and the set loads

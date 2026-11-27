@@ -1,0 +1,58 @@
+//! What a store with a remote offers beyond its local models: fetching, pushing, the remote's
+//! locks, and the local bookkeeping that tells a pull what changed where.
+
+use super::types::{BranchName, LockId, LockInfo, LockMode, LockRequest, Revision, StoredModel, WorkingState};
+use crate::error::Error;
+
+/// A store's link to the place its models are shared.
+///
+/// Reads of the remote's models never touch the network: `fetch` brings them local, and
+/// `read_remote` and `read_remote_at` serve what it brought. Everything that does touch the
+/// network says so. Revisions in this interface are the remote's own: what `read_remote` reports,
+/// what `push` returns and what `WorkingState` remembers.
+pub trait RemoteState: Send + Sync {
+    fn lock_mode(&self) -> LockMode;
+
+    /// Brings the remote's models, and whatever travels with them, up to date locally.
+    fn fetch(&self) -> Result<(), Error>;
+
+    /// The model the last fetch (or push) saw on the remote for `branch`; `None` when the remote
+    /// has none.
+    fn read_remote(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error>;
+
+    /// An older version of the remote's model, which a pull needs as the common ancestor of a
+    /// merge. `None` when it is gone; the merge then starts from an empty model.
+    fn read_remote_at(&self, branch: &BranchName, revision: &Revision) -> Result<Option<StoredModel>, Error>;
+
+    /// Branches the last fetch saw a model for, sorted.
+    fn remote_branches(&self) -> Result<Vec<BranchName>, Error>;
+
+    /// Makes the remote's model of `branch` a copy of `local`, if it still is at `expected`
+    /// (`None`: it has none), and returns the revision the remote gives it. Fails with
+    /// `PushRejected` when the remote moved. Whatever else travels with the model goes along.
+    fn push(&self, branch: &BranchName, local: &StoredModel, expected: Option<&Revision>) -> Result<Revision, Error>;
+
+    /// Deletes the remote's model of `branch` if it still is at `expected`. Fails with
+    /// `PushRejected` when the remote moved.
+    fn push_delete(&self, branch: &BranchName, expected: &Revision) -> Result<(), Error>;
+
+    /// The local bookkeeping of `branch`; the default (nothing pulled, no conflicts) when there is
+    /// none. Whatever is stored is untrusted and checked on the way in.
+    fn working_state(&self, branch: &BranchName) -> Result<WorkingState, Error>;
+
+    fn set_working_state(&self, branch: &BranchName, state: &WorkingState) -> Result<(), Error>;
+
+    /// Takes the lock on `branch`. Fails with `RemoteLocked` while another holder's lock has not
+    /// expired. `Ok(None)` for an atomic store, which has no lock to take.
+    fn acquire(&self, request: &LockRequest<'_>) -> Result<Option<LockInfo>, Error>;
+
+    /// Releases the lock `id`; releasing one that is gone (expired and taken over) succeeds.
+    fn release(&self, id: &LockId) -> Result<(), Error>;
+
+    /// The lock on `branch`, expired or not; `None` when there is none or the store is atomic.
+    fn current_lock(&self, branch: &BranchName) -> Result<Option<LockInfo>, Error>;
+
+    /// Removes the lock `id` whoever holds it and returns what it was. Fails with `UnknownLock`,
+    /// and with `LocksAtomic` for a store that has no locks.
+    fn force_unlock(&self, id: &LockId) -> Result<LockInfo, Error>;
+}
