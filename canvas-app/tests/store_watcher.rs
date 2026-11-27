@@ -142,6 +142,31 @@ fn test_store_watcher_shows_branch_layers_and_retires_merged_ones() {
 }
 
 #[test]
+fn test_store_watcher_keeps_the_record_of_a_branch_the_store_has_no_model_of_yet() {
+    for kind in GIT_KINDS {
+        let name = kind_name(kind);
+        let world = World::new(WorldKind::HiddenRefs);
+        let peer = git_peer(kind, world.bare_path(), 1);
+        project_with_main(&peer);
+        put_model(&peer, "main", "guide", None);
+        git_in(&peer.project_dir, &["checkout", "-q", "-b", "feat"]);
+        commit_file(&peer.project_dir, "feature");
+        put_model(&peer, "feat", "guide", Some("extra"));
+        git_in(&peer.project_dir, &["checkout", "-q", "main"]);
+        let mut rig = Rig::new(peer, RepoConfig::default(), false);
+        assert_eq!(rig.refresh().added, ["feat"], "{name}");
+
+        // As after switching to a store that has not been given the branch's model yet.
+        let feat = rig.peer.store.read(&ModelAt::Branch(&branch("feat"))).expect("read").expect("model");
+        rig.peer.store.delete(&branch("feat"), &feat.revision, 1).expect("delete");
+        rig.clock.set(10_000);
+        let after = rig.refresh();
+        assert!(after.retired.is_empty() && after.pruned.is_empty(), "{name}: {after:?}");
+        assert_eq!(rig.layer_names(), ["feat"], "{name}: the record stays");
+    }
+}
+
+#[test]
 fn test_store_watcher_refuses_the_working_tree_layer_for_a_store_that_does_not_hold_it() {
     for kind in GIT_KINDS {
         let world = World::new(WorldKind::HiddenRefs);

@@ -11,8 +11,8 @@ use crate::error::Error;
 use crate::facts::GitFacts;
 use crate::repo::{Branch, GitRepo, REMOTE_LAYER_NAME_PREFIX, load_canvas};
 use crate::store::{
-    BranchName, ContentId, Freshness, LayerBranch, LayerSeed, ModelAt, ModelStore, Services, StoredModel, SyncState,
-    Syncer, freshness, layer_branches, strip_userinfo, validate_layer_name,
+    BranchName, ContentId, Freshness, LayerBranch, LayerSeed, LayerVerdict, ModelAt, ModelStore, Services, StoredModel,
+    SyncState, Syncer, freshness, layer_branches, strip_userinfo, validate_layer_name,
 };
 
 /// Name of the layer holding the uncommitted `.canvas/` of the working tree. `HEAD` passes
@@ -447,9 +447,23 @@ impl<C: Clock> RepoWatcher<C> {
             Some(_) => layer_branches(&*self.store, &self.repo, &base_branch, self.config.include_remote)?,
             None => Vec::new(),
         };
-        for LayerBranch { branch, content } in found {
+        for LayerBranch { branch, verdict } in found {
             self.repo.check_cancelled()?;
             let name = branch.to_string();
+            let content = match verdict {
+                LayerVerdict::Layer(content) => content,
+                LayerVerdict::SameAsBase => {
+                    present.insert(name.clone());
+                    self.retire(app, &name, RetireReason::SameAsBase, report);
+                    continue;
+                }
+                LayerVerdict::Merged => {
+                    present.insert(name.clone());
+                    self.retire(app, &name, RetireReason::Merged, report);
+                    continue;
+                }
+                LayerVerdict::NoCode => continue,
+            };
             present.insert(name.clone());
             if let Err(reason) = layer_name_problem(&name) {
                 self.note_failure(&name, "name", &reason, report);
@@ -461,45 +475,35 @@ impl<C: Clock> RepoWatcher<C> {
             let seed = LayerSeed { siblings: &[], fetched_branch: Some(&name) };
             self.install_stored(app, Candidate { name: &name, content, seed, read }, rediff, report);
         }
-        let gone: Vec<String> = self
-            .layers
-            .keys()
-            .chain(self.persisted.iter())
-            .filter(|name| !present.contains(*name) && name.as_str() != WORKING_TREE_LAYER)
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        for name in gone {
-            match self.why_not_a_layer(&name, base_ref) {
-                Ok(Some(reason)) => {
-                    present.insert(name.clone());
-                    self.retire(app, &name, reason, report);
+        let known: BTreeSet<String> =
+            self.layers.keys().chain(self.persisted.iter()).filter(|name| !present.contains(*name)).cloned().collect();
+        for name in known.into_iter().filter(|name| name != WORKING_TREE_LAYER) {
+            match self.awaits_its_model(&name) {
+                Ok(true) => {
+                    present.insert(name);
                 }
-                Ok(None) => {}
-                Err(e) => self.note_failure(&name, "judge", &e.to_string(), report),
+                Ok(false) => {}
+                Err(e) => {
+                    present.insert(name.clone());
+                    self.note_failure(&name, "judge", &e.to_string(), report);
+                }
             }
         }
         Ok(present)
     }
 
-    /// Why the stored branch `name`, which `layer_branches` did not offer, is no layer: `None` when
-    /// it has no model or code branch any more (it is gone, and its record can be pruned).
-    fn why_not_a_layer(&self, name: &str, base: &BaseRef<'_>) -> Result<Option<RetireReason>, Error> {
-        let Ok(branch) = BranchName::new(name) else {
-            return Ok(None);
-        };
-        let Some(content) = self.store.content_at(&ModelAt::Branch(&branch))? else {
-            return Ok(None);
-        };
+    /// Whether the persisted layer `name` is a branch the project still has code for but the store
+    /// holds no model of yet, as after switching stores: its record is kept until the model shows.
+    fn awaits_its_model(&self, name: &str) -> Result<bool, Error> {
+        let branch = BranchName::new(name)?;
+        if self.store.content_at(&ModelAt::Branch(&branch))?.is_some() {
+            return Ok(false);
+        }
         let mut code = self.repo.local_branch_commit(name)?;
         if code.is_none() && self.config.include_remote {
             code = self.repo.branch_commit(&format!("{REMOTE_LAYER_NAME_PREFIX}origin/{name}"))?;
         }
-        if code.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(if Some(&content) == base.tree { RetireReason::SameAsBase } else { RetireReason::Merged }))
+        Ok(code.is_some())
     }
 
     /// The content id of the default branch's model: read at the branch's commit when the store

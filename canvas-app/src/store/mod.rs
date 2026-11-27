@@ -20,7 +20,7 @@ mod sync;
 mod trailers;
 mod types;
 
-pub use discovery::{LayerBranch, layer_branches};
+pub use discovery::{LayerBranch, LayerVerdict, layer_branches};
 pub use file_layers::FileLayerStore;
 pub use git_models::GitModelStore;
 pub use in_repo::InRepoStore;

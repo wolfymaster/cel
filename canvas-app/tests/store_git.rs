@@ -331,13 +331,35 @@ fn test_layer_branches_are_the_unmerged_branches_whose_model_differs_from_the_ba
         }
         let discover = |remote| canvas_app::layer_branches(rig.store.as_ref(), &rig.project, &branch("main"), remote);
         let names = |found: Vec<canvas_app::LayerBranch>| -> Vec<String> {
-            found.iter().map(|l| l.branch.to_string()).collect()
+            found.iter().filter(|l| l.layer_content().is_some()).map(|l| l.branch.to_string()).collect()
         };
         let layers = discover(false).expect(name);
         assert_eq!(names(layers.clone()), ["feature/ahead", "feature/x"], "{name}");
         assert_eq!(names(discover(true).expect(name)), ["feature/ahead", "feature/remote", "feature/x"], "{name}");
+        let verdicts: Vec<(String, &str)> = layers
+            .iter()
+            .map(|l| {
+                let word = match l.verdict {
+                    canvas_app::LayerVerdict::Layer(_) => "layer",
+                    canvas_app::LayerVerdict::SameAsBase => "same",
+                    canvas_app::LayerVerdict::Merged => "merged",
+                    canvas_app::LayerVerdict::NoCode => "no code",
+                };
+                (l.branch.to_string(), word)
+            })
+            .collect();
+        let expected = [
+            ("feature/ahead", "layer"),
+            ("feature/merged", "merged"),
+            ("feature/remote", "no code"),
+            ("feature/same", "same"),
+            ("feature/x", "layer"),
+            ("no-code-branch", "no code"),
+        ];
+        assert_eq!(verdicts, expected.map(|(b, v)| (b.to_owned(), v)), "{name}");
         let content = rig.store.content_at(&ModelAt::Branch(&branch("feature/x"))).expect(name);
-        assert_eq!(Some(layers[1].content.clone()), content, "{name}");
+        let x = layers.iter().find(|l| l.branch.as_str() == "feature/x").expect(name);
+        assert_eq!(x.layer_content().cloned(), content, "{name}");
         assert_ne!(Some(ContentId::of_files(&model_files("x"))), content, "{name}: git content ids are tree hashes");
     }
 }
