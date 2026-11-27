@@ -1,7 +1,7 @@
 //! How a stored model relates to the code it describes: current, behind, or describing a commit
 //! that history was rewritten away from.
 
-use super::types::Describes;
+use super::types::{Describes, ProjectIdentity};
 use crate::config::StoreConfig;
 use crate::error::Error;
 use crate::repo::GitRepo;
@@ -17,9 +17,17 @@ pub enum Freshness {
     /// change (the same stable patch id): the branch was rebased, and `equivalent` is the
     /// rewritten commit.
     Rebased { equivalent: String },
-    /// None of the above: the described commit is gone, unrelated, newer than the head, or its
-    /// rewritten copy is further back than `StoreConfig::max_rebase_scan` commits.
-    Unknown,
+    /// The model describes another project than this repository's.
+    ForeignProject,
+    /// The described commit is not in this repository at all.
+    CommitMissing,
+    /// The described commit exists but is not in the head's history, and no commit there makes
+    /// the same change (or its rewritten copy is further back than `StoreConfig::max_rebase_scan`
+    /// commits, or too much history to compare).
+    NotInHistory,
+    /// The repository is a shallow clone: its history stops short, so a commit it lacks may only
+    /// be out of reach.
+    Shallow,
 }
 
 /// Judges `describes` against `head` (a full commit id). Compares patch ids of at most
@@ -34,24 +42,35 @@ pub fn freshness(
     if described == head {
         return Ok(Freshness::Current);
     }
+    if ProjectIdentity::of_project(project.origin_url()?.as_deref(), project.toplevel())? != describes.project {
+        return Ok(Freshness::ForeignProject);
+    }
+    if project.is_shallow()? {
+        return Ok(Freshness::Shallow);
+    }
     if !project.commit_exists(described)? {
-        return Ok(Freshness::Unknown);
+        return Ok(Freshness::CommitMissing);
     }
     if project.is_ancestor(described, head)? {
         return Ok(Freshness::Behind { commits: project.count_commits(described, head)? });
     }
     let Some(base) = project.merge_base(described, head)? else {
-        return Ok(Freshness::Unknown);
+        return Ok(Freshness::NotInHistory);
     };
     let Some((wanted, _)) = project.patch_ids(described, 1)?.into_iter().next() else {
-        return Ok(Freshness::Unknown);
+        return Ok(Freshness::NotInHistory);
     };
     let range = format!("{base}..{head}");
-    let candidates = project.patch_ids(&range, config.max_rebase_scan)?;
+    let candidates = match project.patch_ids(&range, config.max_rebase_scan) {
+        Ok(candidates) => candidates,
+        // More history than one read may hold is a range nobody compared, not a failure.
+        Err(Error::Extract(canvas_extract::Error::GitOutputTooLarge { .. })) => Vec::new(),
+        Err(other) => return Err(other),
+    };
     Ok(candidates
         .into_iter()
         .find(|(id, _)| *id == wanted)
-        .map_or(Freshness::Unknown, |(_, equivalent)| Freshness::Rebased { equivalent }))
+        .map_or(Freshness::NotInHistory, |(_, equivalent)| Freshness::Rebased { equivalent }))
 }
 
 #[cfg(test)]
@@ -89,11 +108,8 @@ mod tests {
         }
 
         fn describes(&self, commit: &str) -> Describes {
-            Describes::new(
-                ProjectIdentity::from_remote_url("example.com/o/r").unwrap_or_else(|_| "p".parse().unwrap()),
-                commit,
-            )
-            .expect("describes")
+            let project = ProjectIdentity::of_project(None, self.repo.toplevel()).expect("identity");
+            Describes::new(project, commit).expect("describes")
         }
     }
 
@@ -108,8 +124,11 @@ mod tests {
         rig.commit("b");
         let head = rig.commit("c");
         assert_eq!(at(&first, &head), Freshness::Behind { commits: 2 });
-        assert_eq!(at(&"f".repeat(40), &head), Freshness::Unknown, "a commit that does not exist");
-        assert_eq!(at(&head, &first), Freshness::Unknown, "a model newer than the head");
+        assert_eq!(at(&"f".repeat(40), &head), Freshness::CommitMissing, "a commit that does not exist");
+        assert_eq!(at(&head, &first), Freshness::NotInHistory, "a model newer than the head");
+        let stranger = Describes::new("example.com/o/r".parse().unwrap(), &first).unwrap();
+        let foreign = freshness(&rig.repo, &stranger, &head, &config).expect("freshness");
+        assert_eq!(foreign, Freshness::ForeignProject);
     }
 
     #[test]
@@ -133,7 +152,7 @@ mod tests {
         rig.commit("later");
         let moved = rig.git(&["rev-parse", "HEAD"]);
         let found = freshness(&rig.repo, &rig.describes(&before), &moved, &narrow).expect("freshness");
-        assert_eq!(found, Freshness::Unknown, "the rewritten copy is beyond the scan cap");
+        assert_eq!(found, Freshness::NotInHistory, "the rewritten copy is beyond the scan cap");
         let found = freshness(&rig.repo, &rig.describes(&before), &moved, &config).expect("freshness");
         assert_eq!(found, Freshness::Rebased { equivalent: head });
     }
@@ -147,6 +166,24 @@ mod tests {
         rig.git(&["switch", "-q", "main"]);
         let head = rig.commit("other");
         let found = freshness(&rig.repo, &rig.describes(&dropped), &head, &StoreConfig::default()).expect("freshness");
-        assert_eq!(found, Freshness::Unknown);
+        assert_eq!(found, Freshness::NotInHistory);
+    }
+
+    #[test]
+    fn test_freshness_of_a_shallow_clone_is_not_judged() {
+        let rig = Rig::new();
+        let first = rig.commit("a");
+        rig.commit("b");
+        let head = rig.commit("c");
+        let shallow = tempfile::tempdir().expect("temp dir");
+        let url = format!("file://{}", rig.dir.path().display());
+        let target = shallow.path().join("clone");
+        rig.git(&["clone", "-q", "--depth", "1", &url, target.to_str().unwrap()]);
+        let clone = GitRepo::new(&target, &crate::config::AppConfig::default(), &crate::config::RepoConfig::default())
+            .expect("repo");
+        let project = ProjectIdentity::of_project(clone.origin_url().unwrap().as_deref(), clone.toplevel()).unwrap();
+        let describes = Describes::new(project, &first).expect("describes");
+        let found = freshness(&clone, &describes, &head, &StoreConfig::default()).expect("freshness");
+        assert_eq!(found, Freshness::Shallow, "the first commit is out of reach, not missing");
     }
 }

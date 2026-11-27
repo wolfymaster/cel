@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use canvas_app::{
-    AppConfig, CANVAS_MODELS_PREFIX, CANVAS_STATE_PREFIX, ContentId, Describes, Error, Expected, GitRefSource, GitRepo,
-    Lineage, ModelAt, ModelSource, ModelStore, ProjectIdentity, Serial, Services, StateMeta, StoreConfig,
-    StoreRegistry, StoreSpec, WriteRequest, remote_models_prefix,
+    AppConfig, CANVAS_MODELS_PREFIX, ContentId, Describes, Error, Expected, GitRefSource, GitRepo, Lineage, ModelAt,
+    ModelSource, ModelStore, ProjectIdentity, Serial, Services, StateMeta, StoreConfig, StoreRegistry, StoreSpec,
+    WriteRequest,
 };
-use canvas_extract::{GitConfig, run_git};
+use canvas_extract::{GitConfig, run_git, run_git_with_input};
 use common::store_support::{branch, commit_file, git_in, model_files, model_files_with_elements, scratch_git};
 
 const NOW_MS: u64 = 1_700_000_000_000;
@@ -39,10 +39,14 @@ impl Rig {
 }
 
 fn hidden_refs() -> Rig {
+    hidden_refs_with(StoreConfig::default())
+}
+
+fn hidden_refs_with(config: StoreConfig) -> Rig {
     let (project_dir, project) = scratch_git();
     let spec: StoreSpec = "hidden-refs".parse().expect("spec");
     let store = StoreRegistry::builtin()
-        .open(&spec, project.clone(), None, StoreConfig::default(), Services::system().expect("services"))
+        .open(&spec, project.clone(), None, config, Services::system().expect("services"))
         .expect("store");
     Rig { project_dir, project, store, clone: None, _keep: Vec::new() }
 }
@@ -54,19 +58,17 @@ fn bare_remote() -> tempfile::TempDir {
 }
 
 fn sidecar() -> Rig {
+    sidecar_with(StoreConfig::default())
+}
+
+fn sidecar_with(config: StoreConfig) -> Rig {
     let (project_dir, project) = scratch_git();
     let remote = bare_remote();
     let clones = tempfile::tempdir().expect("temp dir");
     let clone = clones.path().join("clone");
     let spec: StoreSpec = format!("sidecar:{}", remote.path().display()).parse().expect("spec");
     let store = StoreRegistry::builtin()
-        .open(
-            &spec,
-            project.clone(),
-            Some(clone.clone()),
-            StoreConfig::default(),
-            Services::system().expect("services"),
-        )
+        .open(&spec, project.clone(), Some(clone.clone()), config, Services::system().expect("services"))
         .expect("store");
     Rig { project_dir, project, store, clone: Some(clone), _keep: vec![remote, clones] }
 }
@@ -75,6 +77,30 @@ type MakeRig = fn() -> Rig;
 
 fn rigs() -> [(&'static str, MakeRig); 2] {
     [("hidden-refs", hidden_refs), ("sidecar", sidecar)]
+}
+
+type MakeRigWith = fn(StoreConfig) -> Rig;
+
+/// Where a model ref of the store lives in `models_repo()`.
+fn model_ref(name: &str, branch: &str) -> String {
+    match name {
+        "hidden-refs" => format!("{CANVAS_MODELS_PREFIX}{branch}"),
+        _ => format!("refs/heads/{branch}"),
+    }
+}
+
+fn plumbing(repo: &Path, args: &[&str], input: &str) -> String {
+    let out = run_git_with_input(repo, args, input.as_bytes(), &GitConfig::default()).expect("git");
+    String::from_utf8(out).expect("utf8").trim().to_owned()
+}
+
+/// Commits a tree an attacker could push: `.canvas/` holding `canvas_entries` (mktree lines), and
+/// `root_extra` next to it, and points `refname` at it.
+fn forge(repo: &Path, refname: &str, canvas_entries: &str, root_extra: &str) {
+    let canvas = plumbing(repo, &["mktree", "--missing"], canvas_entries);
+    let root = plumbing(repo, &["mktree"], &format!("040000 tree {canvas}\t.canvas\n{root_extra}"));
+    let commit = git_in(repo, &["commit-tree", &root, "-m", "forged"]);
+    git_in(repo, &["update-ref", refname, &commit]);
 }
 
 fn put(
@@ -113,8 +139,8 @@ fn test_hidden_refs_models_leave_the_worktree_and_branch_listings_alone() {
 
     // Fetched copies and state refs are written the way a later remote sync would write them.
     let tip = git_in(rig.project_path(), &["rev-parse", &format!("{CANVAS_MODELS_PREFIX}main")]);
-    for name in [format!("{}main", remote_models_prefix("origin")), format!("{CANVAS_STATE_PREFIX}main")] {
-        git_in(rig.project_path(), &["update-ref", &name, &tip]);
+    for name in ["refs/canvas/remotes/origin/models/main", "refs/canvas/state/main"] {
+        git_in(rig.project_path(), &["update-ref", name, &tip]);
     }
     let listing = rig.project.branches(true).expect("branches");
     let names: Vec<_> = listing.branches.iter().map(|b| b.name.as_str()).collect();
@@ -125,7 +151,7 @@ fn test_hidden_refs_models_leave_the_worktree_and_branch_listings_alone() {
 }
 
 #[test]
-fn test_stored_model_reads_through_git_ref_source_and_plain_git() {
+fn test_git_store_reads_through_git_ref_source_and_plain_git() {
     let rig = hidden_refs();
     commit_file(rig.project_path(), "code.txt");
     put(&rig, "main", "one", &Expected::Absent, None).expect("write");
@@ -141,7 +167,7 @@ fn test_stored_model_reads_through_git_ref_source_and_plain_git() {
 }
 
 #[test]
-fn test_model_commits_carry_trailers_and_never_pin_the_project_history() {
+fn test_git_store_commits_carry_trailers_and_never_pin_the_project_history() {
     for (name, make) in rigs() {
         let rig = make();
         let code = commit_file(rig.project_path(), "code.txt");
@@ -168,7 +194,7 @@ fn test_model_commits_carry_trailers_and_never_pin_the_project_history() {
 }
 
 #[test]
-fn test_model_commits_are_deterministic() {
+fn test_git_store_commits_are_deterministic() {
     let make = || {
         let rig = hidden_refs();
         let first = put(&rig, "main", "one", &Expected::Absent, Some(&state(1, &"a".repeat(40)))).expect("write");
@@ -179,7 +205,7 @@ fn test_model_commits_are_deterministic() {
 }
 
 #[test]
-fn test_rewriting_a_model_reuses_the_blobs_of_unchanged_files() {
+fn test_git_store_rewrite_reuses_the_blobs_of_unchanged_files() {
     let rig = hidden_refs();
     let first = put(&rig, "main", "one", &Expected::Absent, None).expect("write");
     put(&rig, "main", "two", &Expected::At(first.clone()), None).expect("write");
@@ -190,7 +216,7 @@ fn test_rewriting_a_model_reuses_the_blobs_of_unchanged_files() {
 }
 
 #[test]
-fn test_a_branch_name_that_clashes_with_a_stored_one_is_refused_clearly() {
+fn test_git_store_refuses_a_clashing_branch_name_clearly() {
     for (name, make) in rigs() {
         for (first, second) in [("a", "a/b"), ("a/b", "a")] {
             let rig = make();
@@ -280,20 +306,31 @@ fn test_layer_branches_are_the_unmerged_branches_whose_model_differs_from_the_ba
             git_in(dir, &["switch", "-q", "main"]);
         }
         git_in(dir, &["merge", "-q", "--ff-only", "feature/merged"]);
+        commit_file(dir, "later.txt");
+        // A model written before its code: the branch sits on the base's own commit.
+        git_in(dir, &["branch", "feature/ahead", "main"]);
+        // Code that is only on the remote.
+        git_in(dir, &["update-ref", "refs/remotes/origin/feature/remote", "feature/x"]);
         for (model_branch, guide) in [
             ("main", "base"),
             ("feature/x", "changed"),
+            ("feature/ahead", "ahead"),
+            ("feature/remote", "remote"),
             ("feature/merged", "also changed"),
             ("feature/same", "base"),
             ("no-code-branch", "changed"),
         ] {
             put(&rig, model_branch, guide, &Expected::Absent, None).expect(name);
         }
-        let layers = canvas_app::layer_branches(rig.store.as_ref(), &rig.project, &branch("main")).expect(name);
-        let names: Vec<String> = layers.iter().map(|l| l.branch.to_string()).collect();
-        assert_eq!(names, ["feature/x"], "{name}");
+        let discover = |remote| canvas_app::layer_branches(rig.store.as_ref(), &rig.project, &branch("main"), remote);
+        let names = |found: Vec<canvas_app::LayerBranch>| -> Vec<String> {
+            found.iter().map(|l| l.branch.to_string()).collect()
+        };
+        let layers = discover(false).expect(name);
+        assert_eq!(names(layers.clone()), ["feature/ahead", "feature/x"], "{name}");
+        assert_eq!(names(discover(true).expect(name)), ["feature/ahead", "feature/remote", "feature/x"], "{name}");
         let content = rig.store.content_at(&ModelAt::Branch(&branch("feature/x"))).expect(name);
-        assert_eq!(Some(layers[0].content.clone()), content, "{name}");
+        assert_eq!(Some(layers[1].content.clone()), content, "{name}");
         assert_ne!(Some(ContentId::of_files(&model_files("x"))), content, "{name}: git content ids are tree hashes");
     }
 }
@@ -301,10 +338,10 @@ fn test_layer_branches_are_the_unmerged_branches_whose_model_differs_from_the_ba
 #[test]
 fn test_layer_branches_need_a_base_model_and_a_base_code_branch() {
     let rig = hidden_refs();
-    let none = canvas_app::layer_branches(rig.store.as_ref(), &rig.project, &branch("main"));
+    let none = canvas_app::layer_branches(rig.store.as_ref(), &rig.project, &branch("main"), false);
     assert!(matches!(none, Err(Error::NoStoredModel { .. })), "{none:?}");
     put(&rig, "main", "base", &Expected::Absent, None).expect("write");
-    let unborn = canvas_app::layer_branches(rig.store.as_ref(), &rig.project, &branch("main"));
+    let unborn = canvas_app::layer_branches(rig.store.as_ref(), &rig.project, &branch("main"), false);
     assert!(matches!(unborn, Err(Error::BranchNotFound(_))), "{unborn:?}");
 }
 
@@ -312,7 +349,10 @@ fn test_layer_branches_need_a_base_model_and_a_base_code_branch() {
 fn test_freshness_of_a_stored_model_follows_the_project_branch() {
     let rig = hidden_refs();
     let described = commit_file(rig.project_path(), "a.txt");
-    put(&rig, "main", "one", &Expected::Absent, Some(&state(1, &described))).expect("write");
+    let mut meta = state(1, &described);
+    let identity = ProjectIdentity::of_project(None, rig.project.toplevel()).expect("identity");
+    meta.describes = Some(Describes::new(identity, &described).expect("describes"));
+    put(&rig, "main", "one", &Expected::Absent, Some(&meta)).expect("write");
     let stored = rig.store.read(&ModelAt::Working { branch: &branch("main") }).expect("read").expect("stored");
     let describes = stored.meta.expect("meta").describes.expect("describes");
     let head = commit_file(rig.project_path(), "b.txt");
@@ -321,7 +361,7 @@ fn test_freshness_of_a_stored_model_follows_the_project_branch() {
 }
 
 #[test]
-fn test_a_model_commit_with_hostile_trailers_is_refused_on_read() {
+fn test_git_store_refuses_hostile_trailers_on_read() {
     let rig = hidden_refs();
     put(&rig, "main", "one", &Expected::Absent, None).expect("write");
     let repo = rig.project_path();
@@ -333,7 +373,7 @@ fn test_a_model_commit_with_hostile_trailers_is_refused_on_read() {
 }
 
 #[test]
-fn test_a_model_commit_without_a_canvas_directory_is_a_layout_error() {
+fn test_git_store_refuses_a_commit_without_a_canvas_directory() {
     let rig = hidden_refs();
     let repo = rig.project_path();
     let empty_tree = git_in(repo, &["mktree"]);
@@ -344,7 +384,7 @@ fn test_a_model_commit_without_a_canvas_directory_is_a_layout_error() {
 }
 
 #[test]
-fn test_a_second_write_of_the_same_model_in_a_branch_is_not_a_new_commit() {
+fn test_git_store_second_write_of_the_same_model_is_not_a_new_commit() {
     for (name, make) in rigs() {
         let rig = make();
         let first = put(&rig, "main", "one", &Expected::Absent, Some(&state(1, &"a".repeat(40)))).expect(name);
@@ -354,4 +394,153 @@ fn test_a_second_write_of_the_same_model_in_a_branch_is_not_a_new_commit() {
         let count = git_in(rig.models_repo(), &["rev-list", "--all", "--count"]);
         assert_eq!(count, "1", "{name}");
     }
+}
+
+#[test]
+fn test_git_stores_refuse_hostile_trees_on_read() {
+    let rigs: [(&str, MakeRigWith); 2] = [("hidden-refs", hidden_refs_with), ("sidecar", sidecar_with)];
+    for (name, make) in rigs {
+        let small = StoreConfig {
+            model_limits: canvas_app::ModelLimits { max_bytes: 4096, ..canvas_app::ModelLimits::default() },
+            ..StoreConfig::default()
+        };
+        let rig = make(small);
+        put(&rig, "main", "one", &Expected::Absent, None).expect(name);
+        let repo = rig.models_repo();
+        let big = plumbing(repo, &["hash-object", "-w", "--stdin"], &"x".repeat(8192));
+        let link = plumbing(repo, &["hash-object", "-w", "--stdin"], "/etc/passwd");
+        let stray = plumbing(repo, &["hash-object", "-w", "--stdin"], "stray");
+        let gitlink = "a".repeat(40);
+        let cases = [
+            ("symlink", format!("120000 blob {link}\tevil"), String::new(), "UnsupportedEntry"),
+            ("gitlink", format!("160000 commit {gitlink}\tmod"), String::new(), "UnsupportedEntry"),
+            ("oversized blob", format!("100644 blob {big}\tbig.txt"), String::new(), "ModelTooLarge"),
+            ("sibling", String::new(), format!("100644 blob {stray}\tREADME\n"), "StoreLayout"),
+        ];
+        for (why, entries, extra, want) in cases {
+            forge(repo, &model_ref(name, "evil"), &entries, &extra);
+            let result = rig.store.read(&ModelAt::Branch(&branch("evil")));
+            let got = match &result {
+                Err(Error::UnsupportedEntry(_)) => "UnsupportedEntry",
+                Err(Error::ModelTooLarge { .. }) => "ModelTooLarge",
+                Err(Error::StoreLayout { .. }) => "StoreLayout",
+                other => panic!("{name} {why}: {other:?}"),
+            };
+            assert_eq!(got, want, "{name} {why}");
+        }
+    }
+}
+
+#[test]
+fn test_sidecar_refuses_a_plain_clone_of_its_remote() {
+    let rig = sidecar();
+    let remote = rig._keep[0].path().display().to_string();
+    let elsewhere = tempfile::tempdir().expect("temp dir");
+    let theirs = elsewhere.path().join("their-clone");
+    git_in(elsewhere.path(), &["clone", "-q", &remote, theirs.to_str().expect("utf8")]);
+    let spec: StoreSpec = format!("sidecar:{remote}").parse().expect("spec");
+    let result = StoreRegistry::builtin().open(
+        &spec,
+        rig.project.clone(),
+        Some(theirs.clone()),
+        StoreConfig::default(),
+        Services::system().expect("services"),
+    );
+    assert!(matches!(result, Err(Error::StoreLayout { .. })), "a user's own clone: {:?}", result.err());
+    assert_eq!(git_in(&theirs, &["for-each-ref"]), "", "its refs were not touched");
+}
+
+#[test]
+fn test_sidecar_creates_nothing_until_the_first_write() {
+    let rig = sidecar();
+    let clone = rig.clone.clone().expect("clone");
+    assert!(rig.store.read(&ModelAt::Branch(&branch("main"))).expect("read").is_none());
+    assert!(rig.store.branches().expect("branches").is_empty());
+    assert!(!clone.exists(), "reading made the working copy");
+    put(&rig, "main", "one", &Expected::Absent, None).expect("write");
+    assert!(clone.join(".git").is_dir());
+    let mode = fs::metadata(&clone).expect("meta").permissions();
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777, 0o700);
+    let siblings: Vec<_> = fs::read_dir(clone.parent().expect("parent")).expect("read").collect();
+    assert_eq!(siblings.len(), 1, "no staging directory is left: {siblings:?}");
+}
+
+#[test]
+fn test_sidecar_first_writers_racing_share_one_working_copy() {
+    let rig = sidecar();
+    let clone = rig.clone.clone().expect("clone");
+    let remote = rig._keep[0].path().display().to_string();
+    let spec: StoreSpec = format!("sidecar:{remote}").parse().expect("spec");
+    let stores: Vec<Arc<dyn ModelStore>> = (0..4)
+        .map(|_| {
+            StoreRegistry::builtin()
+                .open(
+                    &spec,
+                    rig.project.clone(),
+                    Some(clone.clone()),
+                    StoreConfig::default(),
+                    Services::system().expect("services"),
+                )
+                .expect("open")
+        })
+        .collect();
+    let start = std::sync::Barrier::new(stores.len());
+    std::thread::scope(|scope| {
+        for (index, store) in stores.iter().enumerate() {
+            let (start, files) = (&start, model_files("one"));
+            scope.spawn(move || {
+                start.wait();
+                let name = branch(&format!("b{index}"));
+                let req = WriteRequest {
+                    branch: &name,
+                    files: &files,
+                    meta: None,
+                    expected: &Expected::Absent,
+                    when_ms: NOW_MS,
+                };
+                store.write(&req).expect("every racer writes its branch");
+            });
+        }
+    });
+    let all = stores[0].branches().expect("branches");
+    assert_eq!(all.len(), 4, "{all:?}");
+    let siblings: Vec<_> = fs::read_dir(clone.parent().expect("parent")).expect("read").collect();
+    assert_eq!(siblings.len(), 1, "no staging directory is left: {siblings:?}");
+}
+
+#[test]
+fn test_sidecar_failed_creation_leaves_nothing_behind() {
+    let rig = sidecar();
+    let locked = tempfile::tempdir().expect("temp dir");
+    let clone = locked.path().join("clone");
+    let remote = rig._keep[0].path().display().to_string();
+    let spec: StoreSpec = format!("sidecar:{remote}").parse().expect("spec");
+    let store = StoreRegistry::builtin()
+        .open(
+            &spec,
+            rig.project.clone(),
+            Some(clone.clone()),
+            StoreConfig::default(),
+            Services::system().expect("services"),
+        )
+        .expect("open");
+    let mut readonly = fs::metadata(locked.path()).expect("meta").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut readonly, 0o500);
+    fs::set_permissions(locked.path(), readonly.clone()).expect("lock");
+    let result = put_to(&*store, "main");
+    std::os::unix::fs::PermissionsExt::set_mode(&mut readonly, 0o700);
+    fs::set_permissions(locked.path(), readonly).expect("unlock");
+    assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
+    assert_eq!(fs::read_dir(locked.path()).expect("read").count(), 0, "nothing was left");
+}
+
+fn put_to(store: &dyn ModelStore, on: &str) -> Result<canvas_app::Revision, Error> {
+    let files = model_files("one");
+    store.write(&WriteRequest {
+        branch: &branch(on),
+        files: &files,
+        meta: None,
+        expected: &Expected::Absent,
+        when_ms: NOW_MS,
+    })
 }
