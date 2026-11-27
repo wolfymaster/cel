@@ -1095,8 +1095,44 @@ fn layer_name_problem(name: &str) -> Result<(), String> {
     validate_layer_name(name).map_err(|e| e.to_string())
 }
 
-/// `text` with the userinfo of every URL in it removed: a failure message must not carry the
-/// credentials of the remote it is about.
+/// `text` with the userinfo and the query string of every URL in it removed: a failure message
+/// must not carry the credentials of the remote it is about, nor a token passed in its query.
 fn redact(text: &str) -> String {
-    text.split(' ').map(strip_userinfo).collect::<Vec<_>>().join(" ")
+    text.split(' ').map(redact_word).collect::<Vec<_>>().join(" ")
+}
+
+fn redact_word(word: &str) -> String {
+    let stripped = strip_userinfo(word);
+    if !stripped.contains("://") {
+        return stripped;
+    }
+    let Some(query) = stripped.find(['?', '#']) else {
+        return stripped;
+    };
+    // Whatever closes the quoting of the URL in the message (`'...':`) stays.
+    let closing = stripped.len() - stripped.trim_end_matches(['\'', '"', ':', ',', '.', ')']).len();
+    format!("{}{}", &stripped[..query], &stripped[stripped.len() - closing..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+
+    #[test]
+    fn test_redact_removes_userinfo_and_queries_from_urls_in_messages() {
+        let table = [
+            (
+                "userinfo",
+                "unable to access 'https://user:tok@host/x.git': refused",
+                "unable to access 'https://host/x.git': refused",
+            ),
+            ("query", "fatal: 'https://host/x.git?token=abc' failed", "fatal: 'https://host/x.git' failed"),
+            ("both", "https://u:p@host/x?k=v#f", "https://host/x"),
+            ("not a url", "what? no#thing", "what? no#thing"),
+            ("scp form", "git@host:o/r.git", "git@host:o/r.git"),
+        ];
+        for (name, input, expected) in table {
+            assert_eq!(redact(input), expected, "{name}");
+        }
+    }
 }

@@ -366,3 +366,24 @@ fn test_store_watcher_standing_is_not_recomputed_while_nothing_moved() {
     rig.refresh();
     assert!(reads.load(Ordering::SeqCst) > after_first, "a local edit recomputes it");
 }
+
+#[test]
+fn test_store_watcher_failed_fetch_shows_no_credentials_in_warnings_or_standing() {
+    let world = World::new(WorldKind::HiddenRefs);
+    let peer = git_peer(GitKind::HiddenRefs, world.bare_path(), 1);
+    project_with_main(&peer);
+    put_model(&peer, "main", "guide", None);
+    // Nothing listens on port 1 of the loopback: the fetch fails at once, without a network.
+    let url = "https://user:sekrit@127.0.0.1:1/models.git?token=hunter2";
+    git_in(&peer.project_dir, &["remote", "set-url", "origin", url]);
+    let config = RepoConfig { fetch_interval: Some(FETCH_EVERY), ..RepoConfig::default() };
+    let mut rig = Rig::new(peer, config, true);
+
+    let report = rig.refresh();
+    let standing = rig.watcher.sync_status().clone();
+    let said = format!("{:?} {:?}", report.warnings, standing.problem);
+    assert!(said.contains("failed"), "the fetch failure is reported: {said}");
+    for secret in ["sekrit", "hunter2", "user:"] {
+        assert!(!said.contains(secret), "{secret} leaked: {said}");
+    }
+}
