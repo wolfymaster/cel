@@ -27,7 +27,7 @@ const DEFAULT_SSE_KEEP_ALIVE: Duration = Duration::from_secs(15);
 const DEFAULT_STREAM_QUEUE: usize = 64;
 
 /// Raw command line. Sources and layer names are parsed by clap through their `FromStr`;
-/// `ServerConfig::try_from` checks what spans arguments.
+/// `ServerConfig::from_cli` checks what spans arguments.
 #[derive(Debug, Parser)]
 #[command(
     name = "canvas-server",
@@ -64,8 +64,8 @@ pub struct Cli {
     pub store: Option<String>,
 
     /// The store branch whose sync state the page header shows; the default branch when absent.
-    /// Only with --project or --repo.
-    #[arg(long, value_name = "BRANCH", conflicts_with = "base")]
+    /// Only with --project: --repo serves the project's own `.canvas/`, which has no branches of its own.
+    #[arg(long, value_name = "BRANCH", conflicts_with_all = ["base", "repo"])]
     pub branch: Option<String>,
 
     /// Name of the default branch, overriding the manifest and git's own hints. Only with --repo.
@@ -76,7 +76,8 @@ pub struct Cli {
     #[arg(long, conflicts_with = "base")]
     pub include_remote: bool,
 
-    /// Also offer the uncommitted `.canvas/` of the working tree as the layer `HEAD`. Only with --repo.
+    /// Also offer the uncommitted `.canvas/` of the working tree as the layer `HEAD`. Only for the
+    /// project's own `.canvas/` (--repo, or --project with the in-repo store).
     #[arg(long, conflicts_with = "base")]
     pub include_working_tree: bool,
 
@@ -197,6 +198,14 @@ pub enum ConfigError {
     RepoPath { flag: &'static str, path: PathBuf },
     #[error("--layer-store {0} needs --repo or --project: only a repository can hold layer state")]
     LayerStoreNeedsRepo(LayerStoreKind),
+    #[error("--store needs --project: --repo always serves the project's own .canvas/ and --base reads fixed sources")]
+    StoreNeedsProject,
+    #[error("--branch needs --project: --repo serves the project's own .canvas/ and --base has no store")]
+    BranchNeedsProject,
+    #[error(
+        "--include-working-tree needs the in-repo store, but the model is kept in {store}: the uncommitted .canvas/ of the working tree is not part of that store"
+    )]
+    WorkingTreeNeedsInRepo { store: String },
     #[error("--store: {0}")]
     Store(#[source] Box<AppError>),
     #[error("--branch: {0}")]
@@ -207,10 +216,10 @@ pub enum ConfigError {
     AllowedHost(String),
 }
 
-impl TryFrom<Cli> for ServerConfig {
-    type Error = ConfigError;
-
-    fn try_from(cli: Cli) -> Result<Self, ConfigError> {
+impl ServerConfig {
+    /// Checks what spans the arguments of `cli`. `env` is the process environment the model store
+    /// is resolved in (home directory, credentials for remotes), read once by the caller.
+    pub fn from_cli(cli: Cli, env: StoreEnv) -> Result<Self, ConfigError> {
         let (repo, in_repo) = match (cli.repo, cli.project) {
             (Some(path), None) => (Some(path), true),
             (None, project) => (project, false),
@@ -219,8 +228,11 @@ impl TryFrom<Cli> for ServerConfig {
         };
         let source = match (cli.base, repo) {
             (Some(base), None) => {
-                if cli.store.is_some() || cli.branch.is_some() {
-                    return Err(ConfigError::ModelSource);
+                if cli.store.is_some() {
+                    return Err(ConfigError::StoreNeedsProject);
+                }
+                if cli.branch.is_some() {
+                    return Err(ConfigError::BranchNeedsProject);
                 }
                 if let Some(kind @ LayerStoreKind::Store) = cli.layer_store {
                     return Err(ConfigError::LayerStoreNeedsRepo(kind));
@@ -234,13 +246,16 @@ impl TryFrom<Cli> for ServerConfig {
                     return Err(ConfigError::RepoPath { flag, path });
                 }
                 if in_repo && cli.store.is_some() {
-                    return Err(ConfigError::ModelSource);
+                    return Err(ConfigError::StoreNeedsProject);
+                }
+                if in_repo && cli.branch.is_some() {
+                    return Err(ConfigError::BranchNeedsProject);
                 }
                 let spec =
                     cli.store.as_deref().map(str::parse).transpose().map_err(|e| ConfigError::Store(Box::new(e)))?;
                 let branch =
                     cli.branch.as_deref().map(str::parse).transpose().map_err(|e| ConfigError::Branch(Box::new(e)))?;
-                let store = Box::new(StoreChoice { spec, in_repo, branch, env: StoreEnv::from_process() });
+                let store = Box::new(StoreChoice { spec, in_repo, branch, env });
                 let defaults = RepoConfig::default();
                 let config = RepoConfig {
                     poll_interval: cli.poll_interval.map_or(defaults.poll_interval, Duration::from_secs),

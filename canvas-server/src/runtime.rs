@@ -121,21 +121,31 @@ fn repo_app(
     path: &Path,
     config: RepoConfig,
     choice: StoreChoice,
-) -> Result<(LiveApp, RepoWatcher<SystemClock>), AppError> {
+) -> Result<(LiveApp, RepoWatcher<SystemClock>), ServerError> {
+    let app = |e: AppError| ServerError::App(Box::new(e));
     let app_config = AppConfig::default();
-    let project = GitRepo::new(path, &app_config, &config)?;
+    let project = GitRepo::new(path, &app_config, &config).map_err(app)?;
     let StoreChoice { spec, in_repo, branch, env } = choice;
     let resolved = if in_repo {
         ResolvedStore {
-            spec: StoreSpec::new(BackendId::IN_REPO.as_str(), "")?,
+            spec: StoreSpec::new(BackendId::IN_REPO.as_str(), "").map_err(app)?,
             origin: ConfigOrigin::Flag,
             working_copy: None,
         }
     } else {
-        load_store_choice(spec.as_ref(), &project, &env)?
+        load_store_choice(spec.as_ref(), &project, &env).map_err(app)?
     };
-    let wiring = StoreWiring { resolved, env, config: StoreConfig::default(), services: Services::system()?, branch };
-    live_repo_app(project, wiring, config, app_config)
+    if config.include_working_tree && resolved.spec.backend() != BackendId::IN_REPO.as_str() {
+        return Err(ConfigError::WorkingTreeNeedsInRepo { store: resolved.spec.to_string() }.into());
+    }
+    let wiring = StoreWiring {
+        resolved,
+        env,
+        config: StoreConfig::default(),
+        services: Services::system().map_err(app)?,
+        branch,
+    };
+    live_repo_app(project, wiring, config, app_config).map_err(app)
 }
 
 /// Repo mode's polling, started when the server starts serving.
@@ -165,13 +175,14 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, ServerErro
     let source = config.source.clone();
     // Loading shells out to git, so it stays off the async threads.
     let (app, watcher) = tokio::task::spawn_blocking(move || match source {
-        ModelSource::Fixed { base, layers } => live_app(&base, &layers, AppConfig::default()).map(|app| (app, None)),
+        ModelSource::Fixed { base, layers } => live_app(&base, &layers, AppConfig::default())
+            .map(|app| (app, None))
+            .map_err(|e| ServerError::App(Box::new(e))),
         ModelSource::Repo { path, config, store } => {
             repo_app(&path, config, *store).map(|(app, watcher)| (app, Some(watcher)))
         }
     })
-    .await?
-    .map_err(|e| ServerError::App(Box::new(e)))?;
+    .await??;
     let app = Arc::new(app);
     let state = ServerState::new(app.clone(), config.layout.clone(), config.stream.clone())?;
     let shutdown = state.shutdown_token();

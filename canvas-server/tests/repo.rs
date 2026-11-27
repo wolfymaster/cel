@@ -10,7 +10,7 @@ use canvas_app::{
 };
 use canvas_core::AreaDef;
 use canvas_core::{Canvas, Conventions, ExtractSettings, Manifest, Model, Project, Vocabulary, serialize_canvas};
-use canvas_server::{Cli, ServerConfig};
+use canvas_server::{Cli, ConfigError, ServerConfig};
 use clap::Parser;
 use common::*;
 use rmcp::model::{CallToolRequestParams, JsonObject};
@@ -109,7 +109,7 @@ async fn serve_repo_with(model: &[&str], extra_args: &[&str]) -> Served {
             .chain(extra_args.iter().copied()),
     )
     .expect("cli parses");
-    let config = ServerConfig::try_from(cli).expect("config validates");
+    let config = ServerConfig::from_cli(cli, canvas_app::StoreEnv::default()).expect("config validates");
     let prepared =
         tokio::time::timeout(WAIT, canvas_server::prepare(&config)).await.expect("prepares in time").expect("prepares");
     let addr = prepared.local_addr().expect("addr");
@@ -409,7 +409,12 @@ async fn test_working_tree_layer_with_another_store_is_a_startup_error() {
         "--include-working-tree",
     ])
     .expect("cli parses");
-    let config = ServerConfig::try_from(cli).expect("config validates");
-    let refused = canvas_server::prepare(&config).await.err().expect("refused").to_string();
-    assert!(refused.contains("include_working_tree"), "{refused}");
+    let config = ServerConfig::from_cli(cli, canvas_app::StoreEnv::default()).expect("config validates");
+    let refused = canvas_server::prepare(&config).await.err().expect("refused");
+    assert!(
+        matches!(refused, canvas_server::ServerError::Config(ConfigError::WorkingTreeNeedsInRepo { .. })),
+        "{refused}"
+    );
+    let said = refused.to_string();
+    assert!(said.contains("--include-working-tree") && said.contains("local-dir"), "{said}");
 }

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use canvas_app::StoreEnv;
-use canvas_server::{Cli as ServerCli, ModelSource, ServerConfig};
+use canvas_server::{Cli as ServerCli, ServerConfig};
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -49,11 +49,7 @@ pub fn server_config(repo: &Repo, cli: &Cli, args: &ServeArgs, env: &StoreEnv) -
         }
     }
     let server_cli = ServerCli::try_parse_from(argv).map_err(|e| Error::Usage(e.to_string()))?;
-    let mut config = ServerConfig::try_from(server_cli)?;
-    if let ModelSource::Repo { store, .. } = &mut config.source {
-        store.env = env.clone();
-    }
-    Ok(config)
+    Ok(ServerConfig::from_cli(server_cli, env.clone())?)
 }
 
 /// Serves until SIGINT or SIGTERM, then shuts down gracefully.
