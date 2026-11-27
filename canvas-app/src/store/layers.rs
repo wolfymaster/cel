@@ -12,7 +12,7 @@ const MAX_LAYER_NAME_LEN: usize = 100;
 
 /// Checks that `name` is usable as a branch-like layer name: 1 to 100 characters of
 /// `[A-Za-z0-9._/-]`, starting with a letter or digit, with no `..`, no empty path segment, no
-/// segment starting with `.`, and no trailing `/`, `.` or `.lock`.
+/// segment starting with `.` or ending with `.lock`, and no trailing `/` or `.`.
 pub fn validate_layer_name(name: &str) -> Result<(), Error> {
     let invalid = |reason: &str| Err(Error::InvalidLayerName { name: name.to_owned(), reason: reason.to_owned() });
     if name.is_empty() || name.len() > MAX_LAYER_NAME_LEN {
@@ -30,8 +30,8 @@ pub fn validate_layer_name(name: &str) -> Result<(), Error> {
     if name.split('/').any(|segment| segment.is_empty() || segment.starts_with('.')) {
         return invalid("segments must be non-empty and must not start with '.'");
     }
-    if name.ends_with('.') || name.ends_with(".lock") {
-        return invalid("must not end with '.' or '.lock'");
+    if name.ends_with('.') || name.split('/').any(|segment| segment.ends_with(".lock")) {
+        return invalid("must not end with '.', and no segment may end with '.lock'");
     }
     Ok(())
 }
