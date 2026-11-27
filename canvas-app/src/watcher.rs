@@ -837,12 +837,19 @@ impl<C: Clock> RepoWatcher<C> {
             return;
         }
         self.last_fetch_ms = Some(now);
-        match self.repo.fetch(true) {
-            Ok(()) => {
+        // A project with no `origin` has no code to fetch; the store's own remote is still fetched below.
+        let fetched = match self.repo.origin_url() {
+            Ok(None) => None,
+            Ok(Some(_)) => Some(self.repo.fetch(true)),
+            Err(e) => Some(Err(e)),
+        };
+        match fetched {
+            None => {}
+            Some(Ok(())) => {
                 report.fetched = true;
                 self.fetch_failure = None;
             }
-            Err(e) => {
+            Some(Err(e)) => {
                 let reason = redact(&e.to_string());
                 if self.fetch_failure.as_ref() != Some(&reason) {
                     report.warnings.push(format!("fetch failed: {reason}"));

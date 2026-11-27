@@ -387,3 +387,16 @@ fn test_store_watcher_failed_fetch_shows_no_credentials_in_warnings_or_standing(
         assert!(!said.contains(secret), "{secret} leaked: {said}");
     }
 }
+
+#[test]
+fn test_store_watcher_without_a_project_origin_fetches_the_store_and_does_not_warn() {
+    let (_world, a, mut b) = shared(GitKind::Sidecar);
+    assert!(git_in(&b.peer.project_dir, &["remote"]).is_empty(), "the project has no remote");
+    put_model(&a, "main", "from a", None);
+    sync(&a).push(&branch("main")).expect("push");
+
+    b.clock.set(100_000);
+    let report = b.refresh();
+    assert!(report.warnings.is_empty(), "{report:?}");
+    assert_eq!(report.fast_forwarded, ["main"], "the store was still fetched: {report:?}");
+}
