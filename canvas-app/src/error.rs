@@ -88,6 +88,36 @@ pub enum Error {
     CorruptRecord { layer: String, reason: String },
     #[error("unknown layer store {0:?}: expected \"memory\" or \"git\"")]
     UnknownLayerStore(String),
+    #[error("unknown store backend {backend:?}: expected one of {known}")]
+    UnknownBackend { backend: String, known: String },
+    #[error("store backend {0:?} is registered twice")]
+    DuplicateBackend(String),
+    #[error("invalid store spec {input:?}: {reason}")]
+    InvalidStoreSpec { input: String, reason: &'static str },
+    #[error("a store location must not contain a password: keep credentials in the keychain or a credential helper")]
+    SecretInLocation,
+    #[error("store config {path}: {reason}")]
+    StoreConfigFile { path: String, reason: String },
+    #[error("invalid {kind} {value:?}: {reason}")]
+    InvalidStoreValue { kind: &'static str, value: String, reason: &'static str },
+    #[error("invalid branch name {name:?}: {reason}")]
+    InvalidBranch { name: String, reason: String },
+    #[error("the model of branch {branch} changed since it was read; nothing was written")]
+    StaleModel { branch: String },
+    #[error("{0} already exists; the model is never overwritten")]
+    ModelExists(String),
+    #[error("no model is stored for branch {branch}")]
+    NoStoredModel { branch: String },
+    #[error("the model of branch {branch} is history in git and cannot be removed through a store")]
+    ReadOnlyBranch { branch: String },
+    #[error("HEAD is detached: there is no current branch")]
+    DetachedHead,
+    #[error("{0} is not a plain directory; canvas will not write through it")]
+    UnsafeCanvasDir(String),
+    #[error("store {path} is unusable: {reason}")]
+    StoreLayout { path: String, reason: String },
+    #[error("branch {branch} is being written by someone else (lock held until {expires_ms} ms since the epoch)")]
+    Locked { branch: String, expires_ms: u64 },
     #[error("layer store failed")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("fact source failed")]

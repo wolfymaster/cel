@@ -148,7 +148,22 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::InvalidPath { .. }
         | AppError::DefaultBranchCycle(_)
         | AppError::InvalidTreeHash { .. }
-        | AppError::GitOutput { .. } => CODE_INTERNAL,
+        | AppError::GitOutput { .. }
+        | AppError::UnknownBackend { .. }
+        | AppError::DuplicateBackend(_)
+        | AppError::InvalidStoreSpec { .. }
+        | AppError::SecretInLocation
+        | AppError::StoreConfigFile { .. }
+        | AppError::InvalidStoreValue { .. }
+        | AppError::InvalidBranch { .. }
+        | AppError::StaleModel { .. }
+        | AppError::ModelExists(_)
+        | AppError::NoStoredModel { .. }
+        | AppError::ReadOnlyBranch { .. }
+        | AppError::DetachedHead
+        | AppError::UnsafeCanvasDir(_)
+        | AppError::StoreLayout { .. }
+        | AppError::Locked { .. } => CODE_INTERNAL,
     }
 }
 

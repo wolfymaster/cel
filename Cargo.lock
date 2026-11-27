@@ -241,6 +241,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
  "xxhash-rust",
 ]
 

@@ -1222,3 +1222,26 @@ fn test_refresh_with_the_memory_store_never_touches_the_canvas_refs() {
     assert_eq!(left.len(), planted.len(), "{left:?}");
     assert!(rig.refresh().pruned.is_empty());
 }
+
+#[test]
+fn test_origin_url_and_current_branch_follow_the_repository() {
+    let fixture = Fixture::new("trunk", None);
+    let repo = GitRepo::new(fixture.path(), &AppConfig::default(), &RepoConfig::default()).expect("repo");
+    assert_eq!(repo.origin_url().expect("no origin"), None);
+    assert_eq!(repo.current_branch().expect("branch"), "trunk");
+
+    fixture.git(&["remote", "add", "origin", "https://example.com/o/r.git"]);
+    assert_eq!(repo.origin_url().expect("origin").as_deref(), Some("https://example.com/o/r.git"));
+
+    fixture.git(&["checkout", "-q", "--detach"]);
+    assert!(matches!(repo.current_branch(), Err(Error::DetachedHead)));
+}
+
+#[test]
+fn test_current_branch_names_the_branch_of_a_repository_without_commits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let status = Command::new("git").args(["init", "-q", "-b", "fresh"]).arg(dir.path()).status().expect("git");
+    assert!(status.success());
+    let repo = GitRepo::new(dir.path(), &AppConfig::default(), &RepoConfig::default()).expect("repo");
+    assert_eq!(repo.current_branch().expect("branch"), "fresh");
+}

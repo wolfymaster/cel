@@ -1,0 +1,53 @@
+//! The interface every model store implements.
+
+use super::types::{BackendId, BranchName, CanvasFiles, ContentId, ModelAt, Revision, StoredModel, WriteRequest};
+use crate::error::Error;
+use crate::repo::{check_repo_path, load_canvas};
+
+/// Directory every model file lives under, in every store.
+pub(crate) const CANVAS_PREFIX: &str = ".canvas/";
+
+/// Where a project's architecture model is kept, one model per branch.
+///
+/// Contract: files that come back have passed the same checks as `read_canvas_dir` (regular
+/// UTF-8 files only) but callers still parse them. `write` checks every key and that the whole
+/// set loads as a model, before touching storage; it is atomic with its `Expected` check, so a
+/// failed check (`StaleModel`, `ModelExists`) changes nothing; and writing what is already
+/// stored changes nothing and returns the current revision.
+pub trait ModelStore: Send + Sync {
+    fn backend(&self) -> BackendId;
+
+    /// Where the model is kept. Untrusted text: callers escape and shorten it.
+    fn location(&self) -> &str;
+
+    /// Branches that hold a model, sorted.
+    fn branches(&self) -> Result<Vec<BranchName>, Error>;
+
+    /// The content id of the model at `at`, without reading its files when the store can tell
+    /// cheaply; `None` when there is no model there.
+    fn content_at(&self, at: &ModelAt<'_>) -> Result<Option<ContentId>, Error>;
+
+    /// The model at `at`, or `None` when there is none.
+    fn read(&self, at: &ModelAt<'_>) -> Result<Option<StoredModel>, Error>;
+
+    /// Stores `req.files` as the model of `req.branch` and returns its revision.
+    fn write(&self, req: &WriteRequest<'_>) -> Result<Revision, Error>;
+
+    /// Removes the model of `branch` if it is still at `expected`. Fails with `NoStoredModel`
+    /// when there is none and `StaleModel` when it moved on. `when_ms` is the caller's clock, as in
+    /// `WriteRequest`.
+    fn delete(&self, branch: &BranchName, expected: &Revision, when_ms: u64) -> Result<(), Error>;
+}
+
+/// Checks a file set before it is stored: every key is a safe `.canvas/` path and the set loads
+/// as a model. For implementers of `ModelStore::write`.
+pub fn check_canvas_files(files: &CanvasFiles) -> Result<(), Error> {
+    for path in files.keys() {
+        check_repo_path(path)?;
+        if !path.starts_with(CANVAS_PREFIX) {
+            return Err(Error::InvalidPath { path: path.clone(), reason: "must be under .canvas/" });
+        }
+    }
+    load_canvas(files)?;
+    Ok(())
+}

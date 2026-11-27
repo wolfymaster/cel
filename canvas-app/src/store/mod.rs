@@ -1,8 +1,43 @@
 //! Where models and layer records are kept.
 
+mod in_repo;
 mod layers;
+mod local_dir;
+mod model_store;
+mod registry;
+mod resolve;
+mod types;
 
+pub use in_repo::InRepoStore;
 pub use layers::{
     GitLayerStore, InMemoryLayerStore, LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Pruned,
     validate_layer_name,
 };
+pub use local_dir::LocalDirStore;
+pub use model_store::{ModelStore, check_canvas_files};
+pub use registry::{StoreContext, StoreFactory, StoreRegistry};
+pub use resolve::{
+    ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
+};
+pub use types::{
+    BackendId, BranchName, CanvasFiles, ContentId, Describes, Expected, Lineage, ModelAt, ProjectIdentity, Revision,
+    Serial, StateMeta, StoreSpec, StoredModel, WriteRequest,
+};
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use std::path::Path;
+
+    use canvas_extract::{GitConfig, run_git};
+
+    use crate::config::{AppConfig, RepoConfig};
+    use crate::repo::GitRepo;
+
+    /// A fresh git repository on branch `main`, with no commits.
+    pub(crate) fn scratch_repo() -> (tempfile::TempDir, GitRepo) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        run_git(dir.path(), &["init", "-q", "-b", "main"], &GitConfig::default()).expect("git init");
+        let repo = GitRepo::new(Path::new(dir.path()), &AppConfig::default(), &RepoConfig::default()).expect("repo");
+        (dir, repo)
+    }
+}

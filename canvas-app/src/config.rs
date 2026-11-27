@@ -11,6 +11,8 @@ pub const MAX_EVENT_CAPACITY: usize = 65_536;
 const DEFAULT_SEARCH_LIMIT: usize = 50;
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_READ_CACHE_ENTRIES: usize = 64;
+/// Writing a model takes milliseconds; five minutes only matters to free a lock a crash left.
+const DEFAULT_LOCK_TTL: Duration = Duration::from_secs(300);
 /// A fetch over a slow link may take a while, but one that takes this long is stuck.
 const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -89,6 +91,30 @@ impl fmt::Display for LayerStoreKind {
     }
 }
 
+/// Tunables of the model stores. `Default` holds the production values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreConfig {
+    /// How long a writer's lock on a branch holds before another writer may take it over, which
+    /// is what frees a branch after a writer died holding the lock.
+    pub lock_ttl: Duration,
+}
+
+impl Default for StoreConfig {
+    fn default() -> Self {
+        Self { lock_ttl: DEFAULT_LOCK_TTL }
+    }
+}
+
+impl StoreConfig {
+    /// Fails when a zero TTL would make every lock expire at once.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.lock_ttl.is_zero() {
+            return Err(Error::InvalidConfig("lock_ttl must be greater than zero"));
+        }
+        Ok(())
+    }
+}
+
 /// Tunables of repo mode: how often the repository is polled and what counts as a layer. Git
 /// deadlines come from `AppConfig::git_timeout`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,5 +177,17 @@ impl RepoConfig {
             return Err(Error::InvalidConfig("default_branch must not be blank or start with '-'"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_store_config_defaults_validate_and_zero_ttl_fails() {
+        assert!(StoreConfig::default().validate().is_ok());
+        let zero = StoreConfig { lock_ttl: Duration::ZERO };
+        assert!(matches!(zero.validate(), Err(Error::InvalidConfig(_))));
     }
 }

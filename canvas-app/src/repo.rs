@@ -346,6 +346,18 @@ impl GitRepo {
         self.git_probe(&["rev-parse", "--verify", "--quiet", "--end-of-options", &reference])
     }
 
+    /// The URL of the `origin` remote, or `None` when the repository has none.
+    pub fn origin_url(&self) -> Result<Option<String>, Error> {
+        self.git_probe(&["config", "--get", "remote.origin.url"])
+    }
+
+    /// The branch `HEAD` points at, also in a repository without commits. Fails with
+    /// `DetachedHead` when `HEAD` names a commit.
+    pub fn current_branch(&self) -> Result<String, Error> {
+        let head = self.git_probe(&["symbolic-ref", "--quiet", "HEAD"])?.ok_or(Error::DetachedHead)?;
+        head.strip_prefix(LOCAL_BRANCH_PREFIX).map(str::to_owned).ok_or(Error::DetachedHead)
+    }
+
     /// The commit a layer name stands for: the local branch of that name, else the remote-tracking
     /// branch (`origin/x`), or `None`. The name `remotes/origin/x` always means the remote-tracking
     /// branch: it is how a remote layer is named when a local branch is literally called `origin/x`.
@@ -694,7 +706,7 @@ impl GitRepo {
 /// pathspec magic such as `:(top)a` or `:!a`; a file literally named that way is unreachable),
 /// containing NUL or a line break (a line break cannot be sent through `cat-file --batch`),
 /// and any empty, `.` or `..` component, which also rules out a trailing `/` and `a//b`.
-fn check_repo_path(path: &str) -> Result<(), Error> {
+pub(crate) fn check_repo_path(path: &str) -> Result<(), Error> {
     let reason = if path.is_empty() {
         "must not be empty"
     } else if path.starts_with('/') {

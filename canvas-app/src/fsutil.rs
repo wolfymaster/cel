@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
@@ -104,6 +104,53 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> Result<CreateOutcome, Error> {
     }
 }
 
+/// Creates `path` holding all of `bytes` or not at all: the content is staged in a temporary
+/// sibling and hard-linked into place, which fails when `path` exists. Unlike `create_new`, no
+/// reader can see the file half written, which is what a lock file holding its own expiry needs.
+pub fn link_new(path: &Path, bytes: &[u8]) -> Result<CreateOutcome, Error> {
+    let io = |source| Error::Io { path: path.display().to_string(), source };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(io)?;
+    }
+    let (temp, mut file) = create_temp(path).map_err(io)?;
+    let staged = file.write_all(bytes).and_then(|()| file.sync_all()).and_then(|()| fs::hard_link(&temp, path));
+    let removed = fs::remove_file(&temp);
+    match staged {
+        Ok(()) => removed.map(|()| CreateOutcome::Created).map_err(io),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            removed.map(|()| CreateOutcome::AlreadyExists).map_err(io)
+        }
+        Err(e) => Err(io(e)),
+    }
+}
+
+/// The text of the file at `path`, or `None` when it does not exist. Refuses a symlink or any
+/// other non-regular file, a file over `max_bytes` and one that is not UTF-8, all as
+/// `StoreLayout`: this reads files other people can plant.
+pub fn read_capped(path: &Path, max_bytes: u64) -> Result<Option<String>, Error> {
+    let refuse = |reason: &str| Error::StoreLayout { path: path.display().to_string(), reason: reason.to_owned() };
+    let io = |source| Error::Io { path: path.display().to_string(), source };
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
+    if !meta.is_file() {
+        return Err(refuse("not a regular file"));
+    }
+    let mut text = String::new();
+    fs::File::open(path).and_then(|file| file.take(max_bytes + 1).read_to_string(&mut text)).map_err(|e| {
+        match e.kind() {
+            io::ErrorKind::InvalidData => refuse("not valid UTF-8"),
+            _ => io(e),
+        }
+    })?;
+    if text.len() as u64 > max_bytes {
+        return Err(refuse("larger than allowed"));
+    }
+    Ok(Some(text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +202,33 @@ mod tests {
         assert_eq!(create_new(&target, b"one").unwrap(), CreateOutcome::Created);
         assert_eq!(create_new(&target, b"two").unwrap(), CreateOutcome::AlreadyExists);
         assert_eq!(fs::read_to_string(&target).unwrap(), "one");
+    }
+
+    #[test]
+    fn test_link_new_never_overwrites_and_leaves_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("lock");
+        assert_eq!(link_new(&target, b"one").unwrap(), CreateOutcome::Created);
+        assert_eq!(link_new(&target, b"two").unwrap(), CreateOutcome::AlreadyExists);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "one");
+        assert_eq!(names(dir.path()), ["lock"]);
+    }
+
+    #[test]
+    fn test_read_capped_refuses_what_it_should_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        assert_eq!(read_capped(&file, 8).unwrap(), None);
+        fs::write(&file, "12345678").unwrap();
+        assert_eq!(read_capped(&file, 8).unwrap().as_deref(), Some("12345678"));
+        fs::write(&file, "123456789").unwrap();
+        assert!(matches!(read_capped(&file, 8), Err(Error::StoreLayout { .. })));
+        fs::write(&file, [0xff, 0xfe]).unwrap();
+        assert!(matches!(read_capped(&file, 8), Err(Error::StoreLayout { .. })));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(matches!(read_capped(&link, 8), Err(Error::StoreLayout { .. })));
+        assert!(matches!(read_capped(dir.path(), 8), Err(Error::StoreLayout { .. })));
     }
 
     #[test]

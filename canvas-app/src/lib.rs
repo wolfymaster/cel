@@ -27,12 +27,12 @@ mod watcher;
 
 pub use app::{App, Applied, LayerInfo, RuleReport};
 pub use canvas_extract::CancelFlag;
-pub use config::{AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, RepoConfig};
+pub use config::{AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, RepoConfig, StoreConfig};
 pub use diagram::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, RuleMark, area_of};
 pub use error::Error;
 pub use event::{AppChange, AppEvent};
 pub use facts::{FactSource, GitFacts, NeverMerged};
-pub use fsutil::{CreateOutcome, commit_files, create_new, write_atomic};
+pub use fsutil::{CreateOutcome, commit_files, create_new, link_new, read_capped, write_atomic};
 pub use namespace::{
     CANVAS_DRAFTS_PREFIX, CANVAS_FETCH_REFSPECS, CANVAS_LAYERS_PREFIX, CANVAS_REMOTE_DRAFTS_PREFIX,
     CANVAS_REMOTE_LAYERS_PREFIX,
@@ -41,8 +41,11 @@ pub use repo::{Branch, BranchListing, CanvasRef, CanvasRefKind, GitRepo, TreeEnt
 pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};
 pub use store::{
-    GitLayerStore, InMemoryLayerStore, LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Pruned,
-    validate_layer_name,
+    BackendId, BranchName, CanvasFiles, ConfigOrigin, ConfigText, ContentId, Describes, Expected, GitLayerStore,
+    InMemoryLayerStore, InRepoStore, LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Lineage,
+    LocalDirStore, ModelAt, ModelStore, ProjectIdentity, Pruned, ResolvedStore, Revision, Serial, StateMeta,
+    StoreContext, StoreEnv, StoreFactory, StoreRegistry, StoreSpec, StoredModel, WriteRequest, check_canvas_files,
+    display_location, load_store_choice, resolve_store, validate_layer_name,
 };
 pub use system::{LiveApp, OsEntropy, SystemClock, live_app, live_repo_app};
 pub use watcher::{RefreshReport, RepoWatcher, RetireReason, WORKING_TREE_LAYER};
