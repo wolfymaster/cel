@@ -40,7 +40,8 @@ Log level comes from `RUST_LOG`.
 
 ```sh
 cargo run -p canvas-server -- --repo /path/to/repo [--default-branch NAME] [--include-remote] \
-  [--include-working-tree] [--poll-interval SECS] [--fetch-interval SECS] [--layer-store memory|git]
+  [--include-working-tree] [--include-worktrees] [--poll-interval SECS] [--fetch-interval SECS] \
+  [--layer-store memory|git]
 ```
 
 Serves a repository's default branch as the base and every other branch whose `.canvas/` differs
@@ -50,7 +51,14 @@ from it (and is not merged into it) as a live, read-only layer. The default bran
 2); layers appear, update and retire as branches are created, changed, merged or deleted, and open
 pages update without a reload. Areas declared in the base manifest use their manifest colours.
 `--include-remote` adds remote-tracking branches (`origin/x`); `--include-working-tree` adds the
-uncommitted `.canvas/` as a layer named `HEAD`. `--repo` excludes `--base` and `--layer`. Edits
+uncommitted `.canvas/` as a layer named `HEAD`. `--include-worktrees` reads every other worktree
+(`git worktree add`) that has a branch checked out: that branch's layer is the worktree's
+`.canvas/`, uncommitted edits included, so a write there reaches open pages within about a second.
+The layer button and its sidebar heading say `uncommitted` while the files differ from the branch
+tip, the heading names the worktree folder and when its model last changed, and the button pulses
+for a few seconds after each change. A model caught halfway through a write is read again a moment
+later; if it still does not load, the layer keeps its last good model and says `model invalid` with
+the reason. Detached and missing worktrees are left out. `--repo` excludes `--base` and `--layer`. Edits
 to repo layers arrive by committing to the branch; MCP `apply_ops` refuses them with
 `layer_not_editable`. `canvas serve` runs the same server for the `--repo` of the CLI.
 
@@ -163,11 +171,14 @@ canvas describes itself in `.canvas/`, and every task branch is a layer of that 
    in `../wt/canvas-spike/feat-my-change`. Build there with `CARGO_TARGET_DIR` set to the main
    checkout's `target/` (the script prints the line to export), so all worktrees share one
    build cache.
-2. Change the code, then bring the model along before opening the PR: `canvas sync --apply`
-   for moved code refs, `canvas curate <unit> --update` for changed structure.
+2. Update the model in the worktree after each completed task, not only at the end:
+   `canvas sync --apply` for moved code refs, `canvas curate <unit> --update` for changed
+   structure. Leaving it uncommitted is fine; commit it with the code.
 3. `canvas check --ci --rules` must pass on the branch.
-4. While it is open, `canvas-server --repo . --default-branch main` shows the branch as a
-   layer. Merging it into `main` retires the layer on its own.
+4. While it is open, `canvas-server --repo . --default-branch main --include-worktrees` shows
+   the branch as a layer, read from its worktree: each model update reaches the page within
+   about a second, marked `uncommitted` until it is committed. Merging it into `main` retires
+   the layer on its own.
 
 ## Crates
 
