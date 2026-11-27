@@ -130,6 +130,15 @@ pub enum Command {
     /// the last fetch; --fetch fetches first), whether it still describes the code at HEAD, the lock
     /// on it and any open conflicts. Exit status: 0 whatever it shows; 2 when it could not run.
     Status(StatusArgs),
+    /// Delete this branch's model from the store.
+    ///
+    /// For a store with a remote, a model that was pulled or pushed is deleted here and the deletion
+    /// is recorded: the next fetch does not bring it back and the next push deletes it on the remote,
+    /// unless the remote's model changed meanwhile (then a pull brings that version back). A model
+    /// that was never pulled or pushed is deleted here only. Refused while a pull's conflicts are
+    /// open. The in-repo store has no model apart from the working tree: delete .canvas/ with git.
+    /// Use --branch to name the branch.
+    DeleteModel,
     /// Clear a lock someone holds on a branch's model, by the id status shows.
     ///
     /// A store whose updates are atomic has no locks: the command says so and exits 1.

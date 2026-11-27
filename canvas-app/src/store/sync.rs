@@ -106,6 +106,16 @@ pub enum PushOutcome {
     Deleted,
 }
 
+/// What `Syncer::delete` left to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deletion {
+    /// The model is gone here and nothing else changes: it was never pulled or pushed, or the store
+    /// has no remote.
+    LocalOnly,
+    /// The model is gone here and the deletion is recorded: the next push deletes the remote's copy.
+    PushPending,
+}
+
 /// What `Syncer::fast_forward_all` did.
 #[derive(Debug, Default)]
 pub struct FastForward {
@@ -600,17 +610,24 @@ impl<'a> Syncer<'a> {
     /// Deletes the local model of `branch`. When it was pulled from or pushed to the remote, the
     /// deletion is recorded, so the next fetch does not bring the model back and the next push
     /// deletes the remote's copy; a model that never was is deleted locally and nothing else.
-    pub fn delete(&self, branch: &BranchName) -> Result<(), Error> {
+    /// Fails with `UnresolvedConflicts` while a pull's conflicts are open: deleting would drop what
+    /// is still to be decided.
+    pub fn delete(&self, branch: &BranchName) -> Result<Deletion, Error> {
         let local = self.local(branch)?.ok_or_else(|| Error::NoStoredModel { branch: branch.to_string() })?;
         let now = self.services.now_millis();
         let Some(remote) = self.store.remote() else {
-            return self.store.delete(branch, &local.revision, now);
+            self.store.delete(branch, &local.revision, now)?;
+            return Ok(Deletion::LocalOnly);
         };
         let before = remote.working_state(branch)?;
+        if !before.conflicts.is_empty() {
+            return Err(Error::UnresolvedConflicts { branch: branch.to_string(), count: before.conflicts.len() });
+        }
         // A model that was never pulled or pushed says nothing about what is on the remote: a
         // tombstone against the remote's current model would delete a teammate's work.
         let Some(pulled) = before.pulled.clone() else {
-            return self.store.delete(branch, &local.revision, now);
+            self.store.delete(branch, &local.revision, now)?;
+            return Ok(Deletion::LocalOnly);
         };
         let tombstoned = WorkingState { pulled: Some(pulled), conflicts: Vec::new(), tombstone: true };
         remote.set_working_state(branch, &before, &tombstoned)?;
@@ -618,7 +635,7 @@ impl<'a> Syncer<'a> {
             remote.set_working_state(branch, &tombstoned, &before)?;
             return Err(failed);
         }
-        Ok(())
+        Ok(Deletion::PushPending)
     }
 
     /// Marks every open conflict of `branch` resolved, for when the model was edited or imported

@@ -1,5 +1,5 @@
 //! The commands that choose a model store and move models between stores and remotes: `backend`,
-//! `pull`, `push`, `status`, `force-unlock`, `export` and `import`. The work is canvas-app's
+//! `pull`, `push`, `status`, `delete-model`, `force-unlock`, `export` and `import`. The work is canvas-app's
 //! (`Syncer`, the stores, `set_store_choice`); this module turns it into command line behaviour.
 //!
 //! Text from a remote or a store location is untrusted: it is shown through `tame`, which keeps
@@ -11,8 +11,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use canvas_app::{
-    BackendId, BranchName, ChoiceFile, ConfigOrigin, ElementConflict, Expected, Freshness, LayerListing, LayerRecord,
-    LocalDirStore, LockId, LockInfo, LockMode, ModelAt, ModelStore, PullOutcome, PullReport, PushOutcome,
+    BackendId, BranchName, ChoiceFile, ConfigOrigin, Deletion, ElementConflict, Expected, Freshness, LayerListing,
+    LayerRecord, LocalDirStore, LockId, LockInfo, LockMode, ModelAt, ModelStore, PullOutcome, PullReport, PushOutcome,
     ResolvedStore, Serial, StateMeta, Status, StoreEnv, StoreRegistry, StoreSpec, StoredModel, SyncState, Syncer,
     WriteRequest, display_location, load_store_choice, set_store_choice,
 };
@@ -356,6 +356,23 @@ pub fn status(repo: &Repo, owner: &str, json: bool, fetch: bool, out: &mut dyn W
     } else {
         print_text(out, &render_status(&branch, &status, repo.services().now_millis()))?;
     }
+    Ok(EXIT_OK)
+}
+
+pub fn delete_model(repo: &Repo, owner: &str, out: &mut dyn Write) -> Result<u8, Error> {
+    if repo.store().tracks_checkout() {
+        return Err(Error::Refused(
+            "the in-repo store keeps the model in the working tree: delete .canvas/ with git instead".to_owned(),
+        ));
+    }
+    let (branch, deletion) = with_syncer(repo, owner, |syncer, branch| Ok((branch.clone(), syncer.delete(branch)?)))?;
+    let line = match deletion {
+        Deletion::LocalOnly => format!("deleted the model of {branch} here\n"),
+        Deletion::PushPending => {
+            format!("deleted the model of {branch} here; the next `canvas push` deletes it on the remote\n")
+        }
+    };
+    print_text(out, &line)?;
     Ok(EXIT_OK)
 }
 

@@ -372,6 +372,22 @@ fn test_remote_status_covers_every_sync_state() {
 }
 
 #[test]
+fn test_remote_delete_is_refused_while_conflicts_are_open() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        a.rename("api", "api by a");
+        b.rename("api", "api by b");
+        a.sync().push(&a.main).expect("push");
+        assert_eq!(b.sync().pull(&b.main, false).expect("pull").conflicts.len(), 1, "{name}");
+
+        let refused = b.sync().delete(&b.main);
+        assert!(matches!(refused, Err(Error::UnresolvedConflicts { count: 1, .. })), "{name}: {refused:?}");
+        assert!(b.model().is_some(), "{name}: nothing was deleted");
+    }
+}
+
+#[test]
 fn test_remote_deleting_a_model_is_not_undone_by_the_next_fetch() {
     for kind in WorldKind::ALL {
         let (_world, a, b) = synced_on(kind, "topic");

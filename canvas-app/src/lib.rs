@@ -43,7 +43,7 @@ pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};
 pub use store::{
     BackendId, BranchName, CanvasFiles, ChoiceFile, ConfigOrigin, ConfigText, ConflictChange, ConflictTarget,
-    ContentId, Describes, ElementConflict, Expected, FastForward, FileLayerStore, Freshness, GitLayerStore,
+    ContentId, Deletion, Describes, ElementConflict, Expected, FastForward, FileLayerStore, Freshness, GitLayerStore,
     GitModelStore, InMemoryLayerStore, InRepoStore, LayerBranch, LayerListing, LayerOrigin, LayerRecord, LayerSeed,
     LayerStore, LayerVerdict, Lineage, LocalDirStore, LockId, LockInfo, LockMode, LockOperation, LockRequest,
     LockVersion, ModelAt, ModelStore, ProjectIdentity, Pruned, PullOutcome, PullReport, Pulled, PushOutcome,

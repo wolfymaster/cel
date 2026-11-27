@@ -187,6 +187,7 @@ pub fn run(
         Command::Pull(args) => remote::pull(&repo, &owner, args.theirs, out),
         Command::Push => remote::push(&repo, &owner, out),
         Command::Status(args) => remote::status(&repo, &owner, args.json, args.fetch, out),
+        Command::DeleteModel => remote::delete_model(&repo, &owner, out),
         Command::ForceUnlock(args) => remote::force_unlock(&repo, &owner, &args.id, out),
         Command::Export(args) => remote::export(&repo, &args.dir, out, reporter),
         Command::Import(args) => remote::import(&repo, &owner, &args.dir, args.replace, out, reporter),

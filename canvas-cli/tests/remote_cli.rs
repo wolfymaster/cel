@@ -303,6 +303,57 @@ fn test_remote_cli_status_of_a_branch_nothing_is_stored_for_reports_it_and_exits
     assert!(b.ok(&["status", "--fetch"]).stdout.contains("remote-only"));
 }
 
+/// A sidecar whose own `HEAD` names a branch no model uses: git refuses to delete the current branch.
+fn sidecar_with_spare_head(parent: &Path) -> String {
+    let models = bare(parent, "models.git");
+    Fixture::git_at(&models, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+    format!("sidecar:{}", models.display())
+}
+
+#[test]
+fn test_delete_model_is_pushed_and_the_other_developer_loses_it_on_pull() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let (a, b) = shared_base(parent.path(), sidecar_with_spare_head);
+
+    let deleted = b.ok(&["delete-model"]);
+    assert!(deleted.stdout.contains("the next `canvas push` deletes it"), "{}", deleted.stdout);
+    assert!(b.ok(&["status"]).stdout.contains("ahead"), "the deletion is waiting to be pushed");
+    let pushed = b.ok(&["push"]);
+    assert!(pushed.stdout.contains("deleted the remote's model"), "{}", pushed.stdout);
+
+    let pulled = a.ok(&["pull"]);
+    assert!(pulled.stdout.contains("the remote deleted this model"), "{}", pulled.stdout);
+    assert!(a.ok(&["status"]).stdout.contains("not-stored"));
+}
+
+#[test]
+fn test_delete_model_of_a_model_never_pulled_stays_local() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let (a, b) = two_devs(parent.path(), sidecar_with_spare_head);
+    a.ok(&["init"]);
+    a.ok(&["push"]);
+    b.ok(&["init"]);
+
+    let deleted = b.ok(&["delete-model"]);
+    assert!(!deleted.stdout.contains("push"), "nothing to push: {}", deleted.stdout);
+    assert!(a.ok(&["status", "--fetch"]).stdout.contains("in-sync"), "a teammate's model is untouched");
+    let again = b.run(&["delete-model"]);
+    assert_eq!(again.code, 2, "{}{}", again.stdout, again.stderr);
+}
+
+#[test]
+fn test_delete_model_in_the_in_repo_store_points_at_git() {
+    let project = ts_repo();
+    let home = tempfile::tempdir().expect("temp dir");
+    let path = project.path().to_str().expect("utf8");
+    let init = canvas_with_home(project.path(), home.path(), &["--project", path, "init"]);
+    assert_eq!(init.code, 0, "{}{}", init.stdout, init.stderr);
+    let run = canvas_with_home(project.path(), home.path(), &["--project", path, "delete-model"]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("delete .canvas/ with git"), "{}", run.stderr);
+    assert!(project.path().join(".canvas").exists());
+}
+
 #[test]
 fn test_remote_cli_init_stamps_lineage_and_leaves_git_config_alone_for_a_sidecar() {
     let parent = tempfile::tempdir().expect("temp dir");
