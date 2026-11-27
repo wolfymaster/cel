@@ -112,7 +112,8 @@ pub fn with_mcp(router: Router, service: McpService) -> Router {
     router.nest_service(MCP_PATH, service)
 }
 
-/// Repo mode's polling, started when the server starts serving.
+/// Repo mode's polling, started when the server starts serving. `period` is the watcher's
+/// `tick_interval`.
 struct Polling {
     app: Arc<LiveApp>,
     watcher: RepoWatcher<SystemClock>,
@@ -149,12 +150,14 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, ServerErro
     let shutdown = state.shutdown_token();
     let listener = bind(config.bind).await?;
     let polling = match (watcher, &config.source) {
-        (Some(watcher), ModelSource::Repo { config: repo, .. }) => {
+        (Some(watcher), ModelSource::Repo { .. }) => {
             if let Some(report) = watcher.last_report() {
                 refresh::log_report(report);
             }
             apply_manifest(&state, watcher.manifest());
-            Some(Polling { app: app.clone(), watcher, state: state.clone(), period: repo.poll_interval })
+            state.set_worktree_marks(watcher.worktree_marks());
+            let period = watcher.tick_interval();
+            Some(Polling { app: app.clone(), watcher, state: state.clone(), period })
         }
         _ => None,
     };
