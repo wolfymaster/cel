@@ -285,8 +285,8 @@ impl<'a> Syncer<'a> {
                 new_violations: Vec::new(),
             });
         }
-        let meta = meta_of(theirs, "the remote model")?;
-        self.write_expecting(branch, &theirs.files, &meta, &Expected::Absent, Some(&theirs.revision))?;
+        meta_of(theirs, "the remote model")?;
+        remote.adopt(branch, None)?;
         remote.set_working_state(
             branch,
             &WorkingState { pulled: Some(pulled_of(theirs, "the remote model")?), ..WorkingState::default() },
@@ -338,42 +338,48 @@ impl<'a> Syncer<'a> {
         // What the model is after this pull, and what is still unresolved.
         let mut files: CanvasFiles = (*local.files).clone();
         let mut conflicts = state.conflicts.clone();
+        // A merge ran: its result has to outrank both sides' serials, even when it changed nothing
+        // here, or the next push would be refused as stale forever.
+        let mut merged = false;
 
-        if local.content == theirs.content {
-            // Both sides already agree, however they got there.
-        } else if remote_changed && !local_changed {
-            files = (*theirs.files).clone();
-            outcome = PullOutcome::Adopted;
-        } else if remote_changed {
-            let base = match pulled {
-                Some(p) => remote.read_remote_at(branch, &p.revision)?,
-                None => None,
-            };
-            let merge =
-                merge_models(base.as_ref().map(|b| &*b.files), &local.files, &theirs.files, keep, self.engines)?;
-            files = merge.files;
-            conflicts.retain(|old| merge.conflicts.iter().all(|new| new.target != old.target));
-            conflicts.extend(merge.conflicts);
-            new_violations = merge.new_violations;
-            outcome = PullOutcome::Merged;
+        if remote_changed && local.content != theirs.content {
+            if local_changed {
+                let base = match pulled {
+                    Some(p) => remote.read_remote_at(branch, &p.revision)?,
+                    None => None,
+                };
+                let merge =
+                    merge_models(base.as_ref().map(|b| &*b.files), &local.files, &theirs.files, keep, self.engines)?;
+                files = merge.files;
+                conflicts.retain(|old| merge.conflicts.iter().all(|new| new.target != old.target));
+                conflicts.extend(merge.conflicts);
+                new_violations = merge.new_violations;
+                outcome = PullOutcome::Merged;
+                merged = true;
+            } else {
+                files = (*theirs.files).clone();
+                outcome = PullOutcome::Adopted;
+            }
         }
         if wants_theirs && !conflicts.is_empty() {
             let taken = take_theirs(&files, &theirs.files, &conflicts)?;
             files = taken.files;
             conflicts = taken.unresolved;
+            merged = true;
             if outcome == PullOutcome::UpToDate {
                 outcome = PullOutcome::Merged;
             }
         }
 
-        if files != *local.files {
-            let adopting = outcome == PullOutcome::Adopted;
-            let meta = if adopting {
-                theirs_meta.clone()
-            } else {
-                let serial = ours_meta.serial.max(theirs_meta.serial).next()?;
-                StateMeta { serial, ..ours_meta.clone() }
-            };
+        if files == *theirs.files {
+            // The local model is the remote's, however it got there: take that very version, serial
+            // included, so both sides name the same revision and neither outranks the other.
+            if local.content != theirs.content || local.meta != theirs.meta {
+                remote.adopt(branch, Some(&local.revision))?;
+            }
+        } else if merged && (files != *local.files || remote_changed) {
+            let serial = ours_meta.serial.max(theirs_meta.serial).next()?;
+            let meta = StateMeta { serial, ..ours_meta.clone() };
             let merged_from = remote_changed.then_some(&theirs.revision);
             self.write_local(branch, local, &files, &meta, merged_from)?;
         }

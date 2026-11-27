@@ -24,6 +24,12 @@ pub trait RemoteState: Send + Sync {
     /// merge. `None` when it is gone; the merge then starts from an empty model.
     fn read_remote_at(&self, branch: &BranchName, revision: &Revision) -> Result<Option<StoredModel>, Error>;
 
+    /// Makes the local model of `branch` the very version `read_remote` sees, so local and remote
+    /// name the same revision, if the local model still is at `expected` (`None`: there is none).
+    /// Fails with `NoStoredModel` when the remote has none, `StaleModel` when the local model
+    /// moved and `ModelExists` when `expected` is `None` and one appeared.
+    fn adopt(&self, branch: &BranchName, expected: Option<&Revision>) -> Result<Revision, Error>;
+
     /// Branches the last fetch saw a model for, sorted.
     fn remote_branches(&self) -> Result<Vec<BranchName>, Error>;
 

@@ -548,3 +548,45 @@ fn test_remote_a_pruned_base_makes_one_sided_elements_conflicts() {
     assert!(!b.has_node("cache"), "our removal is not undone by a base nobody can read");
     assert_eq!(b.node_name("api"), "api name", "ours is kept where the sides differ");
 }
+
+#[test]
+fn test_remote_a_pull_that_changes_nothing_still_lets_the_next_push_through() {
+    for kind in WorldKind::ALL {
+        let name = kind.name();
+        // Their changes are a subset of ours, and our serial is no higher than theirs.
+        let (_world, a, b) = synced(kind);
+        a.rename("api", "same");
+        b.edit(|canvas| {
+            canvas.model.nodes.get_mut(&common::id("api")).expect("api").name = "same".to_owned();
+            canvas.model.nodes.get_mut(&common::id("db")).expect("db").name = "more".to_owned();
+        });
+        a.sync().push(&a.main).expect("push");
+        let pull = b.sync().pull(&b.main, false).expect("pull");
+        assert_eq!(pull.outcome, PullOutcome::Merged, "{name}");
+        assert_eq!(b.node_name("db"), "more", "{name}");
+        assert_eq!(b.sync().push(&b.main).expect("push after the merge"), PushOutcome::Pushed, "{name}");
+
+        // Identical content, but theirs took more writes to get there.
+        let (_world, a, b) = synced(kind);
+        a.rename("api", "interim");
+        a.rename("api", "same");
+        b.rename("api", "same");
+        a.sync().push(&a.main).expect("push");
+        b.sync().pull(&b.main, false).expect("pull");
+        b.rename("db", "next");
+        assert_eq!(b.sync().push(&b.main).expect("push after the pull"), PushOutcome::Pushed, "{name}");
+        a.sync().pull(&a.main, false).expect("a pulls");
+        assert_eq!(a.node_name("db"), "next", "{name}");
+    }
+}
+
+#[test]
+fn test_remote_adopting_the_remote_model_names_the_same_revision() {
+    for kind in WorldKind::ALL.into_iter().filter(|kind| kind.is_git()) {
+        let (_world, a, b) = synced(kind);
+        a.rename("api", "api by a");
+        a.sync().push(&a.main).expect("push");
+        b.sync().pull(&b.main, false).expect("pull");
+        assert_eq!(b.model().expect("model").revision, a.model().expect("model").revision, "{}", kind.name());
+    }
+}

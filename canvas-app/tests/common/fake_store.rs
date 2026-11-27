@@ -210,6 +210,30 @@ impl RemoteState for FakeStore {
         Ok(found.map(Self::model).find(|model| model.revision == *revision))
     }
 
+    fn adopt(&self, branch: &BranchName, expected: Option<&Revision>) -> Result<Revision, Error> {
+        self.remote_handle()?;
+        let theirs = self
+            .fetched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(branch)
+            .cloned()
+            .ok_or_else(|| Error::NoStoredModel { branch: branch.to_string() })?;
+        let mut branches = self.lock();
+        match (expected, branches.get(branch)) {
+            (None, Some(_)) => return Err(Error::ModelExists(branch.to_string())),
+            (Some(_), None) => return Err(Error::StaleModel { branch: branch.to_string() }),
+            (Some(revision), Some(live)) if Revision::of_version(live.number) != *revision => {
+                return Err(Error::StaleModel { branch: branch.to_string() });
+            }
+            _ => {}
+        }
+        let floor = self.floors.lock().unwrap_or_else(PoisonError::into_inner).get(branch).copied().unwrap_or(0);
+        let number = branches.get(branch).map_or(0, |live| live.number).max(floor) + 1;
+        branches.insert(branch.clone(), Version { number, ..theirs });
+        Ok(Revision::of_version(number))
+    }
+
     fn remote_branches(&self) -> Result<Vec<BranchName>, Error> {
         self.remote_handle()?;
         Ok(self.fetched.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect())

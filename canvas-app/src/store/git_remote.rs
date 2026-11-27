@@ -212,6 +212,24 @@ impl RemoteState for GitModelStore {
         }
     }
 
+    fn adopt(&self, branch: &BranchName, expected: Option<&Revision>) -> Result<Revision, Error> {
+        let remote = self.remote_config()?;
+        let models = self.models.ensure()?;
+        let commit = models
+            .ref_commit(&remote.tracking_ref(branch))?
+            .ok_or_else(|| Error::NoStoredModel { branch: branch.to_string() })?;
+        if expected.is_none() {
+            self.check_no_clash(&models, branch)?;
+        }
+        let refname = self.ref_name(branch);
+        let edit = RefEdit::Set { refname: &refname, new: &commit, expected: expected.map(Revision::as_str) };
+        match models.transact(&[edit])? {
+            RefSwap::Done => Revision::from_str(&commit),
+            RefSwap::Conflict if expected.is_none() => Err(Error::ModelExists(branch.to_string())),
+            RefSwap::Conflict => Err(Error::StaleModel { branch: branch.to_string() }),
+        }
+    }
+
     fn remote_branches(&self) -> Result<Vec<BranchName>, Error> {
         let remote = self.remote_config()?;
         let Some(models) = self.models.existing()? else {

@@ -142,7 +142,7 @@ impl GitModelStore {
 
     /// Fails with `BranchNameClash` when a stored branch is a path prefix of `branch` or the
     /// reverse.
-    fn check_no_clash(&self, models: &GitRepo, branch: &BranchName) -> Result<(), Error> {
+    pub(super) fn check_no_clash(&self, models: &GitRepo, branch: &BranchName) -> Result<(), Error> {
         for (reference, _) in models.refs_under(&[self.prefix])? {
             let Some(existing) = reference.strip_prefix(self.prefix) else {
                 continue;
