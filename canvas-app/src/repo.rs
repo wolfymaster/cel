@@ -335,8 +335,9 @@ struct RepoInner {
 /// Every revision handed to git is checked not to start with `-` and follows `--end-of-options`
 /// where the command accepts it.
 ///
-/// Fetching is the only thing that talks to a remote: `fetch` runs `git fetch origin` under its own
-/// deadline (`RepoConfig::fetch_timeout`), and nothing here ever pushes.
+/// Only `fetch`, `fetch_refspecs` and `push_refspecs` talk to a remote, each under
+/// `RepoConfig::fetch_timeout`. `fetch` (what the watcher runs) never pushes; a push happens only
+/// when a model store's push is asked for.
 ///
 /// The read cache holds at most `RepoConfig::read_cache_entries` trees, evicting the oldest. A
 /// tree whose git output exceeds the runner's output cap fails as `Extract(GitOutputTooLarge)`,

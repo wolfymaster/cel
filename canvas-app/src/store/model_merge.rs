@@ -189,3 +189,53 @@ pub(super) fn take_theirs(
     files.extend(serialize(&merged.model)?);
     Ok(files)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_document_names_the_files_that_are_not_elements() {
+        let table = [
+            (".canvas/canvas.json", true),
+            (".canvas/guide.md", true),
+            (".canvas/rules/layering.json", true),
+            (".canvas/rules", false),
+            (".canvas/rulesets/x.json", false),
+            (".canvas/nodes/api.json", false),
+            (".canvas/edges/e1.json", false),
+        ];
+        for (path, expected) in table {
+            assert_eq!(is_document(path), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn test_take_theirs_replaces_only_the_named_files() {
+        let files = |entries: &[(&str, &str)]| -> CanvasFiles {
+            entries.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+        };
+        let ours = files(&[(GUIDE_PATH, "ours"), (MANIFEST_PATH, "m-ours")]);
+        let theirs = files(&[(GUIDE_PATH, "theirs"), (MANIFEST_PATH, "m-theirs")]);
+        let conflict = |target: &str| ElementConflict {
+            target: target.to_owned(),
+            ours: ConflictChange::Modified,
+            theirs: ConflictChange::Modified,
+        };
+        let taken = take_theirs(&ours, &theirs, &[conflict(&format!("file:{GUIDE_PATH}"))]).expect("take");
+        assert_eq!(taken[GUIDE_PATH], "theirs");
+        assert_eq!(taken[MANIFEST_PATH], "m-ours");
+
+        let gone = take_theirs(&ours, &files(&[]), &[conflict(&format!("file:{GUIDE_PATH}"))]).expect("take");
+        assert!(!gone.contains_key(GUIDE_PATH));
+        assert!(matches!(take_theirs(&ours, &theirs, &[conflict("what:x")]), Err(Error::Core(_))));
+    }
+
+    #[test]
+    fn test_change_between_names_what_a_side_did() {
+        let (a, b) = (String::from("a"), String::from("b"));
+        assert_eq!(change_between(Some(&a), None), ConflictChange::Removed);
+        assert_eq!(change_between(None, Some(&b)), ConflictChange::Added);
+        assert_eq!(change_between(Some(&a), Some(&b)), ConflictChange::Modified);
+    }
+}

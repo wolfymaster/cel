@@ -409,7 +409,7 @@ fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>) -> Result<
 }
 
 /// A `LayerStore` that keeps each layer as a commit in the repository, so layer state survives a
-/// restart and can be shared by pushing the hidden refs (this crate never pushes).
+/// restart and can be shared by pushing the hidden refs (a store with a remote pushes them along with its models).
 ///
 /// A layer is the tip of one hidden ref, chosen by the record's `origin`: `refs/canvas/layers/<name>`
 /// for a `Branch` layer, `refs/canvas/drafts/<name>` for a `Draft`. Whether a branch of that name
