@@ -7,6 +7,7 @@ mod hidden_refs;
 mod in_repo;
 mod layers;
 mod local_dir;
+mod model_merge;
 mod model_store;
 mod registry;
 mod remote;
@@ -14,6 +15,7 @@ mod resolve;
 mod services;
 mod sidecar;
 mod staleness;
+mod sync;
 mod trailers;
 mod types;
 
@@ -33,6 +35,7 @@ pub use resolve::{
 };
 pub use services::Services;
 pub use staleness::{Freshness, freshness};
+pub use sync::{PullOutcome, PullReport, PushOutcome, Status, SyncState, Syncer};
 pub(crate) use types::strip_userinfo;
 pub use types::{
     BackendId, BranchName, CanvasFiles, ConflictChange, ContentId, Describes, ElementConflict, Expected, Lineage,

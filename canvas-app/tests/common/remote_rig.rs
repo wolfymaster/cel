@@ -8,6 +8,7 @@ use std::sync::Arc;
 use canvas_app::{GitRepo, ModelStore, Services, StoreConfig, StoreRegistry, StoreSpec};
 use canvas_extract::{GitConfig, run_git};
 
+use super::fake_store::{FakeRemote, FakeStore};
 use super::store_support::{git_in, scratch_git};
 use super::{CountingEntropy, FakeClock};
 
@@ -69,4 +70,75 @@ pub fn git_peer(kind: GitKind, remote: &Path, seed: u8) -> Peer {
     let path = project_dir.path().to_path_buf();
     keep.push(project_dir);
     Peer { store, project, project_dir: path, clock, services, models_repo, config: StoreConfig::default(), keep }
+}
+
+/// A developer on the in-memory remote.
+fn fake_peer(remote: &Arc<FakeRemote>, seed: u8) -> Peer {
+    let (project_dir, project) = scratch_git();
+    let (clock, services) = services(seed);
+    let store = Arc::new(FakeStore::with_remote(Arc::clone(remote)));
+    let path = project_dir.path().to_path_buf();
+    Peer {
+        store,
+        project,
+        project_dir: path.clone(),
+        clock,
+        services,
+        models_repo: path,
+        config: StoreConfig::default(),
+        keep: vec![project_dir],
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldKind {
+    Fake,
+    HiddenRefs,
+    Sidecar,
+}
+
+impl WorldKind {
+    pub const ALL: [WorldKind; 3] = [WorldKind::Fake, WorldKind::HiddenRefs, WorldKind::Sidecar];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fake => "fake",
+            Self::HiddenRefs => "hidden-refs",
+            Self::Sidecar => "sidecar",
+        }
+    }
+
+    /// Whether the remote keeps locks of its own (and `force-unlock` has something to clear).
+    pub fn explicit_locks(self) -> bool {
+        self == Self::Fake
+    }
+
+    /// Whether the remote shares layer records and can refuse a branch name that clashes.
+    pub fn is_git(self) -> bool {
+        self != Self::Fake
+    }
+}
+
+/// One shared remote and the developers who use it.
+pub struct World {
+    pub kind: WorldKind,
+    fake: Arc<FakeRemote>,
+    bare: tempfile::TempDir,
+    seeds: std::cell::Cell<u8>,
+}
+
+impl World {
+    pub fn new(kind: WorldKind) -> Self {
+        Self { kind, fake: FakeRemote::new(), bare: bare_remote(), seeds: std::cell::Cell::new(1) }
+    }
+
+    pub fn peer(&self) -> Peer {
+        let seed = self.seeds.get();
+        self.seeds.set(seed + 10);
+        match self.kind {
+            WorldKind::Fake => fake_peer(&self.fake, seed),
+            WorldKind::HiddenRefs => git_peer(GitKind::HiddenRefs, self.bare.path(), seed),
+            WorldKind::Sidecar => git_peer(GitKind::Sidecar, self.bare.path(), seed),
+        }
+    }
 }

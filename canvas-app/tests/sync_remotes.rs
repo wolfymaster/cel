@@ -1,0 +1,454 @@
+//! One table of remote semantics, run against the in-memory remote and both git remotes (local
+//! bare repositories): pulling, merging, conflicts, stale pushes, locks, status and deletion. What
+//! only some remotes can do is switched by `WorldKind`'s capability methods.
+
+mod common;
+
+use std::time::Duration;
+
+use canvas_app::{
+    BranchName, CanvasFiles, ConflictChange, Error, Expected, LockId, LockRequest, ModelAt, PullOutcome, PushOutcome,
+    StateMeta, StoredModel, SyncState, Syncer, WriteRequest,
+};
+use canvas_core::{deserialize_canvas, serialize_canvas};
+use canvas_rules::EngineRegistry;
+use common::remote_rig::{Peer, World, WorldKind};
+use common::store_support::{branch, git_in, model_files_with_elements};
+
+struct Dev {
+    peer: Peer,
+    engines: EngineRegistry,
+    name: &'static str,
+    main: BranchName,
+}
+
+impl Dev {
+    fn new(peer: Peer, name: &'static str, on: &str) -> Self {
+        Self { peer, engines: EngineRegistry::new(), name, main: branch(on) }
+    }
+
+    fn sync(&self) -> Syncer<'_> {
+        Syncer::new(
+            &*self.peer.store,
+            &self.peer.project,
+            &self.peer.services,
+            &self.peer.config,
+            &self.engines,
+            self.name,
+        )
+    }
+
+    fn model(&self) -> Option<StoredModel> {
+        self.peer.store.read(&ModelAt::Working { branch: &self.main }).expect("read")
+    }
+
+    fn write(&self, files: &CanvasFiles, meta: &StateMeta, expected: &Expected) {
+        self.peer
+            .store
+            .write(&WriteRequest {
+                branch: &self.main,
+                files,
+                meta: Some(meta),
+                expected,
+                merged_from: None,
+                when_ms: self.peer.services.now_millis(),
+            })
+            .expect("write");
+    }
+
+    /// Creates the model with a fresh lineage, like `canvas init` does.
+    fn init(&self, guide: &str) {
+        let meta =
+            StateMeta { lineage: self.peer.services.lineage(), serial: canvas_app::Serial::FIRST, describes: None };
+        self.write(&model_files_with_elements(guide), &meta, &Expected::Absent);
+    }
+
+    /// Edits the canvas the way a command does: one more serial, the same lineage.
+    fn edit(&self, change: impl FnOnce(&mut canvas_core::Canvas)) {
+        let current = self.model().expect("a model to edit");
+        let mut canvas = deserialize_canvas(&current.files).expect("load").canvas;
+        change(&mut canvas);
+        let before = current.meta.expect("meta");
+        let meta = StateMeta { serial: before.serial.next().expect("serial"), ..before };
+        self.write(&serialize_canvas(&canvas).expect("serialize"), &meta, &Expected::At(current.revision));
+    }
+
+    fn rename(&self, node: &str, name: &str) {
+        self.edit(|canvas| {
+            canvas.model.nodes.get_mut(&common::id(node)).expect("node").name = name.to_owned();
+        });
+    }
+
+    fn node_name(&self, node: &str) -> String {
+        let canvas = deserialize_canvas(&self.model().expect("model").files).expect("load").canvas;
+        canvas.model.nodes[&common::id(node)].name.clone()
+    }
+
+    fn guide(&self) -> String {
+        deserialize_canvas(&self.model().expect("model").files).expect("load").canvas.guide.expect("guide")
+    }
+
+    fn state(&self, fetch: bool) -> SyncState {
+        self.sync().status(&self.main, fetch, None).expect("status").sync
+    }
+}
+
+/// Two developers who share a model that is pushed and pulled to both.
+fn synced(kind: WorldKind) -> (World, Dev, Dev) {
+    synced_on(kind, "main")
+}
+
+/// Like `synced`, on a branch other than the one a git remote's `HEAD` names: git refuses to
+/// delete that one.
+fn synced_on(kind: WorldKind, on: &str) -> (World, Dev, Dev) {
+    let world = World::new(kind);
+    let (a, b) = (Dev::new(world.peer(), "a", on), Dev::new(world.peer(), "b", on));
+    a.init("guide");
+    assert_eq!(a.sync().push(&a.main).expect("first push"), PushOutcome::Pushed);
+    assert_eq!(b.sync().pull(&b.main, false).expect("first pull").outcome, PullOutcome::Adopted);
+    (world, a, b)
+}
+
+#[test]
+fn test_remote_pull_fast_forwards_and_both_sides_are_in_sync() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        assert_eq!(b.model().expect("model").content, a.model().expect("model").content, "{name}");
+        assert_eq!((a.state(false), b.state(false)), (SyncState::InSync, SyncState::InSync), "{name}");
+
+        a.rename("api", "api v2");
+        assert_eq!(a.state(false), SyncState::Ahead, "{name}");
+        assert_eq!(a.sync().push(&a.main).expect("push"), PushOutcome::Pushed, "{name}");
+        assert_eq!(b.state(false), SyncState::InSync, "{name}: offline status does not see the push");
+        assert_eq!(b.state(true), SyncState::Behind, "{name}");
+
+        let pull = b.sync().pull(&b.main, false).expect("pull");
+        assert_eq!((pull.outcome, pull.conflicts.is_empty()), (PullOutcome::Adopted, true), "{name}");
+        assert_eq!(b.node_name("api"), "api v2", "{name}");
+        assert_eq!(b.state(false), SyncState::InSync, "{name}");
+        assert_eq!(b.sync().pull(&b.main, false).expect("again").outcome, PullOutcome::UpToDate, "{name}");
+        assert_eq!(b.sync().push(&b.main).expect("nothing to push"), PushOutcome::UpToDate, "{name}");
+    }
+}
+
+#[test]
+fn test_remote_disjoint_edits_merge_cleanly() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        a.rename("api", "api by a");
+        b.rename("db", "db by b");
+        a.sync().push(&a.main).expect("push");
+        assert_eq!(b.state(true), SyncState::Diverged, "{name}");
+
+        let pull = b.sync().pull(&b.main, false).expect("pull");
+        assert_eq!((pull.outcome, pull.conflicts.is_empty()), (PullOutcome::Merged, true), "{name}: {pull:?}");
+        assert_eq!((b.node_name("api"), b.node_name("db")), ("api by a".into(), "db by b".into()), "{name}");
+        assert_eq!(b.sync().push(&b.main).expect("push the merge"), PushOutcome::Pushed, "{name}");
+        a.sync().pull(&a.main, false).expect("a pulls the merge");
+        assert_eq!(a.model().expect("model").content, b.model().expect("model").content, "{name}");
+        let serial = b.model().expect("model").meta.expect("meta").serial.get();
+        assert_eq!(serial, 3, "{name}: one edit each from the shared 1, so max(2, 2) + 1");
+    }
+}
+
+#[test]
+fn test_remote_same_element_edited_on_both_sides_is_a_conflict_until_resolved() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        a.rename("handler", "theirs");
+        b.rename("handler", "ours");
+        a.sync().push(&a.main).expect("push");
+
+        let pull = b.sync().pull(&b.main, false).expect("pull");
+        assert_eq!(pull.outcome, PullOutcome::Merged, "{name}");
+        let targets: Vec<_> = pull.conflicts.iter().map(|c| (c.target.as_str(), c.ours, c.theirs)).collect();
+        assert_eq!(targets, [("node:handler", ConflictChange::Modified, ConflictChange::Modified)], "{name}");
+        assert_eq!(b.node_name("handler"), "ours", "{name}: the local value is kept");
+        assert_eq!(b.sync().status(&b.main, false, None).expect("status").conflicts.len(), 1, "{name}");
+
+        let blocked = b.sync().push(&b.main);
+        assert!(matches!(blocked, Err(Error::UnresolvedConflicts { count: 1, .. })), "{name}: {blocked:?}");
+
+        let resolved = b.sync().pull(&b.main, true).expect("pull --theirs");
+        assert!(resolved.conflicts.is_empty(), "{name}");
+        assert_eq!(b.node_name("handler"), "theirs", "{name}");
+        assert!(b.sync().push(&b.main).is_ok(), "{name}: resolved");
+    }
+}
+
+#[test]
+fn test_remote_take_theirs_resolves_in_the_pull_that_finds_the_conflict() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        a.rename("handler", "theirs");
+        b.rename("handler", "ours");
+        a.sync().push(&a.main).expect("push");
+        let pull = b.sync().pull(&b.main, true).expect("pull");
+        assert!(pull.conflicts.is_empty(), "{}", kind.name());
+        assert_eq!(b.node_name("handler"), "theirs", "{}", kind.name());
+    }
+}
+
+#[test]
+fn test_remote_identical_edits_are_not_a_conflict() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        a.rename("handler", "same");
+        b.rename("handler", "same");
+        a.sync().push(&a.main).expect("push");
+        let pull = b.sync().pull(&b.main, false).expect("pull");
+        assert!(pull.conflicts.is_empty(), "{}: {pull:?}", kind.name());
+        assert_eq!(b.node_name("handler"), "same", "{}", kind.name());
+    }
+}
+
+#[test]
+fn test_remote_a_document_both_sides_changed_is_a_conflict_and_one_side_is_not() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        a.edit(|canvas| canvas.guide = Some("a's guide".to_owned()));
+        b.edit(|canvas| canvas.guide = Some("b's guide".to_owned()));
+        a.sync().push(&a.main).expect("push");
+        let pull = b.sync().pull(&b.main, false).expect("pull");
+        let targets: Vec<_> = pull.conflicts.iter().map(|c| c.target.as_str()).collect();
+        assert_eq!(targets, [".canvas/guide.md"].map(|p| format!("file:{p}")), "{name}");
+        assert_eq!(b.guide(), "b's guide", "{name}");
+
+        let (_world, a, b) = synced(kind);
+        a.edit(|canvas| canvas.guide = Some("only a".to_owned()));
+        b.rename("db", "db by b");
+        a.sync().push(&a.main).expect("push");
+        let pull = b.sync().pull(&b.main, false).expect("pull");
+        assert!(pull.conflicts.is_empty(), "{name}: {pull:?}");
+        assert_eq!((b.guide(), b.node_name("db")), ("only a".to_owned(), "db by b".to_owned()), "{name}");
+    }
+}
+
+#[test]
+fn test_remote_stale_push_is_refused_and_says_to_pull() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        a.rename("api", "api by a");
+        a.sync().push(&a.main).expect("push");
+        b.rename("db", "db by b");
+        let refused = b.sync().push(&b.main).expect_err("b's view of the remote is old");
+        assert!(matches!(refused, Error::StalePush { .. }), "{name}: {refused:?}");
+        assert!(refused.to_string().contains("run canvas pull"), "{name}: {refused}");
+        b.sync().pull(&b.main, false).expect("pull");
+        assert_eq!(b.sync().push(&b.main).expect("then push"), PushOutcome::Pushed, "{name}");
+    }
+}
+
+#[test]
+fn test_remote_a_push_the_remote_refuses_leaves_it_untouched() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        b.rename("db", "db by b");
+        // a pushes between b's fetch inside push and b's push: simulate with a stale pulled state.
+        a.rename("api", "api by a");
+        a.sync().push(&a.main).expect("push");
+        let remote_before = a.model().expect("model").content;
+        let refused = b.sync().push(&b.main);
+        assert!(refused.is_err(), "{name}");
+        a.sync().pull(&a.main, false).expect("fetch");
+        assert_eq!(a.model().expect("model").content, remote_before, "{name}: a's push is intact");
+    }
+}
+
+#[test]
+fn test_remote_lineage_mismatch_is_refused_both_ways() {
+    for kind in WorldKind::ALL {
+        let world = World::new(kind);
+        let (a, b) = (Dev::new(world.peer(), "a", "main"), Dev::new(world.peer(), "b", "main"));
+        a.init("one");
+        b.init("two");
+        a.sync().push(&a.main).expect("push");
+        let pull = b.sync().pull(&b.main, false);
+        assert!(matches!(pull, Err(Error::LineageMismatch { .. })), "{}: {pull:?}", kind.name());
+        b.sync().status(&b.main, true, None).expect("status still works");
+        let push = b.sync().push(&b.main);
+        assert!(matches!(push, Err(Error::LineageMismatch { .. })), "{}: {push:?}", kind.name());
+    }
+}
+
+#[test]
+fn test_remote_status_covers_every_sync_state() {
+    for kind in WorldKind::ALL {
+        let world = World::new(kind);
+        let (a, b) = (Dev::new(world.peer(), "a", "main"), Dev::new(world.peer(), "b", "main"));
+        let name = kind.name();
+        a.init("guide");
+        assert_eq!(a.state(true), SyncState::LocalOnly, "{name}");
+        a.sync().push(&a.main).expect("push");
+        assert_eq!(b.state(true), SyncState::RemoteOnly, "{name}");
+        b.sync().pull(&b.main, false).expect("pull");
+        assert_eq!(b.state(false), SyncState::InSync, "{name}");
+        b.rename("db", "b");
+        assert_eq!(b.state(false), SyncState::Ahead, "{name}");
+        a.rename("api", "a");
+        a.sync().push(&a.main).expect("push");
+        assert_eq!(b.state(true), SyncState::Diverged, "{name}");
+        let missing = a.sync().status(&branch("nothing"), false, None);
+        assert!(matches!(missing, Err(Error::NoStoredModel { .. })), "{name}");
+    }
+}
+
+#[test]
+fn test_remote_deleting_a_model_is_not_undone_by_the_next_fetch() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced_on(kind, "topic");
+        let name = kind.name();
+        b.sync().delete(&b.main).expect("delete");
+        assert!(b.model().is_none(), "{name}");
+        assert_eq!(b.state(true), SyncState::Ahead, "{name}: the deletion waits for a push");
+        let pull = b.sync().pull(&b.main, false).expect("pull");
+        assert_eq!(pull.outcome, PullOutcome::StaysDeleted, "{name}");
+        assert!(b.model().is_none(), "{name}: fetching did not bring it back");
+
+        assert_eq!(b.sync().push(&b.main).expect("push the deletion"), PushOutcome::Deleted, "{name}");
+        assert_eq!(a.state(true), SyncState::Behind, "{name}: a sees the remote deletion");
+        assert_eq!(a.sync().pull(&a.main, false).expect("pull").outcome, PullOutcome::Deleted, "{name}");
+        assert!(a.model().is_none(), "{name}: the deletion propagated");
+    }
+}
+
+#[test]
+fn test_remote_a_deletion_never_discards_an_edit_it_did_not_see() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced_on(kind, "topic");
+        let name = kind.name();
+        b.sync().delete(&b.main).expect("delete");
+        a.rename("api", "edited meanwhile");
+        a.sync().push(&a.main).expect("push");
+        let stale = b.sync().push(&b.main);
+        assert!(matches!(stale, Err(Error::StalePush { .. })), "{name}: {stale:?}");
+        assert_eq!(b.sync().pull(&b.main, false).expect("pull").outcome, PullOutcome::Restored, "{name}");
+        assert_eq!(b.node_name("api"), "edited meanwhile", "{name}");
+
+        let (_world, a, b) = synced_on(kind, "topic");
+        a.sync().delete(&a.main).expect("delete");
+        a.sync().push(&a.main).expect("push deletion");
+        b.rename("api", "mine");
+        assert_eq!(b.sync().pull(&b.main, false).expect("pull").outcome, PullOutcome::KeptLocal, "{name}");
+        assert_eq!(b.state(false), SyncState::LocalOnly, "{name}");
+        assert_eq!(b.sync().push(&b.main).expect("recreate"), PushOutcome::Pushed, "{name}");
+    }
+}
+
+#[test]
+fn test_remote_locks_contend_expire_and_can_be_forced() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        let id: LockId = a.peer.services.lineage().to_string().parse().expect("a 32 hex id");
+        let ttl = Duration::from_secs(60);
+        let take = |dev: &Dev| {
+            let request = LockRequest {
+                id: &id,
+                branch: &dev.main,
+                owner: "a",
+                operation: "push",
+                now_ms: dev.peer.services.now_millis(),
+                ttl,
+            };
+            dev.peer.store.remote().expect("remote").acquire(&request)
+        };
+        if !kind.explicit_locks() {
+            assert!(take(&a).expect("atomic").is_none(), "{name}");
+            let cleared = a.sync().force_unlock(&id);
+            assert!(matches!(cleared, Err(Error::LocksAtomic { .. })), "{name}: {cleared:?}");
+            continue;
+        }
+        let held = take(&a).expect("acquire").expect("explicit lock");
+        let status = b.sync().status(&b.main, false, None).expect("status");
+        assert_eq!(status.lock.as_ref().map(|l| l.owner.as_str()), Some("a"), "{name}");
+        let blocked = b.sync().pull(&b.main, false);
+        assert!(matches!(&blocked, Err(Error::RemoteLocked { owner, .. }) if owner == "a"), "{name}: {blocked:?}");
+        assert!(matches!(b.sync().push(&b.main), Err(Error::RemoteLocked { .. })), "{name}");
+
+        b.peer.clock.set(held.expires_ms + 1);
+        assert!(b.sync().status(&b.main, false, None).expect("status").lock.is_none(), "{name}: expired");
+        b.sync().pull(&b.main, false).expect("an expired lock is taken over");
+        assert!(b.peer.store.remote().expect("remote").current_lock(&b.main).expect("lock").is_none(), "{name}");
+
+        a.peer.clock.set(held.expires_ms + 2);
+        b.peer.clock.set(held.expires_ms + 2);
+        let again = take(&a).expect("acquire").expect("lock");
+        assert!(matches!(b.sync().pull(&b.main, false), Err(Error::RemoteLocked { .. })), "{name}");
+        let cleared = b.sync().force_unlock(&again.id).expect("force unlock");
+        assert_eq!(cleared.owner, "a", "{name}");
+        b.sync().pull(&b.main, false).expect("free again");
+        let unknown = b.sync().force_unlock(&again.id);
+        assert!(matches!(unknown, Err(Error::UnknownLock(_))), "{name}: {unknown:?}");
+    }
+}
+
+#[test]
+fn test_remote_layer_records_arrive_after_a_pull() {
+    for kind in WorldKind::ALL.into_iter().filter(|kind| kind.is_git()) {
+        let world = World::new(kind);
+        let (a, b) = (Dev::new(world.peer(), "a", "main"), Dev::new(world.peer(), "b", "main"));
+        a.init("guide");
+        let repo = &a.peer.models_repo;
+        let tree = git_in(repo, &["hash-object", "-t", "tree", "-w", "--stdin", "--literally"]);
+        let record = git_in(repo, &["commit-tree", &tree, "-m", "record"]);
+        git_in(repo, &["update-ref", "refs/canvas/layers/feature", &record]);
+        a.sync().push(&a.main).expect("push");
+        b.sync().pull(&b.main, false).expect("pull");
+        let arrived = git_in(&b.peer.models_repo, &["rev-parse", "refs/canvas/remotes/origin/layers/feature"]);
+        assert_eq!(arrived, record, "{}", kind.name());
+    }
+}
+
+#[test]
+fn test_remote_a_branch_name_that_clashes_is_refused_clearly_on_pull() {
+    for kind in WorldKind::ALL.into_iter().filter(|kind| kind.is_git()) {
+        let world = World::new(kind);
+        let (a, b) = (Dev::new(world.peer(), "a", "main"), Dev::new(world.peer(), "b", "main"));
+        let nested = branch("topic/part");
+        a.init("guide");
+        let files = model_files_with_elements("nested");
+        let meta = StateMeta { lineage: a.peer.services.lineage(), serial: canvas_app::Serial::FIRST, describes: None };
+        let write = |dev: &Dev, on: &BranchName| {
+            dev.peer
+                .store
+                .write(&WriteRequest {
+                    branch: on,
+                    files: &files,
+                    meta: Some(&meta),
+                    expected: &Expected::Absent,
+                    merged_from: None,
+                    when_ms: 1,
+                })
+                .expect("write");
+        };
+        write(&a, &nested);
+        a.sync().push(&nested).expect("push nested");
+        write(&b, &branch("topic"));
+        let clash = b.sync().pull(&nested, false);
+        assert!(matches!(clash, Err(Error::BranchNameClash { .. })), "{}: {clash:?}", kind.name());
+    }
+}
+
+#[test]
+fn test_remote_stores_without_a_remote_say_so() {
+    let (_dir, project) = common::store_support::scratch_git();
+    let spec = "hidden-refs".parse().expect("spec");
+    let services = canvas_app::Services::system().expect("services");
+    let config = canvas_app::StoreConfig::default();
+    let store = canvas_app::StoreRegistry::builtin()
+        .open(&spec, project.clone(), None, config.clone(), services.clone())
+        .expect("store");
+    let engines = EngineRegistry::new();
+    let sync = Syncer::new(&*store, &project, &services, &config, &engines, "me");
+    let on = branch("main");
+    assert!(matches!(sync.pull(&on, false), Err(Error::NoRemote { .. })));
+    assert!(matches!(sync.push(&on), Err(Error::NoRemote { .. })));
+    assert!(matches!(sync.status(&on, false, None), Err(Error::NoRemote { .. })));
+}

@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use canvas_app::{
-    BackendId, BranchName, ContentId, Error, Expected, ModelAt, ModelStore, Revision, StateMeta, StoredModel,
-    WriteRequest, check_canvas_files,
+    BackendId, BranchName, ContentId, Error, Expected, LockId, LockInfo, LockMode, LockRequest, ModelAt, ModelStore,
+    RemoteState, Revision, StateMeta, StoredModel, WorkingState, WriteRequest, check_canvas_files,
 };
 
+#[derive(Clone)]
 struct Version {
     number: u64,
     files: Arc<canvas_app::CanvasFiles>,
@@ -21,11 +22,54 @@ pub struct FakeStore {
     branches: Mutex<BTreeMap<BranchName, Version>>,
     /// The last version of every deleted model, so numbers are never issued twice.
     floors: Mutex<BTreeMap<BranchName, u64>>,
+    remote: Option<Arc<FakeRemote>>,
+    /// The remote's latest models as of the last fetch or push.
+    fetched: Mutex<BTreeMap<BranchName, Version>>,
+    states: Mutex<BTreeMap<BranchName, WorkingState>>,
+}
+
+/// A stand-in for a shared object store: every version of every branch's model with a version
+/// precondition on writes, and explicit locks with an owner and an expiry. Stores that share one
+/// `Arc<FakeRemote>` share it all.
+#[derive(Default)]
+pub struct FakeRemote {
+    inner: Mutex<RemoteInner>,
+}
+
+#[derive(Default)]
+struct RemoteInner {
+    versions: BTreeMap<BranchName, Vec<Version>>,
+    /// The last version number issued per branch, so a deleted model's numbers are not reused.
+    issued: BTreeMap<BranchName, u64>,
+    locks: BTreeMap<BranchName, LockInfo>,
+}
+
+impl FakeRemote {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, RemoteInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The versions of `branch` held now, oldest first.
+    pub fn version_count(&self, branch: &BranchName) -> usize {
+        self.lock().versions.get(branch).map_or(0, Vec::len)
+    }
 }
 
 impl FakeStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_remote(remote: Arc<FakeRemote>) -> Self {
+        Self { remote: Some(remote), ..Self::default() }
+    }
+
+    fn remote_handle(&self) -> Result<&Arc<FakeRemote>, Error> {
+        self.remote.as_ref().ok_or_else(|| Error::NoRemote { backend: self.backend().to_string() })
     }
 
     fn model(version: &Version) -> StoredModel {
@@ -112,6 +156,10 @@ impl ModelStore for FakeStore {
         Ok(Revision::of_version(number))
     }
 
+    fn remote(&self) -> Option<&dyn RemoteState> {
+        self.remote.as_ref().map(|_| self as &dyn RemoteState)
+    }
+
     fn delete(&self, branch: &BranchName, expected: &Revision, _when_ms: u64) -> Result<(), Error> {
         let mut branches = self.lock();
         let live = branches.get(branch).ok_or_else(|| Error::NoStoredModel { branch: branch.to_string() })?;
@@ -121,5 +169,110 @@ impl ModelStore for FakeStore {
         self.floors.lock().unwrap_or_else(PoisonError::into_inner).insert(branch.clone(), live.number);
         branches.remove(branch);
         Ok(())
+    }
+}
+
+impl RemoteState for FakeStore {
+    fn lock_mode(&self) -> LockMode {
+        LockMode::Explicit
+    }
+
+    fn fetch(&self) -> Result<(), Error> {
+        let remote = self.remote_handle()?.lock();
+        let latest = remote.versions.iter().filter_map(|(b, v)| Some((b.clone(), v.last()?.clone()))).collect();
+        *self.fetched.lock().unwrap_or_else(PoisonError::into_inner) = latest;
+        Ok(())
+    }
+
+    fn read_remote(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error> {
+        self.remote_handle()?;
+        Ok(self.fetched.lock().unwrap_or_else(PoisonError::into_inner).get(branch).map(Self::model))
+    }
+
+    fn read_remote_at(&self, branch: &BranchName, revision: &Revision) -> Result<Option<StoredModel>, Error> {
+        let remote = self.remote_handle()?.lock();
+        let found = remote.versions.get(branch).into_iter().flatten();
+        Ok(found.map(Self::model).find(|model| model.revision == *revision))
+    }
+
+    fn remote_branches(&self) -> Result<Vec<BranchName>, Error> {
+        self.remote_handle()?;
+        Ok(self.fetched.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect())
+    }
+
+    fn push(&self, branch: &BranchName, local: &StoredModel, expected: Option<&Revision>) -> Result<Revision, Error> {
+        let mut remote = self.remote_handle()?.lock();
+        let live = remote.versions.get(branch).and_then(|v| v.last()).map(Self::model).map(|m| m.revision);
+        if live.as_ref() != expected {
+            return Err(Error::PushRejected { reason: "the remote model is not at the expected version".to_owned() });
+        }
+        let number = remote.issued.get(branch).copied().unwrap_or(0) + 1;
+        remote.issued.insert(branch.clone(), number);
+        let version = Version { number, files: Arc::clone(&local.files), meta: local.meta.clone() };
+        remote.versions.entry(branch.clone()).or_default().push(version.clone());
+        self.fetched.lock().unwrap_or_else(PoisonError::into_inner).insert(branch.clone(), version);
+        Ok(Revision::of_version(number))
+    }
+
+    fn push_delete(&self, branch: &BranchName, expected: &Revision) -> Result<(), Error> {
+        let mut remote = self.remote_handle()?.lock();
+        let live = remote.versions.get(branch).and_then(|v| v.last()).map(Self::model).map(|m| m.revision);
+        if live.as_ref() != Some(expected) {
+            return Err(Error::PushRejected { reason: "the remote model is not at the expected version".to_owned() });
+        }
+        remote.versions.remove(branch);
+        self.fetched.lock().unwrap_or_else(PoisonError::into_inner).remove(branch);
+        Ok(())
+    }
+
+    fn working_state(&self, branch: &BranchName) -> Result<WorkingState, Error> {
+        self.remote_handle()?;
+        Ok(self.states.lock().unwrap_or_else(PoisonError::into_inner).get(branch).cloned().unwrap_or_default())
+    }
+
+    fn set_working_state(&self, branch: &BranchName, state: &WorkingState) -> Result<(), Error> {
+        self.remote_handle()?;
+        self.states.lock().unwrap_or_else(PoisonError::into_inner).insert(branch.clone(), state.clone());
+        Ok(())
+    }
+
+    fn acquire(&self, request: &LockRequest<'_>) -> Result<Option<LockInfo>, Error> {
+        let mut remote = self.remote_handle()?.lock();
+        if let Some(held) = remote.locks.get(request.branch)
+            && held.expires_ms > request.now_ms
+        {
+            return Err(Error::RemoteLocked {
+                branch: request.branch.to_string(),
+                owner: held.owner.clone(),
+                operation: held.operation.clone(),
+                expires_ms: held.expires_ms,
+            });
+        }
+        let ttl_ms = u64::try_from(request.ttl.as_millis()).expect("test ttls fit");
+        let info = LockInfo {
+            id: request.id.clone(),
+            branch: request.branch.clone(),
+            owner: request.owner.to_owned(),
+            operation: request.operation.to_owned(),
+            created_ms: request.now_ms,
+            expires_ms: request.now_ms + ttl_ms,
+        };
+        remote.locks.insert(request.branch.clone(), info.clone());
+        Ok(Some(info))
+    }
+
+    fn release(&self, id: &LockId) -> Result<(), Error> {
+        self.remote_handle()?.lock().locks.retain(|_, held| held.id != *id);
+        Ok(())
+    }
+
+    fn current_lock(&self, branch: &BranchName) -> Result<Option<LockInfo>, Error> {
+        Ok(self.remote_handle()?.lock().locks.get(branch).cloned())
+    }
+
+    fn force_unlock(&self, id: &LockId) -> Result<LockInfo, Error> {
+        let mut remote = self.remote_handle()?.lock();
+        let branch = remote.locks.iter().find(|(_, held)| held.id == *id).map(|(branch, _)| branch.clone());
+        branch.and_then(|branch| remote.locks.remove(&branch)).ok_or_else(|| Error::UnknownLock(id.to_string()))
     }
 }
