@@ -217,3 +217,111 @@ fn test_layer_store_a_store_with_no_remote_copies_seeds_nothing() {
         assert!(store.seed_from_remote("feat").expect(label).is_none(), "{label}");
     }
 }
+
+#[test]
+fn test_layer_store_a_recreated_name_continues_the_numbering() {
+    for (label, make) in PLACES {
+        let place = make();
+        let store = (place.open)();
+        let one = store.put(fresh("a")).expect(label);
+        let two = store.put(LayerRecord { state: LifecycleState::Approved, ..one.clone() }).expect(label);
+        store.remove("a").expect(label);
+        let again = store.put(fresh("a")).expect("the name is free");
+        assert_eq!(again.version, 3, "{label}: continues after the removed version {}", two.version);
+        let stale = store.put(LayerRecord { state: LifecycleState::Abandoned, ..two });
+        assert!(matches!(stale, Err(Error::StaleVersion { expected: 2, actual: 3, .. })), "{label}: {stale:?}");
+    }
+}
+
+#[test]
+fn test_layer_store_a_removal_racing_a_write_never_resurrects_the_layer() {
+    for (label, make) in PLACES {
+        let place = make();
+        for round in 0..40 {
+            let name = format!("race-{round}");
+            let first = (place.open)().put(fresh(&name)).expect(label);
+            let barrier = Arc::new(Barrier::new(2));
+            let remover = {
+                let (store, barrier, name) = ((place.open)(), Arc::clone(&barrier), name.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store.remove(&name)
+                })
+            };
+            let writer = {
+                let (store, barrier) = ((place.open)(), Arc::clone(&barrier));
+                let update = LayerRecord { state: LifecycleState::Proposed, ..first };
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store.put(update)
+                })
+            };
+            let (removed, written) = (remover.join().expect("thread"), writer.join().expect("thread"));
+            let left = (place.open)().get(&name).expect(label);
+            match (removed, written) {
+                // The write landed first and the removal took the new version, or the removal took
+                // the old one and the write was refused: either way nothing is left.
+                (Ok(_), _) => assert!(left.is_none(), "{label}/{name}: a removed layer came back: {left:?}"),
+                (Err(_), Ok(_)) => assert_eq!(left.map(|r| r.version), Some(2), "{label}/{name}"),
+                (Err(removal), Err(write)) => panic!("{label}/{name}: both lost: {removal:?} {write:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn test_layer_store_remove_branch_never_takes_a_draft_that_took_the_name() {
+    for (label, make) in PLACES {
+        let place = make();
+        let store = (place.open)();
+        store.put(branch_record("x")).expect(label);
+        store.remove("x").expect(label);
+        store.put(fresh("x")).expect("a draft takes the name");
+        assert!(matches!(store.remove_branch("x"), Err(Error::LayerExists(_))), "{label}");
+        assert_eq!(store.get("x").expect(label).map(|r| r.origin), Some(LayerOrigin::Draft), "{label}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_file_layer_store_refuses_planted_links_and_odd_entries() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    let layers = dir.path().join("layers");
+    let config = StoreConfig {
+        model_limits: canvas_app::ModelLimits { max_bytes: 1 << 16, ..Default::default() },
+        ..StoreConfig::default()
+    };
+    let open = || FileLayerStore::new(layers.clone(), &config, Services::system().expect("services"));
+
+    // A symlinked store directory.
+    symlink(elsewhere.path(), &layers).expect("link");
+    assert!(matches!(open().get("a"), Err(Error::StoreLayout { .. })));
+    assert!(matches!(open().put(fresh("a")), Err(Error::StoreLayout { .. })));
+    assert!(matches!(open().list(), Err(Error::StoreLayout { .. })));
+    fs::remove_file(&layers).expect("unlink");
+
+    // A symlinked version directory, an oversize record and a directory that is no layer's.
+    open().put(fresh("link")).expect("put");
+    open().put(fresh("big")).expect("put");
+    open().put(fresh("lie")).expect("put");
+    fs::create_dir_all(layers.join("not a layer")).expect("odd dir");
+    let real = layers.join("link/v1");
+    fs::rename(&real, elsewhere.path().join("v1")).expect("move away");
+    symlink(elsewhere.path().join("v1"), &real).expect("link");
+    fs::write(layers.join("big/v1/record.json"), vec![b' '; 1 << 17]).expect("oversize");
+    fs::rename(layers.join("lie/v1"), layers.join("lie/v7")).expect("renumber");
+
+    let listing = open().list().expect("list");
+    assert!(listing.records.is_empty(), "{:?}", listing.records);
+    let mut unreadable: Vec<_> = listing.unreadable.iter().map(|(name, _)| name.as_str()).collect();
+    unreadable.sort();
+    assert_eq!(unreadable, ["big", "lie", "link", "not a layer"]);
+    for name in ["big", "lie", "link"] {
+        let got = open().get(name);
+        assert!(matches!(got, Err(Error::StoreLayout { .. })), "{name}: {got:?}");
+    }
+}
