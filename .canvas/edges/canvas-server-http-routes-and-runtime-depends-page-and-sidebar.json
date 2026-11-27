@@ -1,0 +1,7 @@
+{
+  "from": "canvas-server-http-routes-and-runtime",
+  "id": "canvas-server-http-routes-and-runtime-depends-page-and-sidebar",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-server-page-and-sidebar"
+}

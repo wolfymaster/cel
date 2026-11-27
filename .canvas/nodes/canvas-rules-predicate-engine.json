@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-rules/src/predicate.rs",
+      "symbol": "PredicateEngine"
+    }
+  ],
+  "contract": "The built-in engine: edge filters, area, writer, containment and dependency checks.",
+  "id": "canvas-rules-predicate-engine",
+  "kind": "module",
+  "name": "Predicate engine",
+  "parent_id": "canvas-rules-rule-engine",
+  "tags": [
+    "area:rules",
+    "level:2"
+  ]
+}

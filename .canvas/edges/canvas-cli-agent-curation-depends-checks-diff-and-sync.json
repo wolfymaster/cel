@@ -1,0 +1,7 @@
+{
+  "from": "canvas-cli-agent-curation",
+  "id": "canvas-cli-agent-curation-depends-checks-diff-and-sync",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-cli-checks-diff-and-sync"
+}

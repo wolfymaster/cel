@@ -1,0 +1,7 @@
+{
+  "from": "dogfood-rust-dogfood",
+  "id": "dogfood-rust-dogfood-depends-canvas-core-core-model",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-core-core-model"
+}

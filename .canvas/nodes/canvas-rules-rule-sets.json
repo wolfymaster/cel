@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-rules/src/ruleset.rs",
+      "symbol": "RuleSet"
+    },
+    {
+      "path": "canvas-rules/src/violation.rs",
+      "symbol": "Violation"
+    }
+  ],
+  "contract": "Runs a set of rules over a model and resolves which invariant each violation reports against.",
+  "id": "canvas-rules-rule-sets",
+  "kind": "module",
+  "name": "Rule sets",
+  "parent_id": "canvas-rules-rule-engine",
+  "tags": [
+    "area:rules",
+    "level:2"
+  ]
+}

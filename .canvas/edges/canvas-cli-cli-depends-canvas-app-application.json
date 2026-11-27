@@ -1,0 +1,7 @@
+{
+  "from": "canvas-cli-cli",
+  "id": "canvas-cli-cli-depends-canvas-app-application",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-app-application"
+}

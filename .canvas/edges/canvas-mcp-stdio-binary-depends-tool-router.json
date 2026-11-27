@@ -1,0 +1,7 @@
+{
+  "from": "canvas-mcp-stdio-binary",
+  "id": "canvas-mcp-stdio-binary-depends-tool-router",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-mcp-tool-router"
+}

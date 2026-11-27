@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-server/src/page.rs",
+      "symbol": "page"
+    },
+    {
+      "path": "canvas-server/src/sidebar.rs",
+      "symbol": "RulesState"
+    }
+  ],
+  "contract": "The page shell, the layers panel and the changes sidebar.",
+  "id": "canvas-server-page-and-sidebar",
+  "kind": "module",
+  "name": "Page and sidebar",
+  "parent_id": "canvas-server-server-and-page",
+  "tags": [
+    "area:server",
+    "level:2"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-extract/src/reconcile.rs",
+      "symbol": "reconcile"
+    },
+    {
+      "path": "canvas-extract/src/renames.rs",
+      "symbol": "GitRenames"
+    },
+    {
+      "path": "canvas-extract/src/drift.rs",
+      "symbol": "check_drift"
+    },
+    {
+      "path": "canvas-extract/src/review.rs",
+      "symbol": "ReviewQueue"
+    },
+    {
+      "path": "canvas-extract/src/snapshot.rs",
+      "symbol": "read_snapshot"
+    }
+  ],
+  "contract": "Reconciles extracted facts with git renames, keeps ids stable, detects drift and builds the review queue.",
+  "id": "canvas-extract-reconciliation-and-drift",
+  "kind": "module",
+  "name": "Reconciliation and drift",
+  "parent_id": "canvas-extract-extraction",
+  "tags": [
+    "area:extraction",
+    "level:2"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "spikes",
+      "symbol": ""
+    }
+  ],
+  "contract": "Earlier spikes and prototypes kept as the project record. None of them is built by the workspace.",
+  "id": "spikes-archive",
+  "kind": "group",
+  "name": "Archive",
+  "parent_id": null,
+  "tags": [
+    "area:archive",
+    "level:1"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "canvas-extract-git-runner",
+  "id": "canvas-extract-git-runner-calls-git",
+  "kind": "calls",
+  "label": "",
+  "to": "canvas-extract-git"
+}

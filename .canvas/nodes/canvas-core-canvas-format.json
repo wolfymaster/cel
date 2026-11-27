@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-core/src/manifest.rs",
+      "symbol": "Manifest"
+    },
+    {
+      "path": "canvas-core/src/serialize.rs",
+      "symbol": "serialize_canvas"
+    },
+    {
+      "path": "canvas-core/src/schemas.rs",
+      "symbol": "format_schemas"
+    },
+    {
+      "path": "canvas-core/src/manifest.rs",
+      "symbol": "slug_id"
+    }
+  ],
+  "contract": "The manifest, canonical serialization of .canvas/, JSON Schemas and deterministic ids.",
+  "id": "canvas-core-canvas-format",
+  "kind": "module",
+  "name": "Canvas format",
+  "parent_id": "canvas-core-core-model",
+  "tags": [
+    "area:core",
+    "level:2"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "canvas-cli-cli",
+  "id": "canvas-cli-cli-depends-canvas-core-core-model",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-core-core-model"
+}

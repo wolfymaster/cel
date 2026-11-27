@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "core/src",
+      "symbol": ""
+    },
+    {
+      "path": "core/package.json",
+      "symbol": ""
+    }
+  ],
+  "contract": "The TypeScript prototype of the model, ops, layers and serialization.",
+  "id": "core-model-prototype",
+  "kind": "spike",
+  "name": "Model prototype",
+  "parent_id": "spikes-archive",
+  "tags": [
+    "area:archive",
+    "level:2"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "canvas-core-canvas-format",
+  "id": "canvas-core-canvas-format-depends-model-and-ops",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-core-model-and-ops"
+}

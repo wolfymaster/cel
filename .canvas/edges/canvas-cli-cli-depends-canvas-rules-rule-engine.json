@@ -1,0 +1,7 @@
+{
+  "from": "canvas-cli-cli",
+  "id": "canvas-cli-cli-depends-canvas-rules-rule-engine",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-rules-rule-engine"
+}

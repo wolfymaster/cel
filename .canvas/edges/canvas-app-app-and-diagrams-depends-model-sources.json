@@ -1,0 +1,7 @@
+{
+  "from": "canvas-app-app-and-diagrams",
+  "id": "canvas-app-app-and-diagrams-depends-model-sources",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-app-model-sources"
+}

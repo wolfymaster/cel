@@ -1,0 +1,7 @@
+{
+  "from": "canvas-cli-checks-diff-and-sync",
+  "id": "canvas-cli-checks-diff-and-sync-depends-adoption-commands",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-cli-adoption-commands"
+}

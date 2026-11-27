@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-app/src/store.rs",
+      "symbol": "LayerStore"
+    },
+    {
+      "path": "canvas-app/src/namespace.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Layer records and their state, in memory or under hidden git refs.",
+  "id": "canvas-app-layer-store",
+  "kind": "store",
+  "name": "Layer store",
+  "parent_id": "canvas-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}

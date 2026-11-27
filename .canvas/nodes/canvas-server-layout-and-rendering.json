@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-server/src/layout.rs",
+      "symbol": "LayoutEngine"
+    },
+    {
+      "path": "canvas-server/src/scene.rs",
+      "symbol": "scene"
+    },
+    {
+      "path": "canvas-server/src/render.rs",
+      "symbol": "render"
+    }
+  ],
+  "contract": "Scenes per level, the layout engine and the SVG fragments.",
+  "id": "canvas-server-layout-and-rendering",
+  "kind": "module",
+  "name": "Layout and rendering",
+  "parent_id": "canvas-server-server-and-page",
+  "tags": [
+    "area:server",
+    "level:2"
+  ]
+}

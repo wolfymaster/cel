@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-app/src/repo.rs",
+      "symbol": "GitRepo"
+    },
+    {
+      "path": "canvas-app/src/watcher.rs",
+      "symbol": "RepoWatcher"
+    },
+    {
+      "path": "canvas-app/src/system.rs",
+      "symbol": "live_repo_app"
+    }
+  ],
+  "contract": "Repo mode: the default branch as base and other branches as live read-only layers, polled and fetched.",
+  "id": "canvas-app-repository-watcher",
+  "kind": "module",
+  "name": "Repository watcher",
+  "parent_id": "canvas-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}

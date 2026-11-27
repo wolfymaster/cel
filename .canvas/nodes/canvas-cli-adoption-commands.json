@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-cli/src/init.rs",
+      "symbol": "init"
+    },
+    {
+      "path": "canvas-cli/src/scan.rs",
+      "symbol": "scan"
+    },
+    {
+      "path": "canvas-cli/src/plan.rs",
+      "symbol": "compute_plan"
+    }
+  ],
+  "contract": "init, scan and plan: repository facts, the manifest from them and curation units.",
+  "id": "canvas-cli-adoption-commands",
+  "kind": "module",
+  "name": "Adoption commands",
+  "parent_id": "canvas-cli-cli",
+  "tags": [
+    "area:cli",
+    "level:2"
+  ]
+}

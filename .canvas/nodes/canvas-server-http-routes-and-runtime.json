@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-server/src/server.rs",
+      "symbol": "router"
+    },
+    {
+      "path": "canvas-server/src/runtime.rs",
+      "symbol": "PreparedServer"
+    },
+    {
+      "path": "canvas-server/src/config.rs",
+      "symbol": "ServerConfig"
+    },
+    {
+      "path": "canvas-server/src/main.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Config, routes, the server runtime and the binary entrypoint.",
+  "id": "canvas-server-http-routes-and-runtime",
+  "kind": "module",
+  "name": "HTTP routes and runtime",
+  "parent_id": "canvas-server-server-and-page",
+  "tags": [
+    "area:server",
+    "level:2"
+  ]
+}

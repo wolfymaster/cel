@@ -1,0 +1,7 @@
+{
+  "from": "canvas-server-http-routes-and-runtime",
+  "id": "canvas-server-http-routes-and-runtime-depends-sse-stream-and",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-server-sse-stream-and-refresh"
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "live/server.ts",
+      "symbol": ""
+    },
+    {
+      "path": "live/package.json",
+      "symbol": ""
+    }
+  ],
+  "contract": "The TypeScript prototype of the live Datastar page over SSE.",
+  "id": "live-live-page-prototype",
+  "kind": "spike",
+  "name": "Live page prototype",
+  "parent_id": "spikes-archive",
+  "tags": [
+    "area:archive",
+    "level:2"
+  ]
+}

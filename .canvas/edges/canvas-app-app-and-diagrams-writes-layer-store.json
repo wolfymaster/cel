@@ -1,0 +1,7 @@
+{
+  "from": "canvas-app-app-and-diagrams",
+  "id": "canvas-app-app-and-diagrams-writes-layer-store",
+  "kind": "writes",
+  "label": "",
+  "to": "canvas-app-layer-store"
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-rules/Cargo.toml",
+      "symbol": ""
+    },
+    {
+      "path": "canvas-rules/src/lib.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Runs the architecture rules of a canvas over a model through pluggable engines and reports violations, including those a layer merge introduces.",
+  "id": "canvas-rules-rule-engine",
+  "kind": "library",
+  "name": "Rule engine",
+  "parent_id": null,
+  "tags": [
+    "area:rules",
+    "level:1"
+  ]
+}

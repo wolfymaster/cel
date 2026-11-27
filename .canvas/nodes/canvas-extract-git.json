@@ -1,0 +1,12 @@
+{
+  "code_refs": [],
+  "contract": "The git program on the PATH, run as a child process.",
+  "id": "canvas-extract-git",
+  "kind": "actor",
+  "name": "git",
+  "parent_id": null,
+  "tags": [
+    "area:extraction",
+    "level:1"
+  ]
+}

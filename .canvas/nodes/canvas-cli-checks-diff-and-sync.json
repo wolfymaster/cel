@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-cli/src/check.rs",
+      "symbol": "check"
+    },
+    {
+      "path": "canvas-cli/src/diff.rs",
+      "symbol": "diff_revisions"
+    },
+    {
+      "path": "canvas-cli/src/sync.rs",
+      "symbol": "sync"
+    }
+  ],
+  "contract": "check and check --rules, diff between revisions and sync of code refs.",
+  "id": "canvas-cli-checks-diff-and-sync",
+  "kind": "module",
+  "name": "Checks, diff and sync",
+  "parent_id": "canvas-cli-cli",
+  "tags": [
+    "area:cli",
+    "level:2"
+  ]
+}

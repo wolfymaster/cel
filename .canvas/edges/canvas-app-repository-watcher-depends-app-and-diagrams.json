@@ -1,0 +1,7 @@
+{
+  "from": "canvas-app-repository-watcher",
+  "id": "canvas-app-repository-watcher-depends-app-and-diagrams",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-app-app-and-diagrams"
+}

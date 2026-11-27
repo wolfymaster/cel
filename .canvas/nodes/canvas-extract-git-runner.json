@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-extract/src/git.rs",
+      "symbol": "run_git"
+    },
+    {
+      "path": "canvas-extract/src/git.rs",
+      "symbol": "run_process"
+    }
+  ],
+  "contract": "The one place that spawns git and other processes, with deadlines, output caps and cancellation.",
+  "id": "canvas-extract-git-runner",
+  "kind": "module",
+  "name": "Git runner",
+  "parent_id": "canvas-extract-extraction",
+  "tags": [
+    "area:extraction",
+    "level:2"
+  ]
+}

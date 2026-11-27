@@ -1,0 +1,7 @@
+{
+  "from": "canvas-app-application",
+  "id": "canvas-app-application-depends-canvas-extract-extraction",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-extract-extraction"
+}

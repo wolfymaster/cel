@@ -1,0 +1,7 @@
+{
+  "from": "canvas-rules-rule-sets",
+  "id": "canvas-rules-rule-sets-depends-predicate-engine",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-rules-predicate-engine"
+}

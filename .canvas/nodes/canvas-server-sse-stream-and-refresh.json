@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-server/src/stream.rs",
+      "symbol": "patches"
+    },
+    {
+      "path": "canvas-server/src/refresh.rs",
+      "symbol": "apply_manifest"
+    }
+  ],
+  "contract": "Patches between rendered fragments and the repo-mode refresh loop.",
+  "id": "canvas-server-sse-stream-and-refresh",
+  "kind": "module",
+  "name": "SSE stream and refresh",
+  "parent_id": "canvas-server-server-and-page",
+  "tags": [
+    "area:server",
+    "level:2"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-app/src/source.rs",
+      "symbol": "ModelSource"
+    },
+    {
+      "path": "canvas-app/src/facts.rs",
+      "symbol": "GitFacts"
+    }
+  ],
+  "contract": "Where a model comes from: a directory, a git revision, and the git facts lifecycle guards use.",
+  "id": "canvas-app-model-sources",
+  "kind": "module",
+  "name": "Model sources",
+  "parent_id": "canvas-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}

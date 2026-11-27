@@ -1,0 +1,7 @@
+{
+  "from": "canvas-core-canvas-format",
+  "id": "canvas-core-canvas-format-depends-lifecycle-and-statecharts",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-core-lifecycle-and-statecharts"
+}

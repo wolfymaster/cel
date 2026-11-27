@@ -1,0 +1,7 @@
+{
+  "from": "canvas-app-repository-watcher",
+  "id": "canvas-app-repository-watcher-writes-layer-store",
+  "kind": "writes",
+  "label": "",
+  "to": "canvas-app-layer-store"
+}

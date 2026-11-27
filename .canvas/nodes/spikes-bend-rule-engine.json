@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "spikes/bend2/README.md",
+      "symbol": ""
+    }
+  ],
+  "contract": "Architecture rules written in Bend 2 and compared with Rust.",
+  "id": "spikes-bend-rule-engine",
+  "kind": "spike",
+  "name": "Bend rule engine",
+  "parent_id": "spikes-archive",
+  "tags": [
+    "area:archive",
+    "level:2"
+  ]
+}

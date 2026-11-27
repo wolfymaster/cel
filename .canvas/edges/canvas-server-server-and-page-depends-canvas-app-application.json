@@ -1,0 +1,7 @@
+{
+  "from": "canvas-server-server-and-page",
+  "id": "canvas-server-server-and-page-depends-canvas-app-application",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-app-application"
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "spikes/datastore/README.md",
+      "symbol": ""
+    }
+  ],
+  "contract": "Where the .canvas/ model should live: committed in git or in a central store, with timings.",
+  "id": "spikes-datastore",
+  "kind": "spike",
+  "name": "Datastore",
+  "parent_id": "spikes-archive",
+  "tags": [
+    "area:archive",
+    "level:2"
+  ]
+}

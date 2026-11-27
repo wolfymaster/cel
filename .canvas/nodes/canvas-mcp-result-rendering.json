@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-mcp/src/render.rs",
+      "symbol": "diagram_json"
+    }
+  ],
+  "contract": "Layer, diff, diagram, search and rule reports as tool result JSON.",
+  "id": "canvas-mcp-result-rendering",
+  "kind": "module",
+  "name": "Result rendering",
+  "parent_id": "canvas-mcp-mcp-adapter",
+  "tags": [
+    "area:mcp",
+    "level:2"
+  ]
+}

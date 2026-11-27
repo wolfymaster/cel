@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "extract/extract.ts",
+      "symbol": ""
+    },
+    {
+      "path": "extract/package.json",
+      "symbol": ""
+    }
+  ],
+  "contract": "The TypeScript prototype of extraction, reconciliation and drift.",
+  "id": "extract-extraction-prototype",
+  "kind": "spike",
+  "name": "Extraction prototype",
+  "parent_id": "spikes-archive",
+  "tags": [
+    "area:archive",
+    "level:2"
+  ]
+}
