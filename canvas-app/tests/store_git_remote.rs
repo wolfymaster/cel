@@ -215,7 +215,7 @@ fn test_remote_working_state_round_trips_and_stays_local() {
             }],
             tombstone: true,
         };
-        remote(&a).set_working_state(&on, &state).expect("set");
+        remote(&a).set_working_state(&on, &WorkingState::default(), &state).expect("set");
         assert_eq!(remote(&a).working_state(&on).expect("get"), state, "{name}");
         let refs = git_in(&a.models_repo, &["for-each-ref", "--format=%(refname)", "refs/canvas/state/"]);
         assert_eq!(refs, "refs/canvas/state/main", "{name}");
@@ -226,7 +226,7 @@ fn test_remote_working_state_round_trips_and_stays_local() {
         let upstream = git_in(shared.path(), &["for-each-ref", "--format=%(refname)"]);
         assert!(!upstream.contains("state"), "{name}: state never travels: {upstream}");
 
-        remote(&a).set_working_state(&on, &WorkingState::default()).expect("clear");
+        remote(&a).set_working_state(&on, &state, &WorkingState::default()).expect("clear");
         let refs = git_in(&a.models_repo, &["for-each-ref", "--format=%(refname)", "refs/canvas/state/"]);
         assert!(refs.is_empty(), "{name}: the default state leaves no ref: {refs}");
     }

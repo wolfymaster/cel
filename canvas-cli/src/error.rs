@@ -88,6 +88,7 @@ impl Error {
                 | App::UnresolvedConflicts { .. }
                 | App::RemoteLocked { .. }
                 | App::PushRejected { .. }
+                | App::WorkingStateChanged { .. }
                 | App::LineageMismatch { .. }
                 | App::LocksAtomic { .. },
             ) => EXIT_FINDINGS,

@@ -156,6 +156,8 @@ pub enum Error {
     PushRejected { reference: String, reason: String },
     #[error("working state of {branch} is unusable: {reason}")]
     InvalidWorkingState { branch: String, reason: String },
+    #[error("working state of {branch} changed while it was being saved: run the command again")]
+    WorkingStateChanged { branch: String },
     #[error("commit {commit} carries unusable model metadata: {reason}")]
     InvalidTrailer { commit: String, reason: String },
     #[error("layer store failed")]

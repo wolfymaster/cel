@@ -301,9 +301,18 @@ impl RemoteState for FakeStore {
         Ok(self.states.lock().unwrap_or_else(PoisonError::into_inner).get(branch).cloned().unwrap_or_default())
     }
 
-    fn set_working_state(&self, branch: &BranchName, state: &WorkingState) -> Result<(), Error> {
+    fn set_working_state(
+        &self,
+        branch: &BranchName,
+        expected: &WorkingState,
+        state: &WorkingState,
+    ) -> Result<(), Error> {
         self.remote_handle()?;
-        self.states.lock().unwrap_or_else(PoisonError::into_inner).insert(branch.clone(), state.clone());
+        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        if states.get(branch).cloned().unwrap_or_default() != *expected {
+            return Err(Error::WorkingStateChanged { branch: branch.to_string() });
+        }
+        states.insert(branch.clone(), state.clone());
         Ok(())
     }
 

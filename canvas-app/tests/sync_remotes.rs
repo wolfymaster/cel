@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use canvas_app::{
     BranchName, CanvasFiles, ConflictChange, Error, Expected, LayerOrigin, LayerRecord, LockId, LockRequest, ModelAt,
-    PullOutcome, PushOutcome, StateMeta, StoredModel, SyncState, Syncer, WriteRequest,
+    PullOutcome, PushOutcome, StateMeta, StoredModel, SyncState, Syncer, WorkingState, WriteRequest,
 };
 use canvas_core::{LifecycleState, deserialize_canvas, serialize_canvas};
 use canvas_rules::EngineRegistry;
@@ -731,5 +731,23 @@ fn test_remote_a_record_the_remote_dropped_is_not_sent_again() {
         assert!(git_in(bare, &["for-each-ref", "refs/canvas/drafts/kept"]).contains("kept"), "{name}");
         assert_eq!(a.draft_state("plan"), None, "{name}: the dropped record is gone here too");
         assert_eq!(a.draft_state("kept"), Some(LifecycleState::Drafting), "{name}");
+    }
+}
+
+#[test]
+fn test_remote_working_state_is_saved_only_over_what_was_read() {
+    for kind in WorldKind::ALL {
+        let name = kind.name();
+        let (_world, a, _b) = synced(kind);
+        let remote = a.peer.store.remote().expect("remote");
+        let read = remote.working_state(&a.main).expect("state");
+        assert!(read.pulled.is_some(), "{name}");
+        let settled = WorkingState { tombstone: true, ..read.clone() };
+        remote.set_working_state(&a.main, &read, &settled).expect("first writer");
+
+        // A second process still holds what it read before the first one wrote.
+        let lost = remote.set_working_state(&a.main, &read, &WorkingState::default());
+        assert!(matches!(lost, Err(Error::WorkingStateChanged { .. })), "{name}: {lost:?}");
+        assert_eq!(remote.working_state(&a.main).expect("state"), settled, "{name}: nothing was lost");
     }
 }

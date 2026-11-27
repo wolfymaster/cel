@@ -187,6 +187,25 @@ impl GitModelStore {
         format!("{CANVAS_STATE_PREFIX}{branch}")
     }
 
+    /// The commit the state ref of `branch` points at and the state it holds (the default when
+    /// there is no ref).
+    fn read_state(models: &GitRepo, branch: &BranchName) -> Result<(Option<String>, WorkingState), Error> {
+        let Some(commit) = models.ref_commit(&Self::state_ref(branch))? else {
+            return Ok((None, WorkingState::default()));
+        };
+        let bad = |reason: &str| Error::InvalidWorkingState { branch: branch.to_string(), reason: reason.to_owned() };
+        let bytes = models
+            .read_blobs(&commit, &[STATE_FILE.to_owned()])?
+            .remove(STATE_FILE)
+            .flatten()
+            .ok_or_else(|| bad("the state commit holds no state file"))?;
+        if bytes.len() > MAX_STATE_BYTES {
+            return Err(bad("the state file is too large"));
+        }
+        let wire: StateWire = serde_json::from_slice(&bytes).map_err(|e| bad(&e.to_string()))?;
+        Ok((Some(commit), state_from_wire(branch, wire)?))
+    }
+
     /// The commit named `revision` when it is a commit object of this repository.
     fn known_commit(models: &GitRepo, revision: &Revision) -> Result<Option<String>, Error> {
         let commit = revision.as_str();
@@ -414,37 +433,29 @@ impl RemoteState for GitModelStore {
         let Some(models) = self.models.existing()? else {
             return Ok(WorkingState::default());
         };
-        let Some(commit) = models.ref_commit(&Self::state_ref(branch))? else {
-            return Ok(WorkingState::default());
-        };
-        let bad = |reason: &str| Error::InvalidWorkingState { branch: branch.to_string(), reason: reason.to_owned() };
-        let bytes = models
-            .read_blobs(&commit, &[STATE_FILE.to_owned()])?
-            .remove(STATE_FILE)
-            .flatten()
-            .ok_or_else(|| bad("the state commit holds no state file"))?;
-        if bytes.len() > MAX_STATE_BYTES {
-            return Err(bad("the state file is too large"));
-        }
-        let wire: StateWire = serde_json::from_slice(&bytes).map_err(|e| bad(&e.to_string()))?;
-        state_from_wire(branch, wire)
+        Self::read_state(&models, branch).map(|(_, state)| state)
     }
 
-    fn set_working_state(&self, branch: &BranchName, state: &WorkingState) -> Result<(), Error> {
+    fn set_working_state(
+        &self,
+        branch: &BranchName,
+        expected: &WorkingState,
+        state: &WorkingState,
+    ) -> Result<(), Error> {
         let models = self.models.ensure()?;
         let refname = Self::state_ref(branch);
-        let current = models.ref_commit(&refname)?;
-        let edit_failed = || Error::InvalidWorkingState {
-            branch: branch.to_string(),
-            reason: "changed while it was being saved".to_owned(),
-        };
+        let (current, held) = Self::read_state(&models, branch)?;
+        let changed = || Error::WorkingStateChanged { branch: branch.to_string() };
+        if held != *expected {
+            return Err(changed());
+        }
         if *state == WorkingState::default() {
             let Some(expected) = current.as_deref() else {
                 return Ok(());
             };
             return match models.transact(&[RefEdit::Delete { refname: &refname, expected }])? {
                 RefSwap::Done => Ok(()),
-                RefSwap::Conflict => Err(edit_failed()),
+                RefSwap::Conflict => Err(changed()),
             };
         }
         let mut text = serde_json::to_string(&state_to_wire(state))
@@ -455,7 +466,7 @@ impl RemoteState for GitModelStore {
         let commit = models.write_commit(&tree, &[], STATE_COMMIT_MS, &format!("canvas state {branch}"))?;
         match models.transact(&[RefEdit::Set { refname: &refname, new: &commit, expected: current.as_deref() }])? {
             RefSwap::Done => Ok(()),
-            RefSwap::Conflict => Err(edit_failed()),
+            RefSwap::Conflict => Err(changed()),
         }
     }
 

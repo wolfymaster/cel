@@ -127,6 +127,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::StalePush { .. }
         | AppError::PushRejected { .. }
         | AppError::UnresolvedConflicts { .. }
+        | AppError::WorkingStateChanged { .. }
         | AppError::BranchNameClash { .. } => "model_conflict",
         AppError::Rules(rules) => rules_code(rules),
         AppError::InvalidConfig(_)

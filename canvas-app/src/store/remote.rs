@@ -65,7 +65,16 @@ pub trait RemoteState: Send + Sync {
     /// none. Whatever is stored is untrusted and checked on the way in.
     fn working_state(&self, branch: &BranchName) -> Result<WorkingState, Error>;
 
-    fn set_working_state(&self, branch: &BranchName, state: &WorkingState) -> Result<(), Error>;
+    /// Replaces the bookkeeping of `branch` with `state`, if it still is `expected` (what the
+    /// caller read): two local processes cannot lose each other's updates. Fails with
+    /// `WorkingStateChanged` when it moved, and with `InvalidWorkingState` for a `state` that
+    /// cannot be kept.
+    fn set_working_state(
+        &self,
+        branch: &BranchName,
+        expected: &WorkingState,
+        state: &WorkingState,
+    ) -> Result<(), Error>;
 
     /// Takes the lock on `branch`. Fails with `RemoteLocked` while another holder's lock has not
     /// expired. `Ok(None)` for an atomic store, which has no lock to take.

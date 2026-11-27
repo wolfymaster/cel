@@ -292,7 +292,7 @@ impl<'a> Syncer<'a> {
         };
         match (self.local(branch)?, remote.read_remote(branch)?) {
             (None, None) if state.tombstone => {
-                remote.set_working_state(branch, &WorkingState::default())?;
+                remote.set_working_state(branch, &state, &WorkingState::default())?;
                 Ok(report(PullOutcome::StaysDeleted))
             }
             (None, None) => Err(Error::NoStoredModel { branch: branch.to_string() }),
@@ -321,6 +321,7 @@ impl<'a> Syncer<'a> {
         remote.adopt(branch, None)?;
         remote.set_working_state(
             branch,
+            state,
             &WorkingState { pulled: Some(pulled_of(theirs, "the remote model")?), ..WorkingState::default() },
         )?;
         let outcome = if state.tombstone { PullOutcome::Restored } else { PullOutcome::Adopted };
@@ -345,11 +346,11 @@ impl<'a> Syncer<'a> {
         };
         if local.content == pulled.content {
             self.store.delete(branch, &local.revision, self.services.now_millis())?;
-            remote.set_working_state(branch, &WorkingState::default())?;
+            remote.set_working_state(branch, state, &WorkingState::default())?;
             return Ok(report(PullOutcome::Deleted, Vec::new()));
         }
         let kept = WorkingState { pulled: None, ..state.clone() };
-        remote.set_working_state(branch, &kept)?;
+        remote.set_working_state(branch, state, &kept)?;
         Ok(report(PullOutcome::KeptLocal, kept.conflicts))
     }
 
@@ -427,6 +428,7 @@ impl<'a> Syncer<'a> {
         };
         remote.set_working_state(
             branch,
+            state,
             &WorkingState { pulled: pulled_now, conflicts: conflicts.clone(), tombstone: false },
         )?;
         Ok(PullReport { outcome, conflicts, new_violations, diverged_records: Vec::new() })
@@ -438,10 +440,6 @@ impl<'a> Syncer<'a> {
     /// for a remote model of another history. A model deleted here is deleted on the remote.
     pub fn push(&self, branch: &BranchName) -> Result<PushReport, Error> {
         let remote = self.remote()?;
-        let open = remote.working_state(branch)?.conflicts.len();
-        if open > 0 {
-            return Err(Error::UnresolvedConflicts { branch: branch.to_string(), count: open });
-        }
         self.locked(remote, branch, "push", || self.push_locked(remote, branch))
     }
 
@@ -450,7 +448,10 @@ impl<'a> Syncer<'a> {
         let diverged_records = remote.advance_records()?;
         let outcome =
             |outcome| PushReport { outcome, diverged_records: diverged_records.clone(), warnings: Vec::new() };
-        let mut state = remote.working_state(branch)?;
+        let state = remote.working_state(branch)?;
+        if !state.conflicts.is_empty() {
+            return Err(Error::UnresolvedConflicts { branch: branch.to_string(), count: state.conflicts.len() });
+        }
         let theirs = remote.read_remote(branch)?;
         let Some(local) = self.local(branch)? else {
             return self.push_deletion(remote, branch, &state, theirs.as_ref()).map(outcome);
@@ -468,8 +469,9 @@ impl<'a> Syncer<'a> {
                     return Err(Error::LineageMismatch { branch: branch.to_string() });
                 }
                 if theirs.content == local.content {
-                    state.pulled = Some(pulled_of(theirs, "the remote model")?);
-                    remote.set_working_state(branch, &state)?;
+                    let settled =
+                        WorkingState { pulled: Some(pulled_of(theirs, "the remote model")?), ..state.clone() };
+                    remote.set_working_state(branch, &state, &settled)?;
                     return Ok(outcome(PushOutcome::UpToDate));
                 }
                 let at_pulled = state.pulled.as_ref().is_some_and(|p| p.revision == theirs.revision);
@@ -481,7 +483,7 @@ impl<'a> Syncer<'a> {
         };
         let pushed = remote.push(branch, &local, expected.as_ref()).map_err(|e| lost_race(e, pulled_serial))?;
         let pulled = Pulled { revision: pushed.revision, content: local.content.clone(), serial: ours_meta.serial };
-        remote.set_working_state(branch, &WorkingState { pulled: Some(pulled), ..WorkingState::default() })?;
+        remote.set_working_state(branch, &state, &WorkingState { pulled: Some(pulled), ..WorkingState::default() })?;
         Ok(PushReport {
             warnings: pushed.warnings,
             diverged_records: pushed.diverged_records,
@@ -511,7 +513,7 @@ impl<'a> Syncer<'a> {
             }
             _ => return Err(Error::NoStoredModel { branch: branch.to_string() }),
         }
-        remote.set_working_state(branch, &WorkingState::default())?;
+        remote.set_working_state(branch, state, &WorkingState::default())?;
         Ok(PushOutcome::Deleted)
     }
 
@@ -530,12 +532,10 @@ impl<'a> Syncer<'a> {
         let Some(pulled) = before.pulled.clone() else {
             return self.store.delete(branch, &local.revision, now);
         };
-        remote.set_working_state(
-            branch,
-            &WorkingState { pulled: Some(pulled), conflicts: Vec::new(), tombstone: true },
-        )?;
+        let tombstoned = WorkingState { pulled: Some(pulled), conflicts: Vec::new(), tombstone: true };
+        remote.set_working_state(branch, &before, &tombstoned)?;
         if let Err(failed) = self.store.delete(branch, &local.revision, now) {
-            remote.set_working_state(branch, &before)?;
+            remote.set_working_state(branch, &tombstoned, &before)?;
             return Err(failed);
         }
         Ok(())
@@ -545,10 +545,9 @@ impl<'a> Syncer<'a> {
     /// to settle them, and returns how many there were.
     pub fn resolve(&self, branch: &BranchName) -> Result<usize, Error> {
         let remote = self.remote()?;
-        let mut state = remote.working_state(branch)?;
-        let count = state.conflicts.len();
-        state.conflicts.clear();
-        remote.set_working_state(branch, &state)?;
+        let before = remote.working_state(branch)?;
+        let count = before.conflicts.len();
+        remote.set_working_state(branch, &before, &WorkingState { conflicts: Vec::new(), ..before.clone() })?;
         Ok(count)
     }
 
