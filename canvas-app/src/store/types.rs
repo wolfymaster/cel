@@ -341,12 +341,27 @@ impl ProjectIdentity {
         };
         let (authority, path) = rest.split_once('/').unwrap_or((rest.as_str(), ""));
         let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host).to_ascii_lowercase();
+        // The port names a transport, not a project: `ssh://host:22/o/r` and `host:o/r` are one project.
+        let host = if host.starts_with('[') { host } else { host.split(':').next().unwrap_or("").to_owned() };
         let path = path.split(['?', '#']).next().unwrap_or("").trim_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path).trim_end_matches('/');
         if host.is_empty() || path.is_empty() {
             return Err(invalid("needs a host and a path"));
         }
         Self::from_normalised(&format!("{host}/{path}"))
+    }
+
+    /// Normalises the key of a `stores.toml` entry: a remote URL, an scp-style address, a bare
+    /// `host/owner/repo`, or an absolute path (kept as written, without a trailing `/`).
+    pub fn from_config_key(key: &str) -> Result<Self, Error> {
+        let key = key.trim();
+        if key.starts_with('/') {
+            return Self::from_normalised(key.trim_end_matches('/'));
+        }
+        if key.contains(':') {
+            return Self::from_remote_url(key);
+        }
+        Self::from_remote_url(&format!("ssh://{key}"))
     }
 
     /// The identity of a project at `toplevel` (already canonical) whose `origin` is `origin_url`.
@@ -548,7 +563,8 @@ mod tests {
             ("https://github.com/Owner/Repo.git", "github.com/Owner/Repo"),
             ("https://GitHub.com/o/r/", "github.com/o/r"),
             ("https://user:tok@github.com/o/r.git", "github.com/o/r"),
-            ("ssh://git@github.com:22/o/r.git", "github.com:22/o/r"),
+            ("ssh://git@github.com:22/o/r.git", "github.com/o/r"),
+            ("https://host:8443/o/r", "host/o/r"),
             ("git@GitHub.com:o/r.git", "github.com/o/r"),
             ("git@github.com:o/r", "github.com/o/r"),
             ("https://host/o/r.git/", "host/o/r"),
@@ -559,6 +575,23 @@ mod tests {
         }
         for bad in ["", "/srv/git/r.git", "https://host", "https:///o/r", "git@host:"] {
             assert!(ProjectIdentity::from_remote_url(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn test_project_identity_normalises_config_keys() {
+        let table = [
+            ("github.com/o/r", "github.com/o/r"),
+            ("GitHub.com/o/r.git/", "github.com/o/r"),
+            ("https://GitHub.com/o/r.git", "github.com/o/r"),
+            ("git@GitHub.com:o/r.git", "github.com/o/r"),
+            ("/home/me/app/", "/home/me/app"),
+        ];
+        for (input, want) in table {
+            assert_eq!(ProjectIdentity::from_config_key(input).unwrap().as_str(), want, "{input}");
+        }
+        for bad in ["", "/", "github.com", "https://host"] {
+            assert!(ProjectIdentity::from_config_key(bad).is_err(), "{bad:?}");
         }
     }
 
