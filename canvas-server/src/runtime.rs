@@ -1,14 +1,14 @@
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use canvas_app::{
-    AppConfig, Error as AppError, GitRepo, LiveApp, RepoConfig, RepoWatcher, Services, StoreConfig, StoreEnv,
-    StoreWiring, SystemClock, live_app, live_repo_app, load_store_choice,
+    AppConfig, BackendId, ConfigOrigin, Error as AppError, GitRepo, LiveApp, RepoConfig, RepoWatcher, ResolvedStore,
+    Services, StoreConfig, StoreSpec, StoreWiring, SystemClock, live_app, live_repo_app, load_store_choice,
 };
 use canvas_mcp::{CanvasMcp, LiveMcp};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -17,7 +17,7 @@ use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{ConfigError, ModelSource, ServerConfig};
+use crate::config::{ConfigError, ModelSource, ServerConfig, StoreChoice};
 use crate::layout::LayoutError;
 use crate::refresh::{self, apply_manifest};
 use crate::server::{ServerState, router};
@@ -116,18 +116,25 @@ pub fn with_mcp(router: Router, service: McpService) -> Router {
     router.nest_service(MCP_PATH, service)
 }
 
-/// Opens the repository at `path` over the model store its configuration chooses, and loads it.
-fn repo_app(path: &Path, config: RepoConfig) -> Result<(LiveApp, RepoWatcher<SystemClock>), AppError> {
+/// Opens the repository at `path` over the model store `choice` names, and loads it.
+fn repo_app(
+    path: &Path,
+    config: RepoConfig,
+    choice: StoreChoice,
+) -> Result<(LiveApp, RepoWatcher<SystemClock>), AppError> {
     let app_config = AppConfig::default();
     let project = GitRepo::new(path, &app_config, &config)?;
-    let env = StoreEnv::from_process();
-    let wiring = StoreWiring {
-        resolved: load_store_choice(None, &project, &env)?,
-        env,
-        config: StoreConfig::default(),
-        services: Services::system()?,
-        branch: None,
+    let StoreChoice { spec, in_repo, branch, env } = choice;
+    let resolved = if in_repo {
+        ResolvedStore {
+            spec: StoreSpec::new(BackendId::IN_REPO.as_str(), "")?,
+            origin: ConfigOrigin::Flag,
+            working_copy: None,
+        }
+    } else {
+        load_store_choice(spec.as_ref(), &project, &env)?
     };
+    let wiring = StoreWiring { resolved, env, config: StoreConfig::default(), services: Services::system()?, branch };
     live_repo_app(project, wiring, config, app_config)
 }
 
@@ -137,6 +144,8 @@ struct Polling {
     watcher: RepoWatcher<SystemClock>,
     state: ServerState,
     period: Duration,
+    /// For shortening paths the store indicator shows.
+    home: Option<PathBuf>,
 }
 
 /// A server with its model loaded and its port bound, not yet serving. Splitting this from
@@ -157,7 +166,9 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, ServerErro
     // Loading shells out to git, so it stays off the async threads.
     let (app, watcher) = tokio::task::spawn_blocking(move || match source {
         ModelSource::Fixed { base, layers } => live_app(&base, &layers, AppConfig::default()).map(|app| (app, None)),
-        ModelSource::Repo { path, config } => repo_app(&path, config).map(|(app, watcher)| (app, Some(watcher))),
+        ModelSource::Repo { path, config, store } => {
+            repo_app(&path, config, *store).map(|(app, watcher)| (app, Some(watcher)))
+        }
     })
     .await?
     .map_err(|e| ServerError::App(Box::new(e)))?;
@@ -166,12 +177,14 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, ServerErro
     let shutdown = state.shutdown_token();
     let listener = bind(config.bind).await?;
     let polling = match (watcher, &config.source) {
-        (Some(watcher), ModelSource::Repo { config: repo, .. }) => {
+        (Some(watcher), ModelSource::Repo { config: repo, store, .. }) => {
             if let Some(report) = watcher.last_report() {
                 refresh::log_report(report);
             }
             apply_manifest(&state, watcher.manifest());
-            Some(Polling { app: app.clone(), watcher, state: state.clone(), period: repo.poll_interval })
+            let home = store.env.home.clone();
+            refresh::publish_store_badge(&state, &watcher, home.as_deref());
+            Some(Polling { app: app.clone(), watcher, state: state.clone(), period: repo.poll_interval, home })
         }
         _ => None,
     };
@@ -210,7 +223,7 @@ impl PreparedServer {
         let poller = polling.map(|p| {
             let token = shutdown.clone();
             tokio::spawn(async move {
-                let ended = refresh::poll(p.app, p.watcher, p.state, p.period, token.clone()).await;
+                let ended = refresh::poll(p.app, p.watcher, p.state, p.period, p.home, token.clone()).await;
                 token.cancel();
                 ended
             })

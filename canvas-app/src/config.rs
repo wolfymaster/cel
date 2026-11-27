@@ -220,12 +220,14 @@ pub struct RepoConfig {
     /// Most `.canvas/` trees kept in memory, each keyed by its tree hash; the oldest is evicted.
     pub read_cache_entries: usize,
     /// Minimum time between two fetches of `origin`, as `RepoWatcher::refresh` measures it on its
-    /// injected clock; `None` never fetches. Fetching is the only network access and it never
-    /// pushes. Each fetch prunes remote-tracking branches that vanished upstream.
+    /// injected clock; `None` never fetches. Fetching (and, for a store with a remote,
+    /// fast-forwarding it) is the only network access the watcher makes, and it never pushes.
+    /// Each fetch prunes remote-tracking branches that vanished upstream.
     pub fetch_interval: Option<Duration>,
     /// Deadline for one fetch; the process is killed when it passes.
     pub fetch_timeout: Duration,
-    /// Where layer records live; `Store` keeps them where the model store does.
+    /// Where layer records live; `Store` keeps them where the chosen model store keeps its own
+    /// refs or files, which is not necessarily the project's repository.
     pub layer_store: LayerStoreKind,
 }
 

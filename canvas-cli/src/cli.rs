@@ -359,11 +359,14 @@ pub struct ServeArgs {
     /// Name of the default branch, overriding the manifest and git's own hints.
     #[arg(long, value_name = "BRANCH")]
     pub default_branch: Option<String>,
-    /// Seconds between two fetches of origin, 0 to 86400; default 0, which never fetches.
+    /// Seconds between two fetches of origin, 0 to 86400; default 0, which never fetches. A store
+    /// with a remote is also brought up to date then, but only where nothing local needs merging:
+    /// the server never merges, records a conflict or pushes.
     #[arg(long, value_name = "SECS")]
     pub fetch_interval: Option<String>,
-    /// Where layer state is kept: memory (lost on restart, the default) or store (the model
-    /// store's own place; survives restarts). git is an alias of store.
+    /// Where layer state is kept: memory (lost on restart, the default) or store (the chosen model
+    /// store's own place, not necessarily the project's repository; survives restarts). git is an
+    /// alias of store.
     #[arg(long, value_name = "STORE")]
     pub layer_store: Option<String>,
 }

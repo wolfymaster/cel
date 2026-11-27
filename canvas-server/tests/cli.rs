@@ -83,6 +83,24 @@ fn test_config_valid_and_invalid_args() {
             ],
             Ok(()),
         ),
+        ("project only", vec!["--project", d], Ok(())),
+        (
+            "project with a store and branch",
+            vec!["--project", d, "--store", "local-dir:/x", "--branch", "main"],
+            Ok(()),
+        ),
+        ("project with repo options", vec!["--project", d, "--include-remote", "--fetch-interval", "5"], Ok(())),
+        ("project and repo", vec!["--project", d, "--repo", d], Err("cannot be used with")),
+        ("project and base", vec!["--project", d, "--base", d], Err("cannot be used with")),
+        ("layer with project", vec!["--project", d, "--layer", &layer], Err("cannot be used with")),
+        ("store with repo", vec!["--repo", d, "--store", "local-dir:/x"], Err("cannot be used with")),
+        ("store with base", vec!["--base", d, "--store", "local-dir:/x"], Err("cannot be used with")),
+        ("store without a model flag", vec!["--store", "local-dir:/x"], Err("required")),
+        ("branch with base", vec!["--base", d, "--branch", "main"], Err("cannot be used with")),
+        ("branch with repo", vec!["--repo", d, "--branch", "main"], Ok(())),
+        ("bad store backend", vec!["--project", d, "--store", "Nope:/x"], Err("--store")),
+        ("bad store branch", vec!["--project", d, "--branch", "a b"], Err("--branch")),
+        ("project is not a directory", vec!["--project", "/definitely/not/here"], Err("--project")),
         ("fetch interval", vec!["--repo", d, "--fetch-interval", "300"], Ok(())),
         ("fetch interval zero disables", vec!["--repo", d, "--fetch-interval", "0"], Ok(())),
         ("huge fetch interval", vec!["--repo", d, "--fetch-interval", "100000"], Err("--fetch-interval")),
@@ -126,7 +144,7 @@ fn test_config_repo_options_reach_the_repo_config() {
     let dir = tempfile::tempdir().expect("tempdir");
     let d = dir.path().to_str().expect("utf8");
     let config = parse(&["--repo", d]).expect("config");
-    let ModelSource::Repo { path, config: repo } = config.source else {
+    let ModelSource::Repo { path, config: repo, .. } = config.source else {
         panic!("--repo gives a repo source");
     };
     assert_eq!(path, dir.path());
@@ -145,6 +163,42 @@ fn test_config_repo_options_reach_the_repo_config() {
         ..RepoConfig::default()
     };
     assert_eq!(repo, expected);
+}
+
+#[test]
+fn test_config_store_flags_reach_the_store_choice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path().to_str().expect("utf8");
+    let choice = |args: &[&str]| {
+        let config = parse(args).expect("config");
+        let ModelSource::Repo { store, config, .. } = config.source else {
+            panic!("a repo source");
+        };
+        (store, config)
+    };
+    let (store, _) = choice(&["--repo", d]);
+    assert!(store.in_repo && store.spec.is_none() && store.branch.is_none(), "{store:?}");
+    let (store, _) = choice(&["--project", d]);
+    assert!(!store.in_repo && store.spec.is_none(), "left to canvas.toml and stores.toml: {store:?}");
+    let (store, config) = choice(&["--project", d, "--store", "local-dir:/models", "--branch", "feat/x"]);
+    assert_eq!(store.spec, Some("local-dir:/models".parse().expect("spec")));
+    assert_eq!(store.branch, Some("feat/x".parse().expect("branch")));
+    assert_eq!(config.fetch_interval, None, "pulling is off until --fetch-interval says otherwise");
+    let (_, config) = choice(&["--project", d, "--fetch-interval", "0"]);
+    assert_eq!(config.fetch_interval, None, "0 disables fetching and pulling");
+    let (_, config) = choice(&["--project", d, "--fetch-interval", "30"]);
+    assert_eq!(config.fetch_interval, Some(std::time::Duration::from_secs(30)));
+}
+
+#[test]
+fn test_config_a_password_in_the_store_is_refused_without_echoing_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path().to_str().expect("utf8");
+    for spec in ["sidecar:https://user:hunter2@host.example/m.git", "sidecar:ssh://git:hunter2@host/m.git"] {
+        let error = parse(&["--project", d, "--store", spec]).expect_err("refused");
+        assert!(error.contains("--store"), "{error}");
+        assert!(!error.contains("hunter2"), "{error}");
+    }
 }
 
 #[test]

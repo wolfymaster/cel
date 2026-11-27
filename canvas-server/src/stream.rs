@@ -14,6 +14,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use axum::response::sse::Event;
 
+use crate::badge::StoreBadge;
 use crate::render::Fragments;
 use crate::server::AreaColours;
 use crate::server::{ServerState, View};
@@ -143,6 +144,7 @@ async fn wait_for_change(
     tx: &mpsc::Sender<Event>,
     events: &mut broadcast::Receiver<AppEvent>,
     colours: &mut watch::Receiver<AreaColours>,
+    badge: &mut watch::Receiver<Option<StoreBadge>>,
 ) -> Result<bool, Stop> {
     let lagged = tokio::select! {
         received = events.recv() => match received {
@@ -155,6 +157,11 @@ async fn wait_for_change(
         },
         // Colours change outside the app (the base manifest), so they get their own wake-up.
         changed = colours.changed() => match changed {
+            Ok(()) => false,
+            Err(_) => return Err(Stop::AppClosed),
+        },
+        // So does the store indicator, which follows the store's remote, not the model.
+        changed = badge.changed() => match changed {
             Ok(()) => false,
             Err(_) => return Err(Stop::AppClosed),
         },
@@ -198,14 +205,17 @@ async fn drive(
             return Stop::ViewFailed;
         }
     };
+    let mut badge = state.subscribe_store_badge();
+    let mut shown = badge.borrow_and_update().clone();
     let mut initial = to_events(snapshot(&first));
     initial.push(PatchElements::new(panel.clone()).write_as_axum_sse_event());
+    initial.extend(shown.iter().map(|shown| PatchElements::new(shown.html()).write_as_axum_sse_event()));
     if let Some(stop) = send_all(state, tx, initial).await {
         return stop;
     }
     let mut prev = first;
     loop {
-        let resend = match wait_for_change(state, tx, events, colours).await {
+        let resend = match wait_for_change(state, tx, events, colours, &mut badge).await {
             Ok(resend) => resend,
             Err(stop) => return stop,
         };
@@ -238,6 +248,11 @@ async fn drive(
                 tracing::error!(%error, "could not list layers");
                 return Stop::ViewFailed;
             }
+        }
+        let fresh = badge.borrow_and_update().clone();
+        if fresh != shown {
+            out.extend(fresh.iter().map(|fresh| PatchElements::new(fresh.html()).write_as_axum_sse_event()));
+            shown = fresh;
         }
         prev = next;
         if let Some(stop) = send_all(state, tx, out).await {
@@ -426,6 +441,30 @@ mod tests {
             frames += 1;
         }
         assert_eq!(frames, 9, "snapshot (8) and layers panel, then the stream closes");
+    }
+
+    #[tokio::test]
+    async fn test_run_patches_the_store_indicator_when_it_changes() {
+        use canvas_app::{StoreStanding, SyncState};
+
+        let state = state(app(AppConfig::default()));
+        let badge = |sync| {
+            StoreBadge::new("sidecar", "", StoreStanding { sync: Some(sync), freshness: None, problem: None }, None)
+        };
+        state.set_store_badge(Some(badge(SyncState::InSync)));
+        let view = View::new(None, vec![], true);
+        let first = state.render_view_blocking(&view).await.expect("render");
+        let (tx, mut out) = mpsc::channel(64);
+        let task =
+            tokio::spawn(run(state.clone(), view, state.app().subscribe(), state.subscribe_colours(), first, tx));
+        let seen = texts_until(&mut out, |seen| count(seen, r#"id="store""#) >= 1).await;
+        assert!(seen.last().expect("badge").contains("in sync"), "the first frames carry the indicator: {seen:?}");
+
+        assert!(state.set_store_badge(Some(badge(SyncState::Behind))));
+        let seen = texts_until(&mut out, |seen| count(seen, r#"id="store""#) >= 1).await;
+        assert!(seen.last().expect("badge").contains("behind"), "{seen:?}");
+        state.shutdown_token().cancel();
+        tokio::time::timeout(WAIT, task).await.expect("stops").expect("join");
     }
 
     #[tokio::test]

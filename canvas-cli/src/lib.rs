@@ -179,7 +179,7 @@ pub fn run(
             print_curation(out, &report, args.json)
         }
         Command::Serve(args) => {
-            let config = serve::server_config(&repo, args)?;
+            let config = serve::server_config(&repo, cli, args, env)?;
             serve::serve(&config, reporter)?;
             Ok(EXIT_OK)
         }

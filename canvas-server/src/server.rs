@@ -44,6 +44,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
+use crate::badge::StoreBadge;
 use crate::config::StreamConfig;
 use crate::layered::LayeredEngine;
 use crate::layout::{Drawing, Layout, LayoutConfig, LayoutEngine, LayoutError, LayoutTree};
@@ -192,6 +193,7 @@ pub struct ServerState {
     layout_config: Arc<LayoutConfig>,
     stream: StreamConfig,
     area_colours: Arc<watch::Sender<AreaColours>>,
+    store_badge: Arc<watch::Sender<Option<StoreBadge>>>,
     shutdown: CancellationToken,
 }
 
@@ -216,6 +218,7 @@ impl ServerState {
             layout_config: Arc::new(layout),
             stream,
             area_colours: Arc::new(watch::Sender::new(AreaColours::default())),
+            store_badge: Arc::new(watch::Sender::new(None)),
             shutdown: CancellationToken::new(),
         })
     }
@@ -234,6 +237,26 @@ impl ServerState {
             }
             changed
         })
+    }
+
+    /// Sets the store indicator the page header shows (`None`: there is no store to show, as in a
+    /// fixed-sources server), and returns whether it changed, in which case open streams patch it.
+    pub fn set_store_badge(&self, badge: Option<StoreBadge>) -> bool {
+        self.store_badge.send_if_modified(|current| {
+            let changed = *current != badge;
+            if changed {
+                *current = badge;
+            }
+            changed
+        })
+    }
+
+    pub(crate) fn store_badge(&self) -> Option<StoreBadge> {
+        self.store_badge.borrow().clone()
+    }
+
+    pub(crate) fn subscribe_store_badge(&self) -> watch::Receiver<Option<StoreBadge>> {
+        self.store_badge.subscribe()
     }
 
     pub(crate) fn subscribe_colours(&self) -> watch::Receiver<AreaColours> {
@@ -393,7 +416,7 @@ async fn method_not_allowed() -> Response {
 }
 
 async fn index(State(state): State<ServerState>) -> Result<Html<String>, ViewError> {
-    Ok(Html(page::page(&state.app.layers()?)))
+    Ok(Html(page::page(&state.app.layers()?, state.store_badge().as_ref())))
 }
 
 async fn datastar_js() -> impl IntoResponse {

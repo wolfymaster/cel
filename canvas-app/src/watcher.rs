@@ -259,6 +259,11 @@ impl<C: Clock> RepoWatcher<C> {
         Ok(self)
     }
 
+    /// The store the models are read through.
+    pub fn store(&self) -> &dyn ModelStore {
+        &*self.store
+    }
+
     /// How the store's model of the watched branch stands, as of the last refresh.
     pub fn sync_status(&self) -> &StoreStanding {
         &self.standing

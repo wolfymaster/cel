@@ -5,6 +5,7 @@
 //! repository. The binary owns logging, signals and exit codes. `router` builds just the routes,
 //! for callers that nest further services on the same router.
 
+mod badge;
 mod config;
 mod layered;
 mod layout;
@@ -18,9 +19,10 @@ mod server;
 mod sidebar;
 mod stream;
 
+pub use badge::StoreBadge;
 pub use config::{
     Cli, ConfigError, DEFAULT_BIND, DEFAULT_SHUTDOWN_TIMEOUT_SECS, MAX_POLL_INTERVAL_SECS, MAX_SHUTDOWN_TIMEOUT_SECS,
-    ModelSource, ServerConfig, StreamConfig,
+    ModelSource, ServerConfig, StoreChoice, StreamConfig,
 };
 pub use layered::LayeredEngine;
 pub use layout::{

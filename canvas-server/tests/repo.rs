@@ -4,6 +4,10 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use canvas_app::{
+    AppConfig, BranchName, Expected, GitRepo, Lineage, RepoConfig, Serial, Services, StateMeta, StoreConfig,
+    StoreRegistry, StoreSpec, WriteRequest,
+};
 use canvas_core::AreaDef;
 use canvas_core::{Canvas, Conventions, ExtractSettings, Manifest, Model, Project, Vocabulary, serialize_canvas};
 use canvas_server::{Cli, ServerConfig};
@@ -94,9 +98,14 @@ async fn wait_for_layer(served: &Served, layer: &str, listed: bool) {
 }
 
 async fn serve_repo(repo: &Path, extra_args: &[&str]) -> Served {
+    serve_repo_with(&["--repo", repo.to_str().expect("utf8")], extra_args).await
+}
+
+async fn serve_repo_with(model: &[&str], extra_args: &[&str]) -> Served {
     let cli = Cli::try_parse_from(
-        ["canvas-server", "--bind", "127.0.0.1:0", "--repo", repo.to_str().expect("utf8"), "--poll-interval", "1"]
+        ["canvas-server", "--bind", "127.0.0.1:0", "--poll-interval", "1"]
             .into_iter()
+            .chain(model.iter().copied())
             .chain(extra_args.iter().copied()),
     )
     .expect("cli parses");
@@ -310,4 +319,97 @@ async fn test_shutdown_cancels_a_fetch_stuck_on_a_slow_remote_and_leaves_no_chil
         assert!(tokio::time::Instant::now() < deadline, "the fetch child {pid} outlived the server");
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+}
+
+/// A local-dir store at `dir` holding `main` and `feature` models for `repo_with_feature_branch`,
+/// whatever the repository's own `.canvas/` says.
+fn local_dir_models(repo: &Path, dir: &Path) {
+    let project = GitRepo::new(repo, &AppConfig::default(), &RepoConfig::default()).expect("project");
+    let spec: StoreSpec = format!("local-dir:{}", dir.display()).parse().expect("spec");
+    let services = Services::system().expect("services");
+    let store =
+        StoreRegistry::builtin().open(&spec, project, None, StoreConfig::default(), services.clone()).expect("store");
+    let lineage: Lineage = services.lineage();
+    let mut changed = base_model();
+    let extra = node("cache", None, &["area:core"]);
+    changed.nodes.insert(extra.id.clone(), extra);
+    for (name, model) in [("main", base_model()), ("feature", changed)] {
+        let manifest = Manifest::new(
+            Project { name: "demo".to_owned(), description: String::new(), default_branch: None },
+            Vocabulary::default(),
+            Conventions::default(),
+            ExtractSettings::default(),
+        )
+        .expect("manifest");
+        let files =
+            serialize_canvas(&Canvas { model, manifest: Some(manifest), guide: None, rules: Default::default() })
+                .expect("serialize");
+        let meta = StateMeta { lineage: lineage.clone(), serial: Serial::FIRST, describes: None };
+        store
+            .write(&WriteRequest {
+                branch: &BranchName::new(name).expect("branch"),
+                files: &files,
+                meta: Some(&meta),
+                expected: &Expected::Absent,
+                merged_from: None,
+                when_ms: services.now_millis(),
+            })
+            .expect("write");
+    }
+}
+
+async fn serve_project(repo: &Path, store_dir: &Path, extra_args: &[&str]) -> Served {
+    let store = format!("local-dir:{}", store_dir.display());
+    serve_repo_with(&["--project", repo.to_str().expect("utf8"), "--store", &store], extra_args).await
+}
+
+#[tokio::test]
+async fn test_project_with_a_store_serves_its_models_and_keeps_layer_records_in_the_store() {
+    let repo = repo_with_feature_branch();
+    // The project's own `.canvas/` must not be what is served: remove it everywhere.
+    git(repo.path(), &["rm", "-rq", ".canvas"]);
+    commit_all(repo.path(), "no in-repo model");
+    git(repo.path(), &["checkout", "-q", "feature"]);
+    git(repo.path(), &["rm", "-rq", "--ignore-unmatch", ".canvas"]);
+    commit_all(repo.path(), "no in-repo model on feature");
+    git(repo.path(), &["checkout", "-q", "main"]);
+    let store_dir = tempfile::tempdir().expect("tempdir");
+    local_dir_models(repo.path(), store_dir.path());
+
+    let served = serve_project(repo.path(), store_dir.path(), &["--layer-store", "store"]).await;
+    let page = reqwest::get(served.url("/")).await.expect("page").text().await.expect("text");
+    assert!(page.contains("includes(&quot;feature&quot;)"), "the stored branch model is a layer: {page}");
+    assert!(page.contains(r#"<span id="store""#) && page.contains("local-dir"), "the header names the store: {page}");
+    let made = mcp_session(&served, &[("create_layer", json!({"name": "idea"}))]).await;
+    assert!(made.contains("idea"), "{made}");
+    stop(served).await;
+
+    let refs =
+        Command::new("git").arg("-C").arg(repo.path()).args(["for-each-ref", "refs/canvas"]).output().expect("git");
+    assert!(String::from_utf8_lossy(&refs.stdout).trim().is_empty(), "the project repository got no records");
+
+    let served = serve_project(repo.path(), store_dir.path(), &["--layer-store", "store"]).await;
+    let layers = mcp_session(&served, &[("list_layers", json!({}))]).await;
+    assert!(layers.contains("idea"), "the draft survived in the store: {layers}");
+    stop(served).await;
+}
+
+#[tokio::test]
+async fn test_working_tree_layer_with_another_store_is_a_startup_error() {
+    let repo = repo_with_feature_branch();
+    let store_dir = tempfile::tempdir().expect("tempdir");
+    local_dir_models(repo.path(), store_dir.path());
+    let store = format!("local-dir:{}", store_dir.path().display());
+    let cli = Cli::try_parse_from([
+        "canvas-server",
+        "--project",
+        repo.path().to_str().expect("utf8"),
+        "--store",
+        &store,
+        "--include-working-tree",
+    ])
+    .expect("cli parses");
+    let config = ServerConfig::try_from(cli).expect("config validates");
+    let refused = canvas_server::prepare(&config).await.err().expect("refused").to_string();
+    assert!(refused.contains("include_working_tree"), "{refused}");
 }
