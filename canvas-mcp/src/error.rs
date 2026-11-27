@@ -128,7 +128,9 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::PushRejected { .. }
         | AppError::UnresolvedConflicts { .. }
         | AppError::WorkingStateChanged { .. }
+        | AppError::LineageMismatch { .. }
         | AppError::BranchNameClash { .. } => "model_conflict",
+        AppError::NoRemote { .. } | AppError::LocksAtomic { .. } | AppError::UnknownLock(_) => "invalid_value",
         AppError::Rules(rules) => rules_code(rules),
         AppError::InvalidConfig(_)
         | AppError::InvalidSource { .. }
@@ -173,10 +175,6 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::ModelTooLarge { .. }
         | AppError::UnsupportedModelAt { .. }
         | AppError::InvalidTrailer { .. }
-        | AppError::NoRemote { .. }
-        | AppError::LineageMismatch { .. }
-        | AppError::UnknownLock(_)
-        | AppError::LocksAtomic { .. }
         | AppError::InvalidWorkingState { .. } => CODE_INTERNAL,
     }
 }
@@ -249,6 +247,11 @@ mod tests {
             ("model_conflict", AppError::ModelExists(".canvas/x".into())),
             ("model_conflict", AppError::Locked { branch: "main".into(), expires_ms: 1 }),
             ("model_conflict", AppError::BranchNameClash { branch: "a/b".into(), existing: "a".into() }),
+            ("model_conflict", AppError::LineageMismatch { branch: "main".into() }),
+            ("model_conflict", AppError::WorkingStateChanged { branch: "main".into() }),
+            ("invalid_value", AppError::NoRemote { backend: "local-dir".into() }),
+            ("invalid_value", AppError::LocksAtomic { backend: "sidecar".into() }),
+            ("invalid_value", AppError::UnknownLock("0123456789abcdef0123456789abcdef".into())),
             ("internal", AppError::ModelTooLarge { what: "files", limit: 1 }),
             ("internal", AppError::Store("disk".into())),
             ("internal", AppError::InvalidPath { path: "../x".into(), reason: "r" }),
