@@ -11,7 +11,7 @@ use crate::curation::{Context, CurateConfig, Summary, Task, run_task};
 use crate::error::Error;
 use crate::plan::{Unit, compute_plan};
 use crate::prompt::{CURATE_TEMPLATE, Retry, conventions_json, ops_schema, render, retry_section, vocabulary_json};
-use crate::repo::Repo;
+use crate::repo::{Repo, WorkingModel};
 use crate::report::Reporter;
 
 const NO_GUIDE: &str = "(this project has no guide)";
@@ -22,17 +22,19 @@ pub struct Project {
     pub manifest: canvas_core::Manifest,
     pub guide: String,
     pub model: Model,
+    /// The stored state `model` was read from, advanced by every write.
+    pub stored: WorkingModel,
 }
 
 /// Loads the working tree's `.canvas/`. Fails with `NoCanvas` when there is none and with
 /// `Usage` for a legacy v0 directory, which has no vocabulary to curate against.
 pub fn load_project(repo: &Repo) -> Result<Project, Error> {
-    let files = repo.working_canvas()?.ok_or_else(|| Error::NoCanvas(repo.toplevel().display().to_string()))?;
-    let canvas = deserialize_canvas(&files)?.canvas;
+    let stored = repo.working_model()?.ok_or_else(|| Error::NoCanvas(repo.toplevel().display().to_string()))?;
+    let canvas = deserialize_canvas(&stored.files)?.canvas;
     let manifest = canvas.manifest.ok_or_else(|| {
         Error::Usage("this .canvas/ has no canvas.json (format v0); run canvas init in a repository without one".into())
     })?;
-    Ok(Project { manifest, guide: canvas.guide.unwrap_or_default(), model: canvas.model })
+    Ok(Project { manifest, guide: canvas.guide.unwrap_or_default(), model: canvas.model, stored })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -109,6 +111,7 @@ pub fn execute(
     ctx: &Context<'_>,
     task: &dyn Task,
     model: &mut Model,
+    stored: &mut WorkingModel,
     runner: &dyn AgentRunner,
     dry_run: bool,
     reporter: &Reporter,
@@ -120,8 +123,11 @@ pub fn execute(
             let files = if dry_run {
                 Vec::new()
             } else {
-                match ctx.repo.write_canvas(model, &accepted.model) {
-                    Ok(files) => files,
+                match ctx.repo.write_canvas(stored, model, &accepted.model) {
+                    Ok(written) => {
+                        *stored = written.model;
+                        written.touched
+                    }
                     Err(e) => {
                         return Ok(failed(unit, attempted.attempts, vec![format!("could not write the result: {e}")]));
                     }
@@ -321,8 +327,9 @@ pub fn curate(
         }
         let ctx = Context { repo, manifest: &project.manifest, guide: &project.guide, config: &options.config };
         // One unit failing for any reason must not lose the reports of the units before it.
-        let unit_report = execute(&ctx, &task, &mut project.model, runner, options.dry_run, reporter)
-            .unwrap_or_else(|e| failed(task.label(), 0, vec![e.to_string()]));
+        let unit_report =
+            execute(&ctx, &task, &mut project.model, &mut project.stored, runner, options.dry_run, reporter)
+                .unwrap_or_else(|e| failed(task.label(), 0, vec![e.to_string()]));
         report.units.push(unit_report);
     }
     Ok(report)

@@ -45,7 +45,7 @@ fn options(update: bool, dry_run: bool, max_attempts: u32) -> CurateOptions {
 
 fn run(repo: &Fixture, answers: Vec<String>, options: &CurateOptions) -> (CurateReport, ReplayRunner) {
     let runner = ReplayRunner::new(answers);
-    let opened = Repo::open(repo.path()).unwrap();
+    let opened = Repo::open(repo.path(), canvas_app::Services::system().unwrap()).unwrap();
     let report = curate(&opened, options, &runner, &Reporter::silent()).unwrap();
     (report, runner)
 }
@@ -287,7 +287,7 @@ fn test_curate_dry_run_writes_nothing_and_reports_ops_and_gaps() {
 #[test]
 fn test_curate_unknown_unit_lists_the_known_ones() {
     let repo = web_repo();
-    let opened = Repo::open(repo.path()).unwrap();
+    let opened = Repo::open(repo.path(), canvas_app::Services::system().unwrap()).unwrap();
     let mut wanted = options(false, false, 1);
     wanted.selection = Selection::One("nope".into());
     let err = curate(&opened, &wanted, &ReplayRunner::new(vec![]), &Reporter::silent()).unwrap_err();
@@ -332,7 +332,7 @@ impl canvas_cli::agent::AgentRunner for MeddlingRunner {
 fn test_curate_rejects_a_run_that_changed_the_canvas_directory() {
     let repo = web_repo();
     let runner = MeddlingRunner { repo: repo.path().to_path_buf(), answer: valid_answer() };
-    let opened = Repo::open(repo.path()).unwrap();
+    let opened = Repo::open(repo.path(), canvas_app::Services::system().unwrap()).unwrap();
     let report = curate(&opened, &options(false, false, 3), &runner, &Reporter::silent()).unwrap();
     let unit = &report.units[0];
     assert_eq!((unit.status, unit.attempts), (UnitStatus::Failed, 1), "no retry after a meddling run");
@@ -369,7 +369,7 @@ fn test_curate_write_failure_fails_that_unit_and_keeps_earlier_reports() {
     repo.init_canvas();
     repo.commit("canvas");
     let runner = LockingRunner { repo: repo.path().to_path_buf(), calls: std::cell::Cell::new(0) };
-    let opened = Repo::open(repo.path()).unwrap();
+    let opened = Repo::open(repo.path(), canvas_app::Services::system().unwrap()).unwrap();
     let mut all = options(false, false, 1);
     all.selection = Selection::All;
     let report = curate(&opened, &all, &runner, &Reporter::silent()).unwrap();

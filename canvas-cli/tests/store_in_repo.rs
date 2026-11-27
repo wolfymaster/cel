@@ -58,13 +58,13 @@ fn test_sync_style_write_changes_only_the_edited_node_file() {
         .iter()
         .map(|f| age_and_snapshot(&fixture, &format!(".canvas/{f}")))
         .collect();
-    let repo = Repo::open(fixture.path()).expect("open");
-    let files = repo.working_canvas().expect("read").expect("a model");
-    let old = deserialize_canvas(&files).expect("load").canvas.model;
+    let repo = Repo::open(fixture.path(), canvas_app::Services::system().unwrap()).expect("open");
+    let base = repo.working_model().expect("read").expect("a model");
+    let old = deserialize_canvas(&base.files).expect("load").canvas.model;
     let mut new = old.clone();
     new.nodes.get_mut(&Id::new("change").expect("id")).expect("node").name = "renamed".to_owned();
 
-    let touched = repo.write_canvas(&old, &new).expect("write");
+    let touched = repo.write_canvas(&base, &old, &new).expect("write").touched;
 
     assert_eq!(touched, [".canvas/nodes/change.json"]);
     untouched.iter().for_each(assert_untouched);
@@ -79,9 +79,9 @@ fn test_curate_style_write_adds_and_removes_files_and_keeps_the_rest() {
         .iter()
         .map(|f| age_and_snapshot(&fixture, &format!(".canvas/{f}")))
         .collect();
-    let repo = Repo::open(fixture.path()).expect("open");
-    let files = repo.working_canvas().expect("read").expect("a model");
-    let old = deserialize_canvas(&files).expect("load").canvas.model;
+    let repo = Repo::open(fixture.path(), canvas_app::Services::system().unwrap()).expect("open");
+    let base = repo.working_model().expect("read").expect("a model");
+    let old = deserialize_canvas(&base.files).expect("load").canvas.model;
     let mut new = old.clone();
     let mut added = new.nodes.get(&Id::new("keep").expect("id")).expect("node").clone();
     added.id = Id::new("added").expect("id");
@@ -89,12 +89,32 @@ fn test_curate_style_write_adds_and_removes_files_and_keeps_the_rest() {
     new.nodes.insert(added.id.clone(), added);
     new.nodes.remove(&Id::new("drop").expect("id"));
 
-    let touched = repo.write_canvas(&old, &new).expect("write");
+    let touched = repo.write_canvas(&base, &old, &new).expect("write").touched;
 
     assert_eq!(touched, [".canvas/nodes/added.json", ".canvas/nodes/drop.json"]);
     untouched.iter().for_each(assert_untouched);
     assert!(fixture.path().join(".canvas/nodes/added.json").is_file());
     assert!(!fixture.path().join(".canvas/nodes/drop.json").exists());
+}
+
+#[test]
+fn test_write_canvas_refuses_a_base_that_changed_since_it_was_read() {
+    let fixture = fixture();
+    let repo = Repo::open(fixture.path(), canvas_app::Services::system().unwrap()).expect("open");
+    let base = repo.working_model().expect("read").expect("a model");
+    let old = deserialize_canvas(&base.files).expect("load").canvas.model;
+    let mut new = old.clone();
+    new.nodes.get_mut(&Id::new("change").expect("id")).expect("node").name = "renamed".to_owned();
+
+    let other = fixture.path().join(".canvas/nodes/keep.json");
+    let edited =
+        fs::read_to_string(&other).expect("read").replace("\"name\"", "\"name\": \"edited elsewhere\", \"was\"");
+    fs::write(&other, edited).expect("edit behind the repo's back");
+
+    let result = repo.write_canvas(&base, &old, &new);
+    assert!(matches!(result, Err(canvas_cli::Error::App(canvas_app::Error::StaleModel { .. }))), "{result:?}");
+    let change = fs::read_to_string(fixture.path().join(".canvas/nodes/change.json")).expect("read");
+    assert!(!change.contains("renamed"), "nothing was written: {change}");
 }
 
 #[test]
@@ -104,9 +124,9 @@ fn test_writing_an_unchanged_model_touches_nothing() {
         .iter()
         .map(|f| age_and_snapshot(&fixture, &format!(".canvas/{f}")))
         .collect();
-    let repo = Repo::open(fixture.path()).expect("open");
-    let files = repo.working_canvas().expect("read").expect("a model");
-    let model = deserialize_canvas(&files).expect("load").canvas.model;
-    assert!(repo.write_canvas(&model, &model).expect("write").is_empty());
+    let repo = Repo::open(fixture.path(), canvas_app::Services::system().unwrap()).expect("open");
+    let base = repo.working_model().expect("read").expect("a model");
+    let model = deserialize_canvas(&base.files).expect("load").canvas.model;
+    assert!(repo.write_canvas(&base, &model, &model).expect("write").touched.is_empty());
     all.iter().for_each(assert_untouched);
 }

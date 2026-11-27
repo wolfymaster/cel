@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::check::ref_label;
 use crate::error::Error;
 use crate::filter::has_glob_chars;
-use crate::repo::Repo;
+use crate::repo::{Repo, WorkingModel};
 use crate::report::Reporter;
 use canvas_app::write_atomic;
 
@@ -265,8 +265,8 @@ fn entry(
 /// refs are fixed.
 pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport, Error> {
     let head = repo.head()?.ok_or(Error::NoCommits)?;
-    let files = repo.working_canvas()?.ok_or_else(|| Error::NoCanvas(repo.toplevel().display().to_string()))?;
-    let mut model = deserialize_canvas(&files)?.canvas.model;
+    let stored = repo.working_model()?.ok_or_else(|| Error::NoCanvas(repo.toplevel().display().to_string()))?;
+    let mut model = deserialize_canvas(&stored.files)?.canvas.model;
 
     let (from, first_run) = match load_state(repo)? {
         Some(state) => (state.synced_commit, false),
@@ -372,7 +372,7 @@ pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport,
     unchecked.sort();
 
     if apply && !first_run {
-        write_rewrites(repo, &mut model, &rewrites)?;
+        write_rewrites(repo, &stored, &mut model, &rewrites)?;
     }
     let baseline_advanced = first_run || (apply && entries.iter().all(|e| e.applied));
     if baseline_advanced {
@@ -383,14 +383,19 @@ pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport,
 
 /// Stores the model with the moved code refs rewritten; only the node files that changed are
 /// written, so every other file stays byte for byte as it was.
-fn write_rewrites(repo: &Repo, model: &mut Model, rewrites: &[(Id, usize, CodeRef)]) -> Result<(), Error> {
+fn write_rewrites(
+    repo: &Repo,
+    stored: &WorkingModel,
+    model: &mut Model,
+    rewrites: &[(Id, usize, CodeRef)],
+) -> Result<(), Error> {
     let before = model.clone();
     for (node, index, target) in rewrites {
         if let Some(slot) = model.nodes.get_mut(node).and_then(|node| node.code_refs.get_mut(*index)) {
             *slot = target.clone();
         }
     }
-    repo.write_canvas(&before, model)?;
+    repo.write_canvas(stored, &before, model)?;
     Ok(())
 }
 

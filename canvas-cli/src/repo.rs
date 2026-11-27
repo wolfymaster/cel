@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use canvas_app::{
-    AppConfig, BackendId, BranchName, CanvasFiles, Describes, Expected, GitRepo, InRepoStore, Lineage, ModelAt,
-    ModelStore, OsEntropy, ProjectIdentity, RepoConfig, Serial, StateMeta, StoreConfig, StoreEnv, StoreRegistry,
-    StoreSpec, StoredModel, SystemClock, WriteRequest, load_store_choice,
+    AppConfig, BackendId, BranchName, CanvasFiles, Describes, Expected, GitRepo, InRepoStore, ModelAt, ModelStore,
+    ProjectIdentity, RepoConfig, Serial, Services, StateMeta, StoreConfig, StoreEnv, StoreRegistry, StoreSpec,
+    WriteRequest, load_store_choice,
 };
-use canvas_core::{Clock, Model, serialize};
+use canvas_core::{Model, serialize};
 use canvas_extract::{GitConfig, run_git};
 
 use crate::error::Error;
@@ -36,21 +36,28 @@ pub struct Repo {
     store: Arc<dyn ModelStore>,
     /// Chosen with `--branch`: the branch whose stored model commands use, whatever is checked out.
     branch_override: Option<BranchName>,
-    clock: SystemClock,
+    services: Services,
 }
 
-/// The model of the working branch, with what a store records about it.
-#[derive(Debug)]
+/// The model of the working branch as one read saw it: a write built on it is refused when the
+/// store changed since.
+#[derive(Clone, Debug)]
 pub struct WorkingModel {
+    branch: BranchName,
     pub files: CanvasFiles,
+    /// `None` when the store keeps no metadata.
     pub meta: Option<StateMeta>,
+    /// What a write over exactly this state expects to find.
+    expected: Expected,
 }
 
-/// The working branch's stored model and what a write over it must expect.
-struct Working {
-    branch: BranchName,
-    stored: StoredModel,
-    expected: Expected,
+/// What `write_canvas` did.
+#[derive(Debug)]
+pub struct Written {
+    /// Repo-relative paths written or removed, sorted.
+    pub touched: Vec<String>,
+    /// The stored state after the write, to build the next write on.
+    pub model: WorkingModel,
 }
 
 /// The working-tree file list, plus names that could not be used.
@@ -66,8 +73,9 @@ pub struct Listing {
 impl Repo {
     /// Resolves `path` (any directory inside a repository) to the repository toplevel, keeping
     /// the model in the project's own `.canvas/` whatever any config says. Fails with `NotARepo`
-    /// outside a repository and `Io` when `path` does not exist.
-    pub fn open(path: &Path) -> Result<Self, Error> {
+    /// outside a repository and `Io` when `path` does not exist. `services` is the clock and
+    /// randomness every write uses.
+    pub fn open(path: &Path, services: Services) -> Result<Self, Error> {
         let path = fs::canonicalize(path).map_err(|source| Error::Io { path: path.to_path_buf(), source })?;
         let git = GitConfig::default();
         let probe = |args: &[&str]| match run_git(&path, args, &git) {
@@ -88,7 +96,7 @@ impl Repo {
             app,
             store,
             branch_override: None,
-            clock: SystemClock::new()?,
+            services,
         })
     }
 
@@ -100,14 +108,16 @@ impl Repo {
         flag: Option<&StoreSpec>,
         branch: Option<BranchName>,
         env: &StoreEnv,
+        services: Services,
     ) -> Result<Self, Error> {
-        let mut repo = Self::open(path)?;
+        let mut repo = Self::open(path, services.clone())?;
         let resolved = load_store_choice(flag, &repo.app, env)?;
         repo.store = StoreRegistry::builtin().open(
             &resolved.spec,
             repo.app.clone(),
             resolved.working_copy,
             StoreConfig::default(),
+            services,
         )?;
         repo.branch_override = branch;
         Ok(repo)
@@ -124,10 +134,6 @@ impl Repo {
     /// canvas-app's reader for `.canvas/` at any revision and in the working tree.
     pub fn canvas_repo(&self) -> &GitRepo {
         &self.app
-    }
-
-    pub fn store(&self) -> &dyn ModelStore {
-        self.store.as_ref()
     }
 
     pub fn git_config(&self) -> &GitConfig {
@@ -191,11 +197,17 @@ impl Repo {
     /// The working branch's stored model. A git-held store has no model for a branch until its
     /// first write, so the project's default branch's model stands in for it, and the first write
     /// then creates the branch (`Expected::Absent`).
-    fn working(&self) -> Result<Option<Working>, Error> {
+    fn working(&self) -> Result<Option<WorkingModel>, Error> {
         let branch = self.working_branch()?;
+        let model = |branch: BranchName, stored: canvas_app::StoredModel, expected| WorkingModel {
+            branch,
+            files: Arc::unwrap_or_clone(stored.files),
+            meta: stored.meta,
+            expected,
+        };
         if let Some(stored) = self.store.read(&ModelAt::Working { branch: &branch })? {
             let expected = Expected::At(stored.revision.clone());
-            return Ok(Some(Working { branch, stored, expected }));
+            return Ok(Some(model(branch, stored, expected)));
         }
         if ![BackendId::HIDDEN_REFS, BackendId::SIDECAR].contains(&self.store.backend()) {
             return Ok(None);
@@ -208,11 +220,7 @@ impl Repo {
         if base == branch {
             return Ok(None);
         }
-        Ok(self.store.read(&ModelAt::Branch(&base))?.map(|stored| Working {
-            branch,
-            stored,
-            expected: Expected::Absent,
-        }))
+        Ok(self.store.read(&ModelAt::Branch(&base))?.map(|stored| model(branch, stored, Expected::Absent)))
     }
 
     /// The model of the working branch's working copy, or `None` when the store has none.
@@ -220,12 +228,10 @@ impl Repo {
         Ok(self.working_model()?.map(|model| model.files))
     }
 
-    /// Like `working_canvas`, with the store's metadata (lineage, serial, the described commit).
+    /// Like `working_canvas`, with the store's metadata (lineage, serial, the described commit)
+    /// and the state a write built on this read expects.
     pub fn working_model(&self) -> Result<Option<WorkingModel>, Error> {
-        Ok(self.working()?.map(|working| WorkingModel {
-            files: Arc::unwrap_or_clone(working.stored.files),
-            meta: working.stored.meta,
-        }))
+        self.working()
     }
 
     /// The model at `rev`: any project revision for the in-repo store, a branch name for the
@@ -239,15 +245,13 @@ impl Repo {
         Ok(model.map(|model| model.files))
     }
 
-    /// Stores the model `new`, whose predecessor was `old`: only the files that differ between
-    /// the two serializations change, everything else the store holds is kept byte for byte.
-    /// Returns the repo-relative paths written or removed, sorted. Fails with `NoCanvas` when the
-    /// store has no model yet and with `StaleModel` when it changed since it was read here.
-    pub fn write_canvas(&self, old: &Model, new: &Model) -> Result<Vec<String>, Error> {
-        let Working { branch, stored, expected } =
-            self.working()?.ok_or_else(|| Error::NoCanvas(self.toplevel.display().to_string()))?;
+    /// Stores the model `new`, whose predecessor was `old` and whose stored form `base` is: only
+    /// the files that differ between the two serializations change, everything else `base` holds
+    /// is kept byte for byte. Fails with `StaleModel`, writing nothing, when the store changed
+    /// since `base` was read.
+    pub fn write_canvas(&self, base: &WorkingModel, old: &Model, new: &Model) -> Result<Written, Error> {
         let (before, after) = (serialize(old)?, serialize(new)?);
-        let mut files = (*stored.files).clone();
+        let mut files = base.files.clone();
         let mut touched = Vec::new();
         for (path, text) in &after {
             if before.get(path) != Some(text) {
@@ -260,39 +264,40 @@ impl Repo {
             touched.push(path.clone());
         }
         if touched.is_empty() {
-            return Ok(touched);
+            return Ok(Written { touched, model: base.clone() });
         }
-        let meta = match &stored.meta {
-            Some(previous) => Some(self.meta_after(previous)?),
-            None => None,
+        let meta = match (&base.meta, self.store.keeps_meta()) {
+            (Some(previous), true) => Some(self.meta_after(previous)?),
+            _ => None,
         };
         let req = WriteRequest {
-            branch: &branch,
+            branch: &base.branch,
             files: &files,
             meta: meta.as_ref(),
-            expected: &expected,
-            when_ms: self.clock.now_millis(),
+            expected: &base.expected,
+            when_ms: self.services.now_millis(),
         };
-        self.store.write(&req)?;
+        let revision = self.store.write(&req)?;
         touched.sort();
-        Ok(touched)
+        let model = WorkingModel { branch: base.branch.clone(), files, meta, expected: Expected::At(revision) };
+        Ok(Written { touched, model })
     }
 
     /// Stores `files` as the working branch's first model. Fails with `AlreadyExists` naming what
     /// is in the way, and writes nothing then.
     pub fn create_canvas(&self, files: &CanvasFiles) -> Result<(), Error> {
         let branch = self.working_branch()?;
-        let meta = StateMeta {
-            lineage: Lineage::from_entropy(&mut OsEntropy::new()?),
-            serial: Serial::FIRST,
-            describes: self.describes()?,
+        let meta = if self.store.keeps_meta() {
+            Some(StateMeta { lineage: self.services.lineage(), serial: Serial::FIRST, describes: self.describes()? })
+        } else {
+            None
         };
         let req = WriteRequest {
             branch: &branch,
             files,
-            meta: Some(&meta),
+            meta: meta.as_ref(),
             expected: &Expected::Absent,
-            when_ms: self.clock.now_millis(),
+            when_ms: self.services.now_millis(),
         };
         match self.store.write(&req) {
             Err(canvas_app::Error::ModelExists(what)) => Err(Error::AlreadyExists(what)),

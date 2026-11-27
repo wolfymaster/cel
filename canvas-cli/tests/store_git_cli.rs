@@ -142,9 +142,16 @@ fn test_a_branch_without_a_model_reads_the_default_branch_and_its_first_write_cr
     assert_eq!(before.trim(), "refs/canvas/models/main", "reading creates nothing");
 
     let spec: StoreSpec = "hidden-refs".parse().expect("spec");
-    let opened = Repo::open_resolved(repo.path(), Some(&spec), None, &StoreEnv::default()).expect("open");
-    let files = opened.working_canvas().expect("read").expect("the default branch's model");
-    let old = deserialize_canvas(&files).expect("load").canvas.model;
+    let opened = Repo::open_resolved(
+        repo.path(),
+        Some(&spec),
+        None,
+        &StoreEnv::default(),
+        canvas_app::Services::system().unwrap(),
+    )
+    .expect("open");
+    let base = opened.working_model().expect("read").expect("the default branch's model");
+    let old = deserialize_canvas(&base.files).expect("load").canvas.model;
     let mut new = old.clone();
     let id = Id::new("added").expect("id");
     let added = Node {
@@ -159,7 +166,7 @@ fn test_a_branch_without_a_model_reads_the_default_branch_and_its_first_write_cr
         props: Default::default(),
     };
     new.nodes.insert(id, added);
-    let touched = opened.write_canvas(&old, &new).expect("write");
+    let touched = opened.write_canvas(&base, &old, &new).expect("write").touched;
     assert_eq!(touched, [".canvas/nodes/added.json"]);
 
     let after = repo.git(&["for-each-ref", "--format=%(refname)", "refs/canvas"]);

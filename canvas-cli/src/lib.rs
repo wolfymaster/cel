@@ -26,7 +26,7 @@ pub mod sync;
 use std::io::Write;
 use std::path::Path;
 
-use canvas_app::{BranchName, StoreEnv, StoreSpec};
+use canvas_app::{BranchName, Services, StoreEnv, StoreSpec};
 
 use canvas_core::format_schemas;
 use serde::Serialize;
@@ -53,12 +53,12 @@ fn print_text(out: &mut dyn Write, text: &str) -> Result<(), Error> {
 
 /// Runs one command. Results go to `out`, diagnostics to `reporter`. Returns the exit code the
 /// command earned: 0, or 1 when it found problems; failures to run are errors.
-pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter) -> Result<u8, Error> {
+pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter, services: Services) -> Result<u8, Error> {
     if let Command::Schema(args) = &cli.command {
         return schema(args.kind, out);
     }
     let repo = match &cli.repo {
-        Some(path) => Repo::open(path)?,
+        Some(path) => Repo::open(path, services)?,
         None => {
             let store: Option<StoreSpec> = cli.store.as_deref().map(str::parse).transpose()?;
             let branch: Option<BranchName> = cli.branch.as_deref().map(str::parse).transpose()?;
@@ -67,6 +67,7 @@ pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter) -> Result<u8, Er
                 store.as_ref(),
                 branch,
                 &StoreEnv::from_process(),
+                services,
             )?
         }
     };

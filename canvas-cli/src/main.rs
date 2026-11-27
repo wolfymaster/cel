@@ -2,14 +2,22 @@
 
 use std::process::ExitCode;
 
+use canvas_app::Services;
 use canvas_cli::{Cli, Reporter, run};
 use clap::Parser;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let reporter = Reporter::stderr();
+    let services = match Services::system() {
+        Ok(services) => services,
+        Err(e) => {
+            reporter.error(&e.to_string());
+            return ExitCode::FAILURE;
+        }
+    };
     let mut out = std::io::stdout().lock();
-    match run(&cli, &mut out, &reporter) {
+    match run(&cli, &mut out, &reporter, services) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             reporter.error(&e.to_string());
