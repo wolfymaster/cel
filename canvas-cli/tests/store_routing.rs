@@ -63,3 +63,48 @@ fn test_unknown_backend_and_secrets_are_refused_with_a_clear_message() {
     assert!(secret.stderr.contains("password"), "{}", secret.stderr);
     assert!(!secret.stderr.contains("pw@"), "{}", secret.stderr);
 }
+
+#[test]
+fn test_default_path_without_flags_or_config_keeps_the_model_in_the_worktree() {
+    let repo = ts_repo();
+    let home = tempfile::tempdir().expect("temp dir");
+
+    let init = common::canvas_with_home(repo.path(), home.path(), &["init"]);
+    assert_eq!(init.code, 0, "{}", init.stderr);
+    assert_eq!(init.stdout, ".canvas/canvas.json\n.canvas/guide.md\n");
+    assert!(repo.path().join(".canvas/canvas.json").is_file());
+    let check = common::canvas_with_home(repo.path(), home.path(), &["check"]);
+    assert_eq!(check.code, 0, "{}{}", check.stdout, check.stderr);
+    assert_eq!(std::fs::read_dir(home.path()).expect("home").count(), 0, "nothing is created under HOME");
+
+    let opened = canvas_cli::Repo::open_resolved(
+        repo.path(),
+        None,
+        None,
+        &canvas_app::StoreEnv::default(),
+        canvas_app::Services::system().expect("services"),
+    )
+    .expect("open");
+    let base = opened.working_model().expect("read").expect("the model init wrote");
+    assert!(base.meta.is_none(), "the in-repo store keeps no metadata");
+    let old = canvas_core::deserialize_canvas(&base.files).expect("load").canvas.model;
+    let mut new = old.clone();
+    let id = canvas_core::Id::new("added").expect("id");
+    new.nodes.insert(
+        id.clone(),
+        canvas_core::Node {
+            id,
+            kind: canvas_core::Kind::new("module").expect("kind"),
+            name: "added".to_owned(),
+            parent_id: None,
+            tags: Vec::new(),
+            contract: String::new(),
+            code_refs: Vec::new(),
+            notes: String::new(),
+            props: Default::default(),
+        },
+    );
+    let written = opened.write_canvas(&base, &old, &new).expect("write");
+    assert_eq!(written.touched, [".canvas/nodes/added.json"]);
+    assert!(repo.path().join(".canvas/nodes/added.json").is_file());
+}
