@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -312,4 +313,183 @@ fn test_remote_cli_diff_compares_two_branches_of_a_store() {
     dev.edit(|m| set_node(m, "extra", "Extra"));
     let diff = dev.ok(&["diff", "main", "feat/x", "--format", "json"]);
     assert_eq!(diff.json()["added"], serde_json::json!(["node:extra"]), "{}", diff.stdout);
+}
+
+/// Every file under `dir` by relative path.
+fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(dir).expect("read dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                walk(root, &path, found);
+            } else {
+                let relative = path.strip_prefix(root).expect("inside").display().to_string();
+                found.insert(relative, fs::read(&path).expect("read"));
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    walk(dir, dir, &mut found);
+    found
+}
+
+/// A project with a model of three nodes in its own `.canvas/` and a draft layer record.
+fn in_repo_project() -> Fixture {
+    let project = ts_repo();
+    project.init_canvas();
+    project.node("api", "service", None, &[]).node("db", "store", None, &[]).node("cache", "module", Some("api"), &[]);
+    let repo = Repo::open(project.path(), Services::system().expect("services")).expect("open");
+    let layers = canvas_app::GitLayerStore::new(repo.canvas_repo().clone());
+    canvas_app::LayerStore::put(
+        &layers,
+        canvas_app::LayerRecord {
+            name: "idea".to_owned(),
+            origin: canvas_app::LayerOrigin::Draft,
+            state: canvas_core::LifecycleState::Drafting,
+            changes: Default::default(),
+            spec: Some("# Idea\n\nA spec.\n".to_owned()),
+            spec_base: None,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+            version: 0,
+        },
+    )
+    .expect("record");
+    project
+}
+
+fn export_of(dev: &Dev, dir: &Path) {
+    dev.ok(&["export", dir.to_str().expect("utf8")]);
+}
+
+#[test]
+fn test_export_and_import_round_trip_the_canonical_bytes_through_every_store() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let project = in_repo_project();
+    let original = tree(&project.path().join(".canvas"));
+    let first = parent.path().join("first");
+    let out = project.canvas(&["export", first.to_str().expect("utf8")]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(tree(&latest_version(&first, "main").join(".canvas")), original, "export keeps every byte");
+    assert!(first.join("layers/idea").is_dir(), "the layer record travels");
+
+    let targets = [
+        ("local-dir", format!("local-dir:{}", parent.path().join("target").display())),
+        ("hidden-refs", "hidden-refs:".to_owned()),
+        ("sidecar", sidecar(parent.path())),
+    ];
+    for (name, spec) in targets {
+        let home = tempfile::tempdir().expect("temp dir");
+        let dev = Dev { project: project.path().to_path_buf(), home, spec, _keep: None, _clone_parent: None };
+        let imported = dev.ok(&["import", first.to_str().expect("utf8")]);
+        assert!(imported.stdout.contains("main: created"), "{name}: {}", imported.stdout);
+        let again = dev.ok(&["import", first.to_str().expect("utf8")]);
+        assert!(again.stdout.contains("main: unchanged"), "{name}: importing twice changes nothing: {}", again.stdout);
+
+        let second = parent.path().join(format!("second-{name}"));
+        export_of(&dev, &second);
+        assert_eq!(tree(&latest_version(&second, "main").join(".canvas")), original, "{name}");
+        let spec_text = fs::read_to_string(second.join("layers/idea/v1/spec.md")).expect("spec");
+        assert!(spec_text.contains("A spec."), "{name}: {spec_text}");
+
+        let fresh = ts_repo();
+        let back = fresh.canvas(&["import", second.to_str().expect("utf8")]);
+        assert_eq!(back.code, 0, "{name}: {}", back.stderr);
+        assert_eq!(tree(&fresh.path().join(".canvas")), original, "{name}: and back into the project's own files");
+    }
+}
+
+#[test]
+fn test_export_refuses_a_directory_that_is_not_empty() {
+    let project = in_repo_project();
+    let dir = tempfile::tempdir().expect("temp dir");
+    fs::write(dir.path().join("keep"), "x").expect("write");
+    let run = project.canvas(&["export", dir.path().to_str().expect("utf8")]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("not empty"), "{}", run.stderr);
+    assert_eq!(fs::read_to_string(dir.path().join("keep")).expect("read"), "x");
+}
+
+#[test]
+fn test_import_refuses_a_different_model_unless_replace_and_changes_nothing_when_refusing() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let project = in_repo_project();
+    let original = tree(&project.path().join(".canvas"));
+    let first = parent.path().join("first");
+    project.canvas(&["export", first.to_str().expect("utf8")]);
+    let dev = Dev {
+        project: project.path().to_path_buf(),
+        home: tempfile::tempdir().expect("temp dir"),
+        spec: format!("local-dir:{}", parent.path().join("target").display()),
+        _keep: None,
+        _clone_parent: None,
+    };
+    dev.ok(&["import", first.to_str().expect("utf8")]);
+    dev.edit(|m| set_node(m, "extra", "Extra"));
+
+    let refused = dev.run(&["import", first.to_str().expect("utf8")]);
+    assert_eq!(refused.code, 1, "{}{}", refused.stdout, refused.stderr);
+    assert!(
+        refused.stderr.contains("--replace") && refused.stderr.contains("nothing was imported"),
+        "{}",
+        refused.stderr
+    );
+    let kept = parent.path().join("kept");
+    export_of(&dev, &kept);
+    assert!(latest_version(&kept, "main").join(".canvas/nodes/extra.json").is_file(), "the edit is still there");
+
+    dev.ok(&["import", "--replace", first.to_str().expect("utf8")]);
+    let replaced = parent.path().join("replaced");
+    export_of(&dev, &replaced);
+    assert_eq!(tree(&latest_version(&replaced, "main").join(".canvas")), original);
+}
+
+#[test]
+fn test_import_into_the_in_repo_store_takes_only_the_checked_out_branch() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let project = in_repo_project();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "model"]);
+    project.git(&["switch", "-q", "-c", "feat/x"]);
+    project.node("extra", "module", None, &[]);
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "more"]);
+    let both = parent.path().join("both");
+    assert_eq!(project.canvas(&["export", both.to_str().expect("utf8")]).code, 0);
+    assert!(both.join("branches/feat%2Fx").is_dir() && both.join("branches/main").is_dir());
+
+    let fresh = ts_repo();
+    let run = fresh.canvas(&["import", both.to_str().expect("utf8")]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("feat/x") && run.stderr.contains("checked-out"), "{}", run.stderr);
+    assert!(!fresh.path().join(".canvas").exists(), "a refused import writes nothing");
+}
+
+#[test]
+fn test_import_after_editing_an_export_settles_the_conflicts_of_a_pull() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let (a, b) = shared_base(parent.path(), sidecar);
+    a.edit(|m| set_node(m, "beta", "Beta by A"));
+    a.ok(&["push"]);
+    b.edit(|m| set_node(m, "beta", "Beta by B"));
+    assert_eq!(b.run(&["pull"]).code, 1);
+    assert_eq!(b.run(&["push"]).code, 1);
+
+    let dir = parent.path().join("resolve");
+    export_of(&b, &dir);
+    let beta = latest_version(&dir, "main").join(".canvas/nodes/beta.json");
+    let text = fs::read_to_string(&beta).expect("beta");
+    fs::write(&beta, text.replace("Beta by B", "Beta resolved")).expect("edit");
+
+    let refused = b.run(&["import", dir.to_str().expect("utf8")]);
+    assert_eq!(refused.code, 1, "an edit is a different model: {}{}", refused.stdout, refused.stderr);
+    b.ok(&["import", "--replace", dir.to_str().expect("utf8")]);
+    let status = status_json(&b, false);
+    assert_eq!(status["conflicts"], serde_json::json!([]), "{status}");
+    b.ok(&["push"]);
+    a.ok(&["pull"]);
+    let check = parent.path().join("check");
+    export_of(&a, &check);
+    let merged = fs::read_to_string(latest_version(&check, "main").join(".canvas/nodes/beta.json")).expect("beta");
+    assert!(merged.contains("Beta resolved"), "{merged}");
 }
