@@ -10,9 +10,7 @@ use canvas_extract::{CancelFlag, GitConfig, run_git, run_git_with_input};
 
 use crate::config::{AppConfig, ModelLimits, RepoConfig};
 use crate::error::Error;
-use crate::namespace::{
-    CANVAS_DRAFTS_PREFIX, CANVAS_LAYERS_PREFIX, CANVAS_REMOTE_DRAFTS_PREFIX, CANVAS_REMOTE_LAYERS_PREFIX,
-};
+use crate::namespace::{CANVAS_DRAFTS_PREFIX, CANVAS_LAYERS_PREFIX, remote_drafts_prefix, remote_layers_prefix};
 use crate::source::{git_error, read_canvas_dir};
 use crate::store::strip_userinfo;
 
@@ -123,13 +121,14 @@ pub enum CanvasRefKind {
 }
 
 impl CanvasRefKind {
-    /// The full ref name of the record of layer `name` in this namespace, local or fetched.
-    pub(crate) fn ref_name(self, fetched: bool, name: &str) -> String {
-        let prefix = match (self, fetched) {
-            (Self::Layer, false) => CANVAS_LAYERS_PREFIX,
-            (Self::Draft, false) => CANVAS_DRAFTS_PREFIX,
-            (Self::Layer, true) => CANVAS_REMOTE_LAYERS_PREFIX,
-            (Self::Draft, true) => CANVAS_REMOTE_DRAFTS_PREFIX,
+    /// The full ref name of the record of layer `name` in this namespace: the local one, or the
+    /// copy fetched from `remote`.
+    pub(crate) fn ref_name(self, remote: Option<&str>, name: &str) -> String {
+        let prefix = match (self, remote) {
+            (Self::Layer, None) => CANVAS_LAYERS_PREFIX.to_owned(),
+            (Self::Draft, None) => CANVAS_DRAFTS_PREFIX.to_owned(),
+            (Self::Layer, Some(remote)) => remote_layers_prefix(remote),
+            (Self::Draft, Some(remote)) => remote_drafts_prefix(remote),
         };
         format!("{prefix}{name}")
     }
@@ -141,7 +140,7 @@ pub struct CanvasRef {
     /// The layer name: the ref name without its namespace prefix.
     pub name: String,
     pub kind: CanvasRefKind,
-    /// A fetched copy of `origin`'s ref rather than a local one.
+    /// A fetched copy of the remote's ref rather than a local one.
     pub fetched: bool,
     pub commit: String,
 }
@@ -616,22 +615,30 @@ impl GitRepo {
         })
     }
 
-    /// Every hidden canvas ref, local and fetched, ordered by ref name. A ref whose layer name is
-    /// not valid UTF-8 is left out: only the layer store writes these namespaces, and it writes
-    /// valid names, so such a ref is foreign and cannot be a layer.
+    /// Every hidden canvas ref, local and fetched from `origin`, ordered by ref name. See
+    /// `canvas_refs_of`.
     pub fn canvas_refs(&self) -> Result<Vec<CanvasRef>, Error> {
-        const NAMESPACES: [(&str, CanvasRefKind, bool); 4] = [
-            (CANVAS_LAYERS_PREFIX, CanvasRefKind::Layer, false),
-            (CANVAS_DRAFTS_PREFIX, CanvasRefKind::Draft, false),
-            (CANVAS_REMOTE_LAYERS_PREFIX, CanvasRefKind::Layer, true),
-            (CANVAS_REMOTE_DRAFTS_PREFIX, CanvasRefKind::Draft, true),
+        self.canvas_refs_of(REMOTE_NAME)
+    }
+
+    /// Every hidden canvas ref, local and fetched from `remote`, ordered by ref name. A ref whose
+    /// layer name is not valid UTF-8 is left out: only the layer store writes these namespaces,
+    /// and it writes valid names, so such a ref is foreign and cannot be a layer.
+    pub fn canvas_refs_of(&self, remote: &str) -> Result<Vec<CanvasRef>, Error> {
+        let namespaces: [(String, CanvasRefKind, bool); 4] = [
+            (CANVAS_LAYERS_PREFIX.to_owned(), CanvasRefKind::Layer, false),
+            (CANVAS_DRAFTS_PREFIX.to_owned(), CanvasRefKind::Draft, false),
+            (remote_layers_prefix(remote), CanvasRefKind::Layer, true),
+            (remote_drafts_prefix(remote), CanvasRefKind::Draft, true),
         ];
-        let prefixes: Vec<&str> = NAMESPACES.iter().map(|(prefix, ..)| *prefix).collect();
+        let prefixes: Vec<&str> = namespaces.iter().map(|(prefix, ..)| prefix.as_str()).collect();
         let mut found = Vec::new();
         for (reference, commit) in self.refs_under(&prefixes)? {
-            let (name, kind, fetched) = NAMESPACES
+            let (name, kind, fetched) = namespaces
                 .iter()
-                .find_map(|(prefix, kind, fetched)| reference.strip_prefix(prefix).map(|n| (n, *kind, *fetched)))
+                .find_map(|(prefix, kind, fetched)| {
+                    reference.strip_prefix(prefix.as_str()).map(|n| (n, *kind, *fetched))
+                })
                 .ok_or_else(|| Error::GitOutput {
                     command: "for-each-ref".to_owned(),
                     reason: format!("{reference:?} is under none of the asked prefixes"),

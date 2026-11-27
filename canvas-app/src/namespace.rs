@@ -24,6 +24,16 @@ pub fn remote_models_prefix(remote: &str) -> String {
     format!("refs/canvas/remotes/{remote}/models/")
 }
 
+/// Where the fetched copies of the layer records of `remote` land.
+pub fn remote_layers_prefix(remote: &str) -> String {
+    format!("refs/canvas/remotes/{remote}/layers/")
+}
+
+/// Where the fetched copies of the draft records of `remote` land.
+pub fn remote_drafts_prefix(remote: &str) -> String {
+    format!("refs/canvas/remotes/{remote}/drafts/")
+}
+
 /// Fetch refspecs that bring the hidden canvas refs of `origin` into the fetched-copy namespace.
 /// A forced fetch straight into the local names would overwrite unpushed local records, so
 /// fetched copies land under `refs/canvas/remotes/origin/` (as `refs/remotes/origin/` does for
@@ -37,6 +47,12 @@ pub const CANVAS_FETCH_REFSPECS: [&str; 2] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_remote_prefixes_of_origin_are_the_constants() {
+        assert_eq!(remote_layers_prefix("origin"), CANVAS_REMOTE_LAYERS_PREFIX);
+        assert_eq!(remote_drafts_prefix("origin"), CANVAS_REMOTE_DRAFTS_PREFIX);
+    }
 
     #[test]
     fn test_fetch_refspecs_map_each_local_prefix_to_its_fetched_prefix() {

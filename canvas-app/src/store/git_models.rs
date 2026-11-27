@@ -178,7 +178,11 @@ impl ModelStore for GitModelStore {
     }
 
     fn layer_store(&self) -> Result<Arc<dyn LayerStore>, Error> {
-        Ok(Arc::new(GitLayerStore::new(self.models.ensure()?)))
+        let models = self.models.ensure()?;
+        Ok(Arc::new(match &self.remote {
+            Some(remote) => GitLayerStore::for_remote(models, remote.name()),
+            None => GitLayerStore::new(models),
+        }))
     }
 
     /// A ref whose branch part is not a valid `BranchName` cannot be addressed through a store

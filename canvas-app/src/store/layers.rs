@@ -446,6 +446,8 @@ pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>)
 /// instead of guessed at: `get` and `put` of its name fail, and `list` reports it in `unreadable`.
 pub struct GitLayerStore {
     repo: GitRepo,
+    /// The remote whose fetched copies of the records this store reads.
+    remote: String,
     /// Parsed commits by commit id. A commit never changes, so entries
     /// never go stale; `list` drops those no ref points at any more.
     cache: Mutex<HashMap<String, Stored>>,
@@ -508,8 +510,14 @@ fn kind_of(origin: LayerOrigin) -> CanvasRefKind {
 }
 
 impl GitLayerStore {
+    /// A store whose teammates' records are the ones fetched from `origin`.
     pub fn new(repo: GitRepo) -> Self {
-        Self { repo, cache: Mutex::new(HashMap::new()) }
+        Self::for_remote(repo, "origin")
+    }
+
+    /// A store whose teammates' records are the ones fetched from the remote `remote`.
+    pub fn for_remote(repo: GitRepo, remote: &str) -> Self {
+        Self { repo, remote: remote.to_owned(), cache: Mutex::new(HashMap::new()) }
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, Stored>> {
@@ -523,7 +531,7 @@ impl GitLayerStore {
     fn refs_by_name(&self) -> Result<NamedRefs, Error> {
         let mut grouped: BTreeMap<String, Vec<CanvasRef>> = BTreeMap::new();
         let mut invalid: BTreeMap<String, Error> = BTreeMap::new();
-        for found in self.repo.canvas_refs()? {
+        for found in self.repo.canvas_refs_of(&self.remote)? {
             if let Err(e) = validate_layer_name(&found.name) {
                 invalid.entry(found.name.clone()).or_insert(e);
             } else if !(found.fetched && found.kind == CanvasRefKind::Layer) {
@@ -609,7 +617,7 @@ impl GitLayerStore {
         if kind != CanvasRefKind::Draft {
             return Ok(false);
         }
-        Ok(self.repo.ref_commit(&CanvasRefKind::Draft.ref_name(true, name))?.is_some())
+        Ok(self.repo.ref_commit(&CanvasRefKind::Draft.ref_name(Some(&self.remote), name))?.is_some())
     }
 
     /// Tombstones the layer `name` and returns its record; with `only` set, a record of another
@@ -630,7 +638,7 @@ impl GitLayerStore {
         let tree = self.repo.write_tree(&[(TOMBSTONE_FILE, TreeKind::Blob, blob.as_str())])?;
         let message = format!("layer {name}: removed");
         let commit = self.repo.write_commit(&tree, &[tip.found.commit.as_str()], record.updated_at, &message)?;
-        let target = tip.found.kind.ref_name(false, name);
+        let target = tip.found.kind.ref_name(None, name);
         let expected = tip.local(tip.found.kind).map(|local| local.commit.as_str());
         match self.repo.transact(&[RefEdit::Set { refname: &target, new: &commit, expected }])? {
             RefSwap::Done => {
@@ -654,7 +662,7 @@ impl GitLayerStore {
     fn prune_listed(&self, listed: &[(CanvasRef, bool)]) -> Pruned {
         let mut pruned = Pruned::default();
         for (found, live) in listed {
-            let refname = found.kind.ref_name(false, &found.name);
+            let refname = found.kind.ref_name(None, &found.name);
             let edit = RefEdit::Delete { refname: &refname, expected: &found.commit };
             match self.repo.transact(&[edit]) {
                 Ok(RefSwap::Done) => {
@@ -710,7 +718,7 @@ impl LayerStore for GitLayerStore {
         };
         let parent = tip.as_ref().map(|t| t.found.commit.as_str());
         let commit = self.write_commit(&stored, parent)?;
-        let target = kind.ref_name(false, &stored.name);
+        let target = kind.ref_name(None, &stored.name);
         let expected_ref = tip.as_ref().and_then(|t| t.local(kind)).map(|f| f.commit.as_str());
         let mut edits = vec![RefEdit::Set { refname: &target, new: &commit, expected: expected_ref }];
         // A name never has live records in both namespaces: a new record checks the other one is
@@ -718,7 +726,7 @@ impl LayerStore for GitLayerStore {
         // exception is a draft tombstone over a fetched draft: it keeps that teammate's draft
         // removed, so it stays and is not "taken over".
         let other = if kind == CanvasRefKind::Layer { CanvasRefKind::Draft } else { CanvasRefKind::Layer };
-        let other_ref = other.ref_name(false, &stored.name);
+        let other_ref = other.ref_name(None, &stored.name);
         if expected_version == 0 {
             match tip.as_ref().and_then(|t| t.local(other)) {
                 Some(_) if self.hides_fetched_draft(other, &stored.name)? => {}
@@ -749,7 +757,7 @@ impl LayerStore for GitLayerStore {
 
     fn branch_layers(&self) -> Result<BTreeSet<String>, Error> {
         let mut names = BTreeSet::new();
-        for found in self.repo.canvas_refs()? {
+        for found in self.repo.canvas_refs_of(&self.remote)? {
             if found.fetched || found.kind != CanvasRefKind::Layer || validate_layer_name(&found.name).is_err() {
                 continue;
             }
@@ -766,7 +774,7 @@ impl LayerStore for GitLayerStore {
 
     fn prune_orphans(&self, keep: &BTreeSet<String>) -> Result<Pruned, Error> {
         let mut orphans = Vec::new();
-        for found in self.repo.canvas_refs()? {
+        for found in self.repo.canvas_refs_of(&self.remote)? {
             let in_scope = !found.fetched && found.kind == CanvasRefKind::Layer && !keep.contains(&found.name);
             if !in_scope || validate_layer_name(&found.name).is_err() {
                 continue;
@@ -785,7 +793,7 @@ impl LayerStore for GitLayerStore {
         if validate_layer_name(source).is_err() {
             return Ok(None);
         }
-        let Some(commit) = self.repo.ref_commit(&CanvasRefKind::Layer.ref_name(true, source))? else {
+        let Some(commit) = self.repo.ref_commit(&CanvasRefKind::Layer.ref_name(Some(&self.remote), source))? else {
             return Ok(None);
         };
         Ok(self.read(source, &commit)?.record().filter(|record| record.origin == LayerOrigin::Branch).cloned())

@@ -23,7 +23,8 @@ use super::types::{
 };
 use crate::error::Error;
 use crate::namespace::{
-    CANVAS_DRAFTS_PREFIX, CANVAS_FETCH_REFSPECS, CANVAS_LAYERS_PREFIX, CANVAS_STATE_PREFIX, remote_models_prefix,
+    CANVAS_DRAFTS_PREFIX, CANVAS_LAYERS_PREFIX, CANVAS_STATE_PREFIX, remote_drafts_prefix, remote_layers_prefix,
+    remote_models_prefix,
 };
 use crate::repo::{GitRepo, RefEdit, RefSwap, TreeHash, TreeKind};
 
@@ -55,6 +56,19 @@ impl GitRemote {
     /// A sidecar clone's `origin`, whose branches are fetched as remote-tracking branches.
     pub(super) fn origin_branches() -> Self {
         Self { name: "origin".to_owned(), tracking: "refs/remotes/origin/".to_owned() }
+    }
+
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Each kind of layer record, as its local prefix and the prefix its fetched copies from this
+    /// remote land under.
+    fn record_prefixes(&self) -> [(&'static str, String); 2] {
+        [
+            (CANVAS_LAYERS_PREFIX, remote_layers_prefix(&self.name)),
+            (CANVAS_DRAFTS_PREFIX, remote_drafts_prefix(&self.name)),
+        ]
     }
 
     fn tracking_ref(&self, branch: &BranchName) -> String {
@@ -186,7 +200,7 @@ impl RemoteState for GitModelStore {
         let remote = self.remote_config()?;
         let models = self.models.ensure()?;
         let mut refspecs = vec![format!("+{}*:{}*", self.prefix, remote.tracking)];
-        refspecs.extend(CANVAS_FETCH_REFSPECS.map(str::to_owned));
+        refspecs.extend(remote.record_prefixes().map(|(local, tracking)| format!("+{local}*:{tracking}*")));
         models.fetch_refspecs(&remote.name, &refspecs)
     }
 

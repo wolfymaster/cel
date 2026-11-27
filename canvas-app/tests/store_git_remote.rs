@@ -11,7 +11,7 @@ use canvas_app::{
     ConflictChange, ElementConflict, Error, Expected, LockId, LockMode, LockRequest, ModelAt, Pulled, Revision, Serial,
     StateMeta, WorkingState, WriteRequest,
 };
-use common::remote_rig::{GitKind, Peer, bare_remote, git_peer};
+use common::remote_rig::{GitKind, Peer, bare_remote, git_peer, git_peer_named};
 use common::store_support::{branch, git_in, model_files, model_files_with_elements};
 
 const KINDS: [(&str, GitKind); 2] = [("hidden-refs", GitKind::HiddenRefs), ("sidecar", GitKind::Sidecar)];
@@ -118,6 +118,41 @@ fn test_remote_layer_records_travel_with_the_model() {
         let fetched = git_in(&b.models_repo, &["rev-parse", "refs/canvas/remotes/origin/layers/feature"]);
         assert_eq!(fetched, record, "{name}");
     }
+}
+
+#[test]
+fn test_remote_records_of_a_remote_not_called_origin_stay_out_of_origins_namespace() {
+    let shared = bare_remote();
+    let (a, b) = (
+        git_peer_named(GitKind::HiddenRefs, shared.path(), "team", 1),
+        git_peer_named(GitKind::HiddenRefs, shared.path(), "team", 2),
+    );
+    // A real `origin` somewhere else, whose fetched records must survive the `team` fetch.
+    let elsewhere = bare_remote();
+    git_in(&b.project_dir, &["remote", "add", "origin", elsewhere.path().to_str().expect("utf8")]);
+    let origins_copy = git_in(
+        &b.models_repo,
+        &[
+            "commit-tree",
+            "-m",
+            "origin's",
+            &git_in(&b.models_repo, &["hash-object", "-t", "tree", "-w", "--stdin", "--literally"]),
+        ],
+    );
+    git_in(&b.models_repo, &["update-ref", "refs/canvas/remotes/origin/layers/kept", &origins_copy]);
+
+    let on = branch("main");
+    save(&a, "main", "one", &Expected::Absent, 1);
+    let tree = git_in(&a.models_repo, &["hash-object", "-t", "tree", "-w", "--stdin", "--literally"]);
+    let record = git_in(&a.models_repo, &["commit-tree", &tree, "-m", "record"]);
+    git_in(&a.models_repo, &["update-ref", "refs/canvas/layers/feature", &record]);
+    let model = a.store.read(&ModelAt::Working { branch: &on }).expect("read").expect("model");
+    remote(&a).push(&on, &model, None).expect("push");
+
+    remote(&b).fetch().expect("fetch");
+    assert_eq!(git_in(&b.models_repo, &["rev-parse", "refs/canvas/remotes/team/layers/feature"]), record);
+    let origin_refs = git_in(&b.models_repo, &["for-each-ref", "--format=%(refname)", "refs/canvas/remotes/origin/"]);
+    assert_eq!(origin_refs, "refs/canvas/remotes/origin/layers/kept", "the team fetch left origin's copies alone");
 }
 
 #[test]

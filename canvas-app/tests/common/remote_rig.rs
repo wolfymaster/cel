@@ -48,13 +48,18 @@ fn services(seed: u8) -> (FakeClock, Services) {
 
 /// A developer whose models travel through the bare repository `remote`. `seed` tells peers apart.
 pub fn git_peer(kind: GitKind, remote: &Path, seed: u8) -> Peer {
+    git_peer_named(kind, remote, "origin", seed)
+}
+
+/// Like `git_peer`; a hidden-refs developer reaches the bare repository as the remote `name`.
+pub fn git_peer_named(kind: GitKind, remote: &Path, name: &str, seed: u8) -> Peer {
     let (project_dir, project) = scratch_git();
     let (clock, services) = services(seed);
     let mut keep = Vec::new();
     let (spec, working_copy, models_repo) = match kind {
         GitKind::HiddenRefs => {
-            git_in(project_dir.path(), &["remote", "add", "origin", remote.to_str().expect("utf8")]);
-            ("hidden-refs:origin".to_owned(), None, project_dir.path().to_path_buf())
+            git_in(project_dir.path(), &["remote", "add", name, remote.to_str().expect("utf8")]);
+            (format!("hidden-refs:{name}"), None, project_dir.path().to_path_buf())
         }
         GitKind::Sidecar => {
             let clones = tempfile::tempdir().expect("temp dir");
