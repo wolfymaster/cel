@@ -10,8 +10,33 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use canvas_app::{App, AppConfig, FactSource, InMemoryLayerStore, LayerStore, NeverMerged};
+use canvas_app::{
+    App, AppConfig, BackendId, ConfigOrigin, Error, FactSource, GitRepo, InMemoryLayerStore, LayerStore, LiveApp,
+    NeverMerged, RepoConfig, RepoWatcher, ResolvedStore, Services, StoreConfig, StoreEnv, StoreSpec, StoreWiring,
+    SystemClock, live_repo_app,
+};
 use canvas_core::{Clock, Edge, Entropy, Id, Kind, Model, Node, Statechart, serialize};
+
+/// `live_repo_app` over the project's own `.canvas/`, the store a project has until it chooses another.
+pub fn live_in_repo(
+    path: &std::path::Path,
+    repo_config: RepoConfig,
+    config: AppConfig,
+) -> Result<(LiveApp, RepoWatcher<SystemClock>), Error> {
+    let project = GitRepo::new(path, &config, &repo_config)?;
+    let wiring = StoreWiring {
+        resolved: ResolvedStore {
+            spec: StoreSpec::new(BackendId::IN_REPO.as_str(), "")?,
+            origin: ConfigOrigin::Default,
+            working_copy: None,
+        },
+        env: StoreEnv::default(),
+        config: StoreConfig::default(),
+        services: Services::system()?,
+        branch: None,
+    };
+    live_repo_app(project, wiring, repo_config, config)
+}
 
 pub fn id(raw: &str) -> Id {
     Id::new(raw).expect("test ids are valid")

@@ -38,7 +38,7 @@ pub use resolve::{
 };
 pub use services::Services;
 pub use staleness::{Freshness, freshness};
-pub use sync::{PullOutcome, PullReport, PushOutcome, PushReport, Status, SyncState, Syncer};
+pub use sync::{FastForward, PullOutcome, PullReport, PushOutcome, PushReport, Status, SyncState, Syncer};
 pub(crate) use types::strip_userinfo;
 pub use types::{
     BackendId, BranchName, CanvasFiles, ConflictChange, ConflictTarget, ContentId, Describes, ElementConflict,

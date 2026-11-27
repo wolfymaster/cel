@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use canvas_app::{
-    App, AppChange, AppConfig, Branch, CanvasRefKind, Error, FactSource, GitRepo, InMemoryLayerStore, LayerListing,
-    LayerRecord, LayerStore, Pruned, RefreshReport, RepoConfig, RepoWatcher, RetireReason, WORKING_TREE_LAYER,
-    live_repo_app,
+    App, AppChange, AppConfig, Branch, CanvasRefKind, Error, FactSource, GitRepo, InMemoryLayerStore, InRepoStore,
+    LayerListing, LayerRecord, LayerStore, Pruned, RefreshReport, RepoConfig, RepoWatcher, RetireReason,
+    WORKING_TREE_LAYER,
 };
 use canvas_core::{Model, Op};
 use common::*;
@@ -152,7 +152,9 @@ impl Rig {
         let repo = GitRepo::new(fixture.path(), &config, &repo_config).expect("repo");
         let clock = FakeClock::default();
         clock.set(1_000);
-        let watcher = RepoWatcher::new(repo.clone(), repo_config, clock.clone()).expect("watcher");
+        let watcher =
+            RepoWatcher::new(repo.clone(), Arc::new(InRepoStore::new(repo.clone())), repo_config, clock.clone())
+                .expect("watcher");
         let store = Arc::new(FlakyStore { inner: InMemoryLayerStore::new(), failing: AtomicBool::new(false) });
         let shared: Arc<dyn LayerStore> = store.clone();
         let app = App::new(shared, Arc::new(watcher.facts()), clock.clone(), CountingEntropy(0), config).expect("app");
@@ -661,7 +663,7 @@ fn test_live_repo_app_loads_base_and_layers_on_startup() {
     let fixture = Fixture::new("main", Some(PLAIN_MANIFEST));
     fixture.branch_with_node("feat", "n1", "main");
     let (app, watcher) =
-        live_repo_app(fixture.path(), RepoConfig::default(), AppConfig::default()).expect("live repo app");
+        live_in_repo(fixture.path(), RepoConfig::default(), AppConfig::default()).expect("live repo app");
 
     assert_eq!(app.base().nodes.len(), base_model().nodes.len());
     assert_eq!(app.layers().expect("layers").len(), 1);
@@ -672,7 +674,7 @@ fn test_live_repo_app_loads_base_and_layers_on_startup() {
 #[test]
 fn test_live_repo_app_rejects_a_directory_that_is_not_a_repository() {
     let plain = tempfile::tempdir().expect("tempdir");
-    let err = live_repo_app(plain.path(), RepoConfig::default(), AppConfig::default()).map(drop).expect_err("not git");
+    let err = live_in_repo(plain.path(), RepoConfig::default(), AppConfig::default()).map(drop).expect_err("not git");
     assert!(matches!(err, Error::InvalidRepo { .. }));
 }
 
@@ -884,7 +886,7 @@ fn test_live_repo_app_starts_on_a_default_branch_without_canvas() {
     fs::write(fixture.path().join("README"), "hi").expect("write");
     fixture.commit("init");
     let (app, watcher) =
-        live_repo_app(fixture.path(), RepoConfig::default(), AppConfig::default()).expect("live repo app");
+        live_in_repo(fixture.path(), RepoConfig::default(), AppConfig::default()).expect("live repo app");
 
     assert!(app.base().nodes.is_empty());
     let report = watcher.last_report().expect("startup report");

@@ -1,11 +1,15 @@
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use canvas_app::{AppConfig, Error as AppError, LiveApp, RepoWatcher, SystemClock, live_app, live_repo_app};
+use canvas_app::{
+    AppConfig, Error as AppError, GitRepo, LiveApp, RepoConfig, RepoWatcher, Services, StoreConfig, StoreEnv,
+    StoreWiring, SystemClock, live_app, live_repo_app, load_store_choice,
+};
 use canvas_mcp::{CanvasMcp, LiveMcp};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
@@ -112,6 +116,21 @@ pub fn with_mcp(router: Router, service: McpService) -> Router {
     router.nest_service(MCP_PATH, service)
 }
 
+/// Opens the repository at `path` over the model store its configuration chooses, and loads it.
+fn repo_app(path: &Path, config: RepoConfig) -> Result<(LiveApp, RepoWatcher<SystemClock>), AppError> {
+    let app_config = AppConfig::default();
+    let project = GitRepo::new(path, &app_config, &config)?;
+    let env = StoreEnv::from_process();
+    let wiring = StoreWiring {
+        resolved: load_store_choice(None, &project, &env)?,
+        env,
+        config: StoreConfig::default(),
+        services: Services::system()?,
+        branch: None,
+    };
+    live_repo_app(project, wiring, config, app_config)
+}
+
 /// Repo mode's polling, started when the server starts serving.
 struct Polling {
     app: Arc<LiveApp>,
@@ -138,9 +157,7 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, ServerErro
     // Loading shells out to git, so it stays off the async threads.
     let (app, watcher) = tokio::task::spawn_blocking(move || match source {
         ModelSource::Fixed { base, layers } => live_app(&base, &layers, AppConfig::default()).map(|app| (app, None)),
-        ModelSource::Repo { path, config } => {
-            live_repo_app(&path, config, AppConfig::default()).map(|(app, watcher)| (app, Some(watcher)))
-        }
+        ModelSource::Repo { path, config } => repo_app(&path, config).map(|(app, watcher)| (app, Some(watcher))),
     })
     .await?
     .map_err(|e| ServerError::App(Box::new(e)))?;

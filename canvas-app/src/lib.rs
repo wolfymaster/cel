@@ -43,14 +43,14 @@ pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};
 pub use store::{
     BackendId, BranchName, CanvasFiles, ChoiceFile, ConfigOrigin, ConfigText, ConflictChange, ConflictTarget,
-    ContentId, Describes, ElementConflict, Expected, FileLayerStore, Freshness, GitLayerStore, GitModelStore,
-    InMemoryLayerStore, InRepoStore, LayerBranch, LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore,
-    Lineage, LocalDirStore, LockId, LockInfo, LockMode, LockOperation, LockRequest, LockVersion, ModelAt, ModelStore,
-    ProjectIdentity, Pruned, PullOutcome, PullReport, Pulled, PushOutcome, PushReceipt, PushReport, RecordsReceipt,
-    RemoteState, ResolvedStore, Revision, Serial, Services, StateMeta, Status, StoreContext, StoreEnv, StoreFactory,
-    StoreRegistry, StoreSpec, StoredModel, SyncState, Syncer, WorkingState, WriteRequest, check_canvas_files,
-    display_location, freshness, layer_branches, load_store_choice, resolve_store, set_store_choice,
-    validate_layer_name,
+    ContentId, Describes, ElementConflict, Expected, FastForward, FileLayerStore, Freshness, GitLayerStore,
+    GitModelStore, InMemoryLayerStore, InRepoStore, LayerBranch, LayerListing, LayerOrigin, LayerRecord, LayerSeed,
+    LayerStore, Lineage, LocalDirStore, LockId, LockInfo, LockMode, LockOperation, LockRequest, LockVersion, ModelAt,
+    ModelStore, ProjectIdentity, Pruned, PullOutcome, PullReport, Pulled, PushOutcome, PushReceipt, PushReport,
+    RecordsReceipt, RemoteState, ResolvedStore, Revision, Serial, Services, StateMeta, Status, StoreContext, StoreEnv,
+    StoreFactory, StoreRegistry, StoreSpec, StoredModel, SyncState, Syncer, WorkingState, WriteRequest,
+    check_canvas_files, display_location, freshness, layer_branches, load_store_choice, resolve_store,
+    set_store_choice, validate_layer_name,
 };
-pub use system::{LiveApp, OsEntropy, SystemClock, live_app, live_repo_app};
-pub use watcher::{RefreshReport, RepoWatcher, RetireReason, WORKING_TREE_LAYER};
+pub use system::{LiveApp, OsEntropy, StoreWiring, SystemClock, live_app, live_repo_app};
+pub use watcher::{RefreshReport, RepoWatcher, RetireReason, StoreStanding, SyncSettings, WORKING_TREE_LAYER};

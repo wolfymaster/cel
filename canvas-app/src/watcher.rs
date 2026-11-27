@@ -3,13 +3,17 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use canvas_core::{Canvas, Clock, Entropy, Manifest, Model};
 use canvas_extract::CancelFlag;
+use canvas_rules::EngineRegistry;
 
 use crate::app::App;
-use crate::config::RepoConfig;
+use crate::config::{RepoConfig, StoreConfig};
 use crate::error::Error;
 use crate::facts::GitFacts;
-use crate::repo::{Branch, GitRepo, REMOTE_LAYER_NAME_PREFIX, TreeHash, load_canvas};
-use crate::store::{LayerSeed, validate_layer_name};
+use crate::repo::{Branch, GitRepo, REMOTE_LAYER_NAME_PREFIX, load_canvas};
+use crate::store::{
+    BranchName, ContentId, Freshness, LayerBranch, LayerSeed, ModelAt, ModelStore, Services, StoredModel, SyncState,
+    Syncer, freshness, layer_branches, strip_userinfo, validate_layer_name,
+};
 
 /// Name of the layer holding the uncommitted `.canvas/` of the working tree. `HEAD` passes
 /// `validate_layer_name` but git refuses it as a branch name, so it cannot collide with a
@@ -69,6 +73,8 @@ pub struct RefreshReport {
     pub warnings: Vec<String>,
     /// A fetch of `origin` ran and succeeded in this refresh.
     pub fetched: bool,
+    /// Branches whose model was fast-forwarded from the store's remote in this refresh.
+    pub fast_forwarded: Vec<String>,
     /// Branch layer records left behind by deleted branches, removed from the store. Drafts are
     /// never pruned; fetched copies are left to `fetch --prune`.
     pub pruned: Vec<String>,
@@ -77,8 +83,8 @@ pub struct RefreshReport {
 /// A layer the watcher put in the app and the model it was built from, kept so a new base can
 /// re-diff it without reading git again.
 struct Tracked {
-    /// `None` for the working-tree layer, which has no tree hash and is compared by content.
-    tree: Option<TreeHash>,
+    /// `None` for the working-tree layer, which has no stored content id and is compared by content.
+    tree: Option<ContentId>,
     model: Model,
     /// The app still holds a diff against an older base, because the last replacement failed.
     stale: bool,
@@ -88,13 +94,13 @@ struct Tracked {
 struct BaseState {
     default_branch: String,
     /// `None` when the default branch has no `.canvas/`, which makes the base empty.
-    tree: Option<TreeHash>,
+    tree: Option<ContentId>,
     manifest: Option<Manifest>,
 }
 
 /// What a branch is, judged against the base.
 enum Verdict {
-    Layer(TreeHash),
+    Layer(ContentId),
     NotALayer(RetireReason),
 }
 
@@ -103,7 +109,7 @@ enum Verdict {
 struct BaseRead {
     default_branch: String,
     commit: String,
-    tree: Option<TreeHash>,
+    tree: Option<ContentId>,
     manifest: Option<Manifest>,
     /// `Some` when the base differs from the one last installed.
     new_base: Option<Canvas>,
@@ -117,6 +123,9 @@ struct BaseRead {
 /// git) from a blocking thread.
 pub struct RepoWatcher<C: Clock> {
     repo: GitRepo,
+    store: Arc<dyn ModelStore>,
+    sync: Option<SyncContext>,
+    standing: StoreStanding,
     config: RepoConfig,
     clock: C,
     last_refresh_ms: Option<u64>,
@@ -128,6 +137,10 @@ pub struct RepoWatcher<C: Clock> {
     /// same failure is reported once instead of every poll. Swept against the branches present.
     failed: BTreeMap<String, String>,
     last_fetch_ms: Option<u64>,
+    /// Why the last fast-forward of the store failed; `None` once one succeeds.
+    pull_problem: Option<String>,
+    /// The problem last put in a report, so a repeating one is reported once.
+    pull_warned: Option<String>,
     /// The message of the last fetch failure, so a repeating failure is reported once.
     fetch_failure: Option<String>,
     /// Names of the persisted branch layer records (the working-tree layer's among them) found at
@@ -141,10 +154,38 @@ pub struct RepoWatcher<C: Clock> {
     resurfaced_seen: BTreeSet<String>,
 }
 
+/// What the watcher needs to keep a store with a remote in step, and to say how it stands.
+pub struct SyncSettings {
+    pub services: Services,
+    pub config: StoreConfig,
+    /// Who the locks a pull takes are taken as.
+    pub owner: String,
+    /// The store branch whose standing is reported; the default branch when `None`.
+    pub branch: Option<BranchName>,
+}
+
+struct SyncContext {
+    settings: SyncSettings,
+    engines: EngineRegistry,
+}
+
+/// How the store's model of one branch stands, as of the last refresh. Texts are redacted: no
+/// credential or URL userinfo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoreStanding {
+    /// Against the remote, as of the last fetch; `None` for a store without a remote, and before
+    /// the first refresh.
+    pub sync: Option<SyncState>,
+    /// Against the code the model describes; `None` when the store records no such link.
+    pub freshness: Option<Freshness>,
+    /// The last background pull that failed, until one succeeds, or why the standing is unknown.
+    pub problem: Option<String>,
+}
+
 /// The default branch head a branch is judged against.
 struct BaseRef<'a> {
     commit: &'a str,
-    tree: Option<&'a TreeHash>,
+    tree: Option<&'a ContentId>,
 }
 
 /// What a branch is called as a layer.
@@ -158,22 +199,41 @@ struct LayerName<'a> {
     local_commit: Option<&'a str>,
 }
 
+/// A branch whose model is about to become a layer.
+struct Candidate<'a> {
+    name: &'a str,
+    content: ContentId,
+    seed: LayerSeed<'a>,
+    /// Reads the model; called only when `content` is new.
+    read: Box<dyn Fn() -> Result<Option<StoredModel>, Error> + 'a>,
+}
+
 /// What `RepoWatcher::install` puts in the app as one layer.
 struct Installable<'a> {
     /// Where the layer's record starts from when it has none; see `App::load_read_only_layer`.
     seed: LayerSeed<'a>,
     /// `None` for the working-tree layer.
-    tree: Option<TreeHash>,
+    tree: Option<ContentId>,
     model: Model,
 }
 
 impl<C: Clock> RepoWatcher<C> {
-    /// Fails with `InvalidConfig` when `config` does not validate. Reads nothing; the first
-    /// `refresh` does.
-    pub fn new(repo: GitRepo, config: RepoConfig, clock: C) -> Result<Self, Error> {
+    /// Fails with `InvalidConfig` when `config` does not validate, or asks for the working-tree
+    /// layer of a store that does not hold the checked-out model. Reads nothing; the first
+    /// `refresh` does. The models are read through `store`; `project` holds the code, whose
+    /// ancestry decides what is merged whatever the store.
+    pub fn new(project: GitRepo, store: Arc<dyn ModelStore>, config: RepoConfig, clock: C) -> Result<Self, Error> {
         config.validate()?;
+        if config.include_working_tree && !store.tracks_checkout() {
+            return Err(Error::InvalidConfig(
+                "include_working_tree needs the in-repo store: the working tree holds that model only",
+            ));
+        }
         Ok(Self {
-            repo,
+            repo: project,
+            store,
+            sync: None,
+            standing: StoreStanding::default(),
             config,
             clock,
             last_refresh_ms: None,
@@ -183,11 +243,25 @@ impl<C: Clock> RepoWatcher<C> {
             layers: BTreeMap::new(),
             failed: BTreeMap::new(),
             last_fetch_ms: None,
+            pull_problem: None,
+            pull_warned: None,
             fetch_failure: None,
             persisted: BTreeSet::new(),
             unreadable_seen: BTreeSet::new(),
             resurfaced_seen: BTreeSet::new(),
         })
+    }
+
+    /// Makes a due fetch also fast-forward the store from its remote, and `refresh` report how the
+    /// store stands. Fails with `Rules` when the rule engines cannot be built.
+    pub fn with_sync(mut self, settings: SyncSettings) -> Result<Self, Error> {
+        self.sync = Some(SyncContext { settings, engines: EngineRegistry::with_defaults()? });
+        Ok(self)
+    }
+
+    /// How the store's model of the watched branch stands, as of the last refresh.
+    pub fn sync_status(&self) -> &StoreStanding {
+        &self.standing
     }
 
     /// The fact source for this repository, for `App::new`. It follows the default branch the
@@ -257,7 +331,6 @@ impl<C: Clock> RepoWatcher<C> {
         let mut report = RefreshReport::default();
         self.fetch_if_due(now, &mut report);
         self.repo.check_cancelled()?;
-        let listing = self.repo.branches(self.config.include_remote)?;
         self.persisted = app.branch_layers()?;
         self.warn_unreadable(app, &mut report);
 
@@ -274,39 +347,12 @@ impl<C: Clock> RepoWatcher<C> {
             Some(BaseState { default_branch: default.clone(), tree: base.tree.clone(), manifest: base.manifest });
 
         let rediff = report.base_changed;
-        let mut present = BTreeSet::new();
-        for name in &listing.unreadable {
-            present.insert(name.clone());
-            self.note_failure(name, "not-utf8", "branch name is not valid UTF-8", &mut report);
-        }
         let base_ref = BaseRef { commit: &base.commit, tree: base.tree.as_ref() };
-        let locals: BTreeMap<&str, &str> =
-            listing.branches.iter().filter(|b| !b.is_remote).map(|b| (b.name.as_str(), b.commit.as_str())).collect();
-        for branch in &listing.branches {
-            self.repo.check_cancelled()?;
-            let layer = layer_name_of(branch, &locals);
-            let (name, local_commit) = (layer.name.clone(), layer.local_commit);
-            if !present.insert(name.clone()) {
-                self.note_failure(&name, &branch.commit, "another branch already has this layer name", &mut report);
-                continue;
-            }
-            match self.adds_nothing_over(layer.commit, local_commit) {
-                Ok(true) => {
-                    self.retire(app, &name, RetireReason::SameAsLocalBranch, &mut report);
-                    continue;
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    self.note_failure(&name, &branch.commit, &e.to_string(), &mut report);
-                    continue;
-                }
-            }
-            if name == default {
-                self.retire(app, &name, RetireReason::SameAsBase, &mut report);
-                continue;
-            }
-            self.refresh_branch(app, &layer, &base_ref, rediff, &mut report);
-        }
+        let mut present = if self.store.tracks_checkout() {
+            self.refresh_project_branches(app, &base_ref, rediff, &default, &mut report)?
+        } else {
+            self.refresh_stored_branches(app, &base_ref, &default, rediff, &mut report)?
+        };
         let vanished: Vec<String> = self
             .layers
             .keys()
@@ -323,13 +369,149 @@ impl<C: Clock> RepoWatcher<C> {
         } else if self.layers.contains_key(WORKING_TREE_LAYER) || self.persisted.contains(WORKING_TREE_LAYER) {
             self.retire(app, WORKING_TREE_LAYER, RetireReason::Disabled, &mut report);
         }
-        let mut keep = present;
         if self.config.include_working_tree {
-            keep.insert(WORKING_TREE_LAYER.to_owned());
+            present.insert(WORKING_TREE_LAYER.to_owned());
         }
-        self.prune_orphans(app, &keep, &mut report);
+        self.prune_orphans(app, &present, &mut report);
+        self.standing = self.stand(&default, &mut report);
         self.last_report = Some(report.clone());
         Ok(report)
+    }
+
+    /// Judges every project branch (and, with `include_remote`, remote-tracking branch) by its own
+    /// commit's model. Returns the names present, whether or not they are layers.
+    fn refresh_project_branches<AC: Clock + Clone, E: Entropy>(
+        &mut self,
+        app: &App<AC, E>,
+        base_ref: &BaseRef<'_>,
+        rediff: bool,
+        default: &str,
+        report: &mut RefreshReport,
+    ) -> Result<BTreeSet<String>, Error> {
+        let listing = self.repo.branches(self.config.include_remote)?;
+        let mut present = BTreeSet::new();
+        for name in &listing.unreadable {
+            present.insert(name.clone());
+            self.note_failure(name, "not-utf8", "branch name is not valid UTF-8", report);
+        }
+        let locals: BTreeMap<&str, &str> =
+            listing.branches.iter().filter(|b| !b.is_remote).map(|b| (b.name.as_str(), b.commit.as_str())).collect();
+        for branch in &listing.branches {
+            self.repo.check_cancelled()?;
+            let layer = layer_name_of(branch, &locals);
+            let (name, local_commit) = (layer.name.clone(), layer.local_commit);
+            if !present.insert(name.clone()) {
+                self.note_failure(&name, &branch.commit, "another branch already has this layer name", report);
+                continue;
+            }
+            match self.adds_nothing_over(layer.commit, local_commit) {
+                Ok(true) => {
+                    self.retire(app, &name, RetireReason::SameAsLocalBranch, report);
+                    continue;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.note_failure(&name, &branch.commit, &e.to_string(), report);
+                    continue;
+                }
+            }
+            if name == default {
+                self.retire(app, &name, RetireReason::SameAsBase, report);
+                continue;
+            }
+            self.refresh_branch(app, &layer, base_ref, rediff, report);
+        }
+        Ok(present)
+    }
+
+    /// Judges the store's own branches, by `layer_branches`: a branch is a layer when its model
+    /// differs from the base's and its code is not merged into the project's default branch. The
+    /// layer is named after the branch, whether its code is local or remote-tracking. Returns the
+    /// names present: the layers, and the branches that stopped being layers but still exist.
+    fn refresh_stored_branches<AC: Clock + Clone, E: Entropy>(
+        &mut self,
+        app: &App<AC, E>,
+        base_ref: &BaseRef<'_>,
+        default: &str,
+        rediff: bool,
+        report: &mut RefreshReport,
+    ) -> Result<BTreeSet<String>, Error> {
+        let mut present = BTreeSet::new();
+        let base_branch = BranchName::new(default)?;
+        let found = match base_ref.tree {
+            Some(_) => layer_branches(&*self.store, &self.repo, &base_branch, self.config.include_remote)?,
+            None => Vec::new(),
+        };
+        for LayerBranch { branch, content } in found {
+            self.repo.check_cancelled()?;
+            let name = branch.to_string();
+            present.insert(name.clone());
+            if let Err(reason) = layer_name_problem(&name) {
+                self.note_failure(&name, "name", &reason, report);
+                continue;
+            }
+            let store = Arc::clone(&self.store);
+            let read_branch = branch.clone();
+            let read = Box::new(move || store.read(&ModelAt::Branch(&read_branch)));
+            let seed = LayerSeed { siblings: &[], fetched_branch: Some(&name) };
+            self.install_stored(app, Candidate { name: &name, content, seed, read }, rediff, report);
+        }
+        let gone: Vec<String> = self
+            .layers
+            .keys()
+            .chain(self.persisted.iter())
+            .filter(|name| !present.contains(*name) && name.as_str() != WORKING_TREE_LAYER)
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        for name in gone {
+            match self.why_not_a_layer(&name, base_ref) {
+                Ok(Some(reason)) => {
+                    present.insert(name.clone());
+                    self.retire(app, &name, reason, report);
+                }
+                Ok(None) => {}
+                Err(e) => self.note_failure(&name, "judge", &e.to_string(), report),
+            }
+        }
+        Ok(present)
+    }
+
+    /// Why the stored branch `name`, which `layer_branches` did not offer, is no layer: `None` when
+    /// it has no model or code branch any more (it is gone, and its record can be pruned).
+    fn why_not_a_layer(&self, name: &str, base: &BaseRef<'_>) -> Result<Option<RetireReason>, Error> {
+        let Ok(branch) = BranchName::new(name) else {
+            return Ok(None);
+        };
+        let Some(content) = self.store.content_at(&ModelAt::Branch(&branch))? else {
+            return Ok(None);
+        };
+        let mut code = self.repo.local_branch_commit(name)?;
+        if code.is_none() && self.config.include_remote {
+            code = self.repo.branch_commit(&format!("{REMOTE_LAYER_NAME_PREFIX}origin/{name}"))?;
+        }
+        if code.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(if Some(&content) == base.tree { RetireReason::SameAsBase } else { RetireReason::Merged }))
+    }
+
+    /// The content id of the default branch's model: read at the branch's commit when the store
+    /// keeps models with the code, otherwise the store's own model of the branch.
+    fn content_of(&self, branch: &str, commit: &str) -> Result<Option<ContentId>, Error> {
+        if self.store.tracks_checkout() {
+            return self.store.content_at(&ModelAt::ProjectRev(commit));
+        }
+        self.store.content_at(&ModelAt::Branch(&BranchName::new(branch)?))
+    }
+
+    /// Like `content_of`, with the files.
+    fn read_model(&self, branch: &str, commit: &str) -> Result<Option<StoredModel>, Error> {
+        if self.store.tracks_checkout() {
+            return self.store.read(&ModelAt::ProjectRev(commit));
+        }
+        self.store.read(&ModelAt::Branch(&BranchName::new(branch)?))
     }
 
     /// Finds the default branch and reads it. The start is the override or the repository's own
@@ -358,7 +540,7 @@ impl<C: Clock> RepoWatcher<C> {
     fn read_base(&self, default: &str) -> Result<BaseRead, Error> {
         let commit =
             self.repo.local_branch_commit(default)?.ok_or_else(|| Error::BranchNotFound(default.to_owned()))?;
-        let tree = self.repo.canvas_tree(&commit)?;
+        let tree = self.content_of(default, &commit)?;
         let (known_manifest, known) = match &self.base {
             Some(known) if known.tree == tree && known.default_branch == default => (known.manifest.clone(), true),
             _ => (None, false),
@@ -374,16 +556,17 @@ impl<C: Clock> RepoWatcher<C> {
         if known {
             return Ok(base);
         }
-        let Some(tree) = tree else {
+        let stored = match tree {
+            Some(_) => self.read_model(default, &base.commit).map_err(|e| Error::BaseSource(Box::new(e)))?,
+            None => None,
+        };
+        let Some(stored) = stored else {
             base.new_base = Some(Canvas { manifest: None, guide: None, model: Model::new(), rules: BTreeMap::new() });
             base.warnings.push("no .canvas/ on this branch: the base is empty".to_owned());
             return Ok(base);
         };
-        let loaded = self
-            .repo
-            .read_canvas(&tree)
-            .and_then(|files| load_canvas(&files))
-            .map_err(|e| Error::BaseSource(Box::new(e)))?;
+        base.tree = Some(stored.content.clone());
+        let loaded = load_canvas(&stored.files).map_err(|e| Error::BaseSource(Box::new(e)))?;
         base.manifest = loaded.manifest.clone();
         base.new_base =
             Some(Canvas { manifest: loaded.manifest, guide: None, model: loaded.model, rules: loaded.rules });
@@ -396,7 +579,7 @@ impl<C: Clock> RepoWatcher<C> {
         if tracked && self.repo.is_ancestor(commit, base_commit)? {
             return Ok(Verdict::NotALayer(RetireReason::Merged));
         }
-        let Some(tree) = self.repo.canvas_tree(commit)? else {
+        let Some(tree) = self.store.content_at(&ModelAt::ProjectRev(commit))? else {
             return Ok(Verdict::NotALayer(RetireReason::NoCanvas));
         };
         if Some(&tree) == base_tree {
@@ -433,26 +616,6 @@ impl<C: Clock> RepoWatcher<C> {
                 return;
             }
         };
-        let current = self.layers.get(name).filter(|t| t.tree.as_ref() == Some(&tree));
-        let needs_install = current.is_none() || rediff || current.is_some_and(|t| t.stale);
-        if !needs_install || self.failed.get(name).is_some_and(|fingerprint| fingerprint == tree.as_str()) {
-            return;
-        }
-        let reused = current.map(|t| t.model.clone());
-        let changed = reused.is_none();
-        let model = match reused {
-            Some(model) => model,
-            None => match self.repo.read_canvas(&tree).and_then(|files| load_canvas(&files)) {
-                Ok(loaded) => {
-                    report.warnings.extend(loaded.warnings.iter().map(|w| format!("{name}: {w}")));
-                    loaded.model
-                }
-                Err(e) => {
-                    self.note_failure(name, tree.as_str(), &e.to_string(), report);
-                    return;
-                }
-            },
-        };
         // A local branch continues the progress made on the remote-tracking layer of its name,
         // which this very refresh retires; a remote layer starts from the teammate's record.
         let siblings = if layer.name == layer.plain {
@@ -461,7 +624,49 @@ impl<C: Clock> RepoWatcher<C> {
             Vec::new()
         };
         let seed = LayerSeed { siblings: &siblings, fetched_branch: Some(layer.plain) };
-        self.install(app, name, Installable { seed, tree: Some(tree), model }, changed, report);
+        let store = Arc::clone(&self.store);
+        let read = Box::new(move || store.read(&ModelAt::ProjectRev(commit)));
+        self.install_stored(app, Candidate { name, content: tree, seed, read }, rediff, report);
+    }
+
+    /// Puts the candidate layer in the app when it is new, changed or stale (or `rediff`: the base
+    /// moved), reading its model only when its content is new. A model that cannot be read or
+    /// loaded is a deterministic failure, reported once until the branch moves.
+    fn install_stored<AC: Clock + Clone, E: Entropy>(
+        &mut self,
+        app: &App<AC, E>,
+        candidate: Candidate<'_>,
+        rediff: bool,
+        report: &mut RefreshReport,
+    ) {
+        let Candidate { name, content, seed, read } = candidate;
+        let current = self.layers.get(name).filter(|t| t.tree.as_ref() == Some(&content));
+        let needs_install = current.is_none() || rediff || current.is_some_and(|t| t.stale);
+        if !needs_install || self.failed.get(name).is_some_and(|fingerprint| fingerprint == content.as_str()) {
+            return;
+        }
+        let reused = current.map(|t| t.model.clone());
+        let changed = reused.is_none();
+        let model = match reused {
+            Some(model) => model,
+            None => {
+                let loaded = read().and_then(|stored| {
+                    let stored = stored.ok_or_else(|| Error::NoStoredModel { branch: name.to_owned() })?;
+                    load_canvas(&stored.files)
+                });
+                match loaded {
+                    Ok(loaded) => {
+                        report.warnings.extend(loaded.warnings.iter().map(|w| format!("{name}: {w}")));
+                        loaded.model
+                    }
+                    Err(e) => {
+                        self.note_failure(name, content.as_str(), &e.to_string(), report);
+                        return;
+                    }
+                }
+            }
+        };
+        self.install(app, name, Installable { seed, tree: Some(content), model }, changed, report);
     }
 
     fn refresh_working_tree<AC: Clock + Clone, E: Entropy>(
@@ -548,7 +753,7 @@ impl<C: Clock> RepoWatcher<C> {
             }
             // A draft keeps its name; the branch is not a layer until one of them is renamed.
             Err(Error::LayerExists(_)) => {
-                let fingerprint = tree.as_ref().map_or(name, TreeHash::as_str);
+                let fingerprint = tree.as_ref().map_or(name, ContentId::as_str);
                 self.note_failure(name, fingerprint, "a draft already uses this branch's name", report);
             }
             Err(e) => report.skipped.push((name.to_owned(), e.to_string())),
@@ -600,8 +805,9 @@ impl<C: Clock> RepoWatcher<C> {
         report.skipped.push((name.to_owned(), reason.to_owned()));
     }
 
-    /// Fetches `origin` when the interval has passed, and notes the outcome in `report`. A failure
-    /// is a warning, repeated only when its message changes.
+    /// Fetches `origin` when the interval has passed, and notes the outcome in `report`; a store
+    /// with a remote is then fast-forwarded from it. A failure is a warning, repeated only when its
+    /// message changes.
     fn fetch_if_due(&mut self, now: u64, report: &mut RefreshReport) {
         let Some(interval) = self.config.fetch_interval else {
             return;
@@ -617,12 +823,96 @@ impl<C: Clock> RepoWatcher<C> {
                 self.fetch_failure = None;
             }
             Err(e) => {
-                let reason = e.to_string();
+                let reason = redact(&e.to_string());
                 if self.fetch_failure.as_ref() != Some(&reason) {
                     report.warnings.push(format!("fetch failed: {reason}"));
                 }
                 self.fetch_failure = Some(reason);
             }
+        }
+        self.fast_forward_store(report);
+    }
+
+    /// Brings in what the store's remote changed where that needs no merge: never merges, never
+    /// writes conflicts, never pushes. Whatever it cannot do (a diverged branch) is left for
+    /// `canvas pull`, and shows in `sync_status`.
+    fn fast_forward_store(&mut self, report: &mut RefreshReport) {
+        let Some(sync) = &self.sync else {
+            return;
+        };
+        if self.store.remote().is_none() {
+            return;
+        }
+        let syncer = Self::syncer(&*self.store, &self.repo, sync);
+        self.pull_problem = match syncer.fast_forward_all() {
+            Ok(done) => {
+                report.fast_forwarded.extend(done.adopted.iter().map(ToString::to_string));
+                let failures: Vec<String> =
+                    done.failed.iter().map(|(branch, e)| format!("{branch}: {}", redact(&e.to_string()))).collect();
+                (!failures.is_empty()).then(|| format!("pull failed: {}", failures.join("; ")))
+            }
+            Err(e) => Some(format!("pull failed: {}", redact(&e.to_string()))),
+        };
+        if let Some(problem) = &self.pull_problem
+            && self.pull_warned.as_ref() != Some(problem)
+        {
+            report.warnings.push(problem.clone());
+        }
+        self.pull_warned.clone_from(&self.pull_problem);
+    }
+
+    fn syncer<'a>(store: &'a dyn ModelStore, project: &'a GitRepo, sync: &'a SyncContext) -> Syncer<'a> {
+        let settings = &sync.settings;
+        Syncer::new(store, project, &settings.services, &settings.config, &sync.engines, &settings.owner)
+    }
+
+    /// How the store's model of the watched branch (the default branch unless the settings name
+    /// another) stands. Never fails: a standing that cannot be worked out says so in `problem`.
+    fn stand(&self, default: &str, report: &mut RefreshReport) -> StoreStanding {
+        let Some(sync) = &self.sync else {
+            return StoreStanding::default();
+        };
+        let mut standing = StoreStanding { problem: self.pull_problem.clone(), ..StoreStanding::default() };
+        let named = sync.settings.branch.as_ref().map_or_else(|| BranchName::new(default), |b| Ok(b.clone()));
+        let found = named.and_then(|branch| {
+            let head = self.repo.local_branch_commit(branch.as_str())?;
+            match self.store.remote() {
+                Some(_) => {
+                    let status =
+                        Self::syncer(&*self.store, &self.repo, sync).status(&branch, false, head.as_deref())?;
+                    Ok((Some(status.sync), status.freshness))
+                }
+                None => self.local_freshness(sync, &branch, head.as_deref()).map(|fresh| (None, fresh)),
+            }
+        });
+        match found {
+            Ok((state, fresh)) => {
+                standing.sync = state;
+                standing.freshness = fresh;
+            }
+            Err(e) => {
+                let problem = format!("standing unknown: {}", redact(&e.to_string()));
+                if self.standing.problem.as_ref() != Some(&problem) {
+                    report.warnings.push(problem.clone());
+                }
+                standing.problem = standing.problem.or(Some(problem));
+            }
+        }
+        standing
+    }
+
+    /// How a store without a remote relates its model to the code it describes.
+    fn local_freshness(
+        &self,
+        sync: &SyncContext,
+        branch: &BranchName,
+        head: Option<&str>,
+    ) -> Result<Option<Freshness>, Error> {
+        let model = self.store.read(&ModelAt::Working { branch })?;
+        let describes = model.as_ref().and_then(|m| m.meta.as_ref()).and_then(|m| m.describes.as_ref());
+        match (describes, head) {
+            (Some(describes), Some(head)) => Ok(Some(freshness(&self.repo, describes, head, &sync.settings.config)?)),
+            _ => Ok(None),
         }
     }
 
@@ -758,4 +1048,10 @@ fn layer_name_problem(name: &str) -> Result<(), String> {
         return Err(format!("{name:?} is reserved for the working-tree layer"));
     }
     validate_layer_name(name).map_err(|e| e.to_string())
+}
+
+/// `text` with the userinfo of every URL in it removed: a failure message must not carry the
+/// credentials of the remote it is about.
+fn redact(text: &str) -> String {
+    text.split(' ').map(strip_userinfo).collect::<Vec<_>>().join(" ")
 }

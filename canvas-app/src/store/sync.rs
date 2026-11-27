@@ -103,6 +103,15 @@ pub enum PushOutcome {
     Deleted,
 }
 
+/// What `Syncer::fast_forward_all` did.
+#[derive(Debug, Default)]
+pub struct FastForward {
+    /// Branches whose model was brought in from the remote.
+    pub adopted: Vec<BranchName>,
+    /// Branches that could not be brought in, each with why. The others were still handled.
+    pub failed: Vec<(BranchName, Error)>,
+}
+
 /// Everything a sync command needs, borrowed for the length of one command.
 pub struct Syncer<'a> {
     store: &'a dyn ModelStore,
@@ -277,6 +286,39 @@ impl<'a> Syncer<'a> {
         let remote = self.remote()?;
         let keep = if take_theirs { Keep::Theirs } else { Keep::Ours };
         self.locked(remote, branch, LockOperation::Pull, || self.pull_locked(remote, branch, keep))
+    }
+
+    /// Fetches, then brings in the remote's model of every branch where nothing local needs
+    /// merging: the local model is exactly what was last pulled (or absent), and the remote's moved
+    /// on. Never merges, never records conflicts, never pushes; a branch both sides changed is
+    /// left as it is for `pull`. One branch failing does not stop the others (`FastForward::failed`).
+    /// Fails when the remote cannot be fetched.
+    pub fn fast_forward_all(&self) -> Result<FastForward, Error> {
+        let remote = self.remote()?;
+        remote.fetch()?;
+        remote.advance_records()?;
+        let mut done = FastForward::default();
+        for branch in remote.remote_branches()? {
+            match self.locked(remote, &branch, LockOperation::Pull, || self.fast_forward(remote, &branch)) {
+                Ok(true) => done.adopted.push(branch),
+                Ok(false) => {}
+                Err(failed) => done.failed.push((branch, failed)),
+            }
+        }
+        Ok(done)
+    }
+
+    fn fast_forward(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<bool, Error> {
+        let state = remote.working_state(branch)?;
+        let theirs = remote.read_remote(branch)?;
+        let behind = matches!(
+            classify(self.local(branch)?.as_ref(), theirs.as_ref(), &state),
+            Some(SyncState::Behind | SyncState::RemoteOnly)
+        );
+        if behind {
+            self.pull_model(remote, branch, Keep::Ours)?;
+        }
+        Ok(behind)
     }
 
     fn pull_locked(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
