@@ -31,7 +31,7 @@ pub use layers::{
 pub use local_dir::LocalDirStore;
 pub use model_store::{ModelStore, check_canvas_files};
 pub use registry::{StoreContext, StoreFactory, StoreRegistry};
-pub use remote::{PushReceipt, RemoteState};
+pub use remote::{PushReceipt, RecordsReceipt, RemoteState};
 pub use resolve::{
     ChoiceFile, ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
     set_store_choice,

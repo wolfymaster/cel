@@ -707,6 +707,25 @@ fn test_remote_layer_records_both_sides_advanced_do_not_block_model_pushes() {
 }
 
 #[test]
+fn test_remote_a_push_sends_records_even_when_the_model_is_in_sync() {
+    for kind in git_kinds() {
+        let name = kind.name();
+        let (world, a, b) = synced(kind);
+        a.put_draft("plan", LifecycleState::Drafting);
+
+        let pushed = a.sync().push(&a.main).expect("push");
+        assert_eq!(pushed.outcome, PushOutcome::UpToDate, "{name}");
+        assert_eq!(pushed.records_pushed, ["drafts/plan"], "{name}");
+        assert!(git_in(world.bare_path(), &["for-each-ref", "refs/canvas/drafts/plan"]).contains("plan"), "{name}");
+
+        let again = a.sync().push(&a.main).expect("push again");
+        assert!(again.records_pushed.is_empty(), "{name}: nothing left to send");
+        b.sync().pull(&b.main, false).expect("pull");
+        assert_eq!(b.draft_state("plan"), Some(LifecycleState::Drafting), "{name}: the record arrived");
+    }
+}
+
+#[test]
 fn test_remote_a_pull_fast_forwards_records_a_teammate_advanced() {
     for kind in git_kinds() {
         let name = kind.name();

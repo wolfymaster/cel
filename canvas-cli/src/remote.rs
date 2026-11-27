@@ -223,6 +223,9 @@ pub fn push(repo: &Repo, owner: &str, out: &mut dyn Write) -> Result<u8, Error> 
             PushOutcome::Deleted => "deleted the remote's model",
         };
         let mut text = format!("push {branch}: {what}\n");
+        if !report.records_pushed.is_empty() {
+            text.push_str(&format!("pushed {} layer record(s) too\n", report.records_pushed.len()));
+        }
         text.push_str(&diverged_lines(&report.diverged_records));
         for warning in &report.warnings {
             text.push_str(&format!("warning: {}\n", tame(warning)));

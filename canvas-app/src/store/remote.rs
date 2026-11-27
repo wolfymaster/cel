@@ -9,8 +9,21 @@ use crate::error::Error;
 pub struct PushReceipt {
     /// The revision the remote gave the model.
     pub revision: Revision,
+    /// Layer and draft records (`layers/<name>`, `drafts/<name>`) that went along with the model.
+    pub records_pushed: Vec<String>,
     /// Layer and draft records (`layers/<name>`, `drafts/<name>`) both sides advanced since they
     /// last matched. They did not travel and are not overwritten; the local copy is kept.
+    pub diverged_records: Vec<String>,
+    /// Things that went wrong after the push had landed and that the next fetch repairs.
+    pub warnings: Vec<String>,
+}
+
+/// What `RemoteState::push_records` did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordsReceipt {
+    /// Records sent because the remote lacked them or was behind.
+    pub pushed: Vec<String>,
+    /// Records both sides advanced since they last matched; not sent, not overwritten.
     pub diverged_records: Vec<String>,
     /// Things that went wrong after the push had landed and that the next fetch repairs.
     pub warnings: Vec<String>,
@@ -53,6 +66,12 @@ pub trait RemoteState: Send + Sync {
     /// reason. Whatever else travels with the model goes along.
     fn push(&self, branch: &BranchName, local: &StoredModel, expected: Option<&Revision>)
     -> Result<PushReceipt, Error>;
+
+    /// Sends the layer and draft records that are ahead of what the last fetch saw, without a
+    /// model: a model that is in sync can still have records the remote lacks. Nothing is sent
+    /// (and the network not touched) when there are none; stores whose records do not travel with
+    /// the model have nothing to send.
+    fn push_records(&self) -> Result<RecordsReceipt, Error>;
 
     /// Brings the local layer and draft records level with the fetched ones that are ahead of
     /// them, and returns the names of those both sides advanced (see `PushReceipt`). For stores

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::git_models::GitModelStore;
 use super::model_store::ModelStore;
-use super::remote::{PushReceipt, RemoteState};
+use super::remote::{PushReceipt, RecordsReceipt, RemoteState};
 use super::types::{
     BranchName, ConflictChange, ConflictTarget, ContentId, ElementConflict, LockId, LockInfo, LockMode, LockRequest,
     Pulled, Revision, Serial, StoredModel, WorkingState,
@@ -85,6 +85,13 @@ struct Record {
     tracking_ref: String,
     local: Option<String>,
     tracking: Option<String>,
+}
+
+impl Record {
+    /// The local commit; only records picked for sending, which have one, call this.
+    fn local_tip(&self) -> &str {
+        self.local.as_deref().unwrap_or_default()
+    }
 }
 
 /// How a record's local commit relates to the commit last fetched for it.
@@ -264,6 +271,38 @@ impl GitModelStore {
         }))
     }
 
+    /// The records whose local copy the remote can take (new or ahead of what was fetched), and
+    /// the names of those both sides advanced, which are left alone.
+    fn records_to_send(&self, models: &GitRepo, remote: &GitRemote) -> Result<(Vec<Record>, Vec<String>), Error> {
+        let mut sent = Vec::new();
+        let mut diverged = Vec::new();
+        for record in self.records(models, remote)? {
+            match Self::standing(models, &record)? {
+                Some(Standing::New | Standing::Ahead) => sent.push(record),
+                Some(Standing::Diverged) => diverged.push(record.name),
+                Some(Standing::Same | Standing::Behind) | None => {}
+            }
+        }
+        Ok((sent, diverged))
+    }
+
+    /// Moves the tracking refs of `sent` to what was pushed and returns their names. A failure to
+    /// do so is a warning: the push has landed, and the next fetch brings the tracking refs right.
+    fn note_sent(models: &GitRepo, sent: &[Record], warnings: &mut Vec<String>) -> Vec<String> {
+        for record in sent {
+            let edit = RefEdit::Set {
+                refname: &record.tracking_ref,
+                new: record.local_tip(),
+                expected: record.tracking.as_deref(),
+            };
+            if let Err(failed) = models.transact(&[edit]) {
+                warnings
+                    .push(format!("the push landed but the tracking ref of {} was not updated: {failed}", record.name));
+            }
+        }
+        sent.iter().map(|record| record.name.clone()).collect()
+    }
+
     fn set_tracking(&self, models: &GitRepo, branch: &BranchName, commit: Option<&str>) -> Result<(), Error> {
         let refname = self.remote_config()?.tracking_ref(branch);
         let current = models.ref_commit(&refname)?;
@@ -371,19 +410,9 @@ impl RemoteState for GitModelStore {
         let remote_ref = self.ref_name(branch);
         let mut refspecs = vec![format!("{commit}:{remote_ref}")];
         let mut leases = vec![(remote_ref.as_str(), expected.map(Revision::as_str))];
-        let mut diverged_records = Vec::new();
-        let mut sent = Vec::new();
-        let records = self.records(&models, remote)?;
-        for record in &records {
-            match Self::standing(&models, record)? {
-                Some(Standing::New | Standing::Ahead) => sent.push(record),
-                Some(Standing::Diverged) => diverged_records.push(record.name.clone()),
-                Some(Standing::Same | Standing::Behind) | None => {}
-            }
-        }
+        let (sent, diverged_records) = self.records_to_send(&models, remote)?;
         for record in &sent {
-            let tip = record.local.as_deref().unwrap_or_default();
-            refspecs.push(format!("{tip}:{}", record.local_ref));
+            refspecs.push(format!("{}:{}", record.local_tip(), record.local_ref));
             leases.push((record.local_ref.as_str(), record.tracking.as_deref()));
         }
         models.push_refspecs(&remote.name, &leases, &refspecs)?;
@@ -393,15 +422,27 @@ impl RemoteState for GitModelStore {
         if let Err(failed) = self.set_tracking(&models, branch, Some(&commit)) {
             warnings.push(format!("the push landed but its tracking ref of {branch} was not updated: {failed}"));
         }
-        for record in sent {
-            let new = record.local.as_deref().unwrap_or_default();
-            let edit = RefEdit::Set { refname: &record.tracking_ref, new, expected: record.tracking.as_deref() };
-            if let Err(failed) = models.transact(&[edit]) {
-                warnings
-                    .push(format!("the push landed but the tracking ref of {} was not updated: {failed}", record.name));
-            }
+        let records_pushed = Self::note_sent(&models, &sent, &mut warnings);
+        Ok(PushReceipt { revision: local.revision.clone(), records_pushed, diverged_records, warnings })
+    }
+
+    fn push_records(&self) -> Result<RecordsReceipt, Error> {
+        let remote = self.remote_config()?;
+        let Some(models) = self.models.existing()? else {
+            return Ok(RecordsReceipt::default());
+        };
+        let (sent, diverged_records) = self.records_to_send(&models, remote)?;
+        if sent.is_empty() {
+            return Ok(RecordsReceipt { diverged_records, ..RecordsReceipt::default() });
         }
-        Ok(PushReceipt { revision: local.revision.clone(), diverged_records, warnings })
+        let refspecs: Vec<String> =
+            sent.iter().map(|record| format!("{}:{}", record.local_tip(), record.local_ref)).collect();
+        let leases: Vec<(&str, Option<&str>)> =
+            sent.iter().map(|record| (record.local_ref.as_str(), record.tracking.as_deref())).collect();
+        models.push_refspecs(&remote.name, &leases, &refspecs)?;
+        let mut warnings = Vec::new();
+        let pushed = Self::note_sent(&models, &sent, &mut warnings);
+        Ok(RecordsReceipt { pushed, diverged_records, warnings })
     }
 
     fn advance_records(&self) -> Result<Vec<String>, Error> {

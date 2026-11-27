@@ -85,6 +85,9 @@ pub struct PullReport {
 #[derive(Clone, Debug)]
 pub struct PushReport {
     pub outcome: PushOutcome,
+    /// Layer and draft records that were sent: with the model, or alone when the model was
+    /// already in sync.
+    pub records_pushed: Vec<String>,
     /// Layer and draft records both sides advanced: they did not travel with the model.
     pub diverged_records: Vec<String>,
     /// Things that went wrong after the push landed, which the next fetch repairs.
@@ -446,8 +449,12 @@ impl<'a> Syncer<'a> {
     fn push_locked(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<PushReport, Error> {
         remote.fetch()?;
         let diverged_records = remote.advance_records()?;
-        let outcome =
-            |outcome| PushReport { outcome, diverged_records: diverged_records.clone(), warnings: Vec::new() };
+        let outcome = |outcome| PushReport {
+            outcome,
+            records_pushed: Vec::new(),
+            diverged_records: diverged_records.clone(),
+            warnings: Vec::new(),
+        };
         let state = remote.working_state(branch)?;
         if !state.conflicts.is_empty() {
             return Err(Error::UnresolvedConflicts { branch: branch.to_string(), count: state.conflicts.len() });
@@ -472,7 +479,14 @@ impl<'a> Syncer<'a> {
                     let settled =
                         WorkingState { pulled: Some(pulled_of(theirs, "the remote model")?), ..state.clone() };
                     remote.set_working_state(branch, &state, &settled)?;
-                    return Ok(outcome(PushOutcome::UpToDate));
+                    // The model is in sync, but records written since may not be.
+                    let records = remote.push_records()?;
+                    return Ok(PushReport {
+                        records_pushed: records.pushed,
+                        diverged_records: records.diverged_records,
+                        warnings: records.warnings,
+                        ..outcome(PushOutcome::UpToDate)
+                    });
                 }
                 let at_pulled = state.pulled.as_ref().is_some_and(|p| p.revision == theirs.revision);
                 if !at_pulled || ours_meta.serial <= theirs_meta.serial {
@@ -486,6 +500,7 @@ impl<'a> Syncer<'a> {
         remote.set_working_state(branch, &state, &WorkingState { pulled: Some(pulled), ..WorkingState::default() })?;
         Ok(PushReport {
             warnings: pushed.warnings,
+            records_pushed: pushed.records_pushed,
             diverged_records: pushed.diverged_records,
             ..outcome(PushOutcome::Pushed)
         })
