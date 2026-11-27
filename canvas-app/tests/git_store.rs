@@ -802,8 +802,8 @@ fn test_fetch_cancelled_returns_promptly_and_leaves_no_child() {
     let script = repo.path().join(".git/hang.sh");
     fs::write(&script, format!("#!/bin/sh\necho $$ > {}\nexec sleep 30\n", pid_file.display())).expect("script");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
-    repo.git(&["config", "protocol.ext.allow", "always"]);
-    repo.git(&["remote", "add", "origin", &format!("ext::{}", script.display())]);
+    repo.git(&["remote", "add", "origin", repo.path().to_str().expect("utf8")]);
+    repo.git(&["config", "remote.origin.uploadpack", script.to_str().expect("utf8")]);
     let git = repo.repo();
 
     let cancel = git.cancel_handle();

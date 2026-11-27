@@ -291,8 +291,8 @@ async fn test_shutdown_cancels_a_fetch_stuck_on_a_slow_remote_and_leaves_no_chil
     let script = repo.path().join(".git/hang.sh");
     fs::write(&script, format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid_file.display())).expect("script");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
-    git(repo.path(), &["config", "protocol.ext.allow", "always"]);
-    git(repo.path(), &["remote", "add", "origin", &format!("ext::{}", script.display())]);
+    git(repo.path(), &["remote", "add", "origin", repo.path().to_str().expect("utf8")]);
+    git(repo.path(), &["config", "remote.origin.uploadpack", script.to_str().expect("utf8")]);
     let deadline = tokio::time::Instant::now() + WAIT;
     while !pid_file.exists() {
         assert!(tokio::time::Instant::now() < deadline, "the fetch never started");
