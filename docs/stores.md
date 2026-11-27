@@ -7,8 +7,8 @@ stores keep the model somewhere else, so a project that does not want canvas fil
 cannot have them) can still be described, and a team can share a model through a remote the way it
 shares code.
 
-This page is the reference for developers and operators. The wire protocol of a future
-object-store backend is in [store-protocol.md](store-protocol.md).
+This page is the reference for developers and operators. [store-protocol.md](store-protocol.md)
+specifies the wire protocol an object-store backend speaks; none of the four backends below uses it.
 
 ## Project and store are separate
 
@@ -224,7 +224,8 @@ Global options, available on every command:
 - `--project <PROJECT>`: any directory inside the project to describe (default: the current
   directory).
 - `--store <SPEC>`: the store for this command.
-- `--branch <BRANCH>`: the branch whose stored model to use, instead of the checked-out branch.
+- `--branch <BRANCH>`: the branch whose stored model to use, instead of the checked-out branch. It
+  cannot be combined with `--repo`, whose model is the checked-out one.
 
 `canvas backend show` prints the store in use, which of the above chose it, the working copy of a
 sidecar, whether the store has a remote and what kind of locks it uses. `canvas backend set <SPEC>`
@@ -310,13 +311,14 @@ model stands against the remote:
 | `diverged` | both sides changed (or they were never matched and differ); `pull` merges them |
 | `local-only` | the remote has no model for this branch; `push` publishes it |
 | `remote-only` | only the remote has a model for this branch; `pull` brings it in |
+| `not-stored` | neither side has a model of this branch, as far as the last fetch saw: run `canvas status --fetch` or `canvas pull` |
 
 It also prints whether the model still describes the code at `HEAD` (see
 [Staleness](#staleness-against-the-code)), any live lock and the open conflicts. `--json` prints the
 branch, `sync`, `freshness` (`{"state": ...}` and its details, or `null`), `lock` (id, owner,
 operation, created_ms, expires_ms, or `null`), `lock_mode` (`atomic` or `explicit`) and `conflicts`
-(`target`, `ours`, `theirs`). Exit status is 0 whatever it shows: it reports, it does not judge; it is
-2 when it could not run.
+(`target`, `ours`, `theirs`). Exit status is 0 whatever it shows, including `not-stored`: it reports,
+it does not judge; it is 2 when it could not run.
 
 ### pull
 
@@ -403,16 +405,17 @@ How two people (or two processes) are kept from overwriting each other depends o
 - **Atomic.** Git stores. The push is a compare-and-swap on a ref: it names the version it expects and
   the remote refuses it if someone else moved the ref. The update itself is the lock, so there is
   never a lock to hold, show or clear. `canvas force-unlock` says so and exits 1.
-- **Explicit.** A backend that cannot swap atomically (the planned object-store backend, see
-  [store-protocol.md](store-protocol.md)) keeps a lock object per branch with an owner, an operation
+- **Explicit.** A backend that cannot swap atomically (the one [store-protocol.md](store-protocol.md)
+  specifies, and the in-memory remote of the test suite) keeps a lock object per branch with an owner, an operation
   (`pull` or `push`), a creation time and an expiry (five minutes by default). Pull and push take it
   first and release it afterwards. An expired lock is taken over only if it still carries the version
   that was seen expired, so two takeovers cannot both win. `canvas status` shows a live lock with its
   id; `canvas force-unlock <ID>` removes it, whoever holds it.
 
-None of the backends that ship today uses explicit locks, so `canvas force-unlock` currently always
-reports that there is nothing to clear. The local-dir store's short per-write lock is internal to the
-store and is not shown by `status`.
+The shipped backends are atomic (hidden-refs, sidecar) or have no remote (local-dir, in-repo), so
+`canvas force-unlock` always reports that there is nothing to clear, or that the store has no
+remote. The local-dir store's short per-write lock is internal to the store and is not shown by
+`status`.
 
 ### Deletes
 
@@ -430,8 +433,15 @@ the other side has not seen. So:
 - The other direction: when the remote deleted a model you did not change, a pull deletes yours. If you
   changed it, a pull keeps it as a `local-only` model.
 
-There is no `canvas` command that deletes a model; deletion is an operation of the library and the
-server. A sidecar remote can refuse to delete the branch its own `HEAD` names (git's
+```text
+canvas delete-model [--branch <BRANCH>]
+```
+
+deletes the model of the current branch (or of `--branch`) from the store. For a store with a remote
+it records the tombstone when the model was pulled or pushed, and the next `canvas push` deletes it
+on the remote; it says which of the two happened. It is refused while a pull's conflicts are open,
+and for the in-repo store, whose model is the working tree: delete `.canvas/` with git instead. A
+sidecar remote can refuse to delete the branch its own `HEAD` names (git's
 `receive.denyDeleteCurrent`).
 
 ## Staleness against the code
@@ -456,6 +466,25 @@ store never has this to say, because the model is committed with its code.
 
 Every save by canvas records the code head at that moment as the `describes` commit. With `--branch`,
 that is the head of the named branch.
+
+## Editing the model by hand
+
+`canvas curate` and the app write the model for you. To change one element yourself, edit the files:
+
+- With the in-repo store, edit the files under `.canvas/` and run `canvas check --ci`, which names any
+  file that is not in canonical form (sorted keys, two-space indent, a final newline).
+- With any other store, export the model, edit the canonical JSON of the element, and import it with
+  `--replace`:
+
+  ```sh
+  canvas export /tmp/mine
+  # edit /tmp/mine/branches/main/v<n>/.canvas/nodes/api.json
+  canvas import /tmp/mine --replace
+  ```
+
+  The import checks that the edited set still loads as a model before it stores anything. In a store
+  with a remote it also marks the branch's open conflicts resolved, so edit the files to settle a
+  conflict and then `canvas push`.
 
 ## Continuous integration
 
@@ -565,8 +594,6 @@ Credentials are never part of configuration and canvas never stores, prints or l
   no per-element choice.
 - A merge that cannot produce a loadable model (a containment cycle, two ids differing only in case)
   fails with an invalid-model error and writes nothing.
-- A change to a layer record alone is not pushed when the model itself is already in sync with the
-  remote; it goes with the next model push.
 - Staleness compares at most 500 commits for a rebased copy.
 - A write that finds the model changed since it was read fails (`the model of branch ... changed since
   it was read; nothing was written`) and changes nothing; run the command again. The in-repo store's
@@ -578,18 +605,34 @@ Credentials are never part of configuration and canvas never stores, prints or l
 ## Serving a store
 
 `canvas serve` shows the model and its layers as a live diagram. It takes the same `--project`,
-`--store` and `--branch` options as every command and serves the model of the store in use.
+`--store` and `--branch` options as every command and serves the model of the store in use. The
+`canvas-server` binary takes the same options (`--project`, `--store`, `--branch`), and `--repo`,
+which serves the project's own `.canvas/` and excludes `--store` and `--branch`.
 
 ```sh
 canvas serve --project ~/code/app --store sidecar:git@host:team/models.git --fetch-interval 60
 ```
 
-- `--fetch-interval SECS` makes the server fetch the store's remote that often (0 to 86400; the
-  default, 0, never fetches). A fetch only downloads. When the local copy has no changes of its own
-  and the remote is ahead, the server fast-forwards the local copy; it never merges, never pushes and
-  never overwrites. Where a merge is needed, the header says so and `canvas pull` does it. A fetch
-  that fails is logged as a warning and the server carries on.
-- The header shows an indicator: the backend id and how the model stands against the remote (in
-  sync, ahead, behind, diverged, local only, remote only), plus a note when the model is stale
-  against the code. A store without a remote shows the backend id alone.
+- The layers are the stored branches whose model differs from the default branch's model and whose
+  code branch exists and is not merged into the default branch.
+- `--fetch-interval SECS` makes the server fetch that often (0 to 86400; the default, 0, never
+  fetches): the project's `origin` (skipped without a warning when the project has none) and, for a
+  store with a remote, the store's remote. A fetch only downloads. After it, the server
+  fast-forwards each branch whose local model is exactly what was last pulled (or is missing) and
+  where the remote moved on, including a deletion on the remote of a model you did not change. It
+  never merges, never records a conflict, never pushes and never overwrites a local edit: if an edit
+  lands while it works, that branch is left for the next tick. Where a merge is needed, the header
+  says `diverged` and `canvas pull` does the merge. A fetch or a pull that fails is logged as a
+  warning once per message and the server carries on; each fast-forward is logged at info.
+- The header has an indicator. It names the backend and the location (shortened: a path under a home
+  directory shows its last two segments and a URL shows no user name or query string), then, when the
+  store has a remote, how the model stands against it: `in sync`, `ahead`, `behind`, `diverged`,
+  `local only`, `remote only` or `no model yet`. A note `stale vs code` follows when the model
+  describes older code than the branch head (stores that record it), and `error` with its text when
+  the last pull failed or the standing could not be worked out. The indicator follows the branch
+  `--branch` names, else the default branch. A store without a remote shows the backend, the
+  location and the staleness. The in-repo store shows the backend and `.canvas` alone. The
+  indicator changes live over the page's event stream, without a reload.
+- `--include-working-tree` shows the uncommitted `.canvas/` as a layer, which only the in-repo store
+  has: with another store the server refuses to start and says so.
 - `--layer-store memory|store` is described under [Layer records](#layer-records).

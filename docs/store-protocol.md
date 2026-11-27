@@ -18,10 +18,10 @@ written `%2F`; `<layer>` is a layer name encoded the same way.
 
 ```text
 objects/<sha256>                          one model file, named by the hex SHA-256 of its bytes
-states/<branch>.json                      the current state of a branch's model
+states/<branch>.json                      the current state of a branch's model: the pointer writes compare against
+states/<branch>/<lineage>-<serial>.json   one immutable state per saved version: the history a merge reads its base from
 locks/<branch>.json                       the lock on a branch, when one is held
 layers/<layer>/v<n>/record.json           one immutable version of a layer record
-layers/<layer>/v<n>/spec.md               the layer's spec, when it has one
 ```
 
 ### Objects
@@ -73,8 +73,26 @@ Clients treat the state as untrusted, like any stored model: they refuse unknown
 the file, size or depth limits, a path that is not a plain `.canvas/` path, and an object that does
 not hash to its name, before anything is written locally.
 
-The **revision** the sync logic calls a model's version is the state's ETag. A client never invents
-one and never interprets it.
+### State history
+
+`states/<branch>.json` is a pointer: it always holds the same bytes as the newest history object. Each
+save also writes `states/<branch>/<lineage>-<serial>.json` (the same state, immutable), so an older
+version of the model stays readable and a merge can find the version two sides last agreed on
+(`read_remote_at`). The lineage in the key keeps a model deleted and created again from ever
+colliding with the history of the one before it.
+
+A push writes in this order: upload the objects the state names; create the history object with
+`If-None-Match: *`; then replace the pointer with `If-Match` (or create it with `If-None-Match: *`). A
+`412` on the history object means another writer took that serial: the push is stale. A `412` on the
+pointer is a stale push too, and the history object it leaves behind is harmless. History objects
+are not deleted by a push or a delete; the operator's garbage collection may remove old ones, and a
+merge whose base is gone treats every element only one side has as a conflict.
+
+The **revision** the sync logic calls a model's version is `<serial>-<etag>`: the state's own serial
+and the ETag the server returned for the pointer, joined by the client. The serial in front means
+two versions of one lineage never share a revision, whatever a server does with ETags, and a model
+deleted and created again starts a new lineage, so its revisions differ from the old ones' too.
+The sync logic never interprets a revision; `read_remote_at` splits it to find the history object.
 
 ## Compare-and-swap
 
@@ -103,8 +121,7 @@ this backend uses explicit locks (`LockMode::Explicit`), one per branch.
   "expires_ms": 1700000300000,
   "id": "<32 lowercase hex digits>",
   "operation": "push",
-  "owner": "<who took it>",
-  "version": "<opaque token>"
+  "owner": "<who took it>"
 }
 ```
 
@@ -114,7 +131,10 @@ this backend uses explicit locks (`LockMode::Explicit`), one per branch.
 | `owner` | the login name of the holder; untrusted text on a shared store, escaped before it is shown |
 | `operation` | `pull` or `push` |
 | `created_ms`, `expires_ms` | milliseconds since the Unix epoch on the holder's clock; the lifetime defaults to five minutes |
-| `version` | the lock object's own ETag, which changes whenever the lock is taken or taken over |
+
+The lock's version (`LockVersion`, what a release or a takeover must still find) is the ETag the
+server returns from the `PUT` that took the lock or from a `GET` of it. It is never a field of the
+body, so it cannot disagree with the object the server holds.
 
 - **Take**: `PUT` with `If-None-Match: *`. A `412` means the lock exists: the client reads it, and
   if it has not expired fails with "locked" (naming the owner and the time left).
@@ -131,13 +151,56 @@ this backend uses explicit locks (`LockMode::Explicit`), one per branch.
 
 ## Layer records
 
-A layer record is stored as immutable version directories, `layers/<layer>/v<n>/record.json` and
-(when the layer has a spec) `spec.md`, the same layout the local-dir store keeps on disk. A writer
-based on version `n` creates `v<n+1>` with `If-None-Match: *` on `record.json`, written last; if that
-returns `412` another writer won and the loser sees the stale-record error. A reader lists
-`layers/<layer>/` and takes the highest version that has a `record.json`. Records are not read or
-written on the model's compare-and-swap path: they travel with a push and arrive with a pull, and a
-record that both sides advanced is kept on both sides, as with git stores.
+A layer record is stored as immutable version directories: `layers/<layer>/v<n>/record.json`. The
+body is the record, canonical JSON, with its spec (when it has one) referenced by hash instead of
+embedded:
+
+```json
+{
+  "removed": false,
+  "spec": "<sha256 of the spec's bytes, or null>",
+  "...": "the record's other fields"
+}
+```
+
+The spec is an ordinary object, `objects/<sha256>`, uploaded first and idempotently, so writing a
+record is one conditional write: a writer based on version `n` creates `v<n+1>/record.json` with
+`If-None-Match: *`. A `412` means another writer won, and the loser sees the stale-record error. A
+reader lists `layers/<layer>/` and takes the highest version that has a `record.json`.
+
+**Removal** is a version too: a record that was removed gets a new version with `"removed": true`
+and no spec, and readers treat a highest version that says so as no record. This is the tombstone:
+a client that last matched version `n` does not send its older copy back over a remote that has
+moved to the tombstone `n+1`, and one that never saw `n+1` finds out on the next fetch. Creating the
+record again writes a version above the tombstone. Versions and the objects they reference are
+never deleted by a client; clearing old ones is the operator's maintenance.
+
+Records are not read or written on the model's compare-and-swap path: they travel with a push and
+arrive with a pull, and a record that both sides advanced is kept on both sides, as with git stores.
+
+## Mapping to the remote-state interface
+
+What a client does for each operation of `RemoteState` (see `canvas-app/src/store/remote.rs`):
+
+| Operation | On the wire |
+| --- | --- |
+| `fetch` | `LIST states/` and `GET` the pointer of every branch whose ETag changed, then `GET` the objects of a changed state that the local cache lacks. Everything lands in a **local fetched cache**, which is what makes `read_remote` work offline. Layer records are fetched the same way (`LIST layers/`, newest version of each) and a fetch also notices a deleted pointer. |
+| `read_remote` | none: reads the fetched cache. |
+| `remote_branches` | none: the branches whose pointer the last fetch saw. `LIST states/` is how a fetch learns them. |
+| `read_remote_at` | `GET states/<branch>/<lineage>-<serial>.json` for the serial in the revision, then its objects. `None` when the history object is gone. |
+| `adopt` | none: local only. Makes the local model the very version `read_remote` sees (its files from the cache, its revision, its serial), if the local model is still at the revision the caller expected. A local change in between is a stale model, not an HTTP answer. |
+| `push` | the ordered writes of [State history](#state-history). |
+| `push_delete` | `DELETE states/<branch>.json` with `If-Match`; the history stays. |
+| `working_state`, `set_working_state` | none: the local bookkeeping (pulled revision, content and serial, open conflicts, tombstone) is never uploaded. |
+| `push_records` | for each record that is new or ahead of what was fetched, create its next version. Sends nothing, and makes no request, when no record is ahead. |
+| `advance_records` | none: brings each local record level with a fetched one that is ahead of it. |
+| `acquire`, `release`, `current_lock`, `force_unlock` | the lock operations under [Locks](#locks). |
+
+A record is **ahead** when its local version has no counterpart on the remote, **behind** when the
+fetched version is above the local one, and **both advanced** when the local record changed since
+the version the client last matched and the remote has a newer version too. A client keeps, per
+record, the version it last matched; a record both advanced is left alone on both sides and named
+in the output, as git stores do.
 
 ## Errors
 
@@ -145,7 +208,7 @@ A client maps what the server answers to errors the sync logic already understan
 
 | Answer | Meaning | Reported as |
 | --- | --- | --- |
-| `412` on a state write | the state is not what the client expected | a stale push (the remote moved: pull first) when pushing; a stale or already-existing model when adopting |
+| `412` on a state write | the state is not what the client expected | a stale push: the remote moved, pull first |
 | `412` on a lock create | the lock exists | the branch is locked until `expires_ms` |
 | `404` on a state read | the branch has no stored model | no stored model |
 | `404` on an object a state names | the store is damaged | an unusable store, naming the key |
@@ -179,7 +242,9 @@ same command can be run again.
 
 A backend is correct when it passes the same suites as the shipped ones. They live in
 `canvas-app/tests` and each runs over a table of backends, so adding a backend is adding a row, not
-writing tests around it.
+writing tests around it: a row in `backends()` of `store_conformance.rs`, and a `WorldKind` variant
+in `common/remote_rig.rs` (with its arm in `World::peer`, its entry in `WorldKind::ALL` and its
+answers for `explicit_locks` and `is_git`) for the remote suites.
 
 - `store_conformance.rs`: the `ModelStore` contract, run over every row of `backends()`. A row names
   the backend, a constructor and its capability flags:

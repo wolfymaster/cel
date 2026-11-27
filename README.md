@@ -41,6 +41,7 @@ Log level comes from `RUST_LOG`.
 ```sh
 cargo run -p canvas-server -- --repo /path/to/repo [--default-branch NAME] [--include-remote] \
   [--include-working-tree] [--poll-interval SECS] [--fetch-interval SECS] [--layer-store memory|store]
+cargo run -p canvas-server -- --project /path/to/repo [--store SPEC] [--branch NAME] ...   # model kept in a store
 ```
 
 Serves a repository's default branch as the base and every other branch whose `.canvas/` differs
@@ -50,15 +51,21 @@ from it (and is not merged into it) as a live, read-only layer. The default bran
 2); layers appear, update and retire as branches are created, changed, merged or deleted, and open
 pages update without a reload. Areas declared in the base manifest use their manifest colours.
 `--include-remote` adds remote-tracking branches (`origin/x`); `--include-working-tree` adds the
-uncommitted `.canvas/` as a layer named `HEAD`. `--repo` excludes `--base` and `--layer`. Edits
+uncommitted `.canvas/` as a layer named `HEAD`. `--repo` excludes `--base` and `--layer`. `--project` serves the same way over the model of the
+store the project uses (see [Where the model lives](#where-the-model-lives)); it takes `--store` to
+name one and `--branch` to choose the branch whose standing the header shows, and
+`--include-working-tree` needs the project's own `.canvas/`. Edits
 to repo layers arrive by committing to the branch; MCP `apply_ops` refuses them with
 `layer_not_editable`. `canvas serve` runs the same server for the `--repo` of the CLI.
 
 Seeing teammates' work: `--fetch-interval SECS` makes the server fetch from `origin` that often
 (0 to 86400; the default, 0, never fetches), so branches others have pushed show up as layers with
 no manual `git fetch`; add `--include-remote` to list them. A fetch only downloads, it never
-pushes, and a fetch that fails (offline, no `origin`) is logged as a warning and the server carries
-on. The fetch uses your own git setup (credential helpers, `url.*.insteadOf`, `core.sshCommand`),
+pushes, and a fetch that fails (offline, a remote that refuses) is logged as a warning and the
+server carries on; a project with no `origin` has nothing to fetch and says nothing. With a store
+that has a remote, each fetch also brings in the models teammates pushed, where you have no changes
+of your own on that branch, and the page header shows how the model stands (in sync, ahead, behind,
+diverged, local only, remote only). The fetch uses your own git setup (credential helpers, `url.*.insteadOf`, `core.sshCommand`),
 but it can never ask you anything: a remote that needs a typed password or an ssh passphrase fails
 with a warning, so `origin` has to work non-interactively (an ssh key in the agent, a credential
 helper, or a token in the URL) for fetching to succeed. Stopping the server also stops a fetch that
@@ -71,7 +78,7 @@ Keeping layer state: by default the state of a layer (whether it is drafting, pr
 approved, its generated spec, and the changes of layers you drafted in the app) lives in the
 server's memory and is gone after a restart. With `--layer-store store` (`git` works too) it is saved in the
 model store's own place (for the default store, inside the repository itself, out of sight of your
-branches and working files), so it survives restarts.
+branches and working files; for another store, with its models), so it survives restarts.
 Layers of branches that have been deleted are cleaned up on their own; layers you drafted in the
 app are never deleted automatically, even when a branch of the same name exists (the branch is
 then skipped, with a warning, until you rename one of them). A generated spec stays valid for as
@@ -79,8 +86,9 @@ long as the main branch's model is unchanged, restarts included, and shows as ou
 changes. Nothing is pushed for you: to share saved layers with your team, push them yourself
 (`git push origin 'refs/canvas/layers/*' 'refs/canvas/drafts/*'`); teammates then receive them
 with a normal fetch (after `canvas init` has been run once in their clone), and a
-teammate's branch layer starts from the state you saved for that branch. `--layer-store store`
-needs `--repo`.
+teammate's branch layer starts from the state you saved for that branch. With a hidden-refs or
+sidecar store, `canvas push` sends them with the model. `--layer-store store` needs `--repo` or
+`--project`.
 
 ### MCP
 
@@ -143,8 +151,9 @@ codes: 0 ok, 1 findings or validation failure, 2 usage or environment error.
 - `backend show` and `backend set SPEC [--committed]`: show where the model is kept and who chose
   it, or choose a store for this machine (or for everyone, with `--committed`).
 - `pull [--theirs]`, `push`, `status [--json] [--fetch]`, `force-unlock ID`: keep a shared store's
-  local copy and its remote in step. `export DIR` and `import DIR [--replace]` move every branch's
-  model and the layer records between stores. All of them are described in
+  local copy and its remote in step. `delete-model` removes the current branch's model from its
+  store (and from the remote on the next push). `export DIR` and `import DIR [--replace]` move
+  every branch's model and the layer records between stores. All of them are described in
   [docs/stores.md](docs/stores.md).
 - `sync [--apply]`: re-resolves code references after the default branch moves.
 - `diff REF [REF]`: layer summary between two refs (one ref: against the default branch). It also
@@ -253,8 +262,11 @@ canvas push                      # first publish of the model of her branch
 canvas pull                      # brings Ana's model in
 canvas curate api --update       # edits his local copy; no network
 canvas push                      # refused if Ana pushed meanwhile: pull first, then push
-canvas status                    # in-sync, ahead, behind, diverged, local-only or remote-only
+canvas status                    # in-sync, ahead, behind, diverged, local-only, remote-only or not-stored
 ```
+
+To change one element by hand instead of curating it, export the model, edit its JSON and import it
+with `--replace`; [docs/stores.md](docs/stores.md#editing-the-model-by-hand) has the steps.
 
 ## Layers
 
