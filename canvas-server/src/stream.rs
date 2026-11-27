@@ -15,8 +15,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use axum::response::sse::Event;
 
 use crate::render::Fragments;
-use crate::server::AreaColours;
-use crate::server::{ServerState, View};
+use crate::server::{AreaColours, ServerState, View, WorktreeMarks};
 
 fn svg(elements: String) -> PatchElements {
     PatchElements::new(elements).namespace(Namespace::Svg)
@@ -136,13 +135,20 @@ fn drain_pending(events: &mut broadcast::Receiver<AppEvent>) -> Result<bool, Sto
     }
 }
 
-/// Waits for the next change of the app or of the area colours, then coalesces whatever else is
-/// queued. Ok(true) means events were lost and the client needs a snapshot.
+/// The wake-ups that come from outside the app: the base manifest's area colours and the marks of
+/// worktree layers.
+pub(crate) struct Decorations {
+    pub colours: watch::Receiver<AreaColours>,
+    pub marks: watch::Receiver<WorktreeMarks>,
+}
+
+/// Waits for the next change of the app, the area colours or the worktree marks, then coalesces
+/// whatever else is queued. Ok(true) means events were lost and the client needs a snapshot.
 async fn wait_for_change(
     state: &ServerState,
     tx: &mpsc::Sender<Event>,
     events: &mut broadcast::Receiver<AppEvent>,
-    colours: &mut watch::Receiver<AreaColours>,
+    decorations: &mut Decorations,
 ) -> Result<bool, Stop> {
     let lagged = tokio::select! {
         received = events.recv() => match received {
@@ -154,7 +160,11 @@ async fn wait_for_change(
             Err(RecvError::Closed) => return Err(Stop::AppClosed),
         },
         // Colours change outside the app (the base manifest), so they get their own wake-up.
-        changed = colours.changed() => match changed {
+        changed = decorations.colours.changed() => match changed {
+            Ok(()) => false,
+            Err(_) => return Err(Stop::AppClosed),
+        },
+        changed = decorations.marks.changed() => match changed {
             Ok(()) => false,
             Err(_) => return Err(Stop::AppClosed),
         },
@@ -172,11 +182,11 @@ pub(crate) async fn run(
     state: ServerState,
     view: View,
     mut events: broadcast::Receiver<AppEvent>,
-    mut colours: watch::Receiver<AreaColours>,
+    mut decorations: Decorations,
     first: Fragments,
     tx: mpsc::Sender<Event>,
 ) {
-    match drive(&state, &view, &mut events, &mut colours, first, &tx).await {
+    match drive(&state, &view, &mut events, &mut decorations, first, &tx).await {
         Stop::ClientGone | Stop::Shutdown => tracing::debug!("stream closed"),
         Stop::AppClosed => tracing::warn!("app event channel closed; ending stream"),
         Stop::ViewFailed => tracing::warn!("view no longer renders; ending stream"),
@@ -187,7 +197,7 @@ async fn drive(
     state: &ServerState,
     view: &View,
     events: &mut broadcast::Receiver<AppEvent>,
-    colours: &mut watch::Receiver<AreaColours>,
+    decorations: &mut Decorations,
     first: Fragments,
     tx: &mpsc::Sender<Event>,
 ) -> Stop {
@@ -205,7 +215,7 @@ async fn drive(
     }
     let mut prev = first;
     loop {
-        let resend = match wait_for_change(state, tx, events, colours).await {
+        let resend = match wait_for_change(state, tx, events, decorations).await {
             Ok(resend) => resend,
             Err(stop) => return stop,
         };
@@ -404,7 +414,7 @@ mod tests {
             sender.send(base_set()).expect("receiver exists");
         }
         let (tx, mut out) = mpsc::channel(64);
-        let task = tokio::spawn(run(state.clone(), view, events, state.subscribe_colours(), first, tx));
+        let task = tokio::spawn(run(state.clone(), view, events, state.decorations(), first, tx));
         let seen = texts_until(&mut out, |seen| count(seen, r#"<g id="nodes">"#) >= 2).await;
         assert_eq!(count(&seen, r#"<g id="edges">"#), 2, "the second snapshot is complete");
         state.shutdown_token().cancel();
@@ -419,7 +429,7 @@ mod tests {
         let (sender, events) = broadcast::channel::<AppEvent>(2);
         drop(sender);
         let (tx, mut out) = mpsc::channel(64);
-        let task = tokio::spawn(run(state.clone(), view, events, state.subscribe_colours(), first, tx));
+        let task = tokio::spawn(run(state.clone(), view, events, state.decorations(), first, tx));
         tokio::time::timeout(WAIT, task).await.expect("stops without a shutdown").expect("join");
         let mut frames = 0;
         while out.recv().await.is_some() {
@@ -443,7 +453,7 @@ mod tests {
             state.clone(),
             View { layers: vec!["rel".to_owned()], ..view },
             events,
-            state.subscribe_colours(),
+            state.decorations(),
             first,
             tx,
         ));

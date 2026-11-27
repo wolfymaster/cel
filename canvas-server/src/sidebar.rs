@@ -22,12 +22,12 @@
 
 use std::collections::BTreeSet;
 
-use canvas_app::{LayerInfo, area_of};
+use canvas_app::{LayerInfo, WorktreeMark, area_of};
 use canvas_core::{Change, ChangeKind, Composed, Element, Layer, LifecycleState, Model, Ref, RuleSeverity, compose};
 use canvas_rules::Violation;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::page::js_literal;
+use crate::page::{js_literal, utc_time_of_day, worktree_badges};
 use crate::render::{SIDEBAR_ID, esc};
 use crate::scene::{NavResolver, NavTarget, Unreachable, World, base_element};
 
@@ -85,6 +85,8 @@ pub struct LayerInput {
     pub rules: RulesState,
     /// The violations this layer introduces over the base; empty unless `rules` is `Loaded`.
     pub violations: Vec<Violation>,
+    /// Set when the layer is read from a linked worktree.
+    pub mark: Option<WorktreeMark>,
 }
 
 /// Everything `sidebar_view` reads.
@@ -176,6 +178,8 @@ pub struct Section {
     pub hidden: usize,
     /// The row limit this section was cut at.
     pub limit: usize,
+    /// Set when the layer is read from a linked worktree.
+    pub mark: Option<WorktreeMark>,
 }
 
 impl Section {
@@ -388,6 +392,7 @@ fn section(inputs: &SidebarInputs, input: &LayerInput, composed: &Composed, reso
         groups,
         hidden,
         limit,
+        mark: input.mark.clone(),
     }
 }
 
@@ -578,6 +583,15 @@ fn show_more_html(section: &Section) -> String {
     )
 }
 
+/// Where a worktree layer is read from and when its files last changed, then its badges.
+fn worktree_html(mark: Option<&WorktreeMark>) -> String {
+    let Some(found) = mark else {
+        return String::new();
+    };
+    let modified = found.modified_ms.map(|ms| format!(", modified {}", utc_time_of_day(ms))).unwrap_or_default();
+    format!(r#"<span class="worktree-place">{}{modified}</span>{}"#, esc(&found.place), worktree_badges(mark))
+}
+
 fn section_html(section: &Section) -> String {
     let (name, literal) = (esc(&section.name), js_literal(&section.name));
     let open = open_expr(&literal);
@@ -598,7 +612,7 @@ fn section_html(section: &Section) -> String {
             r#"<span class="counts"><span class="count added">{added} added</span>"#,
             r#"<span class="count modified">{modified} modified</span>"#,
             r#"<span class="count removed">{removed} removed</span></span>"#,
-            r#"<span class="rules-state{violated}">{rules}</span>{conflicts}</button>"#,
+            r#"<span class="rules-state{violated}">{rules}</span>{conflicts}{worktree}</button>"#,
             r#"<div class="layer-body" id="{body_id}" data-preserve-attr="style" data-show="{open}">"#,
         ),
         name = name,
@@ -612,6 +626,7 @@ fn section_html(section: &Section) -> String {
         violated = violated,
         rules = esc(&rules_text(section)),
         conflicts = conflicts,
+        worktree = worktree_html(section.mark.as_ref()),
     );
     out.push_str(&violations_html(&section.name, section));
     out.push_str(&conflicts_html(&section.name, section));
@@ -695,7 +710,7 @@ mod tests {
             version: 0,
         };
         let world = World::compose(base, std::slice::from_ref(&layer));
-        LayerInput { info, layer, world, rules, violations }
+        LayerInput { info, layer, world, rules, violations, mark: None }
     }
 
     fn plain(base: &Model, layer: Layer) -> LayerInput {
@@ -1072,6 +1087,30 @@ mod tests {
         );
         let whole = html_of(&base, vec![plain(&base, layer_of("rel", &base, |_| {}))]);
         assert!(!whole.contains("show-more") && whole.contains("No changes in this layer."), "{whole}");
+    }
+
+    #[test]
+    fn test_sidebar_html_heads_a_worktree_layer_with_its_place_time_and_badges() {
+        let base = base();
+        let layer = layer_of("feat/x", &base, |m| add_node(m, child("n", None, "N")));
+        let mark = WorktreeMark {
+            place: "wt/<i>feat-x".to_owned(),
+            uncommitted: true,
+            modified_ms: Some(1_764_252_202_000),
+            active: true,
+            invalid: Some("nodes/<b>.json: bad".to_owned()),
+        };
+        let input = LayerInput { mark: Some(mark), ..plain(&base, layer.clone()) };
+        let html = html_of(&base, vec![input]);
+        let head = html.split(r#"class="layer-head""#).nth(1).expect("head").split("</button>").next().expect("end");
+        assert!(
+            head.contains(r#"<span class="worktree-place">wt/&lt;i&gt;feat-x, modified 14:03:22 UTC</span>"#),
+            "{head}"
+        );
+        assert!(head.contains("uncommitted") && head.contains("model invalid: nodes/&lt;b&gt;.json: bad"), "{head}");
+
+        let html = html_of(&base, vec![plain(&base, layer)]);
+        assert!(!html.contains("worktree-place") && !html.contains("uncommitted"), "a git layer: {html}");
     }
 
     #[test]

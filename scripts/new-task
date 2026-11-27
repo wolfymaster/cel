@@ -37,3 +37,4 @@ git -C "$repo" worktree add -b "$branch" "$dir" "$base"
 # Every worktree shares the main checkout's target directory: one build cache, no second copy.
 echo "worktree: $dir"
 echo "build with: export CARGO_TARGET_DIR=$repo/target"
+echo "watch it live: canvas-server --repo $repo --default-branch main --include-worktrees"

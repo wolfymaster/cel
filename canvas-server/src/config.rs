@@ -59,6 +59,12 @@ pub struct Cli {
     #[arg(long, conflicts_with = "base")]
     pub include_working_tree: bool,
 
+    /// Also read every linked worktree (`git worktree add`): a branch checked out in one is shown
+    /// with its uncommitted `.canvas/` edits, live within about a second of each write. Only with
+    /// --repo.
+    #[arg(long, conflicts_with = "base")]
+    pub include_worktrees: bool,
+
     /// Seconds between two polls of the repository; 1 to 3600, default 2. Only with --repo.
     #[arg(
         long,
@@ -185,6 +191,7 @@ impl TryFrom<Cli> for ServerConfig {
                     poll_interval: cli.poll_interval.map_or(defaults.poll_interval, Duration::from_secs),
                     include_remote: cli.include_remote,
                     include_working_tree: cli.include_working_tree,
+                    include_worktrees: cli.include_worktrees,
                     default_branch: cli.default_branch,
                     // 0 turns fetching off.
                     fetch_interval: cli.fetch_interval.filter(|secs| *secs > 0).map(Duration::from_secs),

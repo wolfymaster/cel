@@ -67,12 +67,13 @@ pub fn log_report(report: &RefreshReport) {
     }
 }
 
-/// Refreshes `app` every `period` until `shutdown` is cancelled. A failed refresh leaves the app
-/// as it was and is retried on the next tick. Each refresh shells out to git, so it runs on a
-/// blocking thread; the watcher moves there and back. Cancelling `shutdown` while a refresh is in
-/// flight trips the watcher's cancel handle, which kills the git command it is running (a fetch stuck on
-/// a slow remote, say) and stops it starting more, so the refresh ends within moments instead of
-/// at its fetch deadline.
+/// Ticks the watcher every `period` until `shutdown` is cancelled (see `RepoWatcher::tick`), and
+/// after each tick hands the worktree marks to `state`, so an activity pulse ends on time. A
+/// failed refresh leaves the app as it was and is retried on the next tick. Each tick shells out
+/// to git or stats the file system, so it runs on a blocking thread; the watcher moves there and
+/// back. Cancelling `shutdown` while a refresh is in flight trips the watcher's cancel handle,
+/// which kills the git command it is running (a fetch stuck on a slow remote, say) and stops it
+/// starting more, so the refresh ends within moments instead of at its fetch deadline.
 ///
 /// Fails when a refresh panics: the watcher is lost with it, and a server that kept serving a
 /// frozen model would look healthy.
@@ -95,7 +96,7 @@ pub async fn poll(
         let refreshed = {
             let app = app.clone();
             let mut refreshing = tokio::task::spawn_blocking(move || {
-                let result = watcher.refresh(&app);
+                let result = watcher.tick(&app);
                 (watcher, result)
             });
             tokio::select! {
@@ -114,12 +115,14 @@ pub async fn poll(
             Err(error) => return Err(ServerError::RefreshTask(error)),
         };
         match result {
-            Ok(report) => {
+            Ok(Some(report)) => {
                 apply_manifest(&state, watcher.manifest());
                 log_report(&report);
             }
+            Ok(None) => {}
             Err(error) => tracing::error!(%error, "repository refresh failed; keeping the previous state"),
         }
+        state.set_worktree_marks(watcher.worktree_marks());
     }
 }
 

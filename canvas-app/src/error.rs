@@ -90,6 +90,8 @@ pub enum Error {
     UnknownLayerStore(String),
     #[error("layer store failed")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("{path}: holds more than {limit} bytes")]
+    CanvasTooLarge { path: String, limit: u64 },
     #[error("fact source failed")]
     Facts(#[source] Box<dyn std::error::Error + Send + Sync>),
 }

@@ -13,6 +13,14 @@ const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_READ_CACHE_ENTRIES: usize = 64;
 /// A fetch over a slow link may take a while, but one that takes this long is stuck.
 const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Short enough that a write shows on the page well within a second, long enough that stat-ing a
+/// few dozen `.canvas/` directories stays a negligible load.
+const DEFAULT_WORKTREE_CHECK_INTERVAL: Duration = Duration::from_millis(200);
+/// `canvas curate` and `canvas sync` write many files within a few milliseconds; this much quiet
+/// ends the burst.
+const DEFAULT_WORKTREE_DEBOUNCE: Duration = Duration::from_millis(150);
+const DEFAULT_TORN_READ_RETRY: Duration = Duration::from_millis(100);
+const DEFAULT_ACTIVITY_WINDOW: Duration = Duration::from_secs(4);
 
 /// Tunables of the app layer. `Default` holds the production values; `App::new` rejects a config
 /// that fails `validate`.
@@ -111,6 +119,51 @@ pub struct RepoConfig {
     pub fetch_timeout: Duration,
     /// Where layer records live. `Git` writes under `refs/canvas/` in the repository.
     pub layer_store: LayerStoreKind,
+    /// Also read every linked worktree (`git worktree add`): the layer of a branch checked out in
+    /// one is that worktree's `.canvas/`, uncommitted edits included.
+    pub include_worktrees: bool,
+    pub worktree_watch: WorktreeWatch,
+}
+
+/// How linked worktrees are watched when `RepoConfig::include_worktrees` is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeWatch {
+    /// How often each known worktree's `.canvas/` is stat-ed for changes; nothing is read unless
+    /// the names, sizes or modification times moved.
+    pub check_interval: Duration,
+    /// How long a change must stay quiet before the layers are refreshed, so a burst of writes
+    /// costs one refresh.
+    pub debounce: Duration,
+    /// Wait before the one retry of a `.canvas/` that did not load, which is usually a write
+    /// caught halfway.
+    pub torn_read_retry: Duration,
+    /// How long a layer counts as active after its model changed.
+    pub activity_window: Duration,
+}
+
+impl Default for WorktreeWatch {
+    fn default() -> Self {
+        Self {
+            check_interval: DEFAULT_WORKTREE_CHECK_INTERVAL,
+            debounce: DEFAULT_WORKTREE_DEBOUNCE,
+            torn_read_retry: DEFAULT_TORN_READ_RETRY,
+            activity_window: DEFAULT_ACTIVITY_WINDOW,
+        }
+    }
+}
+
+impl WorktreeWatch {
+    /// Fails when a zero check interval would stat in a busy loop or a zero activity window would
+    /// never show activity.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.check_interval.is_zero() {
+            return Err(Error::InvalidConfig("worktree check_interval must be greater than zero"));
+        }
+        if self.activity_window.is_zero() {
+            return Err(Error::InvalidConfig("worktree activity_window must be greater than zero"));
+        }
+        Ok(())
+    }
 }
 
 impl Default for RepoConfig {
@@ -124,6 +177,8 @@ impl Default for RepoConfig {
             fetch_interval: None,
             fetch_timeout: DEFAULT_FETCH_TIMEOUT,
             layer_store: LayerStoreKind::default(),
+            include_worktrees: false,
+            worktree_watch: WorktreeWatch::default(),
         }
     }
 }
@@ -131,7 +186,7 @@ impl Default for RepoConfig {
 impl RepoConfig {
     /// Fails when a zero interval would poll or fetch in a busy loop, a zero cache could never hold
     /// the tree it just read, a zero fetch timeout kills every fetch, or the default branch
-    /// override is blank or looks like a git option.
+    /// override is blank or looks like a git option, or `worktree_watch` does not validate.
     pub fn validate(&self) -> Result<(), Error> {
         if self.poll_interval.is_zero() {
             return Err(Error::InvalidConfig("poll_interval must be greater than zero"));
@@ -150,6 +205,6 @@ impl RepoConfig {
         {
             return Err(Error::InvalidConfig("default_branch must not be blank or start with '-'"));
         }
-        Ok(())
+        self.worktree_watch.validate()
     }
 }
