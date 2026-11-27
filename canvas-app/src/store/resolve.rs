@@ -260,9 +260,9 @@ fn read_config(path: &Path) -> Result<Option<String>, Error> {
 /// Reads the project's `canvas.toml` and the user's `stores.toml` (each only when it exists and is
 /// needed) and resolves the choice for `project`.
 pub fn load_store_choice(flag: Option<&StoreSpec>, project: &GitRepo, env: &StoreEnv) -> Result<ResolvedStore, Error> {
-    let identity = ProjectIdentity::of_project(project.origin_url()?.as_deref(), project.toplevel())?;
-    let mut resolved = if flag.is_some() {
-        resolve_store(flag, None, None, &identity, project.toplevel())?
+    let identity = || ProjectIdentity::of_project(project.origin_url()?.as_deref(), project.toplevel());
+    let mut resolved = if let Some(flag) = flag {
+        ResolvedStore { spec: flag.clone(), origin: ConfigOrigin::Flag, working_copy: None }
     } else {
         let project_path = project.toplevel().join(PROJECT_CONFIG_FILE);
         let project_text = read_config(&project_path)?;
@@ -280,14 +280,14 @@ pub fn load_store_choice(flag: Option<&StoreSpec>, project: &GitRepo, env: &Stor
                     None,
                     None,
                     user_path.as_deref().zip(user_text.as_deref()).map(|(path, text)| ConfigText { path, text }),
-                    &identity,
+                    &identity()?,
                     project.toplevel(),
                 )?
             }
         }
     };
     if resolved.spec.backend() == BackendId::SIDECAR.as_str() && resolved.working_copy.is_none() {
-        resolved.working_copy = Some(sidecar_dir(env, &identity, resolved.spec.location())?);
+        resolved.working_copy = Some(sidecar_dir(env, &identity()?, resolved.spec.location())?);
     }
     Ok(resolved)
 }

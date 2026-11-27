@@ -44,7 +44,7 @@ impl FakeStore {
 
 impl ModelStore for FakeStore {
     fn backend(&self) -> BackendId {
-        BackendId::LOCAL_DIR
+        BackendId::new("fake")
     }
 
     fn location(&self) -> &str {
@@ -72,7 +72,7 @@ impl ModelStore for FakeStore {
                 Ok(branches.get(*branch).map(Self::model).filter(|model| model.revision == **rev))
             }
             ModelAt::ProjectRev(_) => {
-                Err(Error::UnsupportedModelAt { backend: BackendId::LOCAL_DIR.to_string(), what: "a project revision" })
+                Err(Error::UnsupportedModelAt { backend: self.backend().to_string(), what: "a project revision" })
             }
         }
     }

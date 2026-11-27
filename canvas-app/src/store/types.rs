@@ -45,6 +45,11 @@ impl BackendId {
     /// The model lives in a separate git repository.
     pub const SIDECAR: BackendId = BackendId("sidecar");
 
+    /// An id for a backend that is not built in (a test double, a plugin).
+    pub const fn new(id: &'static str) -> Self {
+        Self(id)
+    }
+
     pub fn as_str(&self) -> &'static str {
         self.0
     }

@@ -11,7 +11,7 @@ use super::in_repo::InRepoStore;
 use super::local_dir::LocalDirStore;
 use super::model_store::ModelStore;
 use super::services::Services;
-use super::types::{BackendId, StoreSpec};
+use super::types::{BackendId, StoreSpec, strip_userinfo};
 use crate::config::StoreConfig;
 use crate::error::Error;
 use crate::repo::GitRepo;
@@ -85,7 +85,7 @@ impl StoreRegistry {
 fn in_repo_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error> {
     if !ctx.location.is_empty() {
         return Err(Error::InvalidStoreSpec {
-            input: format!("{}:{}", BackendId::IN_REPO, ctx.location),
+            input: format!("{}:{}", BackendId::IN_REPO, strip_userinfo(&ctx.location)),
             reason: "the in-repo store takes no location",
         });
     }
@@ -136,6 +136,17 @@ mod tests {
             matches!(&err, Error::UnknownBackend { known, .. } if known == "hidden-refs, in-repo, local-dir, sidecar"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn test_registry_errors_never_echo_userinfo() {
+        let repo = crate::store::testutil::scratch_repo();
+        let spec: StoreSpec = "in-repo:https://someone@host/x".parse().unwrap();
+        let err = StoreRegistry::builtin()
+            .open(&spec, repo.1, None, StoreConfig::default(), Services::system().unwrap())
+            .err()
+            .unwrap();
+        assert!(!err.to_string().contains("someone"), "{err}");
     }
 
     #[test]
