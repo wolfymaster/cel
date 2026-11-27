@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use canvas_core::{Canvas, Model, deserialize_canvas};
 use canvas_extract::{GitConfig, run_git};
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, ModelLimits};
 use crate::error::Error;
 use crate::store::validate_layer_name;
 
@@ -42,13 +43,14 @@ impl DirSource {
 
 impl ModelSource for DirSource {
     fn load_canvas(&self) -> Result<Canvas, Error> {
-        Ok(deserialize_canvas(&read_canvas_dir(&self.root)?)?.canvas)
+        Ok(deserialize_canvas(&read_canvas_dir(&self.root, &ModelLimits::default())?)?.canvas)
     }
 }
 
 /// Every file of `<root>/.canvas/`, keyed by its repo-relative path with `/` separators. Refuses
-/// symlinks and special files; fails with `MissingCanvas` when `.canvas` is not a directory.
-pub(crate) fn read_canvas_dir(root: &Path) -> Result<BTreeMap<String, String>, Error> {
+/// symlinks and special files; fails with `MissingCanvas` when `.canvas` is not a directory and
+/// with `ModelTooLarge` as soon as a read would pass `limits`.
+pub(crate) fn read_canvas_dir(root: &Path, limits: &ModelLimits) -> Result<BTreeMap<String, String>, Error> {
     let canvas = root.join(CANVAS_DIR);
     match fs::symlink_metadata(&canvas) {
         Ok(meta) if meta.is_dir() => {}
@@ -56,7 +58,8 @@ pub(crate) fn read_canvas_dir(root: &Path) -> Result<BTreeMap<String, String>, E
         _ => return Err(Error::MissingCanvas(root.display().to_string())),
     }
     let mut files = BTreeMap::new();
-    read_tree(&canvas, CANVAS_DIR, &mut files)?;
+    let mut spent = 0;
+    read_tree(&canvas, CANVAS_DIR, 1, limits, &mut spent, &mut files)?;
     Ok(files)
 }
 
@@ -71,8 +74,16 @@ pub(crate) fn git_error(args: &[&str], timeout: std::time::Duration, e: canvas_e
 }
 
 /// Collects every file under `dir` keyed by its repo-relative path with `/` separators, which is
-/// the form `deserialize` expects whatever the host OS.
-fn read_tree(dir: &Path, prefix: &str, files: &mut BTreeMap<String, String>) -> Result<(), Error> {
+/// the form `deserialize` expects whatever the host OS. `depth` is the level of `dir` below the
+/// root and `spent` the bytes read so far.
+fn read_tree(
+    dir: &Path,
+    prefix: &str,
+    depth: usize,
+    limits: &ModelLimits,
+    spent: &mut u64,
+    files: &mut BTreeMap<String, String>,
+) -> Result<(), Error> {
     let io = |path: &Path| {
         let path = path.display().to_string();
         move |source| Error::Io { path, source }
@@ -84,12 +95,25 @@ fn read_tree(dir: &Path, prefix: &str, files: &mut BTreeMap<String, String>) -> 
         let path = entry.path();
         let file_type = entry.file_type().map_err(io(&path))?;
         if file_type.is_dir() {
-            read_tree(&path, &relative, files)?;
+            if depth >= limits.max_depth {
+                return Err(Error::ModelTooLarge { what: "directory levels", limit: limits.max_depth as u64 });
+            }
+            read_tree(&path, &relative, depth + 1, limits, spent, files)?;
         } else if file_type.is_file() {
-            let text = fs::read_to_string(&path).map_err(|e| match e.kind() {
-                std::io::ErrorKind::InvalidData => Error::NotUtf8(relative.clone()),
-                _ => Error::Io { path: path.display().to_string(), source: e },
-            })?;
+            limits.check_count(files.len() + 1)?;
+            let too_large = || Error::ModelTooLarge { what: "bytes", limit: limits.max_bytes };
+            let allowed = limits.max_bytes.checked_sub(*spent).ok_or_else(too_large)?;
+            let mut text = String::new();
+            fs::File::open(&path).and_then(|file| file.take(allowed + 1).read_to_string(&mut text)).map_err(
+                |e| match e.kind() {
+                    std::io::ErrorKind::InvalidData => Error::NotUtf8(relative.clone()),
+                    _ => Error::Io { path: path.display().to_string(), source: e },
+                },
+            )?;
+            *spent += text.len() as u64;
+            if *spent > limits.max_bytes {
+                return Err(too_large());
+            }
             files.insert(relative, text);
         } else {
             return Err(Error::UnsupportedEntry(relative));

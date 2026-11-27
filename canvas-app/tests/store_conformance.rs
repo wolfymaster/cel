@@ -10,12 +10,12 @@ use std::thread;
 
 use canvas_app::{
     BackendId, BranchName, CanvasFiles, ContentId, Describes, Error, Expected, InRepoStore, Lineage, LocalDirStore,
-    ModelAt, ModelStore, ProjectIdentity, Revision, Serial, StateMeta, StoreConfig, StoreRegistry, StoreSpec,
-    WriteRequest,
+    ModelAt, ModelLimits, ModelStore, ProjectIdentity, Revision, Serial, StateMeta, StoreConfig, StoreRegistry,
+    StoreSpec, WriteRequest,
 };
 use canvas_extract::{GitConfig, run_git};
 use common::fake_store::FakeStore;
-use common::store_support::{branch, model_files, scratch_git};
+use common::store_support::{branch, model_files, model_files_with_elements, scratch_git};
 
 const NOW_MS: u64 = 1_700_000_000_000;
 
@@ -555,4 +555,79 @@ fn test_registry_builds_every_builtin_backend_from_a_spec() {
     let no_clone =
         registry.open(&spec(format!("sidecar:{}", remote.path().display())), repo, None, StoreConfig::default());
     assert!(matches!(no_clone, Err(Error::InvalidStoreSpec { .. })), "a sidecar needs a working copy directory");
+}
+
+fn tight_rigs(limits: ModelLimits) -> Vec<(&'static str, Arc<dyn ModelStore>, Vec<tempfile::TempDir>)> {
+    let config = StoreConfig { model_limits: limits, ..StoreConfig::default() };
+    let mut rigs = Vec::new();
+    for name in ["in-repo", "local-dir", "hidden-refs", "sidecar"] {
+        let (project_dir, repo) = scratch_git();
+        let extra = tempfile::tempdir().expect("temp dir");
+        let spec = match name {
+            "local-dir" => format!("local-dir:{}", extra.path().display()),
+            "sidecar" => {
+                run_git(extra.path(), &["init", "-q", "--bare", "-b", "main"], &GitConfig::default()).expect("bare");
+                format!("sidecar:{}", extra.path().display())
+            }
+            other => other.to_owned(),
+        };
+        let clone = project_dir.path().join("sidecar-clone-elsewhere");
+        let working_copy = (name == "sidecar")
+            .then(|| tempfile::tempdir().expect("temp dir").keep().join(clone.file_name().expect("name")));
+        let store = StoreRegistry::builtin()
+            .open(&spec.parse::<StoreSpec>().expect("spec"), repo, working_copy, config.clone())
+            .expect("open");
+        rigs.push((name, store, vec![project_dir, extra]));
+    }
+    rigs
+}
+
+#[test]
+fn test_model_store_refuses_to_read_a_model_past_the_limits() {
+    let model = model_files_with_elements("one");
+    let deepest = model.keys().map(|path| path.matches('/').count()).max().expect("files");
+    let total: u64 = model.values().map(|text| text.len() as u64).sum();
+    let tight = [
+        ("files", ModelLimits { max_files: model.len() - 1, ..ModelLimits::default() }),
+        ("bytes", ModelLimits { max_bytes: total - 1, ..ModelLimits::default() }),
+        ("directory levels", ModelLimits { max_depth: deepest - 1, ..ModelLimits::default() }),
+    ];
+    for (what, limits) in tight {
+        for (name, store, _keep) in tight_rigs(limits) {
+            let home = branch("main");
+            // The write checks nothing of the sort: a model is refused when it is read back.
+            put(&*store, &home, &model, None, &Expected::Absent).unwrap_or_else(|e| panic!("{name} {what}: {e}"));
+            let result = store.read(&ModelAt::Working { branch: &home });
+            assert!(
+                matches!(&result, Err(Error::ModelTooLarge { what: got, .. }) if *got == what),
+                "{name} {what}: {result:?}"
+            );
+        }
+    }
+    for (name, store, _keep) in tight_rigs(ModelLimits::default()) {
+        let home = branch("main");
+        put(&*store, &home, &model, None, &Expected::Absent).expect(name);
+        assert!(store.read(&ModelAt::Working { branch: &home }).expect(name).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn test_model_store_local_dir_stops_reading_a_hostile_tree() {
+    let (rig, dir) = local_dir_rig();
+    put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect("write");
+    let canvas = dir.join("branches/main/v1/.canvas");
+    let big = canvas.join("big.bin");
+    let file = fs::File::create(&big).expect("create");
+    file.set_len(100 * 1024 * 1024).expect("sparse file");
+    let result = rig.store.read(&ModelAt::Working { branch: &rig.home });
+    assert!(matches!(result, Err(Error::ModelTooLarge { what: "bytes", .. }) | Err(Error::NotUtf8(_))), "{result:?}");
+    fs::remove_file(&big).expect("remove");
+
+    let mut deep = canvas.clone();
+    for level in 0..64 {
+        deep.push(format!("d{level}"));
+    }
+    fs::create_dir_all(&deep).expect("deep dirs");
+    let result = rig.store.read(&ModelAt::Working { branch: &rig.home });
+    assert!(matches!(result, Err(Error::ModelTooLarge { what: "directory levels", .. })), "{result:?}");
 }

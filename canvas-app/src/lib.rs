@@ -27,7 +27,7 @@ mod watcher;
 
 pub use app::{App, Applied, LayerInfo, RuleReport};
 pub use canvas_extract::CancelFlag;
-pub use config::{AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, RepoConfig, StoreConfig};
+pub use config::{AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, RepoConfig, StoreConfig};
 pub use diagram::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, RuleMark, area_of};
 pub use error::Error;
 pub use event::{AppChange, AppEvent};

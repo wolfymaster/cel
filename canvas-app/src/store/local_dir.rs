@@ -245,7 +245,7 @@ impl LocalDirStore {
         if plain_dir(&version_dir)?.is_none() {
             return Ok(None);
         }
-        let files = match read_canvas_dir(&version_dir) {
+        let files = match read_canvas_dir(&version_dir, &self.config.model_limits) {
             Ok(files) => files,
             Err(Error::MissingCanvas(_)) => return Err(layout_error(&version_dir, "has no .canvas directory")),
             Err(other) => return Err(other),

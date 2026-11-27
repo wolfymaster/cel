@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use canvas_core::{Manifest, Model, RuleDef, RuleName, Warning, deserialize_canvas};
 use canvas_extract::{CancelFlag, GitConfig, run_git, run_git_with_input};
 
-use crate::config::{AppConfig, RepoConfig};
+use crate::config::{AppConfig, ModelLimits, RepoConfig};
 use crate::error::Error;
 use crate::namespace::{
     CANVAS_DRAFTS_PREFIX, CANVAS_LAYERS_PREFIX, CANVAS_REMOTE_DRAFTS_PREFIX, CANVAS_REMOTE_LAYERS_PREFIX,
@@ -307,6 +307,8 @@ struct RepoInner {
 #[derive(Clone)]
 pub struct GitRepo {
     inner: Arc<RepoInner>,
+    /// What reads of `.canvas/` (committed or in the working tree) accept.
+    limits: ModelLimits,
 }
 
 impl GitRepo {
@@ -356,6 +358,7 @@ impl GitRepo {
                 cache: Mutex::new(cache),
                 uncached_reads: AtomicU64::new(0),
             }),
+            limits: ModelLimits::default(),
         })
     }
 
@@ -363,7 +366,21 @@ impl GitRepo {
     /// like `new`.
     pub(crate) fn open_sibling(&self, path: &Path) -> Result<Self, Error> {
         let capacity = self.cache().capacity;
-        Self::build(path, self.inner.git.clone(), self.inner.fetch_git.clone(), self.inner.cancel.clone(), capacity)
+        let sibling = Self::build(
+            path,
+            self.inner.git.clone(),
+            self.inner.fetch_git.clone(),
+            self.inner.cancel.clone(),
+            capacity,
+        )?;
+        Ok(sibling.with_model_limits(self.limits))
+    }
+
+    /// This repository with reads of `.canvas/` held to `limits`; the cache and every other
+    /// setting are shared.
+    pub fn with_model_limits(mut self, limits: ModelLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     /// Creates the directory `path` (and its parents) as a new non-bare repository whose
@@ -711,8 +728,9 @@ impl GitRepo {
     /// submodule), the same refusal `DirSource` makes, and with `NotUtf8` for a path or file that
     /// is not UTF-8.
     pub fn read_canvas(&self, tree: &TreeHash) -> Result<CanvasFiles, Error> {
-        if let Some(files) = self.cache().entries.get(tree) {
-            return Ok(Arc::clone(files));
+        if let Some(files) = self.cache().entries.get(tree).cloned() {
+            self.limits.check(&files)?;
+            return Ok(files);
         }
         self.inner.uncached_reads.fetch_add(1, Ordering::Relaxed);
         let listing = self.git(&["ls-tree", "-r", "-z", "--full-tree", tree.as_str()])?;
@@ -722,6 +740,10 @@ impl GitRepo {
         }
         if let Some(entry) = entries.iter().find(|entry| !entry.is_regular_file()) {
             return Err(Error::UnsupportedEntry(format!("{CANVAS_DIR}/{}", entry.path)));
+        }
+        self.limits.check_count(entries.len())?;
+        if entries.iter().any(|entry| entry.path.matches('/').count() >= self.limits.max_depth) {
+            return Err(Error::ModelTooLarge { what: "directory levels", limit: self.limits.max_depth as u64 });
         }
         let requests: Vec<String> = entries.iter().map(|entry| entry.oid.clone()).collect();
         let objects = self.cat_file_batch(&requests)?;
@@ -734,6 +756,7 @@ impl GitRepo {
             };
             files.insert(key.clone(), String::from_utf8(bytes).map_err(|_| Error::NotUtf8(key))?);
         }
+        self.limits.check(&files)?;
         let files = Arc::new(files);
         self.cache().insert(tree.clone(), Arc::clone(&files));
         Ok(files)
@@ -899,7 +922,7 @@ impl GitRepo {
     /// The uncommitted `.canvas/` of the working tree, keyed `.canvas/<path>`, or `None` when the
     /// directory does not exist. Symlinks and special files are refused as `DirSource` does.
     pub fn working_tree_canvas(&self) -> Result<Option<BTreeMap<String, String>>, Error> {
-        match read_canvas_dir(&self.inner.toplevel) {
+        match read_canvas_dir(&self.inner.toplevel, &self.limits) {
             Ok(files) => Ok(Some(files)),
             Err(Error::MissingCanvas(_)) => Ok(None),
             Err(other) => Err(other),
@@ -1100,6 +1123,7 @@ mod tests {
                 cache: Mutex::new(cache),
                 uncached_reads: AtomicU64::new(0),
             }),
+            limits: ModelLimits::default(),
         };
         let err = repo.read_canvas(&tree).expect_err("over the cap");
         assert!(matches!(err, Error::Extract(canvas_extract::Error::GitOutputTooLarge { .. })), "{err:?}");

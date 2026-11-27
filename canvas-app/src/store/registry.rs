@@ -74,6 +74,7 @@ impl StoreRegistry {
             backend: spec.backend().to_owned(),
             known: self.factories.keys().copied().collect::<Vec<_>>().join(", "),
         })?;
+        let project = project.with_model_limits(config.model_limits);
         factory(&StoreContext { project, location: spec.location().to_owned(), working_copy, config })
     }
 }

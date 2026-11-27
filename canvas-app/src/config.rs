@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
@@ -16,6 +17,12 @@ const DEFAULT_LOCK_TTL: Duration = Duration::from_secs(300);
 /// Rebased code usually moves by a handful of commits; scanning more than this costs more than a
 /// stale-model warning is worth.
 const DEFAULT_MAX_REBASE_SCAN: usize = 500;
+/// A model is one small JSON file per element; this many files is far past any real project.
+const DEFAULT_MAX_MODEL_FILES: usize = 20_000;
+/// The model's files together; a real model is a few megabytes at most.
+const DEFAULT_MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
+/// `.canvas/nodes/x.json` is two levels under `.canvas`.
+const DEFAULT_MAX_MODEL_DEPTH: usize = 16;
 /// A fetch over a slow link may take a while, but one that takes this long is stuck.
 const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -94,6 +101,58 @@ impl fmt::Display for LayerStoreKind {
     }
 }
 
+/// What a model read accepts before it refuses the model as hostile. A model comes from places
+/// others can write to (a checkout, a shared directory, a remote), so no read may be unbounded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelLimits {
+    /// Most files in one model.
+    pub max_files: usize,
+    /// Most bytes in all of a model's files together.
+    pub max_bytes: u64,
+    /// Most directory levels below the repository root a model file may sit at.
+    pub max_depth: usize,
+}
+
+impl Default for ModelLimits {
+    fn default() -> Self {
+        Self {
+            max_files: DEFAULT_MAX_MODEL_FILES,
+            max_bytes: DEFAULT_MAX_MODEL_BYTES,
+            max_depth: DEFAULT_MAX_MODEL_DEPTH,
+        }
+    }
+}
+
+impl ModelLimits {
+    /// Fails when a zero limit would refuse every model.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.max_files == 0 || self.max_bytes == 0 || self.max_depth == 0 {
+            return Err(Error::InvalidConfig("model limits must be greater than zero"));
+        }
+        Ok(())
+    }
+
+    /// Fails with `ModelTooLarge` when `files` already breaks a limit.
+    pub fn check(&self, files: &BTreeMap<String, String>) -> Result<(), Error> {
+        self.check_count(files.len())?;
+        let bytes = files.values().map(|text| text.len() as u64).sum::<u64>();
+        if bytes > self.max_bytes {
+            return Err(Error::ModelTooLarge { what: "bytes", limit: self.max_bytes });
+        }
+        if files.keys().any(|path| path.matches('/').count() > self.max_depth) {
+            return Err(Error::ModelTooLarge { what: "directory levels", limit: self.max_depth as u64 });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_count(&self, count: usize) -> Result<(), Error> {
+        if count > self.max_files {
+            return Err(Error::ModelTooLarge { what: "files", limit: self.max_files as u64 });
+        }
+        Ok(())
+    }
+}
+
 /// Tunables of the model stores. `Default` holds the production values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreConfig {
@@ -103,11 +162,17 @@ pub struct StoreConfig {
     /// Most project commits `freshness` compares by patch id when it looks for a rebased copy of
     /// the commit a model describes; a copy further back than this is not found.
     pub max_rebase_scan: usize,
+    /// What a read of a stored model accepts, whichever backend holds it.
+    pub model_limits: ModelLimits,
 }
 
 impl Default for StoreConfig {
     fn default() -> Self {
-        Self { lock_ttl: DEFAULT_LOCK_TTL, max_rebase_scan: DEFAULT_MAX_REBASE_SCAN }
+        Self {
+            lock_ttl: DEFAULT_LOCK_TTL,
+            max_rebase_scan: DEFAULT_MAX_REBASE_SCAN,
+            model_limits: ModelLimits::default(),
+        }
     }
 }
 
@@ -120,7 +185,7 @@ impl StoreConfig {
         if self.max_rebase_scan == 0 {
             return Err(Error::InvalidConfig("max_rebase_scan must be greater than zero"));
         }
-        Ok(())
+        self.model_limits.validate()
     }
 }
 
@@ -200,5 +265,30 @@ mod tests {
         assert!(matches!(zero.validate(), Err(Error::InvalidConfig(_))));
         let no_scan = StoreConfig { max_rebase_scan: 0, ..StoreConfig::default() };
         assert!(matches!(no_scan.validate(), Err(Error::InvalidConfig(_))));
+        let no_files = StoreConfig {
+            model_limits: ModelLimits { max_files: 0, ..ModelLimits::default() },
+            ..StoreConfig::default()
+        };
+        assert!(matches!(no_files.validate(), Err(Error::InvalidConfig(_))));
+    }
+
+    #[test]
+    fn test_model_limits_check_refuses_each_excess() {
+        let limits = ModelLimits { max_files: 2, max_bytes: 4, max_depth: 2 };
+        let files = |entries: &[(&str, &str)]| -> BTreeMap<String, String> {
+            entries.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+        };
+        assert!(limits.check(&files(&[(".canvas/a", "ab"), (".canvas/b", "cd")])).is_ok());
+        let table = [
+            (files(&[("a", ""), ("b", ""), ("c", "")]), "files"),
+            (files(&[("a", "abcde")]), "bytes"),
+            (files(&[("a/b/c/d", "")]), "directory levels"),
+        ];
+        for (input, what) in table {
+            assert!(
+                matches!(limits.check(&input), Err(Error::ModelTooLarge { what: got, .. }) if got == what),
+                "{what}"
+            );
+        }
     }
 }

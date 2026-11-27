@@ -118,6 +118,8 @@ pub enum Error {
     UnsafeCanvasDir(String),
     #[error("store {path} is unusable: {reason}")]
     StoreLayout { path: String, reason: String },
+    #[error("the model has more than {limit} {what}: refusing to read it")]
+    ModelTooLarge { what: &'static str, limit: u64 },
     #[error("branch {branch} is being written by someone else (lock held until {expires_ms} ms since the epoch)")]
     Locked { branch: String, expires_ms: u64 },
     #[error(
