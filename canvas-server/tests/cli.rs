@@ -293,7 +293,8 @@ async fn test_git_sources_load_into_a_served_layer() {
 fn test_config_store_and_branch_need_a_project_even_without_clap() {
     let dir = tempfile::tempdir().expect("tempdir");
     let d = dir.path().to_str().expect("utf8");
-    let table: [(&str, &[&str], fn(&mut Cli)); 4] = [
+    type Row<'a> = (&'a str, &'a [&'a str], fn(&mut Cli));
+    let table: [Row<'_>; 4] = [
         ("--store with --base", &["--base", d], |cli| cli.store = Some("sidecar:x".to_owned())),
         ("--store with --repo", &["--repo", d], |cli| cli.store = Some("sidecar:x".to_owned())),
         ("--branch with --base", &["--base", d], |cli| cli.branch = Some("main".to_owned())),
