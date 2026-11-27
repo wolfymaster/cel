@@ -35,7 +35,7 @@ struct Dev {
 
 impl Dev {
     fn new(peer: Peer, name: &'static str, on: &str) -> Self {
-        Self { peer, engines: EngineRegistry::new(), name, main: branch(on) }
+        Self { peer, engines: EngineRegistry::with_defaults().expect("engines"), name, main: branch(on) }
     }
 
     fn sync(&self) -> Syncer<'_> {
@@ -784,4 +784,45 @@ fn test_remote_a_lock_is_released_and_taken_over_only_at_the_version_seen() {
     assert_eq!(remote.current_lock(&a.main).expect("lock"), Some(second.clone()));
     remote.release(&second).expect("b releases");
     assert_eq!(remote.current_lock(&a.main).expect("lock"), None);
+}
+
+const DB_ONLY_RULE: &str = r#"{
+  "engine": "predicate", "format": 1, "name": "db-only", "severity": "must",
+  "message": "edge into a database store starts outside svc-db",
+  "spec": {"kind": "edge-filter", "unless": [{"src_owner": "svc-db"}], "when": [{"dst_area": "storage", "dst_kind": "store"}]}
+}"#;
+
+#[test]
+fn test_remote_a_merge_reports_the_rule_violations_it_introduced() {
+    let (_world, a, b) = synced(WorldKind::Fake);
+    // Both sides gain the rule and a database service; the rule file is the merged model's own.
+    for dev in [&a, &b] {
+        dev.edit(|canvas| {
+            let rule = canvas_core::RuleDef::from_json("db-only", DB_ONLY_RULE).expect("rule");
+            canvas.rules.insert(rule.name().clone(), rule);
+            for node in [
+                common::node("svc-db", "service", None, &["area:storage"]),
+                common::node("db-repo", "module", Some("svc-db"), &["area:storage"]),
+                common::node("db-store", "store", Some("svc-db"), &["area:storage"]),
+                common::node("svc-api", "service", None, &["area:ui"]),
+            ] {
+                canvas.model.nodes.insert(node.id.clone(), node);
+            }
+        });
+    }
+    a.sync().push(&a.main).expect("push");
+    b.sync().pull(&b.main, false).expect("pull");
+
+    // Each change is clean alone: an edge from inside svc-db, and db-repo moving under svc-api.
+    a.edit(|canvas| {
+        let edge = common::edge("e-new", "db-repo", "db-store");
+        canvas.model.edges.insert(edge.id.clone(), edge);
+    });
+    b.edit(|canvas| {
+        canvas.model.nodes.get_mut(&common::id("db-repo")).expect("db-repo").parent_id = Some(common::id("svc-api"));
+    });
+    a.sync().push(&a.main).expect("push");
+    let pull = b.sync().pull(&b.main, false).expect("pull");
+    let found: Vec<_> = pull.new_violations.iter().map(|v| v.rule.to_string()).collect();
+    assert_eq!(found, ["db-only"], "{pull:?}");
 }
