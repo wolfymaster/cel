@@ -1,6 +1,7 @@
 //! The commands that choose a model store and move models between stores and remotes: `backend`,
-//! `pull`, `push`, `status`, `delete-model`, `force-unlock`, `export` and `import`. The work is canvas-app's
-//! (`Syncer`, the stores, `set_store_choice`); this module turns it into command line behaviour.
+//! `pull`, `push`, `status`, `delete-model`, `force-unlock`, `export` and `import`. The work is
+//! canvas-app's (`Syncer`, the stores, `set_store_choice`); this module turns it into command line
+//! behaviour.
 //!
 //! Text from a remote or a store location is untrusted: it is shown through `tame`, which keeps
 //! control characters off the terminal.
