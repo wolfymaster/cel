@@ -5,8 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use canvas_core::{
-    ChangeKind, Edge, Id, IdRules, Manifest, Model, Node, Op, PROP_SOURCE, Ref, Severity, apply_ops, diff, serialize,
-    slug_id,
+    ChangeKind, Edge, Id, IdRules, Manifest, Model, Node, Op, PROP_SOURCE, Ref, Severity, apply_ops, diff, slug_id,
 };
 use serde::Serialize;
 
@@ -16,7 +15,6 @@ use crate::error::Error;
 use crate::prompt::{MAX_SHOWN_ERRORS, Retry, capped_lines};
 use crate::repo::Repo;
 use crate::report::Reporter;
-use canvas_app::commit_files;
 
 /// Default number of times the agent may answer before a unit is given up on.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
@@ -544,7 +542,7 @@ pub fn run_task(
     reporter: &Reporter,
 ) -> Result<Attempted, Error> {
     ctx.config.validate()?;
-    let working_tree = || ctx.repo.canvas_repo().working_tree_canvas();
+    let working_tree = || ctx.repo.working_canvas();
     let mut retry: Option<Retry> = None;
     for attempt in 1..=ctx.config.max_attempts {
         let prompt = task.prompt(ctx, base, retry.as_ref())?;
@@ -576,31 +574,6 @@ pub fn run_task(
     }
     let errors = retry.map(|r| r.errors).unwrap_or_default();
     Ok(Attempted { attempts: ctx.config.max_attempts, result: Err(errors) })
-}
-
-/// Writes the files that differ between `old` and `new` through canvas-core's serializer, and
-/// removes the files of elements that no longer exist, all or nothing as far as the filesystem
-/// allows: every new file is staged first, and nothing is renamed or removed unless staging
-/// worked. Returns the repo-relative paths touched.
-pub fn write_changes(repo: &Repo, old: &Model, new: &Model) -> Result<Vec<String>, Error> {
-    repo.require_plain_canvas_dir()?;
-    let (before, after) = (serialize(old)?, serialize(new)?);
-    let writes: Vec<(std::path::PathBuf, Vec<u8>)> = after
-        .iter()
-        .filter(|(path, text)| before.get(*path) != Some(*text))
-        .map(|(path, text)| (repo.toplevel().join(path), text.clone().into_bytes()))
-        .collect();
-    let removals: Vec<std::path::PathBuf> =
-        before.keys().filter(|p| !after.contains_key(*p)).map(|p| repo.toplevel().join(p)).collect();
-    commit_files(&writes, &removals)?;
-    let mut touched: Vec<String> = after
-        .iter()
-        .filter(|(path, text)| before.get(*path) != Some(*text))
-        .map(|(path, _)| path.clone())
-        .chain(before.keys().filter(|p| !after.contains_key(*p)).cloned())
-        .collect();
-    touched.sort();
-    Ok(touched)
 }
 
 #[cfg(test)]

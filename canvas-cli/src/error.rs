@@ -59,8 +59,6 @@ pub enum Error {
     Template(String),
     #[error("{0} is a symlink or not a regular file; canvas will not follow it")]
     UnsafePath(String),
-    #[error("{0} is not a plain directory; canvas will not write through it")]
-    UnsafeCanvasDir(String),
     #[error("{0}")]
     Usage(String),
     #[error(transparent)]

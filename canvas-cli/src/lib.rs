@@ -12,7 +12,6 @@ pub mod error;
 pub mod exit;
 pub mod facts;
 pub mod filter;
-mod fsutil;
 pub mod init;
 pub mod invariants;
 pub mod plan;
@@ -25,6 +24,9 @@ pub mod serve;
 pub mod sync;
 
 use std::io::Write;
+use std::path::Path;
+
+use canvas_app::{StoreEnv, StoreSpec};
 
 use canvas_core::format_schemas;
 use serde::Serialize;
@@ -55,7 +57,17 @@ pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter) -> Result<u8, Er
     if let Command::Schema(args) = &cli.command {
         return schema(args.kind, out);
     }
-    let repo = Repo::open(&cli.repo)?;
+    let repo = match &cli.repo {
+        Some(path) => Repo::open(path)?,
+        None => {
+            let store: Option<StoreSpec> = cli.store.as_deref().map(str::parse).transpose()?;
+            Repo::open_resolved(
+                cli.project.as_deref().unwrap_or(Path::new(".")),
+                store.as_ref(),
+                &StoreEnv::from_process(),
+            )?
+        }
+    };
     match &cli.command {
         Command::Init => {
             // First, so running init again in a repository that already has a model still ensures

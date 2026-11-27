@@ -194,13 +194,13 @@ struct Checked {
 
 fn check_canvas(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checked, Error> {
     let unloaded = |report| Checked { report, canvas: None, rule_files: Vec::new() };
-    let files = match repo.canvas_repo().working_tree_canvas() {
+    let files = match repo.working_canvas() {
         Ok(Some(files)) => files,
         Ok(None) => return Err(Error::NoCanvas(repo.toplevel().display().to_string())),
-        Err(canvas_app::Error::UnsupportedEntry(path)) => {
+        Err(Error::App(canvas_app::Error::UnsupportedEntry(path))) => {
             return Ok(unloaded(format_failure(format!("{path}: not a regular file"))));
         }
-        Err(canvas_app::Error::NotUtf8(path)) => {
+        Err(Error::App(canvas_app::Error::NotUtf8(path))) => {
             return Ok(unloaded(format_failure(format!("{path}: not valid UTF-8"))));
         }
         Err(other) => return Err(other.into()),

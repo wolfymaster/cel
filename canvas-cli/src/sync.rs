@@ -1,10 +1,9 @@
 //! `canvas sync`: after the default branch moves, re-resolves every node's code refs over the
 //! git history since the last synced commit, and optionally rewrites the refs that moved.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use canvas_core::{CodeRef, Id, Model, deserialize_canvas, serialize};
+use canvas_core::{CodeRef, Id, Model, deserialize_canvas};
 use canvas_extract::{
     AnchoredRef, CounterIds, DriftStatus, ElementKey, Extraction, GitRenames, IdMap, IdSource, ReconcileConfig,
     Registry, RenameSource, Snapshot, actionable, anchor, check_drift, normalize_source, reconcile,
@@ -266,10 +265,7 @@ fn entry(
 /// refs are fixed.
 pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport, Error> {
     let head = repo.head()?.ok_or(Error::NoCommits)?;
-    let files = repo
-        .canvas_repo()
-        .working_tree_canvas()?
-        .ok_or_else(|| Error::NoCanvas(repo.toplevel().display().to_string()))?;
+    let files = repo.working_canvas()?.ok_or_else(|| Error::NoCanvas(repo.toplevel().display().to_string()))?;
     let mut model = deserialize_canvas(&files)?.canvas.model;
 
     let (from, first_run) = match load_state(repo)? {
@@ -385,28 +381,16 @@ pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport,
     Ok(SyncReport { from, to: head, first_run, baseline_advanced, checked: anchored.len(), unchecked, entries })
 }
 
-/// Rewrites the node files whose refs moved, through the core serializer, leaving every other
-/// file untouched.
+/// Stores the model with the moved code refs rewritten; only the node files that changed are
+/// written, so every other file stays byte for byte as it was.
 fn write_rewrites(repo: &Repo, model: &mut Model, rewrites: &[(Id, usize, CodeRef)]) -> Result<(), Error> {
-    repo.require_plain_canvas_dir()?;
-    let mut changed: BTreeSet<Id> = BTreeSet::new();
+    let before = model.clone();
     for (node, index, target) in rewrites {
-        if let Some(node) = model.nodes.get_mut(node)
-            && let Some(slot) = node.code_refs.get_mut(*index)
-        {
+        if let Some(slot) = model.nodes.get_mut(node).and_then(|node| node.code_refs.get_mut(*index)) {
             *slot = target.clone();
-            changed.insert(node.id.clone());
         }
     }
-    let mut only_changed = Model::new();
-    for id in &changed {
-        if let Some(node) = model.nodes.get(id) {
-            only_changed.nodes.insert(id.clone(), node.clone());
-        }
-    }
-    for (path, text) in serialize(&only_changed)? {
-        write_atomic(&repo.toplevel().join(path), text.as_bytes())?;
-    }
+    repo.write_canvas(&before, model)?;
     Ok(())
 }
 

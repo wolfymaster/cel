@@ -7,7 +7,7 @@ use canvas_core::{Model, Op, deserialize_canvas};
 use serde::Serialize;
 
 use crate::agent::AgentRunner;
-use crate::curation::{Context, CurateConfig, Summary, Task, run_task, write_changes};
+use crate::curation::{Context, CurateConfig, Summary, Task, run_task};
 use crate::error::Error;
 use crate::plan::{Unit, compute_plan};
 use crate::prompt::{CURATE_TEMPLATE, Retry, conventions_json, ops_schema, render, retry_section, vocabulary_json};
@@ -27,10 +27,7 @@ pub struct Project {
 /// Loads the working tree's `.canvas/`. Fails with `NoCanvas` when there is none and with
 /// `Usage` for a legacy v0 directory, which has no vocabulary to curate against.
 pub fn load_project(repo: &Repo) -> Result<Project, Error> {
-    let files = repo
-        .canvas_repo()
-        .working_tree_canvas()?
-        .ok_or_else(|| Error::NoCanvas(repo.toplevel().display().to_string()))?;
+    let files = repo.working_canvas()?.ok_or_else(|| Error::NoCanvas(repo.toplevel().display().to_string()))?;
     let canvas = deserialize_canvas(&files)?.canvas;
     let manifest = canvas.manifest.ok_or_else(|| {
         Error::Usage("this .canvas/ has no canvas.json (format v0); run canvas init in a repository without one".into())
@@ -123,7 +120,7 @@ pub fn execute(
             let files = if dry_run {
                 Vec::new()
             } else {
-                match write_changes(ctx.repo, model, &accepted.model) {
+                match ctx.repo.write_canvas(model, &accepted.model) {
                     Ok(files) => files,
                     Err(e) => {
                         return Ok(failed(unit, attempted.attempts, vec![format!("could not write the result: {e}")]));

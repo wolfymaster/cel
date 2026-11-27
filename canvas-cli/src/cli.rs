@@ -9,9 +9,20 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 #[derive(Debug, Parser)]
 #[command(name = "canvas", version, about = "Describe a repository's architecture in .canvas/")]
 pub struct Cli {
-    /// Any directory inside the repository to work on.
-    #[arg(long, global = true, default_value = ".")]
-    pub repo: PathBuf,
+    /// Any directory inside the repository to work on, keeping the model in its own .canvas/
+    /// whatever canvas.toml or the user's stores.toml say.
+    #[arg(long, global = true, conflicts_with_all = ["project", "store"])]
+    pub repo: Option<PathBuf>,
+    /// Any directory inside the project to describe (default: the current directory). Where its
+    /// model is kept comes from --store, else the project's canvas.toml, else the user's
+    /// stores.toml, else the project's own .canvas/.
+    #[arg(long, global = true)]
+    pub project: Option<PathBuf>,
+    /// Keep the model in <backend>:<location>, for example local-dir:/path/to/models; the code is
+    /// still read from the project. Backends: in-repo, local-dir.
+    // A string, parsed by `run`: clap echoes a value it rejects, and a rejected spec may hold a password.
+    #[arg(long, global = true, value_name = "SPEC")]
+    pub store: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }

@@ -186,11 +186,9 @@ struct Loaded {
 
 /// Loads `.canvas/` as committed at `rev`; `None` when that revision has none.
 fn load_at(repo: &Repo, rev: &str) -> Result<Option<Loaded>, Error> {
-    let app = repo.canvas_repo();
-    let Some(tree) = app.canvas_tree(rev)? else {
+    let Some(files) = repo.canvas_at(rev)? else {
         return Ok(None);
     };
-    let files = app.read_canvas(&tree)?;
     let canvas = deserialize_canvas(&files)?.canvas;
     let default_branch = canvas.manifest.as_ref().and_then(|m| m.project().default_branch.clone());
     let conventions = canvas.manifest.map(|m| m.conventions().clone()).unwrap_or_default();
