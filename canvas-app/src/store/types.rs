@@ -327,7 +327,8 @@ impl fmt::Display for Serial {
 
 /// Which project a model describes, independent of where the project is cloned: the normalised
 /// origin URL (`host/owner/repo`, lowercase host, no scheme, userinfo, `.git` or trailing slash),
-/// or the project's absolute path when it has no usable origin.
+/// or, when the project has no usable origin, `path:` and a hash of its absolute path. The path
+/// itself names the user's home directory and is never stored in a model that may be shared.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProjectIdentity(String);
 
@@ -357,11 +358,11 @@ impl ProjectIdentity {
     }
 
     /// Normalises the key of a `stores.toml` entry: a remote URL, an scp-style address, a bare
-    /// `host/owner/repo`, or an absolute path (kept as written, without a trailing `/`).
+    /// `host/owner/repo`, or an absolute path (without a trailing `/`).
     pub fn from_config_key(key: &str) -> Result<Self, Error> {
         let key = key.trim();
         if key.starts_with('/') {
-            return Self::from_normalised(key.trim_end_matches('/'));
+            return Self::from_path(Path::new(key.trim_end_matches('/')));
         }
         if key.contains(':') {
             return Self::from_remote_url(key);
@@ -374,8 +375,17 @@ impl ProjectIdentity {
     pub fn of_project(origin_url: Option<&str>, toplevel: &Path) -> Result<Self, Error> {
         match origin_url.map(Self::from_remote_url) {
             Some(Ok(identity)) => Ok(identity),
-            Some(Err(_)) | None => Self::from_normalised(&toplevel.display().to_string()),
+            Some(Err(_)) | None => Self::from_path(toplevel),
         }
+    }
+
+    /// The identity of a project known only by where it is on this machine.
+    pub fn from_path(path: &Path) -> Result<Self, Error> {
+        let text = path.display().to_string();
+        if text.is_empty() || text.chars().any(char::is_control) {
+            return Err(invalid_value("project identity", &text, "must be a path without control characters"));
+        }
+        Ok(Self(format!("path:{}", to_hex(&xxh3_128(text.as_bytes()).to_be_bytes()))))
     }
 
     fn from_normalised(value: &str) -> Result<Self, Error> {
@@ -590,11 +600,12 @@ mod tests {
             ("GitHub.com/o/r.git/", "github.com/o/r"),
             ("https://GitHub.com/o/r.git", "github.com/o/r"),
             ("git@GitHub.com:o/r.git", "github.com/o/r"),
-            ("/home/me/app/", "/home/me/app"),
         ];
         for (input, want) in table {
             assert_eq!(ProjectIdentity::from_config_key(input).unwrap().as_str(), want, "{input}");
         }
+        let path = ProjectIdentity::from_path(Path::new("/home/me/app")).unwrap();
+        assert_eq!(ProjectIdentity::from_config_key("/home/me/app/").unwrap(), path);
         for bad in ["", "/", "github.com", "https://host"] {
             assert!(ProjectIdentity::from_config_key(bad).is_err(), "{bad:?}");
         }
@@ -603,9 +614,12 @@ mod tests {
     #[test]
     fn test_project_identity_falls_back_to_the_path() {
         let path = Path::new("/home/me/code/app");
+        let hashed = ProjectIdentity::from_path(path).unwrap();
+        assert!(hashed.as_str().starts_with("path:") && !hashed.as_str().contains("home"), "{hashed}");
         for origin in [None, Some("/srv/git/app.git")] {
-            assert_eq!(ProjectIdentity::of_project(origin, path).unwrap().as_str(), "/home/me/code/app");
+            assert_eq!(ProjectIdentity::of_project(origin, path).unwrap(), hashed);
         }
+        assert_ne!(hashed, ProjectIdentity::from_path(Path::new("/home/me/code/other")).unwrap());
         assert_eq!(ProjectIdentity::of_project(Some("git@h:o/r.git"), path).unwrap().as_str(), "h/o/r");
     }
 
