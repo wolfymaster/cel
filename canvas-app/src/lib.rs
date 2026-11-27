@@ -23,10 +23,11 @@ mod spec;
 mod store;
 mod system;
 mod watcher;
+mod worktree;
 
 pub use app::{App, Applied, LayerInfo, RuleReport};
 pub use canvas_extract::CancelFlag;
-pub use config::{AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, RepoConfig};
+pub use config::{AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, RepoConfig, WorktreeWatch};
 pub use diagram::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, RuleMark, area_of};
 pub use error::Error;
 pub use event::{AppChange, AppEvent};
@@ -43,4 +44,5 @@ pub use store::{
     validate_layer_name,
 };
 pub use system::{LiveApp, OsEntropy, SystemClock, live_app, live_repo_app};
-pub use watcher::{RefreshReport, RepoWatcher, RetireReason, WORKING_TREE_LAYER};
+pub use watcher::{RefreshReport, RepoWatcher, RetireReason, WORKING_TREE_LAYER, WorktreeMark};
+pub use worktree::{Worktree, WorktreeCheckout, WorktreeListing};

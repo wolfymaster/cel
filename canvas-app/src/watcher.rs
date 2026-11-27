@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use canvas_core::{Canvas, Clock, Entropy, Manifest, Model};
 use canvas_extract::CancelFlag;
@@ -8,13 +10,18 @@ use crate::app::App;
 use crate::config::RepoConfig;
 use crate::error::Error;
 use crate::facts::GitFacts;
-use crate::repo::{Branch, GitRepo, REMOTE_LAYER_NAME_PREFIX, TreeHash, load_canvas};
+use crate::repo::{Branch, GitRepo, LoadedCanvas, REMOTE_LAYER_NAME_PREFIX, TreeHash, load_canvas};
+use crate::source::{CanvasStamp, canvas_stamp, read_canvas_dir};
 use crate::store::{LayerSeed, validate_layer_name};
 
 /// Name of the layer holding the uncommitted `.canvas/` of the working tree. `HEAD` passes
 /// `validate_layer_name` but git refuses it as a branch name, so it cannot collide with a
 /// branch layer; it also reads naturally as "what is checked out here".
 pub const WORKING_TREE_LAYER: &str = "HEAD";
+
+/// Longest reason a `WorktreeMark` carries for a model that does not load; the full error goes to
+/// the refresh report.
+const MAX_INVALID_REASON_CHARS: usize = 160;
 
 /// The default branch's name, shared between the watcher that resolves it and the `GitFacts`
 /// that need it for ancestry checks. `None` until the first refresh succeeds.
@@ -31,6 +38,8 @@ pub enum RetireReason {
     SameAsBase,
     /// The branch no longer has a `.canvas/`.
     NoCanvas,
+    /// The branch is checked out in a linked worktree whose `.canvas/` is gone.
+    NoWorktreeCanvas,
     /// A remote-tracking branch whose local branch of the same name holds the same commit: the
     /// local branch is the layer, the remote one adds nothing.
     SameAsLocalBranch,
@@ -77,11 +86,76 @@ pub struct RefreshReport {
 /// A layer the watcher put in the app and the model it was built from, kept so a new base can
 /// re-diff it without reading git again.
 struct Tracked {
-    /// `None` for the working-tree layer, which has no tree hash and is compared by content.
+    /// `None` for a layer read from a working tree (`HEAD` or a linked worktree), which has no tree
+    /// hash and is compared by content.
     tree: Option<TreeHash>,
     model: Model,
     /// The app still holds a diff against an older base, because the last replacement failed.
     stale: bool,
+}
+
+/// What a layer read from a linked worktree looks like now, for display.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeMark {
+    /// The worktree's directory as its last two path components (`wt/feat-x`), never a full path.
+    pub place: String,
+    /// The worktree's `.canvas/` differs from the one committed at the branch tip, file by file:
+    /// a stray untracked file there (an editor's swap file) counts too.
+    pub uncommitted: bool,
+    /// Newest modification time under its `.canvas/`, in milliseconds since the Unix epoch.
+    pub modified_ms: Option<u64>,
+    /// The layer's model changed within `WorktreeWatch::activity_window`.
+    pub active: bool,
+    /// Why the newest files did not load, at most `MAX_INVALID_REASON_CHARS` long; the layer still
+    /// shows the last model that did.
+    pub invalid: Option<String>,
+}
+
+/// What a worktree layer was last judged from: when all three are unchanged, its files are not
+/// read again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorktreeInputs {
+    stamp: Option<CanvasStamp>,
+    branch_tree: Option<TreeHash>,
+    base_commit: String,
+}
+
+/// The `.canvas/` of a worktree: the files as read, for comparing with the branch tip, and the
+/// model parsed from them.
+struct WorktreeRead {
+    files: BTreeMap<String, String>,
+    loaded: LoadedCanvas,
+}
+
+/// One linked worktree with a branch checked out, as the watcher follows it.
+struct WorktreeState {
+    path: PathBuf,
+    place: String,
+    /// The stamp last taken, by `tick` or `refresh`.
+    seen: Option<CanvasStamp>,
+    /// What the layer was last judged from; `None` until a judgement settled, which makes the next
+    /// refresh read the files again.
+    judged: Option<WorktreeInputs>,
+    /// The mark's `uncommitted`, as of `judged`.
+    uncommitted: bool,
+    /// When the layer's model last changed, on the watcher's clock.
+    changed_at_ms: Option<u64>,
+    /// The mark's `invalid`: why the files of `judged` did not load.
+    invalid: Option<String>,
+}
+
+impl WorktreeState {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            place: last_two_components(&path),
+            path,
+            seen: None,
+            judged: None,
+            uncommitted: false,
+            changed_at_ms: None,
+            invalid: None,
+        }
+    }
 }
 
 /// The base as of the last successful refresh.
@@ -113,8 +187,8 @@ struct BaseRead {
 /// Keeps an `App` in step with a git repository: the default branch is the base, every other
 /// branch whose `.canvas/` differs from it and is not merged into it is a read-only layer named
 /// after the branch. A remote-tracking branch is a layer too, unless a local branch of the same
-/// name already holds its commit. Polling is the caller's job: ask `due`, then call `refresh` (which blocks on
-/// git) from a blocking thread.
+/// name already holds its commit. Polling is the caller's job: call `tick` every `tick_interval`
+/// (it blocks on git and the file system) from a blocking thread.
 pub struct RepoWatcher<C: Clock> {
     repo: GitRepo,
     config: RepoConfig,
@@ -139,6 +213,14 @@ pub struct RepoWatcher<C: Clock> {
     unreadable_seen: BTreeSet<(String, String)>,
     /// Removed layers whose teammate's work is shown, as last warned about.
     resurfaced_seen: BTreeSet<String>,
+    /// Linked worktrees by the branch they have checked out, as of the last refresh.
+    worktrees: BTreeMap<String, WorktreeState>,
+    /// Worktree records git listed that are not UTF-8, as last warned about.
+    unreadable_worktrees_seen: BTreeSet<String>,
+    /// When `tick` last saw a worktree's `.canvas/` change; cleared by `refresh`.
+    change_seen_ms: Option<u64>,
+    /// How many times a worktree's `.canvas/` was read.
+    worktree_reads: u64,
 }
 
 /// The default branch head a branch is judged against.
@@ -187,6 +269,10 @@ impl<C: Clock> RepoWatcher<C> {
             persisted: BTreeSet::new(),
             unreadable_seen: BTreeSet::new(),
             resurfaced_seen: BTreeSet::new(),
+            worktrees: BTreeMap::new(),
+            unreadable_worktrees_seen: BTreeSet::new(),
+            change_seen_ms: None,
+            worktree_reads: 0,
         })
     }
 
@@ -204,6 +290,84 @@ impl<C: Clock> RepoWatcher<C> {
         };
         let interval = u64::try_from(self.config.poll_interval.as_millis()).unwrap_or(u64::MAX);
         self.clock.now_millis().saturating_sub(last) >= interval
+    }
+
+    /// How often the caller should call `tick`: `poll_interval`, or with `include_worktrees` the
+    /// shorter of it and `WorktreeWatch::check_interval`.
+    pub fn tick_interval(&self) -> Duration {
+        if self.config.include_worktrees {
+            self.config.poll_interval.min(self.config.worktree_watch.check_interval)
+        } else {
+            self.config.poll_interval
+        }
+    }
+
+    /// One step of a polling loop that calls it every `tick_interval`. Without `include_worktrees`
+    /// it is `refresh`. With it, a `refresh` runs when `due`; otherwise every known worktree's
+    /// `.canvas/` is stat-ed (nothing is read), and once a change has stayed quiet for
+    /// `WorktreeWatch::debounce` a `refresh` runs, so a burst of writes costs one. `None` when no
+    /// refresh ran. Fails as `refresh` does.
+    pub fn tick<AC: Clock + Clone, E: Entropy>(&mut self, app: &App<AC, E>) -> Result<Option<RefreshReport>, Error> {
+        if !self.config.include_worktrees || self.due() {
+            return self.refresh_keeping_changes(app).map(Some);
+        }
+        let now = self.clock.now_millis();
+        let default = self.base.as_ref().map(|base| base.default_branch.as_str());
+        // A worktree on the default branch is the base, read from git: its writes change nothing.
+        for (_, state) in self.worktrees.iter_mut().filter(|(branch, _)| Some(branch.as_str()) != default) {
+            let stamp = canvas_stamp(&state.path);
+            if stamp != state.seen {
+                state.seen = stamp;
+                self.change_seen_ms = Some(now);
+            }
+        }
+        let debounce = millis(self.config.worktree_watch.debounce);
+        match self.change_seen_ms {
+            Some(at) if now.saturating_sub(at) >= debounce => self.refresh_keeping_changes(app).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// `refresh`, except that a change `tick` saw is still pending after a failed refresh, so it
+    /// is retried on the next tick rather than at the next `poll_interval`.
+    fn refresh_keeping_changes<AC: Clock + Clone, E: Entropy>(
+        &mut self,
+        app: &App<AC, E>,
+    ) -> Result<RefreshReport, Error> {
+        let pending = self.change_seen_ms;
+        let refreshed = self.refresh(app);
+        if refreshed.is_err() {
+            self.change_seen_ms = pending;
+        }
+        refreshed
+    }
+
+    /// How each layer read from a linked worktree looks now, by layer name; `active` is judged on
+    /// the injected clock at the time of the call.
+    pub fn worktree_marks(&self) -> BTreeMap<String, WorktreeMark> {
+        let now = self.clock.now_millis();
+        let window = millis(self.config.worktree_watch.activity_window);
+        self.worktrees
+            .iter()
+            .filter(|(name, state)| {
+                self.layers.get(*name).is_some_and(|tracked| tracked.tree.is_none() || state.invalid.is_some())
+            })
+            .map(|(name, state)| {
+                let mark = WorktreeMark {
+                    place: state.place.clone(),
+                    uncommitted: state.uncommitted,
+                    modified_ms: state.judged.as_ref().and_then(|j| j.stamp).and_then(|stamp| stamp.newest_modified_ms),
+                    active: state.changed_at_ms.is_some_and(|at| now.saturating_sub(at) < window),
+                    invalid: state.invalid.clone(),
+                };
+                (name.clone(), mark)
+            })
+            .collect()
+    }
+
+    /// How many times a linked worktree's `.canvas/` was read, retries included.
+    pub fn worktree_reads(&self) -> u64 {
+        self.worktree_reads
     }
 
     /// The switch that stops the git command in progress and every later one, and so the refresh
@@ -242,8 +406,19 @@ impl<C: Clock> RepoWatcher<C> {
     /// configuration (a remote-tracking branch without `include_remote`) is retired as
     /// `Disabled`. Drafts are never retired or pruned.
     ///
+    /// With `include_worktrees`, a local branch checked out in a linked worktree (not this
+    /// repository's own checkout, which has the `HEAD` layer) is read from that worktree's
+    /// `.canvas/` instead of from git: one layer per branch, the working tree winning. Its files are
+    /// read again only when their stamp, the branch's committed `.canvas/` or the base commit
+    /// moved. A worktree whose `.canvas/` holds uncommitted edits stays a layer even when its
+    /// branch is merged; a clean one is judged as its branch would be. A model that does not load
+    /// is read once more after `WorktreeWatch::torn_read_retry`; if it still fails, the layer keeps
+    /// its previous model and its `WorktreeMark` says why. When the worktree goes, the branch is
+    /// judged from git again.
+    ///
     /// Costs one git process to list branches plus, per branch, one to hash its `.canvas/` and one
-    /// ancestry check for tracked layers; a tree is read only when its hash is new.
+    /// ancestry check for tracked layers; a tree is read only when its hash is new. Worktrees cost
+    /// one more process to list them.
     ///
     /// Fails when the default branch cannot be resolved (including `DefaultBranchCycle`), git
     /// cannot list branches, or the base `.canvas/` cannot be read or is invalid; the app is
@@ -254,10 +429,16 @@ impl<C: Clock> RepoWatcher<C> {
     pub fn refresh<AC: Clock + Clone, E: Entropy>(&mut self, app: &App<AC, E>) -> Result<RefreshReport, Error> {
         let now = self.clock.now_millis();
         self.last_refresh_ms = Some(now);
+        self.change_seen_ms = None;
         let mut report = RefreshReport::default();
         self.fetch_if_due(now, &mut report);
         self.repo.check_cancelled()?;
         let listing = self.repo.branches(self.config.include_remote)?;
+        if self.config.include_worktrees {
+            self.sync_worktrees(&mut report)?;
+        } else {
+            self.worktrees.clear();
+        }
         self.persisted = app.branch_layers()?;
         self.warn_unreadable(app, &mut report);
 
@@ -305,7 +486,12 @@ impl<C: Clock> RepoWatcher<C> {
                 self.retire(app, &name, RetireReason::SameAsBase, &mut report);
                 continue;
             }
-            self.refresh_branch(app, &layer, &base_ref, rediff, &mut report);
+            let worktree = self.worktrees.get(&name).filter(|_| !branch.is_remote).map(|state| state.path.clone());
+            if let Some(path) = worktree {
+                self.refresh_worktree(app, &layer, &path, &base_ref, rediff, &mut report);
+            } else {
+                self.refresh_branch(app, &layer, &base_ref, rediff, &mut report);
+            }
         }
         let vanished: Vec<String> = self
             .layers
@@ -453,15 +639,210 @@ impl<C: Clock> RepoWatcher<C> {
                 }
             },
         };
-        // A local branch continues the progress made on the remote-tracking layer of its name,
-        // which this very refresh retires; a remote layer starts from the teammate's record.
-        let siblings = if layer.name == layer.plain {
-            vec![format!("origin/{name}"), format!("{REMOTE_LAYER_NAME_PREFIX}origin/{name}")]
-        } else {
-            Vec::new()
-        };
+        let siblings = seed_siblings(layer);
         let seed = LayerSeed { siblings: &siblings, fetched_branch: Some(layer.plain) };
         self.install(app, name, Installable { seed, tree: Some(tree), model }, changed, report);
+    }
+
+    /// Lists the worktrees and brings `self.worktrees` in step: one entry per linked worktree with
+    /// a branch checked out, keyed by the branch. A worktree that went (or moved) loses its state,
+    /// so one recreated later starts afresh. Fails when git cannot list them.
+    fn sync_worktrees(&mut self, report: &mut RefreshReport) -> Result<(), Error> {
+        let listing = self.repo.worktrees()?;
+        let own = canonical(self.repo.toplevel());
+        let mut found: BTreeMap<String, PathBuf> = BTreeMap::new();
+        for worktree in &listing.worktrees {
+            let Some(branch) = worktree.branch() else {
+                continue;
+            };
+            if canonical(&worktree.path) == own {
+                continue;
+            }
+            // git refuses a branch in two worktrees unless forced; the first one listed wins.
+            found.entry(branch.to_owned()).or_insert_with(|| worktree.path.clone());
+        }
+        self.worktrees.retain(|branch, state| found.get(branch) == Some(&state.path));
+        for (branch, path) in found {
+            self.worktrees.entry(branch).or_insert_with(|| WorktreeState::new(path));
+        }
+        let unreadable: BTreeSet<String> = listing.unreadable.into_iter().collect();
+        for record in unreadable.difference(&self.unreadable_worktrees_seen) {
+            report.warnings.push(format!("worktree {record:?} is not valid UTF-8 and is left out"));
+        }
+        self.unreadable_worktrees_seen = unreadable;
+        Ok(())
+    }
+
+    /// Like `refresh_branch`, for a local branch checked out in a linked worktree: the layer is
+    /// the worktree's `.canvas/`, read only when `WorktreeInputs` moved (or the base changed, or
+    /// the last install failed).
+    fn refresh_worktree<AC: Clock + Clone, E: Entropy>(
+        &mut self,
+        app: &App<AC, E>,
+        layer: &LayerName<'_>,
+        path: &Path,
+        base: &BaseRef<'_>,
+        rediff: bool,
+        report: &mut RefreshReport,
+    ) {
+        let (name, commit) = (layer.name.as_str(), layer.commit);
+        if let Err(reason) = layer_name_problem(name) {
+            self.note_failure(name, "name", &reason, report);
+            return;
+        }
+        let stamp = canvas_stamp(path);
+        let branch_tree = match self.repo.canvas_tree(commit) {
+            Ok(tree) => tree,
+            Err(e) => {
+                self.note_failure(name, commit, &e.to_string(), report);
+                return;
+            }
+        };
+        let inputs = WorktreeInputs { stamp, branch_tree, base_commit: base.commit.to_owned() };
+        let stale = self.layers.get(name).is_some_and(|tracked| tracked.stale);
+        if let Some(state) = self.worktrees.get_mut(name) {
+            state.seen = stamp;
+            if !rediff && !stale && state.judged.as_ref() == Some(&inputs) {
+                return;
+            }
+        }
+        let fingerprint = format!("{inputs:?}");
+        let read = self.read_worktree(path);
+        let (files, loaded) = match read {
+            Ok(Some(WorktreeRead { files, loaded })) => (files, loaded),
+            Ok(None) => {
+                self.retire(app, name, RetireReason::NoWorktreeCanvas, report);
+                self.judged_if_retired(name, inputs, false);
+                return;
+            }
+            Err(e) => {
+                let reason = invalid_reason(&e, path, name);
+                self.note_failure(name, &fingerprint, &format!("model invalid: {reason}"), report);
+                self.keep_after_invalid(app, layer, base, rediff || stale, report);
+                if let Some(state) = self.worktrees.get_mut(name) {
+                    state.invalid = Some(reason);
+                    state.judged = Some(inputs);
+                }
+                return;
+            }
+        };
+        // The committed side only decides the `uncommitted` mark, never what the layer shows, so a
+        // tree that cannot be read is reported and counts as different.
+        let uncommitted = match &inputs.branch_tree {
+            Some(tree) => match self.repo.read_canvas(tree) {
+                Ok(committed) => *committed != files,
+                Err(e) => {
+                    report.warnings.push(format!("{name}: cannot compare with the branch tip: {e}"));
+                    true
+                }
+            },
+            None => true,
+        };
+        if loaded.model == app.base() {
+            self.retire(app, name, RetireReason::SameAsBase, report);
+            self.judged_if_retired(name, inputs, uncommitted);
+            return;
+        }
+        if !uncommitted {
+            match self.repo.is_ancestor(commit, base.commit) {
+                Ok(true) => {
+                    self.retire(app, name, RetireReason::Merged, report);
+                    self.judged_if_retired(name, inputs, uncommitted);
+                    return;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.note_failure(name, &fingerprint, &e.to_string(), report);
+                    return;
+                }
+            }
+        }
+        let changed = self.layers.get(name).is_none_or(|tracked| tracked.model != loaded.model);
+        if changed {
+            report.warnings.extend(loaded.warnings.iter().map(|w| format!("{name}: {w}")));
+        }
+        let siblings = seed_siblings(layer);
+        let seed = LayerSeed { siblings: &siblings, fetched_branch: Some(layer.plain) };
+        let model = loaded.model;
+        self.install(app, name, Installable { seed, tree: None, model: model.clone() }, changed, report);
+        let installed = self.layers.get(name).is_some_and(|tracked| tracked.tree.is_none() && tracked.model == model);
+        if installed {
+            // Layers found by the first refresh are where things stand, not activity.
+            let pulse = changed && self.last_report.is_some();
+            let now = self.clock.now_millis();
+            if let Some(state) = self.worktrees.get_mut(name).filter(|_| pulse) {
+                state.changed_at_ms = Some(now);
+            }
+        }
+        // A draft holding the name is deterministic (`failed`), a store hiccup is not and is
+        // retried by leaving the inputs unjudged.
+        if installed || self.failed.contains_key(name) {
+            self.judged(name, inputs, uncommitted);
+        }
+    }
+
+    /// Records that the worktree of `name` was judged from `inputs` and the mark that came out, so
+    /// the same inputs are not read again.
+    fn judged(&mut self, name: &str, inputs: WorktreeInputs, uncommitted: bool) {
+        if let Some(state) = self.worktrees.get_mut(name) {
+            state.judged = Some(inputs);
+            state.uncommitted = uncommitted;
+            state.invalid = None;
+        }
+    }
+
+    /// `judged`, once the retirement just asked for happened; when the store refused it the
+    /// inputs stay unjudged, so the next refresh tries again.
+    fn judged_if_retired(&mut self, name: &str, inputs: WorktreeInputs, uncommitted: bool) {
+        if !self.layers.contains_key(name) {
+            self.judged(name, inputs, uncommitted);
+        }
+    }
+
+    /// The worktree of `layer` holds a model that does not load. A layer read from the worktree
+    /// keeps its model, re-diffed when the base changed (`rediff`); otherwise the branch is judged
+    /// from git, as it would be without the worktree, until the worktree loads.
+    fn keep_after_invalid<AC: Clock + Clone, E: Entropy>(
+        &mut self,
+        app: &App<AC, E>,
+        layer: &LayerName<'_>,
+        base: &BaseRef<'_>,
+        rediff: bool,
+        report: &mut RefreshReport,
+    ) {
+        let name = layer.name.as_str();
+        let from_worktree = self.layers.get(name).filter(|tracked| tracked.tree.is_none());
+        let Some(tracked) = from_worktree else {
+            self.refresh_branch(app, layer, base, rediff, report);
+            return;
+        };
+        if !rediff {
+            return;
+        }
+        let model = tracked.model.clone();
+        let siblings = seed_siblings(layer);
+        let seed = LayerSeed { siblings: &siblings, fetched_branch: Some(layer.plain) };
+        self.install(app, name, Installable { seed, tree: None, model }, false, report);
+    }
+
+    /// Reads and parses the `.canvas/` of the worktree at `path`; `None` when there is none. A
+    /// failure or a missing directory is tried once more after `WorktreeWatch::torn_read_retry`,
+    /// since a reader that races a writer can see some files new and some old, one cut short, or
+    /// the directory between its removal and its rewrite. The wait is a real sleep on the
+    /// refreshing thread: it only delays, it decides nothing, so it does not go through the clock.
+    fn read_worktree(&mut self, path: &Path) -> Result<Option<WorktreeRead>, Error> {
+        let attempt = || match read_canvas_dir(path) {
+            Ok(files) => load_canvas(&files).map(|loaded| Some(WorktreeRead { files, loaded })),
+            Err(Error::MissingCanvas(_)) => Ok(None),
+            Err(e) => Err(e),
+        };
+        self.worktree_reads += 1;
+        if let Ok(Some(found)) = attempt() {
+            return Ok(Some(found));
+        }
+        std::thread::sleep(self.config.worktree_watch.torn_read_retry);
+        self.worktree_reads += 1;
+        attempt()
     }
 
     fn refresh_working_tree<AC: Clock + Clone, E: Entropy>(
@@ -748,6 +1129,52 @@ fn layer_name_of<'a>(branch: &'a Branch, locals: &BTreeMap<&str, &'a str>) -> La
     LayerName { name, plain, commit: &branch.commit, local_commit: locals.get(plain).copied() }
 }
 
+/// Layer records a local branch's layer may continue from: the remote-tracking layer of its
+/// name, which the same refresh retires. A remote layer starts from the teammate's record instead.
+fn seed_siblings(layer: &LayerName<'_>) -> Vec<String> {
+    if layer.name == layer.plain {
+        let name = &layer.name;
+        vec![format!("origin/{name}"), format!("{REMOTE_LAYER_NAME_PREFIX}origin/{name}")]
+    } else {
+        Vec::new()
+    }
+}
+
+/// `path` with symlinks resolved, so two spellings of one directory compare equal; as given when
+/// it cannot be resolved (a directory that is gone matches nothing anyway).
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The last two components of `path` (`wt/feat-x`), enough to tell worktrees apart without
+/// showing where the user's home is.
+fn last_two_components(path: &Path) -> String {
+    let normal = path.components().filter(|c| matches!(c, Component::Normal(_)));
+    let mut tail: Vec<String> = normal.rev().take(2).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    tail.reverse();
+    tail.join("/")
+}
+
+/// Why the worktree at `path` did not load, for its mark: `short_reason` of the error, with the
+/// worktree's own path (which names the user's home) replaced by the layer name.
+fn invalid_reason(error: &Error, path: &Path, name: &str) -> String {
+    let text = error.to_string().replace(&path.display().to_string(), name);
+    short_reason(&text)
+}
+
+/// The first line of `reason`, cut to `MAX_INVALID_REASON_CHARS` characters.
+fn short_reason(reason: &str) -> String {
+    let line = reason.lines().next().unwrap_or_default();
+    match line.char_indices().nth(MAX_INVALID_REASON_CHARS) {
+        Some((cut, _)) => format!("{}...", &line[..cut]),
+        None => line.to_owned(),
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
 fn manifest_default_branch(manifest: &Manifest) -> Option<&str> {
     manifest.project().default_branch.as_deref()
 }
@@ -758,4 +1185,29 @@ fn layer_name_problem(name: &str) -> Result<(), String> {
         return Err(format!("{name:?} is reserved for the working-tree layer"));
     }
     validate_layer_name(name).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_last_two_components_table() {
+        for (path, place) in [("/home/u/wt/feat-x", "wt/feat-x"), ("/x", "x"), ("/", ""), ("rel/a/b", "a/b")] {
+            assert_eq!(last_two_components(Path::new(path)), place, "{path}");
+        }
+    }
+
+    #[test]
+    fn test_invalid_reason_hides_the_worktree_path_and_keeps_one_short_line() {
+        let error = Error::NotUtf8("/home/u/wt/x/.canvas/nodes/a.json".to_owned());
+        assert_eq!(
+            invalid_reason(&error, Path::new("/home/u/wt/x"), "feat/x"),
+            "feat/x/.canvas/nodes/a.json: not valid UTF-8"
+        );
+        let long = format!("{}\nsecond line", "é".repeat(MAX_INVALID_REASON_CHARS + 5));
+        let short = short_reason(&long);
+        assert_eq!(short.chars().count(), MAX_INVALID_REASON_CHARS + 3);
+        assert!(short.ends_with("...") && !short.contains('\n'));
+    }
 }

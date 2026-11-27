@@ -320,7 +320,7 @@ impl GitRepo {
         self.inner.uncached_reads.load(Ordering::Relaxed)
     }
 
-    fn git(&self, args: &[&str]) -> Result<Vec<u8>, Error> {
+    pub(crate) fn git(&self, args: &[&str]) -> Result<Vec<u8>, Error> {
         run_git(&self.inner.toplevel, args, &self.inner.git).map_err(|e| git_error(args, self.inner.git.timeout, e))
     }
 

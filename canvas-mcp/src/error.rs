@@ -134,6 +134,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::Io { .. }
         | AppError::NotUtf8(_)
         | AppError::UnsupportedEntry(_)
+        | AppError::CanvasTooLarge { .. }
         | AppError::ClockBeforeEpoch
         | AppError::EntropyUnavailable(_)
         | AppError::Store(_)
