@@ -31,14 +31,14 @@ pub use layers::{
 pub use local_dir::LocalDirStore;
 pub use model_store::{ModelStore, check_canvas_files};
 pub use registry::{StoreContext, StoreFactory, StoreRegistry};
-pub use remote::RemoteState;
+pub use remote::{PushReceipt, RemoteState};
 pub use resolve::{
     ChoiceFile, ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
     set_store_choice,
 };
 pub use services::Services;
 pub use staleness::{Freshness, freshness};
-pub use sync::{PullOutcome, PullReport, PushOutcome, Status, SyncState, Syncer};
+pub use sync::{PullOutcome, PullReport, PushOutcome, PushReport, Status, SyncState, Syncer};
 pub(crate) use types::strip_userinfo;
 pub use types::{
     BackendId, BranchName, CanvasFiles, ConflictChange, ContentId, Describes, ElementConflict, Expected, Lineage,

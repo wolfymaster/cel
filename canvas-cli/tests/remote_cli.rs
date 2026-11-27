@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use canvas_app::{Services, StoreEnv, StoreSpec};
+use canvas_app::{LayerOrigin, LayerRecord, Services, StoreEnv, StoreSpec};
 use canvas_cli::Repo;
-use canvas_core::{Id, Kind, Model, Node, deserialize_canvas};
+use canvas_core::{Id, Kind, LifecycleState, Model, Node, deserialize_canvas};
 use common::{Fixture, Run, canvas_with_home, ts_repo};
 
 /// A bare repository, the shared place of one test.
@@ -60,6 +60,36 @@ impl Dev {
 
     fn git(&self, args: &[&str]) -> String {
         Fixture::git_at(&self.project, args)
+    }
+
+    fn repo(&self) -> Repo {
+        let home = self.home.path().to_path_buf();
+        let env = StoreEnv { config_home: Some(home.clone()), data_home: Some(home.clone()), home: Some(home) };
+        let spec: StoreSpec = self.spec.parse().expect("spec");
+        Repo::open_resolved(&self.project, Some(&spec), None, &env, Services::system().expect("services"))
+            .expect("open")
+    }
+
+    /// Creates the draft layer record `name`, or moves it to `state`, in this developer's store.
+    fn put_draft(&self, name: &str, state: LifecycleState) {
+        let layers = self.repo().store().layer_store().expect("layer store");
+        let version = layers.get(name).expect("get").map_or(0, |record| record.version);
+        let record = LayerRecord {
+            name: name.to_owned(),
+            origin: LayerOrigin::Draft,
+            state,
+            changes: Default::default(),
+            spec: None,
+            spec_base: None,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+            version,
+        };
+        layers.put(record).expect("put");
+    }
+
+    fn draft_state(&self, name: &str) -> Option<LifecycleState> {
+        self.repo().store().layer_store().expect("layer store").get(name).expect("get").map(|record| record.state)
     }
 }
 
@@ -492,4 +522,39 @@ fn test_import_after_editing_an_export_settles_the_conflicts_of_a_pull() {
     export_of(&a, &check);
     let merged = fs::read_to_string(latest_version(&check, "main").join(".canvas/nodes/beta.json")).expect("beta");
     assert!(merged.contains("Beta resolved"), "{merged}");
+}
+
+#[test]
+fn test_layer_records_both_sides_advanced_are_reported_and_model_pushes_keep_working() {
+    for (name, spec_for) in [("sidecar", sidecar as fn(&Path) -> String), ("hidden-refs", hidden_origin)] {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let (a, b) = shared_base(parent.path(), spec_for);
+        a.put_draft("plan", LifecycleState::Drafting);
+        a.edit(|m| set_node(m, "alpha", "Alpha by a"));
+        a.ok(&["push"]);
+        b.ok(&["pull"]);
+        assert_eq!(b.draft_state("plan"), Some(LifecycleState::Drafting), "{name}: the record travelled");
+
+        // Both advance the same record; b's push goes first.
+        b.put_draft("plan", LifecycleState::Proposed);
+        b.edit(|m| set_node(m, "beta", "Beta by b"));
+        b.ok(&["push"]);
+        a.put_draft("plan", LifecycleState::Approved);
+        a.edit(|m| set_node(m, "gamma", "Gamma by a"));
+        let stale = a.run(&["push"]);
+        assert_ne!(stale.code, 0, "{name}: {}{}", stale.stdout, stale.stderr);
+
+        let pulled = a.ok(&["pull"]);
+        assert!(pulled.stdout.contains("layer record") && pulled.stdout.contains("plan"), "{name}: {}", pulled.stdout);
+        let pushed = a.ok(&["push"]);
+        assert!(pushed.stdout.contains("pushed"), "{name}: {}", pushed.stdout);
+        assert!(pushed.stdout.contains("changed on both sides"), "{name}: reported, not hidden: {}", pushed.stdout);
+        assert_eq!(a.draft_state("plan"), Some(LifecycleState::Approved), "{name}: a keeps its own");
+
+        b.ok(&["pull"]);
+        assert_eq!(b.draft_state("plan"), Some(LifecycleState::Proposed), "{name}: b's was not overwritten");
+        b.edit(|m| set_node(m, "delta", "Delta by b"));
+        b.ok(&["push"]);
+        a.ok(&["pull"]);
+    }
 }

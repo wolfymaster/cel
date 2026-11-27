@@ -7,10 +7,10 @@ mod common;
 use std::time::Duration;
 
 use canvas_app::{
-    BranchName, CanvasFiles, ConflictChange, Error, Expected, LockId, LockRequest, ModelAt, PullOutcome, PushOutcome,
-    StateMeta, StoredModel, SyncState, Syncer, WriteRequest,
+    BranchName, CanvasFiles, ConflictChange, Error, Expected, LayerOrigin, LayerRecord, LockId, LockRequest, ModelAt,
+    PullOutcome, PushOutcome, StateMeta, StoredModel, SyncState, Syncer, WriteRequest,
 };
-use canvas_core::{deserialize_canvas, serialize_canvas};
+use canvas_core::{LifecycleState, deserialize_canvas, serialize_canvas};
 use canvas_rules::EngineRegistry;
 use common::remote_rig::{Peer, World, WorldKind};
 use common::store_support::{branch, git_in, model_files_with_elements};
@@ -109,7 +109,7 @@ fn synced_on(kind: WorldKind, on: &str) -> (World, Dev, Dev) {
     let world = World::new(kind);
     let (a, b) = (Dev::new(world.peer(), "a", on), Dev::new(world.peer(), "b", on));
     a.init("guide");
-    assert_eq!(a.sync().push(&a.main).expect("first push"), PushOutcome::Pushed);
+    assert_eq!(a.sync().push(&a.main).expect("first push").outcome, PushOutcome::Pushed);
     assert_eq!(b.sync().pull(&b.main, false).expect("first pull").outcome, PullOutcome::Adopted);
     (world, a, b)
 }
@@ -124,7 +124,7 @@ fn test_remote_pull_fast_forwards_and_both_sides_are_in_sync() {
 
         a.rename("api", "api v2");
         assert_eq!(a.state(false), SyncState::Ahead, "{name}");
-        assert_eq!(a.sync().push(&a.main).expect("push"), PushOutcome::Pushed, "{name}");
+        assert_eq!(a.sync().push(&a.main).expect("push").outcome, PushOutcome::Pushed, "{name}");
         assert_eq!(b.state(false), SyncState::InSync, "{name}: offline status does not see the push");
         assert_eq!(b.state(true), SyncState::Behind, "{name}");
 
@@ -133,7 +133,7 @@ fn test_remote_pull_fast_forwards_and_both_sides_are_in_sync() {
         assert_eq!(b.node_name("api"), "api v2", "{name}");
         assert_eq!(b.state(false), SyncState::InSync, "{name}");
         assert_eq!(b.sync().pull(&b.main, false).expect("again").outcome, PullOutcome::UpToDate, "{name}");
-        assert_eq!(b.sync().push(&b.main).expect("nothing to push"), PushOutcome::UpToDate, "{name}");
+        assert_eq!(b.sync().push(&b.main).expect("nothing to push").outcome, PushOutcome::UpToDate, "{name}");
     }
 }
 
@@ -150,7 +150,7 @@ fn test_remote_disjoint_edits_merge_cleanly() {
         let pull = b.sync().pull(&b.main, false).expect("pull");
         assert_eq!((pull.outcome, pull.conflicts.is_empty()), (PullOutcome::Merged, true), "{name}: {pull:?}");
         assert_eq!((b.node_name("api"), b.node_name("db")), ("api by a".into(), "db by b".into()), "{name}");
-        assert_eq!(b.sync().push(&b.main).expect("push the merge"), PushOutcome::Pushed, "{name}");
+        assert_eq!(b.sync().push(&b.main).expect("push the merge").outcome, PushOutcome::Pushed, "{name}");
         a.sync().pull(&a.main, false).expect("a pulls the merge");
         assert_eq!(a.model().expect("model").content, b.model().expect("model").content, "{name}");
         let serial = b.model().expect("model").meta.expect("meta").serial.get();
@@ -245,7 +245,7 @@ fn test_remote_stale_push_is_refused_and_says_to_pull() {
         assert!(matches!(refused, Error::StalePush { .. }), "{name}: {refused:?}");
         assert!(refused.to_string().contains("run canvas pull"), "{name}: {refused}");
         b.sync().pull(&b.main, false).expect("pull");
-        assert_eq!(b.sync().push(&b.main).expect("then push"), PushOutcome::Pushed, "{name}");
+        assert_eq!(b.sync().push(&b.main).expect("then push").outcome, PushOutcome::Pushed, "{name}");
     }
 }
 
@@ -317,7 +317,7 @@ fn test_remote_deleting_a_model_is_not_undone_by_the_next_fetch() {
         assert_eq!(pull.outcome, PullOutcome::StaysDeleted, "{name}");
         assert!(b.model().is_none(), "{name}: fetching did not bring it back");
 
-        assert_eq!(b.sync().push(&b.main).expect("push the deletion"), PushOutcome::Deleted, "{name}");
+        assert_eq!(b.sync().push(&b.main).expect("push the deletion").outcome, PushOutcome::Deleted, "{name}");
         assert_eq!(a.state(true), SyncState::Behind, "{name}: a sees the remote deletion");
         assert_eq!(a.sync().pull(&a.main, false).expect("pull").outcome, PullOutcome::Deleted, "{name}");
         assert!(a.model().is_none(), "{name}: the deletion propagated");
@@ -343,7 +343,7 @@ fn test_remote_a_deletion_never_discards_an_edit_it_did_not_see() {
         b.rename("api", "mine");
         assert_eq!(b.sync().pull(&b.main, false).expect("pull").outcome, PullOutcome::KeptLocal, "{name}");
         assert_eq!(b.state(false), SyncState::LocalOnly, "{name}");
-        assert_eq!(b.sync().push(&b.main).expect("recreate"), PushOutcome::Pushed, "{name}");
+        assert_eq!(b.sync().push(&b.main).expect("recreate").outcome, PushOutcome::Pushed, "{name}");
     }
 }
 
@@ -501,7 +501,7 @@ fn test_remote_an_edge_into_a_node_the_other_side_removed_keeps_the_node_as_a_co
         assert!(matches!(b.sync().push(&b.main), Err(Error::UnresolvedConflicts { .. })), "{name}");
         assert!(b.sync().pull(&b.main, true).expect("resolve").conflicts.is_empty(), "{name}");
         assert_eq!(
-            b.sync().push(&b.main).expect("nothing left to push: the resolved model is the remote one"),
+            b.sync().push(&b.main).expect("nothing left to push: the resolved model is the remote one").outcome,
             PushOutcome::UpToDate,
             "{name}"
         );
@@ -565,7 +565,7 @@ fn test_remote_a_pull_that_changes_nothing_still_lets_the_next_push_through() {
         let pull = b.sync().pull(&b.main, false).expect("pull");
         assert_eq!(pull.outcome, PullOutcome::Merged, "{name}");
         assert_eq!(b.node_name("db"), "more", "{name}");
-        assert_eq!(b.sync().push(&b.main).expect("push after the merge"), PushOutcome::Pushed, "{name}");
+        assert_eq!(b.sync().push(&b.main).expect("push after the merge").outcome, PushOutcome::Pushed, "{name}");
 
         // Identical content, but theirs took more writes to get there.
         let (_world, a, b) = synced(kind);
@@ -575,7 +575,7 @@ fn test_remote_a_pull_that_changes_nothing_still_lets_the_next_push_through() {
         a.sync().push(&a.main).expect("push");
         b.sync().pull(&b.main, false).expect("pull");
         b.rename("db", "next");
-        assert_eq!(b.sync().push(&b.main).expect("push after the pull"), PushOutcome::Pushed, "{name}");
+        assert_eq!(b.sync().push(&b.main).expect("push after the pull").outcome, PushOutcome::Pushed, "{name}");
         a.sync().pull(&a.main, false).expect("a pulls");
         assert_eq!(a.node_name("db"), "next", "{name}");
     }
@@ -623,5 +623,113 @@ fn test_remote_a_teammate_push_between_fetch_and_push_is_a_stale_push() {
     let refused = b.sync().push(&b.main);
     assert!(matches!(refused, Err(Error::StalePush { pulled_serial: Some(1), .. })), "{refused:?}");
     b.sync().pull(&b.main, false).expect("pull");
-    assert_eq!(b.sync().push(&b.main).expect("then push"), PushOutcome::Pushed);
+    assert_eq!(b.sync().push(&b.main).expect("then push").outcome, PushOutcome::Pushed);
+}
+
+impl Dev {
+    /// Creates the draft record `name`, or moves it to `state`, in this developer's layer store.
+    fn put_draft(&self, name: &str, state: LifecycleState) {
+        let layers = self.peer.store.layer_store().expect("layer store");
+        let current = layers.get(name).expect("get");
+        let version = current.as_ref().map_or(0, |record| record.version);
+        let record = LayerRecord {
+            name: name.to_owned(),
+            origin: LayerOrigin::Draft,
+            state,
+            changes: Default::default(),
+            spec: None,
+            spec_base: None,
+            created_at: 1,
+            updated_at: 1,
+            version,
+        };
+        layers.put(record).expect("put");
+    }
+
+    fn draft_state(&self, name: &str) -> Option<LifecycleState> {
+        self.peer.store.layer_store().expect("layer store").get(name).expect("get").map(|record| record.state)
+    }
+
+    fn draft_tip(&self, name: &str) -> String {
+        git_in(&self.peer.models_repo, &["rev-parse", &format!("refs/canvas/drafts/{name}")])
+    }
+}
+
+fn git_kinds() -> impl Iterator<Item = WorldKind> {
+    WorldKind::ALL.into_iter().filter(|kind| kind.is_git())
+}
+
+#[test]
+fn test_remote_layer_records_both_sides_advanced_do_not_block_model_pushes() {
+    for kind in git_kinds() {
+        let name = kind.name();
+        let (_world, a, b) = synced(kind);
+        a.put_draft("plan", LifecycleState::Drafting);
+        a.rename("api", "api by a");
+        a.sync().push(&a.main).expect("push with the record");
+        b.sync().pull(&b.main, false).expect("pull");
+        assert_eq!(b.draft_state("plan"), Some(LifecycleState::Drafting), "{name}: the record arrived");
+
+        // Both advance the same record; b's model push goes first.
+        b.put_draft("plan", LifecycleState::Proposed);
+        b.rename("db", "db by b");
+        let first = b.sync().push(&b.main).expect("b pushes its advanced record");
+        assert!(first.diverged_records.is_empty(), "{name}: {first:?}");
+        a.put_draft("plan", LifecycleState::Approved);
+        a.rename("handler", "handler by a");
+        assert!(matches!(a.sync().push(&a.main), Err(Error::StalePush { .. })), "{name}");
+        let pull = a.sync().pull(&a.main, false).expect("pull");
+        assert_eq!(pull.diverged_records, ["drafts/plan"], "{name}: reported, not overwritten");
+
+        let pushed = a.sync().push(&a.main).expect("the model push goes through");
+        assert_eq!(pushed.outcome, PushOutcome::Pushed, "{name}");
+        assert_eq!(pushed.diverged_records, ["drafts/plan"], "{name}");
+        assert_eq!(a.draft_state("plan"), Some(LifecycleState::Approved), "{name}: a keeps its own");
+        let on_remote = b.sync().pull(&b.main, false).expect("b pulls");
+        assert!(on_remote.diverged_records.is_empty(), "{name}");
+        assert_eq!(b.draft_state("plan"), Some(LifecycleState::Proposed), "{name}: b's record was never overwritten");
+    }
+}
+
+#[test]
+fn test_remote_a_pull_fast_forwards_records_a_teammate_advanced() {
+    for kind in git_kinds() {
+        let name = kind.name();
+        let (_world, a, b) = synced(kind);
+        a.put_draft("plan", LifecycleState::Drafting);
+        a.rename("api", "api by a");
+        a.sync().push(&a.main).expect("push");
+        b.sync().pull(&b.main, false).expect("pull");
+        b.put_draft("plan", LifecycleState::Proposed);
+        b.rename("db", "db by b");
+        b.sync().push(&b.main).expect("push");
+
+        let pull = a.sync().pull(&a.main, false).expect("pull");
+        assert!(pull.diverged_records.is_empty(), "{name}");
+        assert_eq!(a.draft_tip("plan"), b.draft_tip("plan"), "{name}: a's record is b's");
+        a.rename("handler", "handler by a");
+        assert_eq!(a.sync().push(&a.main).expect("push").outcome, PushOutcome::Pushed, "{name}");
+    }
+}
+
+#[test]
+fn test_remote_a_record_the_remote_dropped_is_not_sent_again() {
+    for kind in git_kinds() {
+        let name = kind.name();
+        let (world, a, _b) = synced(kind);
+        a.put_draft("plan", LifecycleState::Drafting);
+        a.put_draft("kept", LifecycleState::Drafting);
+        a.rename("api", "api by a");
+        a.sync().push(&a.main).expect("push");
+        let bare = world.bare_path();
+        assert!(git_in(bare, &["for-each-ref", "refs/canvas/drafts/plan"]).contains("plan"), "{name}");
+        git_in(bare, &["update-ref", "-d", "refs/canvas/drafts/plan"]);
+
+        a.rename("db", "db by a");
+        a.sync().push(&a.main).expect("push");
+        assert!(git_in(bare, &["for-each-ref", "refs/canvas/drafts/plan"]).is_empty(), "{name}: not recreated");
+        assert!(git_in(bare, &["for-each-ref", "refs/canvas/drafts/kept"]).contains("kept"), "{name}");
+        assert_eq!(a.draft_state("plan"), None, "{name}: the dropped record is gone here too");
+        assert_eq!(a.draft_state("kept"), Some(LifecycleState::Drafting), "{name}");
+    }
 }

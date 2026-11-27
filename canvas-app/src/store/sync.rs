@@ -77,6 +77,18 @@ pub struct PullReport {
     pub conflicts: Vec<ElementConflict>,
     /// Rule violations the merge introduced.
     pub new_violations: Vec<Violation>,
+    /// Layer and draft records both sides advanced since they last matched: they are left as they
+    /// are here and were not overwritten there.
+    pub diverged_records: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PushReport {
+    pub outcome: PushOutcome,
+    /// Layer and draft records both sides advanced: they did not travel with the model.
+    pub diverged_records: Vec<String>,
+    /// Things that went wrong after the push landed, which the next fetch repairs.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,8 +278,18 @@ impl<'a> Syncer<'a> {
 
     fn pull_locked(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
         remote.fetch()?;
+        let diverged_records = remote.advance_records()?;
+        Ok(PullReport { diverged_records, ..self.pull_model(remote, branch, keep)? })
+    }
+
+    fn pull_model(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
         let state = remote.working_state(branch)?;
-        let report = |outcome| PullReport { outcome, conflicts: state.conflicts.clone(), new_violations: Vec::new() };
+        let report = |outcome| PullReport {
+            outcome,
+            conflicts: state.conflicts.clone(),
+            new_violations: Vec::new(),
+            diverged_records: Vec::new(),
+        };
         match (self.local(branch)?, remote.read_remote(branch)?) {
             (None, None) if state.tombstone => {
                 remote.set_working_state(branch, &WorkingState::default())?;
@@ -292,6 +314,7 @@ impl<'a> Syncer<'a> {
                 outcome: PullOutcome::StaysDeleted,
                 conflicts: Vec::new(),
                 new_violations: Vec::new(),
+                diverged_records: Vec::new(),
             });
         }
         meta_of(theirs, "the remote model")?;
@@ -301,7 +324,7 @@ impl<'a> Syncer<'a> {
             &WorkingState { pulled: Some(pulled_of(theirs, "the remote model")?), ..WorkingState::default() },
         )?;
         let outcome = if state.tombstone { PullOutcome::Restored } else { PullOutcome::Adopted };
-        Ok(PullReport { outcome, conflicts: Vec::new(), new_violations: Vec::new() })
+        Ok(PullReport { outcome, conflicts: Vec::new(), new_violations: Vec::new(), diverged_records: Vec::new() })
     }
 
     fn pull_deleted_remote(
@@ -311,7 +334,12 @@ impl<'a> Syncer<'a> {
         state: &WorkingState,
         local: &StoredModel,
     ) -> Result<PullReport, Error> {
-        let report = |outcome, conflicts| PullReport { outcome, conflicts, new_violations: Vec::new() };
+        let report = |outcome, conflicts| PullReport {
+            outcome,
+            conflicts,
+            new_violations: Vec::new(),
+            diverged_records: Vec::new(),
+        };
         let Some(pulled) = &state.pulled else {
             return Ok(report(PullOutcome::UpToDate, state.conflicts.clone()));
         };
@@ -401,14 +429,14 @@ impl<'a> Syncer<'a> {
             branch,
             &WorkingState { pulled: pulled_now, conflicts: conflicts.clone(), tombstone: false },
         )?;
-        Ok(PullReport { outcome, conflicts, new_violations })
+        Ok(PullReport { outcome, conflicts, new_violations, diverged_records: Vec::new() })
     }
 
     /// Makes the remote's model of `branch` the local one, if the remote still is at the version
     /// that was last pulled. Fails with `UnresolvedConflicts` while a pull's conflicts are open,
     /// `StalePush` when the remote moved on or the model was never pulled, and `LineageMismatch`
     /// for a remote model of another history. A model deleted here is deleted on the remote.
-    pub fn push(&self, branch: &BranchName) -> Result<PushOutcome, Error> {
+    pub fn push(&self, branch: &BranchName) -> Result<PushReport, Error> {
         let remote = self.remote()?;
         let open = remote.working_state(branch)?.conflicts.len();
         if open > 0 {
@@ -417,12 +445,15 @@ impl<'a> Syncer<'a> {
         self.locked(remote, branch, "push", || self.push_locked(remote, branch))
     }
 
-    fn push_locked(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<PushOutcome, Error> {
+    fn push_locked(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<PushReport, Error> {
         remote.fetch()?;
+        let diverged_records = remote.advance_records()?;
+        let outcome =
+            |outcome| PushReport { outcome, diverged_records: diverged_records.clone(), warnings: Vec::new() };
         let mut state = remote.working_state(branch)?;
         let theirs = remote.read_remote(branch)?;
         let Some(local) = self.local(branch)? else {
-            return self.push_deletion(remote, branch, &state, theirs.as_ref());
+            return self.push_deletion(remote, branch, &state, theirs.as_ref()).map(outcome);
         };
         let ours_meta = meta_of(&local, "the local model")?;
         let pulled_serial = state.pulled.as_ref().map(|p| p.serial.get());
@@ -439,7 +470,7 @@ impl<'a> Syncer<'a> {
                 if theirs.content == local.content {
                     state.pulled = Some(pulled_of(theirs, "the remote model")?);
                     remote.set_working_state(branch, &state)?;
-                    return Ok(PushOutcome::UpToDate);
+                    return Ok(outcome(PushOutcome::UpToDate));
                 }
                 let at_pulled = state.pulled.as_ref().is_some_and(|p| p.revision == theirs.revision);
                 if !at_pulled || ours_meta.serial <= theirs_meta.serial {
@@ -449,9 +480,13 @@ impl<'a> Syncer<'a> {
             }
         };
         let pushed = remote.push(branch, &local, expected.as_ref()).map_err(|e| lost_race(e, pulled_serial))?;
-        let pulled = Pulled { revision: pushed, content: local.content.clone(), serial: ours_meta.serial };
+        let pulled = Pulled { revision: pushed.revision, content: local.content.clone(), serial: ours_meta.serial };
         remote.set_working_state(branch, &WorkingState { pulled: Some(pulled), ..WorkingState::default() })?;
-        Ok(PushOutcome::Pushed)
+        Ok(PushReport {
+            warnings: pushed.warnings,
+            diverged_records: pushed.diverged_records,
+            ..outcome(PushOutcome::Pushed)
+        })
     }
 
     fn push_deletion(

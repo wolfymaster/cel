@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use canvas_app::{
     BackendId, BranchName, ContentId, Error, Expected, InMemoryLayerStore, LayerStore, LockId, LockInfo, LockMode,
-    LockRequest, ModelAt, ModelStore, RemoteState, Revision, StateMeta, StoredModel, WorkingState, WriteRequest,
-    check_canvas_files,
+    LockRequest, ModelAt, ModelStore, PushReceipt, RemoteState, Revision, StateMeta, StoredModel, WorkingState,
+    WriteRequest, check_canvas_files,
 };
 
 #[derive(Clone)]
@@ -256,7 +256,12 @@ impl RemoteState for FakeStore {
         Ok(self.fetched.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect())
     }
 
-    fn push(&self, branch: &BranchName, local: &StoredModel, expected: Option<&Revision>) -> Result<Revision, Error> {
+    fn push(
+        &self,
+        branch: &BranchName,
+        local: &StoredModel,
+        expected: Option<&Revision>,
+    ) -> Result<PushReceipt, Error> {
         let handle = self.remote_handle()?;
         let race = handle.lock().race.take();
         if let Some(teammate) = race {
@@ -272,7 +277,12 @@ impl RemoteState for FakeStore {
         let version = Version { number, files: Arc::clone(&local.files), meta: local.meta.clone() };
         remote.versions.entry(branch.clone()).or_default().push(version.clone());
         self.fetched.lock().unwrap_or_else(PoisonError::into_inner).insert(branch.clone(), version);
-        Ok(Revision::of_version(number))
+        Ok(PushReceipt { revision: Revision::of_version(number), diverged_records: Vec::new(), warnings: Vec::new() })
+    }
+
+    fn advance_records(&self) -> Result<Vec<String>, Error> {
+        self.remote_handle()?;
+        Ok(Vec::new())
     }
 
     fn push_delete(&self, branch: &BranchName, expected: &Revision) -> Result<(), Error> {

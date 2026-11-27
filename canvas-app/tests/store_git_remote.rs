@@ -51,7 +51,7 @@ fn test_remote_push_then_fetch_delivers_the_model() {
         let first = save(&a, "main", "one", &Expected::Absent, 1);
         let local = a.store.read(&ModelAt::Working { branch: &on }).expect("read").expect("model");
         let pushed = remote(&a).push(&on, &local, None).expect("push");
-        assert_eq!(pushed, first, "{name}");
+        assert_eq!(pushed.revision, first, "{name}");
         assert_eq!(remote(&a).read_remote(&on).expect("tracked").expect("pushed model").revision, first, "{name}");
 
         assert!(remote(&b).read_remote(&on).expect("before fetch").is_none(), "{name}: nothing before a fetch");

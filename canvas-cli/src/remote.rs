@@ -142,6 +142,19 @@ fn conflict_line(conflict: &ElementConflict) -> String {
     format!("  {} (you {}, the remote {})", tame(&conflict.target), conflict.ours, conflict.theirs)
 }
 
+/// What a sync says about layer records both sides advanced: they were left as they are.
+fn diverged_lines(records: &[String]) -> String {
+    records
+        .iter()
+        .map(|name| {
+            format!(
+                "layer record {} changed on both sides: kept yours here, did not overwrite the remote's\n",
+                tame(name)
+            )
+        })
+        .collect()
+}
+
 fn conflict_lines(conflicts: &[ElementConflict]) -> String {
     conflicts.iter().map(|c| conflict_line(c) + "\n").collect()
 }
@@ -167,6 +180,7 @@ fn render_pull(branch: &BranchName, report: &PullReport) -> String {
     for violation in &report.new_violations {
         text.push_str(&format!("new rule violation: {} {}\n", violation.rule, tame(&violation.message)));
     }
+    text.push_str(&diverged_lines(&report.diverged_records));
     if !report.conflicts.is_empty() {
         text.push_str(&format!(
             "{} conflict(s), your version kept; push is blocked until they are resolved:\n{}",
@@ -192,12 +206,18 @@ pub fn push(repo: &Repo, owner: &str, out: &mut dyn Write) -> Result<u8, Error> 
             print_text(out, &text)?;
             return Ok(EXIT_FINDINGS);
         }
-        let what = match syncer.push(branch)? {
+        let report = syncer.push(branch)?;
+        let what = match report.outcome {
             PushOutcome::Pushed => "pushed",
             PushOutcome::UpToDate => "the remote already has this model",
             PushOutcome::Deleted => "deleted the remote's model",
         };
-        print_text(out, &format!("push {branch}: {what}\n"))?;
+        let mut text = format!("push {branch}: {what}\n");
+        text.push_str(&diverged_lines(&report.diverged_records));
+        for warning in &report.warnings {
+            text.push_str(&format!("warning: {}\n", tame(warning)));
+        }
+        print_text(out, &text)?;
         Ok(EXIT_OK)
     })
 }

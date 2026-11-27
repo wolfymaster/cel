@@ -142,6 +142,11 @@ impl World {
         &self.fake
     }
 
+    /// The bare repository the git kinds share.
+    pub fn bare_path(&self) -> &Path {
+        self.bare.path()
+    }
+
     pub fn peer(&self) -> Peer {
         let seed = self.seeds.get();
         self.seeds.set(seed + 10);

@@ -4,6 +4,18 @@
 use super::types::{BranchName, LockId, LockInfo, LockMode, LockRequest, Revision, StoredModel, WorkingState};
 use crate::error::Error;
 
+/// What a push left behind besides the model it sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushReceipt {
+    /// The revision the remote gave the model.
+    pub revision: Revision,
+    /// Layer and draft records (`layers/<name>`, `drafts/<name>`) both sides advanced since they
+    /// last matched. They did not travel and are not overwritten; the local copy is kept.
+    pub diverged_records: Vec<String>,
+    /// Things that went wrong after the push had landed and that the next fetch repairs.
+    pub warnings: Vec<String>,
+}
+
 /// A store's link to the place its models are shared.
 ///
 /// Reads of the remote's models never touch the network: `fetch` brings them local, and
@@ -34,10 +46,16 @@ pub trait RemoteState: Send + Sync {
     fn remote_branches(&self) -> Result<Vec<BranchName>, Error>;
 
     /// Makes the remote's model of `branch` a copy of `local`, if it still is at `expected`
-    /// (`None`: it has none), and returns the revision the remote gives it. Fails with
+    /// (`None`: it has none). Fails with
     /// `StalePush` when the remote moved, and with `PushRejected` when it refused for another
     /// reason. Whatever else travels with the model goes along.
-    fn push(&self, branch: &BranchName, local: &StoredModel, expected: Option<&Revision>) -> Result<Revision, Error>;
+    fn push(&self, branch: &BranchName, local: &StoredModel, expected: Option<&Revision>)
+    -> Result<PushReceipt, Error>;
+
+    /// Brings the local layer and draft records level with the fetched ones that are ahead of
+    /// them, and returns the names of those both sides advanced (see `PushReceipt`). For stores
+    /// whose records do not travel with the model, there is nothing to do.
+    fn advance_records(&self) -> Result<Vec<String>, Error>;
 
     /// Deletes the remote's model of `branch` if it still is at `expected`. Fails with
     /// `StalePush` when the remote moved.
