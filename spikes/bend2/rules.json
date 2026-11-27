@@ -1,0 +1,18 @@
+[
+  {"code": 1, "rule": "db-only", "invariant_id": "inv-db-only", "subject": "edge",
+   "message": "edge into a database store starts outside svc-db"},
+  {"code": 2, "rule": "modules-request", "invariant_id": "inv-modules-request", "subject": "edge",
+   "message": "module code publishes or reaches into the bus"},
+  {"code": 3, "rule": "bus-cloudevents", "invariant_id": "inv-bus-cloudevents", "subject": "edge",
+   "message": "direct call between two services instead of an event on the bus"},
+  {"code": 4, "rule": "service-has-area", "invariant_id": null, "severity": "must", "subject": "node",
+   "message": "service has no area tag"},
+  {"code": 5, "rule": "single-writer", "invariant_id": null, "severity": "must", "subject": "edge",
+   "message": "store is written by more than one service"},
+  {"code": 6, "rule": "max-children", "invariant_id": null, "severity": "should", "subject": "node",
+   "message": "container has more children than conventions.max_children"},
+  {"code": 7, "rule": "containment-acyclic", "invariant_id": null, "severity": "must", "subject": "node",
+   "message": "node is its own ancestor"},
+  {"code": 8, "rule": "service-depends-acyclic", "invariant_id": null, "severity": "must", "subject": "node",
+   "message": "service depends on itself through other services"}
+]

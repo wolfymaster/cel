@@ -1,0 +1,23 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>live diagram</title>
+<script type="module" src="/datastar.js"></script>
+<style>
+  svg { width: 100vw; height: 90vh; background: #111; touch-action: none; }
+  .node circle { fill: #345; stroke: #8cf; stroke-width: 2; cursor: grab; }
+  .node text { fill: #fff; font: 12px sans-serif; text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+  .node { transition: transform .4s ease; }
+  .edge line { stroke: #789; stroke-width: 2; }
+</style></head>
+<body data-init="@get('/stream', {retry: 'always'})">
+<svg id="canvas"><g id="viewport"><g id="edges"></g><g id="nodes"></g></g></svg>
+<script>
+// Client-only pan/zoom/drag. #viewport is never patched by the server, so its transform survives morphs.
+const svg = document.getElementById("canvas"), vp = document.getElementById("viewport");
+let k = 1, tx = 0, ty = 0, drag = null;
+const apply = () => vp.setAttribute("transform", `translate(${tx} ${ty}) scale(${k})`);
+const toWorld = (e) => ({ x: (e.clientX - tx) / k, y: (e.clientY - ty) / k });
+svg.addEventListener("wheel", (e) => { e.preventDefault(); const f = e.deltaY < 0 ? 1.1 : 1 / 1.1; tx = e.clientX - (e.clientX - tx) * f; ty = e.clientY - (e.clientY - ty) * f; k *= f; apply(); }, { passive: false });
+svg.addEventListener("pointerdown", (e) => { const g = e.target.closest(".node"); drag = g ? { g, last: toWorld(e) } : { pan: true, sx: e.clientX - tx, sy: e.clientY - ty }; svg.setPointerCapture(e.pointerId); });
+svg.addEventListener("pointermove", (e) => { if (!drag) return; if (drag.pan) { tx = e.clientX - drag.sx; ty = e.clientY - drag.sy; apply(); } else { const p = toWorld(e); drag.g.style.transition = "none"; drag.g.style.transform = `translate(${p.x}px,${p.y}px)`; drag.pos = p; } });
+svg.addEventListener("pointerup", () => { if (drag?.pos) { fetch("/ops", { method: "POST", body: JSON.stringify({ ops: [{ op: "move", id: drag.g.id, x: Math.round(drag.pos.x), y: Math.round(drag.pos.y) }] }) }); drag.g.style.transition = ""; } drag = null; });
+</script></body></html>

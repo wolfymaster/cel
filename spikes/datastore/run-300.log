@@ -1,0 +1,96 @@
+
+== setup: bare remote, two developer clones, a code history
+   dev-b fetch refspecs:
+     +refs/heads/*:refs/remotes/origin/*
+     +refs/canvas/heads/*:refs/canvas/remotes/origin/*
+
+== 1. dev-a writes the base model (300 nodes) to refs/canvas/heads/main, no checkout
+   [build model commit: 85 ms]
+   worktree clean: yes
+   ls-tree:
+     040000 tree d8115591ccdabb241ad167aef30d51f5e6ca1dfd	.canvas
+   cat-file n0001:
+     {
+       "code_refs": [],
+       "contract": "",
+
+== 2. a feature branch with code and a model layer
+   [build layer commit: 49 ms]
+
+== 3. push code and models; what a plain clone/fetch gets
+   [push: 77 ms]
+   remote refs:
+     refs/canvas/heads/feat/x
+     refs/canvas/heads/main
+     refs/heads/feat/x
+     refs/heads/main
+   plain clone (default refspec) canvas refs: [0]
+   [fetch into dev-b: 29 ms]
+   dev-b canvas refs:
+     refs/canvas/remotes/origin/feat/x
+     refs/canvas/remotes/origin/main
+
+== 4. list every remote branch's model without fetching
+   05d461c661db1ce50e3239033e963808e3f4f024	refs/canvas/heads/feat/x
+   31dbae369886aeffd4b092fe1f6391ab3e1986e6	refs/canvas/heads/main
+   [ls-remote: 11 ms]
+
+== 5. read back with the existing CLI (GitRefSource/diff, unchanged code)
+   1 added, 1 modified, 1 removed (refs/canvas/remotes/origin/main..refs/canvas/remotes/origin/feat/x)
+   added:
+     node:nnew
+   modified:
+     node:n0002
+   removed:
+     node:n0003
+   [canvas diff over hidden refs: 58 ms]
+   plain git diff of the two model trees:
+      .canvas/nodes/n0002.json                | 2 +-
+      .canvas/nodes/{n0003.json => nnew.json} | 4 ++--
+      2 files changed, 3 insertions(+), 3 deletions(-)
+
+== 6. rebase: main moves, dev-a rebases feat/x and force-pushes code
+   model still there: 05d461c
+   describes 0bf6f89c32d383d400f80dcf8f6a97a15369888f (old head 0bf6f89c32d383d400f80dcf8f6a97a15369888f)
+   anchor: NOT an ancestor of the rebased head -> model is stale until re-anchored
+   patch-id old vs new head (re-anchoring by patch-id is possible):
+     88b97d2cae22 vs 88b97d2cae22
+   [re-anchor commit: 45 ms]
+   re-anchor reused the tree: yes
+   gc on the remote, then read the old head through the model? old code commit reachable from canvas refs:
+     old code commit gone (trailer is not a reference: rewritten history is not pinned)
+
+== 7. concurrent writers on refs/canvas/heads/main
+   A push: accepted
+   B push: To $SCRATCH/p300/remote.git
+   B push:  ! [rejected]        refs/canvas/heads/main -> refs/canvas/heads/main (fetch first)
+   B push: error: failed to push some refs to '$SCRATCH/p300/remote.git'
+   B push: hint: Updates were rejected because the remote contains work that you do not
+   B push: hint: have locally. This is usually caused by another repository pushing to
+   B push: hint: the same ref. If you want to integrate the remote changes, use
+   B push: hint: 'git pull' before pushing again.
+   B push: hint: See the 'Note about fast-forwards' in 'git push --help' for details.
+   B merges by element file with merge-tree (no worktree):
+   [merge-tree: 10 ms]
+       "name": "Node 0010 by A",
+       "name": "Node 0020 by B",
+   B push after merge: accepted
+   same element, both sides:
+     af424047ae45d979dc02392574a2b2b49fcf9fac
+     .canvas/nodes/n0030.json
+     
+     Auto-merging .canvas/nodes/n0030.json
+     CONFLICT (content): Merge conflict in .canvas/nodes/n0030.json
+     -> conflict reported on that element file (exit 1)
+
+== 8. deleted branch: code branch deleted on the remote
+   remote heads: main 
+   remote canvas: refs/canvas/heads/feat/x refs/canvas/heads/main 
+   orphans (canvas ref with no branch):
+     feat/x
+   pruned with: git push origin --delete refs/canvas/heads/feat/x
+   dev-b after fetch --prune: refs/canvas/remotes/origin/main 
+
+== 9. sizes
+   remote objects: count: 14 size-pack: 27.81 KiB 
+done

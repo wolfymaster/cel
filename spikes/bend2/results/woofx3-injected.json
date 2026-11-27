@@ -1,0 +1,182 @@
+[
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:api-e-barkloader-bridge-svc-barkloader-73"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:api-e-module-install-svc-barkloader-68"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:api-e-platform-gateway-client-svc-connectors-72"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:api-e-routes-modules-svc-barkloader-21"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:api-e-routes-platform-svc-connectors-26"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:api-e-routes-scene-alerts-svc-scenemanager-23"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:api-e-routes-workflows-svc-workflow-15"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:bk-e-api"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:scn-e-scn-frame-assembler-svc-barkloader-1"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:scn-e-scn-route-assets-svc-barkloader-1"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:wf-e-bark"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-bus-cloudevents",
+    "rule": "bus-cloudevents",
+    "severity": "must",
+    "element_refs": [
+      "edge:wf-e-gw"
+    ],
+    "message": "direct call between two services instead of an event on the bus"
+  },
+  {
+    "invariant_id": "inv-db-only",
+    "rule": "db-only",
+    "severity": "must",
+    "element_refs": [
+      "edge:spike-inject-1"
+    ],
+    "message": "edge into a database store starts outside svc-db"
+  },
+  {
+    "invariant_id": "inv-modules-request",
+    "rule": "modules-request",
+    "severity": "must",
+    "element_refs": [
+      "edge:spike-inject-2"
+    ],
+    "message": "module code publishes or reaches into the bus"
+  },
+  {
+    "invariant_id": "rule:service-depends-acyclic",
+    "rule": "service-depends-acyclic",
+    "severity": "must",
+    "element_refs": [
+      "node:svc-scenemanager"
+    ],
+    "message": "service depends on itself through other services"
+  },
+  {
+    "invariant_id": "rule:service-depends-acyclic",
+    "rule": "service-depends-acyclic",
+    "severity": "must",
+    "element_refs": [
+      "node:svc-workflow"
+    ],
+    "message": "service depends on itself through other services"
+  },
+  {
+    "invariant_id": "rule:single-writer",
+    "rule": "single-writer",
+    "severity": "must",
+    "element_refs": [
+      "edge:db-e-mig-sys"
+    ],
+    "message": "store is written by more than one service"
+  },
+  {
+    "invariant_id": "rule:single-writer",
+    "rule": "single-writer",
+    "severity": "must",
+    "element_refs": [
+      "edge:db-e-outbox-sys"
+    ],
+    "message": "store is written by more than one service"
+  },
+  {
+    "invariant_id": "rule:single-writer",
+    "rule": "single-writer",
+    "severity": "must",
+    "element_refs": [
+      "edge:db-e-repo-sys-w"
+    ],
+    "message": "store is written by more than one service"
+  },
+  {
+    "invariant_id": "rule:single-writer",
+    "rule": "single-writer",
+    "severity": "must",
+    "element_refs": [
+      "edge:spike-inject-1"
+    ],
+    "message": "store is written by more than one service"
+  }
+]

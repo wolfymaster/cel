@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "rules": [
+    {
+      "name": "db-only",
+      "code": 1,
+      "invariant": "inv-db-only",
+      "message": "edge into a database store starts outside svc-db",
+      "when": [{ "dst_kind": "store", "dst_area": "storage" }],
+      "unless": [{ "src_owner": "svc-db" }]
+    },
+    {
+      "name": "modules-request",
+      "code": 2,
+      "invariant": "inv-modules-request",
+      "message": "module code publishes or reaches into the bus",
+      "when": [
+        { "src_under": "svc-bundled-module", "edge_kind": "publishes" },
+        { "src_under": "svc-bundled-module", "dst_under": "svc-nats" }
+      ],
+      "unless": []
+    },
+    {
+      "name": "bus-cloudevents",
+      "code": 3,
+      "invariant": "inv-bus-cloudevents",
+      "message": "direct call between two services instead of an event on the bus",
+      "when": [{ "edge_kind": "calls", "cross_service": true }],
+      "unless": [{ "dst_owner": "svc-db" }]
+    }
+  ]
+}

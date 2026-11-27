@@ -1,0 +1,8 @@
+   [build model commit: 340 ms]
+   [build layer commit: 89 ms]
+   [push: 261 ms]
+   [fetch into dev-b: 40 ms]
+   [ls-remote: 12 ms]
+   [canvas diff over hidden refs: 182 ms]
+   [re-anchor commit: 86 ms]
+   [merge-tree: 14 ms]

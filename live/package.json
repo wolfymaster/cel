@@ -1,0 +1,8 @@
+{
+  "dependencies": {
+    "@starfederation/datastar-sdk": "1.0.0"
+  },
+  "devDependencies": {
+    "happy-dom": "^21.0.4"
+  }
+}

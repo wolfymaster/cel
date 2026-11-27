@@ -1,0 +1,36 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`4. spec skeleton deterministic and stable under key reorder 1`] = `
+"# Implementation spec: door
+
+## Added states
+
+- [ ] \`locked\` (atomic, path \`locked\`): entry \`lockIt\`; exit (none)
+
+## Removed states
+
+_none_
+
+## Modified states
+
+_none_
+
+## Added transitions
+
+- [ ] \`closed\` --LOCK--> \`locked\`
+- [ ] \`locked\` --UNLOCK--> \`closed\` [guard \`hasKey\`]
+
+## Removed transitions
+
+_none_
+
+## Modified transitions
+
+- [ ] \`closed\` --OPEN--> \`open\` [guard \`isUnlocked\`] / \`beep\` (changed \`guard\`)
+
+## Guards to implement or review
+
+- [ ] \`hasKey\`
+- [ ] \`isUnlocked\`
+"
+`;
