@@ -1,0 +1,7 @@
+{
+  "from": "inv-serde-json-preserve-order-stays-off",
+  "id": "inv-serde-json-preserve-order-stays-off-constrains-canvas-core",
+  "kind": "constrains",
+  "label": "",
+  "to": "canvas-core-canvas-format"
+}

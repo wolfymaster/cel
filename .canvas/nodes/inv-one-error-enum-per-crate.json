@@ -1,0 +1,14 @@
+{
+  "code_refs": [],
+  "contract": "Each crate declares exactly one thiserror error enum, in src/error.rs; other modules return it.",
+  "id": "inv-one-error-enum-per-crate",
+  "kind": "invariant",
+  "name": "One error enum per crate",
+  "parent_id": null,
+  "props": {
+    "check": "manual",
+    "severity": "must",
+    "source": ".canvas/guide.md#One error enum per crate"
+  },
+  "tags": []
+}

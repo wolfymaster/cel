@@ -1,0 +1,7 @@
+{
+  "from": "inv-one-error-enum-per-crate",
+  "id": "inv-one-error-enum-per-crate-constrains-canvas-mcp-mcp-adapter",
+  "kind": "constrains",
+  "label": "",
+  "to": "canvas-mcp-mcp-adapter"
+}

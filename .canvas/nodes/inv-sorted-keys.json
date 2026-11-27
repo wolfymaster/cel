@@ -1,0 +1,14 @@
+{
+  "code_refs": [],
+  "contract": "Every .canvas/ file and every JSON reply is canonical: keys sorted, two-space indent, one trailing newline.",
+  "id": "inv-sorted-keys",
+  "kind": "invariant",
+  "name": "Sorted keys",
+  "parent_id": null,
+  "props": {
+    "check": "canvas check --ci",
+    "severity": "must",
+    "source": "docs/canvas-format.md#Canonical JSON"
+  },
+  "tags": []
+}

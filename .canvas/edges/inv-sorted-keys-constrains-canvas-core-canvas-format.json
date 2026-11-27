@@ -1,0 +1,7 @@
+{
+  "from": "inv-sorted-keys",
+  "id": "inv-sorted-keys-constrains-canvas-core-canvas-format",
+  "kind": "constrains",
+  "label": "",
+  "to": "canvas-core-canvas-format"
+}

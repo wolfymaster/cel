@@ -1,0 +1,14 @@
+{
+  "code_refs": [],
+  "contract": "Dependencies point downward: canvas-core, canvas-extract, canvas-rules and canvas-app never depend on canvas-server, canvas-mcp or canvas-cli.",
+  "id": "inv-libraries-below-shells",
+  "kind": "invariant",
+  "name": "Libraries below shells",
+  "parent_id": null,
+  "props": {
+    "check": "rule:delivery-layering",
+    "severity": "must",
+    "source": "README.md#Crates"
+  },
+  "tags": []
+}

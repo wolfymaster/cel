@@ -1,0 +1,10 @@
+{
+  "engine": "predicate",
+  "format": 1,
+  "message": "service has no area: tag",
+  "name": "service-has-area",
+  "severity": "should",
+  "spec": {
+    "kind": "service-has-area"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "engine": "predicate",
+  "format": 1,
+  "message": "node is its own ancestor",
+  "name": "containment-acyclic",
+  "severity": "must",
+  "spec": {
+    "kind": "containment-acyclic"
+  }
+}

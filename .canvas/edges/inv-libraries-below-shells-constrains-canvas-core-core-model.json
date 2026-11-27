@@ -1,0 +1,7 @@
+{
+  "from": "inv-libraries-below-shells",
+  "id": "inv-libraries-below-shells-constrains-canvas-core-core-model",
+  "kind": "constrains",
+  "label": "",
+  "to": "canvas-core-core-model"
+}

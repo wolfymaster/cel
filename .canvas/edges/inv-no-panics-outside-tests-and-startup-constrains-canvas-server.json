@@ -1,0 +1,7 @@
+{
+  "from": "inv-no-panics-outside-tests-and-startup",
+  "id": "inv-no-panics-outside-tests-and-startup-constrains-canvas-server",
+  "kind": "constrains",
+  "label": "",
+  "to": "canvas-server-server-and-page"
+}

@@ -1,0 +1,10 @@
+{
+  "engine": "predicate",
+  "format": 1,
+  "message": "container has more children than conventions.max_children",
+  "name": "max-children",
+  "severity": "should",
+  "spec": {
+    "kind": "max-children"
+  }
+}

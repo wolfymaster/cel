@@ -1,0 +1,21 @@
+{
+  "engine": "predicate",
+  "format": 1,
+  "message": "canvas-core depends on another crate of the workspace",
+  "name": "core-standalone",
+  "severity": "must",
+  "spec": {
+    "kind": "edge-filter",
+    "unless": [
+      {
+        "dst_under": "canvas-core-core-model"
+      }
+    ],
+    "when": [
+      {
+        "edge_kind": "depends",
+        "src_under": "canvas-core-core-model"
+      }
+    ]
+  }
+}

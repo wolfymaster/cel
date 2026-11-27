@@ -1,0 +1,7 @@
+{
+  "from": "inv-one-git-runner",
+  "id": "inv-one-git-runner-constrains-canvas-app-application",
+  "kind": "constrains",
+  "label": "",
+  "to": "canvas-app-application"
+}
