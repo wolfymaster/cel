@@ -11,10 +11,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use canvas_app::{
-    BackendId, BranchName, ChoiceFile, ConfigOrigin, ElementConflict, Expected, Freshness, LayerRecord, LockId,
-    LockInfo, LockMode, ModelAt, ModelStore, PullOutcome, PullReport, PushOutcome, ResolvedStore, Serial, StateMeta,
-    Status, StoreEnv, StoreRegistry, StoreSpec, StoredModel, SyncState, Syncer, WriteRequest, display_location,
-    load_store_choice, set_store_choice,
+    BackendId, BranchName, ChoiceFile, ConfigOrigin, ElementConflict, Expected, Freshness, LayerListing, LayerRecord,
+    LocalDirStore, LockId, LockInfo, LockMode, ModelAt, ModelStore, PullOutcome, PullReport, PushOutcome,
+    ResolvedStore, Serial, StateMeta, Status, StoreEnv, StoreRegistry, StoreSpec, StoredModel, SyncState, Syncer,
+    WriteRequest, display_location, load_store_choice, set_store_choice,
 };
 use canvas_rules::EngineRegistry;
 use serde_json::{Value, json};
@@ -25,8 +25,8 @@ use crate::repo::Repo;
 use crate::report::Reporter;
 use crate::{print_json, print_text};
 
-/// Marker file of a local-dir store, which `import` requires so a stray directory is not read.
-const LOCAL_DIR_MARKER: &str = "canvas-store.json";
+/// Hex digits of a commit id shown to a person.
+const SHORT_COMMIT_LEN: usize = 8;
 
 /// `text` with control characters replaced, so a hostile remote cannot move the cursor or retitle
 /// the terminal through a lock owner or a conflict target.
@@ -60,11 +60,21 @@ fn open_store(repo: &Repo, resolved: &ResolvedStore) -> Result<std::sync::Arc<dy
 /// that does not open is reported, with exit 1, after the facts that do not need it.
 pub fn backend_show(
     repo: &Repo,
-    resolved: &ResolvedStore,
+    store_flag: Option<&StoreSpec>,
+    repo_flag: bool,
     env: &StoreEnv,
     out: &mut dyn Write,
     reporter: &Reporter,
 ) -> Result<u8, Error> {
+    let resolved = &if repo_flag {
+        ResolvedStore {
+            spec: StoreSpec::new(BackendId::IN_REPO.as_str(), "")?,
+            origin: ConfigOrigin::Flag,
+            working_copy: None,
+        }
+    } else {
+        load_store_choice(store_flag, repo.canvas_repo(), env)?
+    };
     let home = env.home.as_deref();
     let origin = match &resolved.origin {
         ConfigOrigin::Flag => "the --store or --repo flag".to_owned(),
@@ -261,7 +271,10 @@ fn freshness_text(freshness: &Freshness) -> String {
         Freshness::Current => "the model describes the code at HEAD".to_owned(),
         Freshness::Behind { commits } => format!("the code is {commits} commit(s) ahead of what the model describes"),
         Freshness::Rebased { equivalent } => {
-            format!("the model describes a commit that was rebased (now {})", &equivalent[..equivalent.len().min(8)])
+            format!(
+                "the model describes a commit that was rebased (now {})",
+                equivalent.get(..SHORT_COMMIT_LEN).unwrap_or(equivalent)
+            )
         }
         Freshness::ForeignProject => "the model describes another project".to_owned(),
         Freshness::CommitMissing => "the commit the model describes is not in this clone".to_owned(),
@@ -273,7 +286,7 @@ fn freshness_text(freshness: &Freshness) -> String {
 fn lock_json(lock: &LockInfo) -> Value {
     json!({
         "id": lock.id.as_str(),
-        "owner": tame(&lock.owner),
+        "owner": lock.owner,
         "operation": lock.operation.to_string(),
         "created_ms": lock.created_ms,
         "expires_ms": lock.expires_ms,
@@ -295,7 +308,7 @@ fn status_json(branch: &BranchName, status: &Status) -> Value {
         "lock": status.lock.as_ref().map(lock_json),
         "lock_mode": lock_mode_name(status.lock_mode),
         "conflicts": status.conflicts.iter().map(|c| json!({
-            "target": tame(&c.target.to_string()),
+            "target": c.target.to_string(),
             "ours": c.ours.to_string(),
             "theirs": c.theirs.to_string(),
         })).collect::<Vec<_>>(),
@@ -397,7 +410,49 @@ pub fn export(repo: &Repo, dir: &Path, out: &mut dyn Write, reporter: &Reporter)
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(source) => return Err(Error::Io { path: dir, source }),
     }
-    let target = open_local_dir(repo, &dir)?;
+    // Built beside `dir` and renamed into place at the end, so a failure leaves nothing behind that
+    // looks like a finished export.
+    let parent = dir.parent().ok_or_else(|| Error::Usage(format!("{} has no parent directory", dir.display())))?;
+    fs::create_dir_all(parent).map_err(|source| Error::Io { path: parent.to_path_buf(), source })?;
+    let staging = parent.join(format!(".canvas-export-{}", repo.services().lineage()));
+    let exported = write_export(repo, &staging, reporter);
+    let finished = exported.and_then(|exported| {
+        fs::rename(&staging, &dir).map_err(|source| Error::Io { path: dir.clone(), source })?;
+        Ok(exported)
+    });
+    let exported = finished.inspect_err(|_| {
+        // Best effort: the error being returned is the one worth reading, and the staging
+        // directory is ours alone.
+        let _ = fs::remove_dir_all(&staging);
+    })?;
+    print_text(
+        out,
+        &format!(
+            "exported {} branch(es) and {} layer record(s) to {}\n",
+            exported.branches,
+            exported.records,
+            dir.display()
+        ),
+    )?;
+    if exported.unreadable.is_empty() {
+        return Ok(EXIT_OK);
+    }
+    for name in &exported.unreadable {
+        reporter.error(&format!("layer record {} was not exported", tame(name)));
+    }
+    Ok(EXIT_FINDINGS)
+}
+
+/// What an export wrote, and what it had to leave behind.
+struct Exported {
+    branches: usize,
+    records: usize,
+    /// Layer records that could not be read, with why.
+    unreadable: Vec<String>,
+}
+
+fn write_export(repo: &Repo, staging: &Path, reporter: &Reporter) -> Result<Exported, Error> {
+    let target = open_local_dir(repo, staging)?;
     // One lineage for every branch of a source that keeps none, so the copies belong together.
     let lineage = repo.services().lineage();
     let branches = model_branches(repo)?;
@@ -418,26 +473,25 @@ pub fn export(repo: &Repo, dir: &Path, out: &mut dyn Write, reporter: &Reporter)
             when_ms: repo.services().now_millis(),
         })?;
     }
-    let records = copy_layers(repo.store().as_ref(), target.as_ref(), reporter)?;
-    print_text(
-        out,
-        &format!("exported {} branch(es) and {records} layer record(s) to {}\n", branches.len(), dir.display()),
-    )?;
-    Ok(EXIT_OK)
+    let listing = repo.store().layer_store()?.list()?;
+    let unreadable = unreadable_records(&listing, reporter);
+    let layers = target.layer_store()?;
+    for record in &listing.records {
+        layers.put(LayerRecord { version: 0, ..record.clone() })?;
+    }
+    Ok(Exported { branches: branches.len(), records: listing.records.len(), unreadable })
 }
 
-/// Copies every readable layer record of `from` into `to`, which must not have them. Records that
-/// cannot be read are reported and left behind.
-fn copy_layers(from: &dyn ModelStore, to: &dyn ModelStore, reporter: &Reporter) -> Result<usize, Error> {
-    let listing = from.layer_store()?.list()?;
-    for (name, error) in &listing.unreadable {
-        reporter.warn(&format!("layer record {} was not copied: {error}", tame(name)));
-    }
-    let target = to.layer_store()?;
-    for record in &listing.records {
-        target.put(LayerRecord { version: 0, ..record.clone() })?;
-    }
-    Ok(listing.records.len())
+/// Names the records of `listing` that could not be read, each with why, and returns the names.
+fn unreadable_records(listing: &LayerListing, reporter: &Reporter) -> Vec<String> {
+    listing
+        .unreadable
+        .iter()
+        .map(|(name, error)| {
+            reporter.warn(&format!("layer record {} cannot be read: {error}", tame(name)));
+            name.clone()
+        })
+        .collect()
 }
 
 /// What an import does with one branch.
@@ -460,10 +514,12 @@ pub fn import(
     reporter: &Reporter,
 ) -> Result<u8, Error> {
     let dir = absolute(dir)?;
-    if !dir.join(LOCAL_DIR_MARKER).is_file() {
-        return Err(Error::Usage(format!("{} is not a canvas local-dir store (no {LOCAL_DIR_MARKER})", dir.display())));
-    }
-    let source = open_local_dir(repo, &dir)?;
+    let source = LocalDirStore::open_existing(
+        repo.canvas_repo(),
+        &dir.display().to_string(),
+        repo.store_config().clone(),
+        repo.services().clone(),
+    )?;
     let source_branches = source.branches()?;
     if source_branches.is_empty() {
         return Err(Error::Usage(format!("{} holds no model to import", dir.display())));
@@ -494,9 +550,7 @@ pub fn import(
         }
     }
     let source_layers = source.layer_store()?.list()?;
-    for (name, error) in &source_layers.unreadable {
-        reporter.warn(&format!("layer record {} was not imported: {error}", tame(name)));
-    }
+    let skipped = unreadable_records(&source_layers, reporter);
     let layers = store.layer_store()?;
     let mut layer_plan = Vec::new();
     for record in &source_layers.records {
@@ -510,32 +564,62 @@ pub fn import(
         }
     }
     if !refused.is_empty() {
-        let list: String = refused.iter().map(|line| format!("\n  {}", tame(line))).collect();
+        let list: String = refused.iter().map(|line| format!("\n  {line}")).collect();
         return Err(Error::Refused(format!("nothing was imported:{list}")));
     }
-    let mut text = String::new();
+    let engines = EngineRegistry::with_defaults()?;
+    let syncer = Syncer::new(store.as_ref(), repo.canvas_repo(), repo.services(), repo.store_config(), &engines, owner);
+    let mut landed = String::new();
+    let applied = apply_import(repo, &syncer, plan, layer_plan, replace, &mut landed);
+    // What landed is shown even when a later step failed: the import is not atomic.
+    print_text(out, &landed)?;
+    applied?;
+    for name in &skipped {
+        reporter.error(&format!("layer record {} was not imported", tame(name)));
+    }
+    Ok(if skipped.is_empty() { EXIT_OK } else { EXIT_FINDINGS })
+}
+
+/// Writes each planned branch and layer record, and notes in `landed` what was done as it goes.
+fn apply_import(
+    repo: &Repo,
+    syncer: &Syncer<'_>,
+    plan: Vec<(BranchName, StoredModel, BranchPlan)>,
+    layer_plan: Vec<LayerRecord>,
+    replace: bool,
+    landed: &mut String,
+) -> Result<(), Error> {
+    let store = repo.store();
+    let has_remote = store.remote().is_some();
     for (branch, incoming, how) in plan {
-        let verb = match &how {
-            BranchPlan::Create => "created",
-            BranchPlan::Replace(_) => "replaced",
-            BranchPlan::Same => "unchanged",
-        };
-        text.push_str(&format!("{branch}: {verb}\n"));
         let existing = match how {
-            BranchPlan::Same => continue,
+            BranchPlan::Same => {
+                // Importing what is already here with --replace is how "keep mine" settles the
+                // conflicts of a pull.
+                let settled = if replace && has_remote { syncer.resolve(&branch)? } else { 0 };
+                match settled {
+                    0 => landed.push_str(&format!("{branch}: unchanged\n")),
+                    n => landed.push_str(&format!("{branch}: unchanged, {n} conflict(s) marked resolved\n")),
+                }
+                continue;
+            }
             BranchPlan::Create => None,
             BranchPlan::Replace(found) => Some(found),
         };
         write_imported(repo, &branch, &incoming, existing.as_ref())?;
-        if existing.is_some() && store.remote().is_some() {
-            with_syncer(repo, owner, |syncer, _| Ok(syncer.resolve(&branch)?))?;
+        let verb = if existing.is_some() { "replaced" } else { "created" };
+        landed.push_str(&format!("{branch}: {verb}\n"));
+        if existing.is_some() && has_remote {
+            syncer.resolve(&branch)?;
         }
     }
+    let layers = store.layer_store()?;
     for record in layer_plan {
+        let name = record.name.clone();
         layers.put(record)?;
+        landed.push_str(&format!("layer {}: stored\n", tame(&name)));
     }
-    print_text(out, &text)?;
-    Ok(EXIT_OK)
+    Ok(())
 }
 
 /// Stores `incoming` as a new local version of `branch`: the lineage of what is stored (else the

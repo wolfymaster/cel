@@ -69,6 +69,8 @@ pub struct StoreEnv {
     pub config_home: Option<PathBuf>,
     pub data_home: Option<PathBuf>,
     pub home: Option<PathBuf>,
+    /// The login name (`USER`, else `USERNAME`), for what a lock says about who holds it.
+    pub user: Option<String>,
 }
 
 impl StoreEnv {
@@ -76,10 +78,18 @@ impl StoreEnv {
         Self::from_lookup(&|name| std::env::var_os(name))
     }
 
-    /// Reads `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `HOME`; a relative value is ignored, as the XDG rules say.
+    /// Reads `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `HOME` and the login name; a relative value is ignored, as the XDG rules say.
     pub fn from_lookup(get: &dyn Fn(&str) -> Option<OsString>) -> Self {
         let absolute = |name: &str| get(name).map(PathBuf::from).filter(|path| path.is_absolute());
-        Self { config_home: absolute("XDG_CONFIG_HOME"), data_home: absolute("XDG_DATA_HOME"), home: absolute("HOME") }
+        let user = ["USER", "USERNAME"]
+            .into_iter()
+            .find_map(|name| get(name).and_then(|value| value.into_string().ok()).filter(|value| !value.is_empty()));
+        Self {
+            config_home: absolute("XDG_CONFIG_HOME"),
+            data_home: absolute("XDG_DATA_HOME"),
+            home: absolute("HOME"),
+            user,
+        }
     }
 
     fn user_config_path(&self) -> Option<PathBuf> {
@@ -605,6 +615,17 @@ mod tests {
         let env = lookup(&[("XDG_CONFIG_HOME", "/cfg"), ("HOME", "/home/me")]);
         assert_eq!(env.user_config_path(), Some(PathBuf::from("/cfg/canvas/stores.toml")));
         assert_eq!(lookup(&[]).user_config_path(), None);
+    }
+
+    #[test]
+    fn test_store_env_takes_the_login_name_from_user_then_username() {
+        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
+            StoreEnv::from_lookup(&move |name| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| OsString::from(v)))
+        };
+        assert_eq!(lookup(&[("USER", "ada"), ("USERNAME", "other")]).user.as_deref(), Some("ada"));
+        assert_eq!(lookup(&[("USER", ""), ("USERNAME", "grace")]).user.as_deref(), Some("grace"));
+        assert_eq!(lookup(&[("USERNAME", "grace")]).user.as_deref(), Some("grace"));
+        assert_eq!(lookup(&[]).user, None);
     }
 
     #[test]

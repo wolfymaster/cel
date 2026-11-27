@@ -209,6 +209,21 @@ impl LocalDirStore {
         Ok(store)
     }
 
+    /// Like `new`, for a directory that must already be a canvas store: fails with `StoreLayout`
+    /// when it has no marker, whether it is missing, empty or something else.
+    pub fn open_existing(
+        project: &GitRepo,
+        location: &str,
+        config: StoreConfig,
+        services: Services,
+    ) -> Result<Self, Error> {
+        let store = Self::new(project, location, config, services)?;
+        if read_state_file(&store.marker_path())?.is_none() {
+            return Err(layout_error(&store.root, format!("not a canvas store: it has no {MARKER_FILE}")));
+        }
+        Ok(store)
+    }
+
     fn marker_path(&self) -> PathBuf {
         self.root.join(MARKER_FILE)
     }

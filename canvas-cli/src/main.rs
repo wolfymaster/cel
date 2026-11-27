@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-use canvas_app::Services;
+use canvas_app::{Services, StoreEnv};
 use canvas_cli::{Cli, Reporter, run};
 use clap::Parser;
 
@@ -17,7 +17,8 @@ fn main() -> ExitCode {
         }
     };
     let mut out = std::io::stdout().lock();
-    match run(&cli, &mut out, &reporter, services) {
+    let env = StoreEnv::from_process();
+    match run(&cli, &mut out, &reporter, services, &env) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             reporter.error(&e.to_string());

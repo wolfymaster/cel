@@ -47,7 +47,8 @@ impl Dev {
     /// Changes the model through the library, as a curation run would.
     fn edit(&self, change: impl FnOnce(&mut Model)) {
         let home = self.home.path().to_path_buf();
-        let env = StoreEnv { config_home: Some(home.clone()), data_home: Some(home.clone()), home: Some(home) };
+        let env =
+            StoreEnv { config_home: Some(home.clone()), data_home: Some(home.clone()), home: Some(home), user: None };
         let spec: StoreSpec = self.spec.parse().expect("spec");
         let repo = Repo::open_resolved(&self.project, Some(&spec), None, &env, Services::system().expect("services"))
             .expect("open");
@@ -64,7 +65,8 @@ impl Dev {
 
     fn repo(&self) -> Repo {
         let home = self.home.path().to_path_buf();
-        let env = StoreEnv { config_home: Some(home.clone()), data_home: Some(home.clone()), home: Some(home) };
+        let env =
+            StoreEnv { config_home: Some(home.clone()), data_home: Some(home.clone()), home: Some(home), user: None };
         let spec: StoreSpec = self.spec.parse().expect("spec");
         Repo::open_resolved(&self.project, Some(&spec), None, &env, Services::system().expect("services"))
             .expect("open")
@@ -557,4 +559,71 @@ fn test_layer_records_both_sides_advanced_are_reported_and_model_pushes_keep_wor
         b.ok(&["push"]);
         a.ok(&["pull"]);
     }
+}
+
+#[test]
+fn test_import_replace_of_an_unchanged_export_keeps_mine_and_settles_the_conflicts() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let (a, b) = shared_base(parent.path(), sidecar);
+    a.edit(|m| set_node(m, "beta", "Beta by A"));
+    a.ok(&["push"]);
+    b.edit(|m| set_node(m, "beta", "Beta by B"));
+    assert_eq!(b.run(&["pull"]).code, 1);
+
+    let dir = parent.path().join("keep-mine");
+    export_of(&b, &dir);
+    let kept = b.ok(&["import", "--replace", dir.to_str().expect("utf8")]);
+    assert!(kept.stdout.contains("1 conflict(s) marked resolved"), "{}", kept.stdout);
+    assert_eq!(status_json(&b, false)["conflicts"], serde_json::json!([]));
+    b.ok(&["push"]);
+}
+
+/// A draft layer record whose commit holds nothing, which no layer store can read.
+fn plant_broken_record(project: &Fixture) {
+    let empty = project.git(&["hash-object", "-t", "tree", "-w", "--stdin", "--literally"]);
+    let commit = project.git(&["commit-tree", empty.trim(), "-m", "broken"]);
+    project.git(&["update-ref", "refs/canvas/drafts/broken", commit.trim()]);
+}
+
+#[test]
+fn test_export_exits_one_and_names_the_layer_records_it_could_not_read() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let project = in_repo_project();
+    plant_broken_record(&project);
+    let dir = parent.path().join("out");
+    let run = project.canvas(&["export", dir.to_str().expect("utf8")]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("broken") && run.stderr.contains("was not exported"), "{}", run.stderr);
+    assert!(dir.join("layers/idea").is_dir(), "the readable record is still exported");
+    let leftovers: Vec<_> = fs::read_dir(parent.path()).expect("read").flatten().map(|e| e.file_name()).collect();
+    assert_eq!(leftovers, ["out"], "no staging directory is left beside the export");
+}
+
+#[test]
+fn test_import_exits_one_and_names_the_layer_records_it_skipped() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let project = in_repo_project();
+    let dir = parent.path().join("out");
+    assert_eq!(project.canvas(&["export", dir.to_str().expect("utf8")]).code, 0);
+    let record = dir.join("layers/idea/v1/record.json");
+    fs::write(&record, "not json").expect("corrupt");
+
+    let fresh = ts_repo();
+    let run = fresh.canvas(&["import", dir.to_str().expect("utf8")]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("idea") && run.stderr.contains("was not imported"), "{}", run.stderr);
+    assert!(run.stdout.contains("main: created"), "the model still lands: {}", run.stdout);
+}
+
+#[test]
+fn test_import_of_a_directory_that_is_not_a_store_is_refused_before_anything_is_read() {
+    let project = in_repo_project();
+    let stray = tempfile::tempdir().expect("temp dir");
+    let empty = project.canvas(&["import", stray.path().to_str().expect("utf8")]);
+    assert_eq!(empty.code, 2, "{}{}", empty.stdout, empty.stderr);
+    assert!(empty.stderr.contains("canvas-store.json"), "{}", empty.stderr);
+    fs::write(stray.path().join("notes.txt"), "x").expect("write");
+    let full = project.canvas(&["import", stray.path().to_str().expect("utf8")]);
+    assert_eq!(full.code, 2, "{}{}", full.stdout, full.stderr);
+    assert!(full.stderr.contains("not a canvas store"), "{}", full.stderr);
 }

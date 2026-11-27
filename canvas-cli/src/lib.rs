@@ -27,9 +27,7 @@ pub mod sync;
 use std::io::Write;
 use std::path::Path;
 
-use canvas_app::{
-    BackendId, BranchName, ConfigOrigin, ResolvedStore, Services, StoreEnv, StoreSpec, load_store_choice,
-};
+use canvas_app::{BranchName, Services, StoreEnv, StoreSpec};
 
 use canvas_core::format_schemas;
 use serde::Serialize;
@@ -40,6 +38,9 @@ pub use repo::Repo;
 pub use report::Reporter;
 
 use crate::cli::{BackendCommand, InvariantsCommand};
+
+/// Who locks are taken as when the environment names nobody.
+const FALLBACK_LOCK_OWNER: &str = "canvas";
 use crate::diff::DiffFormat;
 use crate::exit::{EXIT_FINDINGS, EXIT_OK};
 
@@ -56,29 +57,25 @@ fn print_text(out: &mut dyn Write, text: &str) -> Result<(), Error> {
 
 /// Runs one command. Results go to `out`, diagnostics to `reporter`. Returns the exit code the
 /// command earned: 0, or 1 when it found problems; failures to run are errors.
-pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter, services: Services) -> Result<u8, Error> {
+pub fn run(
+    cli: &Cli,
+    out: &mut dyn Write,
+    reporter: &Reporter,
+    services: Services,
+    env: &StoreEnv,
+) -> Result<u8, Error> {
     if let Command::Schema(args) = &cli.command {
         return schema(args.kind, out);
     }
-    let env = StoreEnv::from_process();
     let store: Option<StoreSpec> = cli.store.as_deref().map(str::parse).transpose()?;
     if let Command::Backend { command } = &cli.command {
         // Choosing a store must work while the chosen one is broken, so the store is not opened.
         let project = Repo::open(cli.repo.as_deref().or(cli.project.as_deref()).unwrap_or(Path::new(".")), services)?;
         return match command {
             BackendCommand::Show => {
-                let resolved = if cli.repo.is_some() {
-                    ResolvedStore {
-                        spec: StoreSpec::new(BackendId::IN_REPO.as_str(), "")?,
-                        origin: ConfigOrigin::Flag,
-                        working_copy: None,
-                    }
-                } else {
-                    load_store_choice(store.as_ref(), project.canvas_repo(), &env)?
-                };
-                remote::backend_show(&project, &resolved, &env, out, reporter)
+                remote::backend_show(&project, store.as_ref(), cli.repo.is_some(), env, out, reporter)
             }
-            BackendCommand::Set(args) => remote::backend_set(&project, &args.spec, args.committed, &env, out),
+            BackendCommand::Set(args) => remote::backend_set(&project, &args.spec, args.committed, env, out),
         };
     }
     let repo = match &cli.repo {
@@ -89,12 +86,12 @@ pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter, services: Servic
                 cli.project.as_deref().unwrap_or(Path::new(".")),
                 store.as_ref(),
                 branch,
-                &env,
+                env,
                 services,
             )?
         }
     };
-    let owner = lock_owner();
+    let owner = lock_owner(env, reporter);
     match &cli.command {
         Command::Init => {
             // First, so running init again in a repository that already has a model still ensures
@@ -199,8 +196,11 @@ pub fn run(cli: &Cli, out: &mut dyn Write, reporter: &Reporter, services: Servic
 
 /// Who a lock on a shared model is taken as: the login name, so a teammate who finds it knows whom
 /// to ask.
-fn lock_owner() -> String {
-    std::env::var("USER").ok().filter(|name| !name.is_empty()).unwrap_or_else(|| "canvas".to_owned())
+fn lock_owner(env: &StoreEnv, reporter: &Reporter) -> String {
+    env.user.clone().unwrap_or_else(|| {
+        reporter.note(&format!("no login name in USER or USERNAME: locks are taken as {FALLBACK_LOCK_OWNER}"));
+        FALLBACK_LOCK_OWNER.to_owned()
+    })
 }
 
 /// Prints one schema, or all of them as one JSON object keyed by kind.
