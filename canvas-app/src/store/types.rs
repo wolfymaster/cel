@@ -20,6 +20,7 @@ use crate::repo::{TreeHash, check_repo_path};
 pub type CanvasFiles = BTreeMap<String, String>;
 
 const LINEAGE_HEX_LEN: usize = 32;
+const LOCK_ID_HEX_LEN: usize = 32;
 const LINEAGE_BYTES: usize = LINEAGE_HEX_LEN / 2;
 /// Longest accepted content id or revision: a 64-digit git object id with room to spare.
 const MAX_TOKEN_LEN: usize = 128;
@@ -527,7 +528,7 @@ impl FromStr for LockId {
     type Err = Error;
 
     fn from_str(input: &str) -> Result<Self, Error> {
-        if input.len() != LINEAGE_HEX_LEN || !input.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+        if input.len() != LOCK_ID_HEX_LEN || !input.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
             return Err(invalid_value("lock id", input, "must be 32 lowercase hex digits"));
         }
         Ok(Self(input.to_owned()))
@@ -540,6 +541,60 @@ impl fmt::Display for LockId {
     }
 }
 
+/// What a lock holder is doing, shown to anyone who finds the lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockOperation {
+    Pull,
+    Push,
+}
+
+impl FromStr for LockOperation {
+    type Err = Error;
+
+    fn from_str(input: &str) -> Result<Self, Error> {
+        match input {
+            "pull" => Ok(Self::Pull),
+            "push" => Ok(Self::Push),
+            _ => Err(invalid_value("lock operation", input, "must be pull or push")),
+        }
+    }
+}
+
+impl fmt::Display for LockOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Pull => "pull",
+            Self::Push => "push",
+        })
+    }
+}
+
+/// What a remote's lock object carries to tell one holding of it from the next, like an etag: it
+/// changes whenever the lock is taken or taken over. Opaque; only the remote interprets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockVersion(String);
+
+impl LockVersion {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for LockVersion {
+    type Err = Error;
+
+    fn from_str(input: &str) -> Result<Self, Error> {
+        check_token("lock version", input)?;
+        Ok(Self(input.to_owned()))
+    }
+}
+
+impl fmt::Display for LockVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// A lock a remote holds on one branch's model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockInfo {
@@ -547,10 +602,12 @@ pub struct LockInfo {
     pub branch: BranchName,
     /// Who took it. Untrusted text on a shared remote: escape it before showing it.
     pub owner: String,
-    /// What the holder is doing (`pull`, `push`).
-    pub operation: String,
+    pub operation: LockOperation,
     pub created_ms: u64,
     pub expires_ms: u64,
+    /// Taking over an expired lock and releasing a lock are conditional on this: they act only on
+    /// the lock that still carries the version the caller saw.
+    pub version: LockVersion,
 }
 
 /// A request to take the lock on `branch`: held until `now_ms + ttl` unless released first.
@@ -559,7 +616,7 @@ pub struct LockRequest<'a> {
     pub id: &'a LockId,
     pub branch: &'a BranchName,
     pub owner: &'a str,
-    pub operation: &'a str,
+    pub operation: LockOperation,
     pub now_ms: u64,
     pub ttl: Duration,
 }
@@ -582,16 +639,6 @@ pub enum ConflictChange {
     Removed,
 }
 
-impl ConflictChange {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Added => "added",
-            Self::Modified => "modified",
-            Self::Removed => "removed",
-        }
-    }
-}
-
 impl FromStr for ConflictChange {
     type Err = Error;
 
@@ -607,7 +654,11 @@ impl FromStr for ConflictChange {
 
 impl fmt::Display for ConflictChange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        f.write_str(match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Removed => "removed",
+        })
     }
 }
 
@@ -848,6 +899,17 @@ mod tests {
                 assert_eq!(target.to_string(), text);
             }
         }
+    }
+
+    #[test]
+    fn test_lock_operation_and_version_parse_their_own_text_only() {
+        for operation in [LockOperation::Pull, LockOperation::Push] {
+            assert_eq!(operation.to_string().parse::<LockOperation>().unwrap(), operation);
+        }
+        assert!(matches!("delete".parse::<LockOperation>(), Err(Error::InvalidStoreValue { .. })));
+        assert!(matches!("".parse::<LockVersion>(), Err(Error::InvalidStoreValue { .. })));
+        assert!(matches!("a b".parse::<LockVersion>(), Err(Error::InvalidStoreValue { .. })));
+        assert_eq!("v1".parse::<LockVersion>().unwrap().as_str(), "v1");
     }
 
     #[test]

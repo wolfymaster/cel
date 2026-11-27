@@ -8,8 +8,8 @@ use std::fs;
 
 use canvas_app::Lineage;
 use canvas_app::{
-    ConflictChange, ElementConflict, Error, Expected, LockId, LockMode, LockRequest, ModelAt, Pulled, Revision, Serial,
-    StateMeta, WorkingState, WriteRequest,
+    ConflictChange, ElementConflict, Error, Expected, LockId, LockMode, LockOperation, LockRequest, ModelAt, Pulled,
+    Revision, Serial, StateMeta, WorkingState, WriteRequest,
 };
 use common::remote_rig::{GitKind, Peer, bare_remote, git_peer, git_peer_named};
 use common::store_support::{branch, git_in, model_files, model_files_with_elements};
@@ -312,13 +312,22 @@ fn test_remote_locks_are_atomic_and_have_nothing_to_clear() {
             id: &id,
             branch: &on,
             owner: "me",
-            operation: "pull",
+            operation: LockOperation::Pull,
             now_ms: 1,
             ttl: std::time::Duration::from_secs(1),
         };
         assert!(remote.acquire(&request).expect("acquire").is_none(), "{name}");
         assert!(remote.current_lock(&on).expect("current").is_none(), "{name}");
-        remote.release(&id).expect("release");
+        let held = canvas_app::LockInfo {
+            id: id.clone(),
+            branch: on.clone(),
+            owner: "me".to_owned(),
+            operation: LockOperation::Pull,
+            created_ms: 1,
+            expires_ms: 2,
+            version: "v1".parse().expect("version"),
+        };
+        remote.release(&held).expect("release");
         let result = remote.force_unlock(&id);
         assert!(matches!(result, Err(Error::LocksAtomic { .. })), "{name}: {result:?}");
     }

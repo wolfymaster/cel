@@ -18,9 +18,9 @@ pub struct PushReceipt {
 
 /// A store's link to the place its models are shared.
 ///
-/// Reads of the remote's models never touch the network: `fetch` brings them local, and
-/// `read_remote` and `read_remote_at` serve what it brought. Everything that does touch the
-/// network says so. Revisions in this interface are the remote's own: what `read_remote` reports,
+/// `read_remote` never touches the network: `fetch` brings the remote's models local, and it
+/// serves what the last fetch (or push) saw. `read_remote_at` may ask the remote, so only a pull
+/// calls it. Everything that does touch the network says so. Revisions in this interface are the remote's own: what `read_remote` reports,
 /// what `push` returns and what `WorkingState` remembers.
 pub trait RemoteState: Send + Sync {
     fn lock_mode(&self) -> LockMode;
@@ -33,7 +33,9 @@ pub trait RemoteState: Send + Sync {
     fn read_remote(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error>;
 
     /// An older version of the remote's model, which a pull needs as the common ancestor of a
-    /// merge. `None` when it is gone; the merge then starts from an empty model.
+    /// merge. An online call: a backend that keeps its history remotely fetches it here, which is
+    /// why only a pull calls it. `None` when it is gone (a backend that prunes history); the merge
+    /// then has no base and treats every element only one side has as a conflict.
     fn read_remote_at(&self, branch: &BranchName, revision: &Revision) -> Result<Option<StoredModel>, Error>;
 
     /// Makes the local model of `branch` the very version `read_remote` sees, so local and remote
@@ -77,11 +79,13 @@ pub trait RemoteState: Send + Sync {
     ) -> Result<(), Error>;
 
     /// Takes the lock on `branch`. Fails with `RemoteLocked` while another holder's lock has not
-    /// expired. `Ok(None)` for an atomic store, which has no lock to take.
+    /// expired. An expired lock is taken over only if it still carries the version that was seen
+    /// expired, so two takeovers cannot both win. `Ok(None)` for an atomic store, which has no lock to take.
     fn acquire(&self, request: &LockRequest<'_>) -> Result<Option<LockInfo>, Error>;
 
-    /// Releases the lock `id`; releasing one that is gone (expired and taken over) succeeds.
-    fn release(&self, id: &LockId) -> Result<(), Error>;
+    /// Releases the lock `held`, if the lock is still at the version `held` carries; releasing
+    /// one that is gone, or expired and taken over by someone else, succeeds and touches nothing.
+    fn release(&self, held: &LockInfo) -> Result<(), Error>;
 
     /// The lock on `branch`, expired or not; `None` when there is none or the store is atomic.
     fn current_lock(&self, branch: &BranchName) -> Result<Option<LockInfo>, Error>;

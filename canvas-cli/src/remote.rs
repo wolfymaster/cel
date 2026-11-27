@@ -274,7 +274,7 @@ fn lock_json(lock: &LockInfo) -> Value {
     json!({
         "id": lock.id.as_str(),
         "owner": tame(&lock.owner),
-        "operation": tame(&lock.operation),
+        "operation": lock.operation.to_string(),
         "created_ms": lock.created_ms,
         "expires_ms": lock.expires_ms,
     })
@@ -296,8 +296,8 @@ fn status_json(branch: &BranchName, status: &Status) -> Value {
         "lock_mode": lock_mode_name(status.lock_mode),
         "conflicts": status.conflicts.iter().map(|c| json!({
             "target": tame(&c.target.to_string()),
-            "ours": c.ours.as_str(),
-            "theirs": c.theirs.as_str(),
+            "ours": c.ours.to_string(),
+            "theirs": c.theirs.to_string(),
         })).collect::<Vec<_>>(),
     })
 }
@@ -311,7 +311,7 @@ fn render_status(branch: &BranchName, status: &Status, now_ms: u64) -> String {
         Some(lock) => text.push_str(&format!(
             "lock: held by {} for {} (id {}), {}s left\n",
             tame(&lock.owner),
-            tame(&lock.operation),
+            lock.operation,
             lock.id,
             lock.expires_ms.saturating_sub(now_ms) / 1000
         )),
@@ -347,7 +347,7 @@ pub fn force_unlock(repo: &Repo, owner: &str, id: &str, out: &mut dyn Write) -> 
         cleared.id,
         cleared.branch,
         tame(&cleared.owner),
-        tame(&cleared.operation)
+        cleared.operation
     );
     print_text(out, &line)?;
     Ok(EXIT_OK)

@@ -42,8 +42,8 @@ pub use sync::{PullOutcome, PullReport, PushOutcome, PushReport, Status, SyncSta
 pub(crate) use types::strip_userinfo;
 pub use types::{
     BackendId, BranchName, CanvasFiles, ConflictChange, ConflictTarget, ContentId, Describes, ElementConflict,
-    Expected, Lineage, LockId, LockInfo, LockMode, LockRequest, ModelAt, ProjectIdentity, Pulled, Revision, Serial,
-    StateMeta, StoreSpec, StoredModel, WorkingState, WriteRequest,
+    Expected, Lineage, LockId, LockInfo, LockMode, LockOperation, LockRequest, LockVersion, ModelAt, ProjectIdentity,
+    Pulled, Revision, Serial, StateMeta, StoreSpec, StoredModel, WorkingState, WriteRequest,
 };
 
 #[cfg(test)]

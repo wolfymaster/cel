@@ -479,7 +479,7 @@ impl RemoteState for GitModelStore {
         Ok(None)
     }
 
-    fn release(&self, _id: &LockId) -> Result<(), Error> {
+    fn release(&self, _held: &LockInfo) -> Result<(), Error> {
         self.remote_config()?;
         Ok(())
     }

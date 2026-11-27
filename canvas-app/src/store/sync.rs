@@ -12,8 +12,8 @@ use super::model_merge::{Keep, merge_models, take_theirs};
 use super::remote::RemoteState;
 use super::staleness::{Freshness, freshness};
 use super::types::{
-    BranchName, CanvasFiles, ElementConflict, Expected, LockId, LockInfo, LockMode, LockRequest, ModelAt, Pulled,
-    Revision, StateMeta, StoredModel, WorkingState, WriteRequest,
+    BranchName, CanvasFiles, ElementConflict, Expected, LockId, LockInfo, LockMode, LockOperation, LockRequest,
+    ModelAt, Pulled, Revision, StateMeta, StoredModel, WorkingState, WriteRequest,
 };
 use crate::config::StoreConfig;
 use crate::error::Error;
@@ -188,7 +188,7 @@ impl<'a> Syncer<'a> {
         &self,
         remote: &dyn RemoteState,
         branch: &BranchName,
-        operation: &str,
+        operation: LockOperation,
         work: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
         let id: LockId = self.services.token().parse()?;
@@ -202,10 +202,10 @@ impl<'a> Syncer<'a> {
         };
         let held = remote.acquire(&request)?;
         let result = work();
-        if held.is_none() {
+        let Some(held) = held else {
             return result;
-        }
-        match (result, remote.release(&id)) {
+        };
+        match (result, remote.release(&held)) {
             (Ok(value), Ok(())) => Ok(value),
             (Ok(_), Err(released)) => Err(released),
             (Err(failed), _) => Err(failed),
@@ -273,7 +273,7 @@ impl<'a> Syncer<'a> {
     pub fn pull(&self, branch: &BranchName, take_theirs: bool) -> Result<PullReport, Error> {
         let remote = self.remote()?;
         let keep = if take_theirs { Keep::Theirs } else { Keep::Ours };
-        self.locked(remote, branch, "pull", || self.pull_locked(remote, branch, keep))
+        self.locked(remote, branch, LockOperation::Pull, || self.pull_locked(remote, branch, keep))
     }
 
     fn pull_locked(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
@@ -440,7 +440,7 @@ impl<'a> Syncer<'a> {
     /// for a remote model of another history. A model deleted here is deleted on the remote.
     pub fn push(&self, branch: &BranchName) -> Result<PushReport, Error> {
         let remote = self.remote()?;
-        self.locked(remote, branch, "push", || self.push_locked(remote, branch))
+        self.locked(remote, branch, LockOperation::Push, || self.push_locked(remote, branch))
     }
 
     fn push_locked(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<PushReport, Error> {

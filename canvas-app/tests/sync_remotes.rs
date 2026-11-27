@@ -7,8 +7,9 @@ mod common;
 use std::time::Duration;
 
 use canvas_app::{
-    BranchName, CanvasFiles, ConflictChange, Error, Expected, LayerOrigin, LayerRecord, LockId, LockRequest, ModelAt,
-    PullOutcome, PushOutcome, StateMeta, StoredModel, SyncState, Syncer, WorkingState, WriteRequest,
+    BranchName, CanvasFiles, ConflictChange, Error, Expected, LayerOrigin, LayerRecord, LockId, LockOperation,
+    LockRequest, ModelAt, PullOutcome, PushOutcome, StateMeta, StoredModel, SyncState, Syncer, WorkingState,
+    WriteRequest,
 };
 use canvas_core::{LifecycleState, deserialize_canvas, serialize_canvas};
 use canvas_rules::EngineRegistry;
@@ -373,7 +374,7 @@ fn test_remote_locks_contend_expire_and_can_be_forced() {
                 id: &id,
                 branch: &dev.main,
                 owner: "a",
-                operation: "push",
+                operation: LockOperation::Push,
                 now_ms: dev.peer.services.now_millis(),
                 ttl,
             };
@@ -764,4 +765,23 @@ fn test_remote_working_state_is_saved_only_over_what_was_read() {
         assert!(matches!(lost, Err(Error::WorkingStateChanged { .. })), "{name}: {lost:?}");
         assert_eq!(remote.working_state(&a.main).expect("state"), settled, "{name}: nothing was lost");
     }
+}
+
+#[test]
+fn test_remote_a_lock_is_released_and_taken_over_only_at_the_version_seen() {
+    let (_world, a, b) = synced(WorldKind::Fake);
+    let remote = a.peer.store.remote().expect("remote");
+    let ttl = Duration::from_secs(60);
+    let id_a: LockId = a.peer.services.lineage().to_string().parse().expect("id");
+    let id_b: LockId = b.peer.services.lineage().to_string().parse().expect("id");
+    let request =
+        |id, owner, now_ms| LockRequest { id, branch: &a.main, owner, operation: LockOperation::Push, now_ms, ttl };
+    let first = remote.acquire(&request(&id_a, "a", 1_000)).expect("acquire").expect("explicit lock");
+    // The first lock expires and b takes it over; a's late release must not clear b's lock.
+    let second = remote.acquire(&request(&id_b, "b", 1_000 + 61_000)).expect("takeover").expect("lock");
+    assert_ne!(first.version, second.version);
+    remote.release(&first).expect("a releases what is no longer its own");
+    assert_eq!(remote.current_lock(&a.main).expect("lock"), Some(second.clone()));
+    remote.release(&second).expect("b releases");
+    assert_eq!(remote.current_lock(&a.main).expect("lock"), None);
 }

@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use canvas_app::{
     BackendId, BranchName, ContentId, Error, Expected, InMemoryLayerStore, LayerStore, LockId, LockInfo, LockMode,
-    LockRequest, ModelAt, ModelStore, PushReceipt, RemoteState, Revision, StateMeta, StoredModel, WorkingState,
-    WriteRequest, check_canvas_files,
+    LockRequest, LockVersion, ModelAt, ModelStore, PushReceipt, RemoteState, Revision, StateMeta, StoredModel,
+    WorkingState, WriteRequest, check_canvas_files,
 };
 
 #[derive(Clone)]
@@ -46,6 +46,8 @@ struct RemoteInner {
     /// The last version number issued per branch, so a deleted model's numbers are not reused.
     issued: BTreeMap<BranchName, u64>,
     locks: BTreeMap<BranchName, LockInfo>,
+    /// Counts lock takings, to give each its own version.
+    lock_takings: u64,
 }
 
 impl FakeRemote {
@@ -324,25 +326,31 @@ impl RemoteState for FakeStore {
             return Err(Error::RemoteLocked {
                 branch: request.branch.to_string(),
                 owner: held.owner.clone(),
-                operation: held.operation.clone(),
+                operation: held.operation.to_string(),
                 expires_ms: held.expires_ms,
             });
         }
         let ttl_ms = u64::try_from(request.ttl.as_millis()).expect("test ttls fit");
+        remote.lock_takings += 1;
+        let version: LockVersion = format!("v{}", remote.lock_takings).parse().expect("a valid token");
         let info = LockInfo {
             id: request.id.clone(),
             branch: request.branch.clone(),
             owner: request.owner.to_owned(),
-            operation: request.operation.to_owned(),
+            operation: request.operation,
             created_ms: request.now_ms,
             expires_ms: request.now_ms + ttl_ms,
+            version,
         };
         remote.locks.insert(request.branch.clone(), info.clone());
         Ok(Some(info))
     }
 
-    fn release(&self, id: &LockId) -> Result<(), Error> {
-        self.remote_handle()?.lock().locks.retain(|_, held| held.id != *id);
+    fn release(&self, held: &LockInfo) -> Result<(), Error> {
+        let mut remote = self.remote_handle()?.lock();
+        if remote.locks.get(&held.branch).is_some_and(|current| current.version == held.version) {
+            remote.locks.remove(&held.branch);
+        }
         Ok(())
     }
 
