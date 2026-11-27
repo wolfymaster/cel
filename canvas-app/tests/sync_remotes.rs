@@ -590,3 +590,22 @@ fn test_remote_adopting_the_remote_model_names_the_same_revision() {
         assert_eq!(b.model().expect("model").revision, a.model().expect("model").revision, "{}", kind.name());
     }
 }
+
+#[test]
+fn test_remote_deleting_a_model_that_was_never_pulled_leaves_the_remote_alone() {
+    for kind in WorldKind::ALL {
+        let name = kind.name();
+        let world = World::new(kind);
+        let (a, b) = (Dev::new(world.peer(), "a", "topic"), Dev::new(world.peer(), "b", "topic"));
+        a.init("guide");
+        a.sync().push(&a.main).expect("push");
+        b.init("another guide");
+        assert_eq!(b.state(true), SyncState::Diverged, "{name}: b has seen the remote's model by now");
+        b.sync().delete(&b.main).expect("delete");
+        assert!(b.model().is_none(), "{name}");
+        assert_eq!(b.state(true), SyncState::RemoteOnly, "{name}: nothing is waiting to be pushed");
+        let push = b.sync().push(&b.main);
+        assert!(matches!(push, Err(Error::NoStoredModel { .. })), "{name}: {push:?}");
+        assert_eq!(a.state(true), SyncState::InSync, "{name}: the teammate's model is still there");
+    }
+}

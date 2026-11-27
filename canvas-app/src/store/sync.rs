@@ -470,9 +470,9 @@ impl<'a> Syncer<'a> {
         Ok(PushOutcome::Deleted)
     }
 
-    /// Deletes the local model of `branch`. When the remote has the model too, the deletion is
-    /// recorded, so the next fetch does not bring the model back and the next push deletes the
-    /// remote's copy.
+    /// Deletes the local model of `branch`. When it was pulled from or pushed to the remote, the
+    /// deletion is recorded, so the next fetch does not bring the model back and the next push
+    /// deletes the remote's copy; a model that never was is deleted locally and nothing else.
     pub fn delete(&self, branch: &BranchName) -> Result<(), Error> {
         let local = self.local(branch)?.ok_or_else(|| Error::NoStoredModel { branch: branch.to_string() })?;
         let now = self.services.now_millis();
@@ -480,12 +480,9 @@ impl<'a> Syncer<'a> {
             return self.store.delete(branch, &local.revision, now);
         };
         let before = remote.working_state(branch)?;
-        let seen = match (&before.pulled, remote.read_remote(branch)?) {
-            (Some(pulled), _) => Some(pulled.clone()),
-            (None, Some(theirs)) => Some(pulled_of(&theirs, "the remote model")?),
-            (None, None) => None,
-        };
-        let Some(pulled) = seen else {
+        // A model that was never pulled or pushed says nothing about what is on the remote: a
+        // tombstone against the remote's current model would delete a teammate's work.
+        let Some(pulled) = before.pulled.clone() else {
             return self.store.delete(branch, &local.revision, now);
         };
         remote.set_working_state(
