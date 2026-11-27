@@ -17,6 +17,7 @@ const STYLE: &str = r#"
   #layers { display: flex; gap: 6px; align-items: center; }
   #store { color: #8b949e; }
   #store b { color: #f85149; }
+  #store small { display: inline-block; max-width: 24em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
   .layer, #crumbs button { background: #161b22; color: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   .layer.active { border-color: #58a6ff; background: #1f2d3d; }
   .layer .order { color: #58a6ff; font-weight: 700; margin-right: 4px; }

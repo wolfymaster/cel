@@ -39,8 +39,9 @@ impl StoreBadge {
         }
         let title = match &self.standing.problem {
             Some(problem) => {
-                text.push_str(" &middot; <b>error</b>");
-                format!(r#" title="{}""#, esc(problem))
+                let problem = esc(problem);
+                text.push_str(&format!(" &middot; <b>error</b> <small>{problem}</small>"));
+                format!(r#" title="{problem}""#)
             }
             None => String::new(),
         };
@@ -107,6 +108,7 @@ mod tests {
             StoreBadge::new("sidecar", "", standing(Some(SyncState::Behind), None, Some("pull failed: x")), None);
         let html = failed.html();
         assert!(html.contains("<b>error</b>") && html.contains(r#"title="pull failed: x""#), "{html}");
+        assert!(html.contains("<small>pull failed: x</small>"), "the text shows without hovering: {html}");
     }
 
     #[test]
@@ -124,6 +126,7 @@ mod tests {
         assert!(!html.contains("alert(\"x\")"), "{html}");
         assert!(html.contains("&lt;script&gt;"), "{html}");
         assert_eq!(html.matches("<span").count(), 1, "{html}");
+        assert_eq!(html.matches("<small>").count(), 1, "{html}");
     }
 
     #[test]
@@ -132,6 +135,10 @@ mod tests {
         let table = [
             ("under home", "/home/wolfy/code/team/models", "team/models", vec!["/home/wolfy", "code/team"]),
             ("outside home", "/srv/models", "/srv/models", vec!["/home/wolfy"]),
+            ("file url under home", "file:///home/wolfy/code/team/models", "team/models", vec!["/home/wolfy", "file:"]),
+            ("another user's home", "/home/other/code/team/models", "team/models", vec!["other", "code/"]),
+            ("macos home", "/Users/other/work/models", "work/models", vec!["Users", "other"]),
+            ("root's home", "/root/work/models", "work/models", vec!["/root"]),
             (
                 "url with userinfo",
                 "https://user:pw@host.example/team/models.git",

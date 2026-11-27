@@ -120,55 +120,78 @@ fn to_events(patches: Vec<PatchElements>) -> Vec<Event> {
     patches.iter().map(PatchElements::write_as_axum_sse_event).collect()
 }
 
-/// Consumes every event already queued so a burst costs one render. True when events were lost
-/// to lag along the way.
-fn drain_pending(events: &mut broadcast::Receiver<AppEvent>) -> Result<bool, Stop> {
-    let mut lagged = false;
+/// What a burst of app events amounted to.
+#[derive(Debug, PartialEq, Eq)]
+struct Drained {
+    /// Events were lost to lag along the way.
+    lagged: bool,
+    /// Any event was queued.
+    any: bool,
+}
+
+/// Consumes every event already queued so a burst costs one render.
+fn drain_pending(events: &mut broadcast::Receiver<AppEvent>) -> Result<Drained, Stop> {
+    let mut drained = Drained { lagged: false, any: false };
     loop {
         match events.try_recv() {
-            Ok(_) => {}
-            Err(TryRecvError::Empty) => return Ok(lagged),
+            Ok(_) => drained.any = true,
+            Err(TryRecvError::Empty) => return Ok(drained),
             Err(TryRecvError::Lagged(missed)) => {
                 tracing::warn!(missed, "stream lagged; resending everything");
-                lagged = true;
+                drained.lagged = true;
             }
             Err(TryRecvError::Closed) => return Err(Stop::AppClosed),
         }
     }
 }
 
-/// Waits for the next change of the app or of the area colours, then coalesces whatever else is
-/// queued. Ok(true) means events were lost and the client needs a snapshot.
+/// What woke a stream up.
+enum Change {
+    /// Only the store indicator moved: the diagram needs no render.
+    BadgeOnly,
+    /// The diagram may have changed. `resend` means events were lost and the client needs a snapshot.
+    View { resend: bool },
+}
+
+/// Waits for the next change of the app, the area colours or the store indicator, then coalesces
+/// whatever else is queued.
 async fn wait_for_change(
     state: &ServerState,
     tx: &mpsc::Sender<Event>,
     events: &mut broadcast::Receiver<AppEvent>,
     colours: &mut watch::Receiver<AreaColours>,
     badge: &mut watch::Receiver<Option<StoreBadge>>,
-) -> Result<bool, Stop> {
-    let lagged = tokio::select! {
+) -> Result<Change, Stop> {
+    let (lagged, badge_woke) = tokio::select! {
         received = events.recv() => match received {
-            Ok(_) => false,
+            Ok(_) => (false, false),
             Err(RecvError::Lagged(missed)) => {
                 tracing::warn!(missed, "stream lagged; resending everything");
-                true
+                (true, false)
             }
             Err(RecvError::Closed) => return Err(Stop::AppClosed),
         },
         // Colours change outside the app (the base manifest), so they get their own wake-up.
         changed = colours.changed() => match changed {
-            Ok(()) => false,
+            Ok(()) => (false, false),
             Err(_) => return Err(Stop::AppClosed),
         },
         // So does the store indicator, which follows the store's remote, not the model.
         changed = badge.changed() => match changed {
-            Ok(()) => false,
+            Ok(()) => (false, true),
             Err(_) => return Err(Stop::AppClosed),
         },
         () = tx.closed() => return Err(Stop::ClientGone),
         () = state.shutdown().cancelled() => return Err(Stop::Shutdown),
     };
-    Ok(drain_pending(events)? || lagged)
+    let drained = drain_pending(events)?;
+    let resend = drained.lagged || lagged;
+    // A closed colours channel is reported by the next wait; here it only means "do not skip the render".
+    let colours_moved = colours.has_changed().unwrap_or(true);
+    if badge_woke && !drained.any && !resend && !colours_moved {
+        return Ok(Change::BadgeOnly);
+    }
+    Ok(Change::View { resend })
 }
 
 /// One connection's life: snapshot, then a patch set per burst of app events, until the client
@@ -216,7 +239,19 @@ async fn drive(
     let mut prev = first;
     loop {
         let resend = match wait_for_change(state, tx, events, colours, &mut badge).await {
-            Ok(resend) => resend,
+            Ok(Change::View { resend }) => resend,
+            Ok(Change::BadgeOnly) => {
+                let fresh = badge.borrow_and_update().clone();
+                if fresh != shown {
+                    let patch: Vec<Event> =
+                        fresh.iter().map(|fresh| PatchElements::new(fresh.html()).write_as_axum_sse_event()).collect();
+                    if let Some(stop) = send_all(state, tx, patch).await {
+                        return stop;
+                    }
+                    shown = fresh;
+                }
+                continue;
+            }
             Err(stop) => return stop,
         };
         let next = match state.render_view_blocking(view).await {
@@ -510,7 +545,7 @@ mod tests {
         for _ in 0..3 {
             sender.send(base_set()).expect("receiver exists");
         }
-        assert_eq!(drain_pending(&mut events), Ok(false));
+        assert_eq!(drain_pending(&mut events), Ok(Drained { lagged: false, any: true }));
         assert!(events.is_empty());
     }
 
@@ -520,7 +555,7 @@ mod tests {
         for _ in 0..5 {
             sender.send(base_set()).expect("receiver exists");
         }
-        assert_eq!(drain_pending(&mut events), Ok(true));
+        assert_eq!(drain_pending(&mut events), Ok(Drained { lagged: true, any: true }));
         drop(sender);
         assert_eq!(drain_pending(&mut events), Err(Stop::AppClosed));
     }
