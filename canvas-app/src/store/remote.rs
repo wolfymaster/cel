@@ -35,11 +35,12 @@ pub trait RemoteState: Send + Sync {
 
     /// Makes the remote's model of `branch` a copy of `local`, if it still is at `expected`
     /// (`None`: it has none), and returns the revision the remote gives it. Fails with
-    /// `PushRejected` when the remote moved. Whatever else travels with the model goes along.
+    /// `StalePush` when the remote moved, and with `PushRejected` when it refused for another
+    /// reason. Whatever else travels with the model goes along.
     fn push(&self, branch: &BranchName, local: &StoredModel, expected: Option<&Revision>) -> Result<Revision, Error>;
 
     /// Deletes the remote's model of `branch` if it still is at `expected`. Fails with
-    /// `PushRejected` when the remote moved.
+    /// `StalePush` when the remote moved.
     fn push_delete(&self, branch: &BranchName, expected: &Revision) -> Result<(), Error>;
 
     /// The local bookkeeping of `branch`; the default (nothing pulled, no conflicts) when there is

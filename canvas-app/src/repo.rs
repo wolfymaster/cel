@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use canvas_core::{Manifest, Model, RuleDef, RuleName, Warning, deserialize_canvas};
-use canvas_extract::{CancelFlag, GitConfig, run_git, run_git_with_input};
+use canvas_extract::{CancelFlag, GitConfig, ProcessOutput, run_git, run_git_output, run_git_with_input};
 
 use crate::config::{AppConfig, ModelLimits, RepoConfig};
 use crate::error::Error;
@@ -576,30 +576,44 @@ impl GitRepo {
         Ok(())
     }
 
-    /// Pushes `refspecs` to `remote` in one atomic push that runs no hooks. `lease` is a ref and
-    /// the value the remote must hold for it (`None`: it must not exist); the push may overwrite
-    /// that one ref only if it does. Fails with `PushRejected` when the remote refused any ref, and
-    /// with the git error otherwise. Same deadline, credentials and errors as `fetch`.
+    /// Pushes `refspecs` to `remote` in one atomic push that runs no hooks. Each of `leases` is a
+    /// ref and the value the remote must hold for it (`None`: it must not exist); a push may
+    /// overwrite a ref only if its lease holds. Fails with `StalePush` when a lease did not hold
+    /// or a ref moved ahead meanwhile, with `PushRejected` naming the ref when the remote refused
+    /// for another reason, and with the git error otherwise. Same deadline, credentials and
+    /// errors as `fetch`.
     pub(crate) fn push_refspecs(
         &self,
         remote: &str,
-        lease: (&str, Option<&str>),
+        leases: &[(&str, Option<&str>)],
         refspecs: &[String],
     ) -> Result<(), Error> {
-        let (lease_ref, expected) = lease;
-        let lease = format!("--force-with-lease={lease_ref}:{}", expected.unwrap_or(""));
+        let leases: Vec<String> = leases
+            .iter()
+            .map(|(lease_ref, expected)| format!("--force-with-lease={lease_ref}:{}", expected.unwrap_or("")))
+            .collect();
         let mut args = PROTOCOL_PINS.to_vec();
-        args.extend(["push", "--porcelain", "--atomic", "--no-verify", lease.as_str(), "--", remote]);
+        args.extend(["push", "--porcelain", "--atomic", "--no-verify"]);
+        args.extend(leases.iter().map(String::as_str));
+        args.extend(["--", remote]);
         args.extend(refspecs.iter().map(String::as_str));
-        match self.run_remote(&args) {
-            Err(Error::GitFailed { code: Some(PUSH_REFUSED_EXIT_CODE), stderr, .. }) => {
-                let refused: Vec<&str> = stderr.lines().filter(|line| line.contains("rejected")).collect();
-                let lines = if refused.is_empty() { stderr.lines().collect() } else { refused };
-                let shown = lines.iter().take(MAX_REFUSAL_LINES).map(|l| l.trim()).collect::<Vec<_>>().join("; ");
-                Err(Error::PushRejected { reason: shown })
-            }
-            other => other.map(|_| ()),
+        let output = self.run_remote_output(&args)?;
+        match output.code {
+            Some(0) => Ok(()),
+            Some(PUSH_REFUSED_EXIT_CODE) => Err(push_refusal(&String::from_utf8_lossy(&output.stdout), &output.stderr)),
+            code => Err(Error::GitFailed {
+                command: args.join(" "),
+                code,
+                stderr: redact_userinfo(String::from_utf8_lossy(&output.stderr).trim()),
+            }),
         }
+    }
+
+    /// `run_remote` for a command whose stdout matters when it fails: the output comes back
+    /// whatever the exit status.
+    fn run_remote_output(&self, args: &[&str]) -> Result<ProcessOutput, Error> {
+        run_git_output(&self.inner.toplevel, args, &self.inner.fetch_git)
+            .map_err(|e| git_error(args, self.inner.fetch_git.timeout, e))
     }
 
     /// Runs a command that talks to a remote, on the credential-capable configuration. The errors
@@ -1066,6 +1080,41 @@ impl GitRepo {
     }
 }
 
+/// Why `git push --porcelain` says a ref was refused when a lease or a fast-forward check failed.
+const STALE_PUSH_REASONS: [&str; 3] = ["stale info", "fetch first", "non-fast-forward"];
+/// What git says about the refs an atomic push did not even try after another one failed.
+const ATOMIC_COLLATERAL: &str = "atomic push fail";
+
+/// The error for a push git refused (exit status 1). The per-ref verdicts are on stdout in the
+/// porcelain format: `!<TAB><from>:<to><TAB>[rejected] (<reason>)`. The first refusal that is not
+/// collateral of the atomic push names the cause. Without any verdict line (a refusal git did not
+/// report per ref) the first lines of `stderr` explain it.
+fn push_refusal(stdout: &str, stderr: &[u8]) -> Error {
+    let refused: Vec<(&str, &str)> = stdout
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.strip_prefix('!')?.split('\t').skip(1);
+            let reference = fields.next()?.rsplit_once(':').map_or("", |(_, to)| to);
+            let reason = fields.next()?.rsplit_once('(').map_or("", |(_, reason)| reason.trim_end_matches(')'));
+            Some((reference, reason))
+        })
+        .collect();
+    let cause = refused.iter().find(|(_, reason)| !reason.contains(ATOMIC_COLLATERAL)).or(refused.first());
+    match cause {
+        Some((_, reason)) if STALE_PUSH_REASONS.contains(reason) => {
+            Error::StalePush { pulled_serial: None, remote_serial: None }
+        }
+        Some((reference, reason)) => {
+            Error::PushRejected { reference: (*reference).to_owned(), reason: (*reason).to_owned() }
+        }
+        None => {
+            let text = redact_userinfo(&String::from_utf8_lossy(stderr));
+            let shown = text.lines().take(MAX_REFUSAL_LINES).map(str::trim).collect::<Vec<_>>().join("; ");
+            Error::PushRejected { reference: String::new(), reason: shown }
+        }
+    }
+}
+
 /// `text` with the userinfo of every URL in it removed: git quotes the URLs it fails on.
 fn redact_userinfo(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1220,6 +1269,37 @@ fn parse_batch(output: &[u8], count: usize) -> Result<Vec<Option<BatchObject>>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_push_refusal_tells_a_lost_race_from_a_refusal() {
+        let verdict = |reference: &str, reason: &str| {
+            format!("To remote\n!\t{reference}:{reference}\t[rejected] ({reason})\nDone\n")
+        };
+        let stale = |text: &str| matches!(push_refusal(text, b""), Error::StalePush { .. });
+        for reason in ["stale info", "fetch first", "non-fast-forward"] {
+            assert!(stale(&verdict("refs/heads/a", reason)), "{reason}");
+        }
+        let refused =
+            push_refusal("!\t:refs/heads/main\t[remote rejected] (deletion of the current branch prohibited)\n", b"");
+        assert!(
+            matches!(&refused, Error::PushRejected { reference, reason }
+                if reference == "refs/heads/main" && reason == "deletion of the current branch prohibited"),
+            "{refused:?}"
+        );
+        // The other refs of an atomic push are refused too, but only as collateral.
+        let collateral = format!(
+            "{}{}",
+            verdict("refs/canvas/layers/x", "atomic push failed"),
+            verdict("refs/heads/a", "stale info")
+        );
+        assert!(stale(&collateral));
+        let nothing = push_refusal("To remote\nDone\n", b"remote: hook declined\nfatal: https://tok@host/r failed\n");
+        assert!(
+            matches!(&nothing, Error::PushRejected { reference, reason }
+                if reference.is_empty() && reason.contains("hook declined") && !reason.contains("tok@")),
+            "{nothing:?}"
+        );
+    }
 
     #[test]
     fn test_redact_userinfo_strips_credentials_from_quoted_urls() {

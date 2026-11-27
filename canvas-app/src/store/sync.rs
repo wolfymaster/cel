@@ -112,6 +112,15 @@ fn pulled_of(model: &StoredModel, which: &str) -> Result<Pulled, Error> {
     Ok(Pulled { revision: model.revision.clone(), content: model.content.clone(), serial: meta.serial })
 }
 
+/// `error` as the caller sees it: a push that lost a race says which serial it started from; the
+/// remote's own serial moved after the last fetch and is not known.
+fn lost_race(error: Error, pulled_serial: Option<u64>) -> Error {
+    match error {
+        Error::StalePush { .. } => Error::StalePush { pulled_serial, remote_serial: None },
+        other => other,
+    }
+}
+
 /// The state a pair of models is in, given what was pulled last. Pure: no store is asked.
 fn classify(local: Option<&StoredModel>, remote: Option<&StoredModel>, state: &WorkingState) -> Option<SyncState> {
     let pulled = state.pulled.as_ref();
@@ -439,7 +448,7 @@ impl<'a> Syncer<'a> {
                 Some(theirs.revision.clone())
             }
         };
-        let pushed = remote.push(branch, &local, expected.as_ref())?;
+        let pushed = remote.push(branch, &local, expected.as_ref()).map_err(|e| lost_race(e, pulled_serial))?;
         let pulled = Pulled { revision: pushed, content: local.content.clone(), serial: ours_meta.serial };
         remote.set_working_state(branch, &WorkingState { pulled: Some(pulled), ..WorkingState::default() })?;
         Ok(PushOutcome::Pushed)
@@ -455,7 +464,8 @@ impl<'a> Syncer<'a> {
         match (theirs, &state.pulled) {
             (None, _) if state.tombstone => {}
             (Some(theirs), Some(pulled)) if state.tombstone && theirs.revision == pulled.revision => {
-                remote.push_delete(branch, &theirs.revision)?;
+                let pulled_serial = Some(pulled.serial.get());
+                remote.push_delete(branch, &theirs.revision).map_err(|e| lost_race(e, pulled_serial))?;
             }
             (Some(theirs), _) if state.tombstone => {
                 let serial = theirs.meta.as_ref().map(|m| m.serial.get());

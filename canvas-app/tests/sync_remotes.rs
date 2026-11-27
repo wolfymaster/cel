@@ -255,14 +255,15 @@ fn test_remote_a_push_the_remote_refuses_leaves_it_untouched() {
         let (_world, a, b) = synced(kind);
         let name = kind.name();
         b.rename("db", "db by b");
-        // a pushes between b's fetch inside push and b's push: simulate with a stale pulled state.
         a.rename("api", "api by a");
         a.sync().push(&a.main).expect("push");
         let remote_before = a.model().expect("model").content;
         let refused = b.sync().push(&b.main);
-        assert!(refused.is_err(), "{name}");
-        a.sync().pull(&a.main, false).expect("fetch");
-        assert_eq!(a.model().expect("model").content, remote_before, "{name}: a's push is intact");
+        assert!(matches!(refused, Err(Error::StalePush { .. })), "{name}: {refused:?}");
+        let remote = b.peer.store.remote().expect("remote");
+        remote.fetch().expect("fetch");
+        let on_remote = remote.read_remote(&b.main).expect("read").expect("model");
+        assert_eq!(on_remote.content, remote_before, "{name}: a's push is intact on the remote");
     }
 }
 
@@ -608,4 +609,19 @@ fn test_remote_deleting_a_model_that_was_never_pulled_leaves_the_remote_alone() 
         assert!(matches!(push, Err(Error::NoStoredModel { .. })), "{name}: {push:?}");
         assert_eq!(a.state(true), SyncState::InSync, "{name}: the teammate's model is still there");
     }
+}
+
+#[test]
+fn test_remote_a_teammate_push_between_fetch_and_push_is_a_stale_push() {
+    let (world, a, b) = synced(WorldKind::Fake);
+    a.rename("api", "api by a");
+    let theirs = a.model().expect("model");
+    b.rename("db", "db by b");
+    let remote = std::sync::Arc::clone(world.fake_remote());
+    let on = b.main.clone();
+    world.fake_remote().race_next_push(move || remote.teammate_push(&on, &theirs));
+    let refused = b.sync().push(&b.main);
+    assert!(matches!(refused, Err(Error::StalePush { pulled_serial: Some(1), .. })), "{refused:?}");
+    b.sync().pull(&b.main, false).expect("pull");
+    assert_eq!(b.sync().push(&b.main).expect("then push"), PushOutcome::Pushed);
 }

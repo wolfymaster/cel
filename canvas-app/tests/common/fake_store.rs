@@ -40,6 +40,8 @@ pub struct FakeRemote {
 
 #[derive(Default)]
 struct RemoteInner {
+    /// Runs once, at the start of the next push: a teammate's push that lands first.
+    race: Option<Box<dyn FnOnce() + Send>>,
     versions: BTreeMap<BranchName, Vec<Version>>,
     /// The last version number issued per branch, so a deleted model's numbers are not reused.
     issued: BTreeMap<BranchName, u64>,
@@ -53,6 +55,21 @@ impl FakeRemote {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, RemoteInner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `teammate` at the start of the next push, before it checks the remote: a push by
+    /// someone else that lands between this push's fetch and its push.
+    pub fn race_next_push(&self, teammate: impl FnOnce() + Send + 'static) {
+        self.lock().race = Some(Box::new(teammate));
+    }
+
+    /// A push by someone else that nothing guards: `model` becomes the latest version of `branch`.
+    pub fn teammate_push(&self, branch: &BranchName, model: &StoredModel) {
+        let mut remote = self.lock();
+        let number = remote.issued.get(branch).copied().unwrap_or(0) + 1;
+        remote.issued.insert(branch.clone(), number);
+        let version = Version { number, files: Arc::clone(&model.files), meta: model.meta.clone() };
+        remote.versions.entry(branch.clone()).or_default().push(version);
     }
 
     /// Drops every version of `branch` but the latest, as a backend that prunes its history does.
@@ -240,10 +257,15 @@ impl RemoteState for FakeStore {
     }
 
     fn push(&self, branch: &BranchName, local: &StoredModel, expected: Option<&Revision>) -> Result<Revision, Error> {
-        let mut remote = self.remote_handle()?.lock();
+        let handle = self.remote_handle()?;
+        let race = handle.lock().race.take();
+        if let Some(teammate) = race {
+            teammate();
+        }
+        let mut remote = handle.lock();
         let live = remote.versions.get(branch).and_then(|v| v.last()).map(Self::model).map(|m| m.revision);
         if live.as_ref() != expected {
-            return Err(Error::PushRejected { reason: "the remote model is not at the expected version".to_owned() });
+            return Err(Error::StalePush { pulled_serial: None, remote_serial: None });
         }
         let number = remote.issued.get(branch).copied().unwrap_or(0) + 1;
         remote.issued.insert(branch.clone(), number);
@@ -257,7 +279,7 @@ impl RemoteState for FakeStore {
         let mut remote = self.remote_handle()?.lock();
         let live = remote.versions.get(branch).and_then(|v| v.last()).map(Self::model).map(|m| m.revision);
         if live.as_ref() != Some(expected) {
-            return Err(Error::PushRejected { reason: "the remote model is not at the expected version".to_owned() });
+            return Err(Error::StalePush { pulled_serial: None, remote_serial: None });
         }
         remote.versions.remove(branch);
         self.fetched.lock().unwrap_or_else(PoisonError::into_inner).remove(branch);

@@ -85,12 +85,12 @@ fn test_remote_push_is_refused_when_the_remote_moved() {
         save(&b, "main", "mine", &Expected::Absent, 2);
         let mine = b.store.read(&ModelAt::Working { branch: &on }).expect("read").expect("model");
         let result = remote(&b).push(&on, &mine, Some(&theirs.revision));
-        assert!(matches!(result, Err(Error::PushRejected { .. })), "{name}: {result:?}");
+        assert!(matches!(result, Err(Error::StalePush { .. })), "{name}: {result:?}");
         remote(&b).fetch().expect("fetch");
         assert_eq!(remote(&b).read_remote(&on).expect("read").expect("model").revision, v2, "{name}: untouched");
 
         let create = remote(&b).push(&on, &mine, None);
-        assert!(matches!(create, Err(Error::PushRejected { .. })), "{name}: creating over an existing one: {create:?}");
+        assert!(matches!(create, Err(Error::StalePush { .. })), "{name}: creating over an existing one: {create:?}");
     }
 }
 
@@ -153,6 +153,23 @@ fn test_remote_records_of_a_remote_not_called_origin_stay_out_of_origins_namespa
     assert_eq!(git_in(&b.models_repo, &["rev-parse", "refs/canvas/remotes/team/layers/feature"]), record);
     let origin_refs = git_in(&b.models_repo, &["for-each-ref", "--format=%(refname)", "refs/canvas/remotes/origin/"]);
     assert_eq!(origin_refs, "refs/canvas/remotes/origin/layers/kept", "the team fetch left origin's copies alone");
+}
+
+#[test]
+fn test_remote_a_refusal_that_is_not_a_race_names_the_ref_and_why() {
+    let shared = bare_remote();
+    let a = git_peer(GitKind::Sidecar, shared.path(), 1);
+    let on = branch("main");
+    let first = save(&a, "main", "one", &Expected::Absent, 1);
+    let model = a.store.read(&ModelAt::Working { branch: &on }).expect("read").expect("model");
+    remote(&a).push(&on, &model, None).expect("push");
+    // The bare repository's HEAD is main, and git refuses to delete the branch HEAD names.
+    let refused = remote(&a).push_delete(&on, &first);
+    assert!(
+        matches!(&refused, Err(Error::PushRejected { reference, reason })
+            if reference == "refs/heads/main" && reason.contains("current branch")),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -298,7 +315,11 @@ fn test_remote_errors_do_not_quote_credentials_in_urls() {
     let a = git_peer(GitKind::HiddenRefs, bare_remote().path(), 1);
     git_in(&a.project_dir, &["remote", "set-url", "origin", "https://someone-secret@127.0.0.1:9/o/r.git"]);
     let err = remote(&a).fetch().expect_err("nothing listens there");
-    assert!(!err.to_string().contains("someone-secret"), "{err}");
+    let Error::GitFailed { stderr, .. } = &err else {
+        panic!("expected git's own failure: {err:?}");
+    };
+    assert!(stderr.contains("127.0.0.1:9"), "git quoted the URL, so the redaction is exercised: {stderr}");
+    assert!(!stderr.contains("someone-secret"), "{stderr}");
 }
 
 #[test]

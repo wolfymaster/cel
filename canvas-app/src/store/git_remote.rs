@@ -266,7 +266,7 @@ impl RemoteState for GitModelStore {
         let remote_ref = self.ref_name(branch);
         let mut refspecs = vec![format!("{commit}:{remote_ref}")];
         refspecs.extend(Self::record_refspecs());
-        models.push_refspecs(&remote.name, (&remote_ref, expected.map(Revision::as_str)), &refspecs)?;
+        models.push_refspecs(&remote.name, &[(&remote_ref, expected.map(Revision::as_str))], &refspecs)?;
         self.set_tracking(&models, branch, Some(&commit))?;
         Ok(local.revision.clone())
     }
@@ -275,7 +275,7 @@ impl RemoteState for GitModelStore {
         let remote = self.remote_config()?;
         let models = self.models.ensure()?;
         let remote_ref = self.ref_name(branch);
-        models.push_refspecs(&remote.name, (&remote_ref, Some(expected.as_str())), &[format!(":{remote_ref}")])?;
+        models.push_refspecs(&remote.name, &[(&remote_ref, Some(expected.as_str()))], &[format!(":{remote_ref}")])?;
         self.set_tracking(&models, branch, None)
     }
 

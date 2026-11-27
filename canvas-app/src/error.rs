@@ -152,8 +152,8 @@ pub enum Error {
     UnknownLock(String),
     #[error("the {backend} store takes no locks: its updates are atomic, so there is nothing to clear")]
     LocksAtomic { backend: String },
-    #[error("the remote refused the push, probably because it changed meanwhile: run canvas pull ({reason})")]
-    PushRejected { reason: String },
+    #[error("the remote refused the push of {reference}: {reason}")]
+    PushRejected { reference: String, reason: String },
     #[error("working state of {branch} is unusable: {reason}")]
     InvalidWorkingState { branch: String, reason: String },
     #[error("commit {commit} carries unusable model metadata: {reason}")]
