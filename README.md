@@ -69,8 +69,9 @@ both appear, and a remote branch whose name a local branch already holds is show
 
 Keeping layer state: by default the state of a layer (whether it is drafting, proposed or
 approved, its generated spec, and the changes of layers you drafted in the app) lives in the
-server's memory and is gone after a restart. With `--layer-store store` (`git` works too) it is saved inside the
-repository itself, out of sight of your branches and working files, so it survives restarts.
+server's memory and is gone after a restart. With `--layer-store store` (`git` works too) it is saved in the
+model store's own place (for the default store, inside the repository itself, out of sight of your
+branches and working files), so it survives restarts.
 Layers of branches that have been deleted are cleaned up on their own; layers you drafted in the
 app are never deleted automatically, even when a branch of the same name exists (the branch is
 then skipped, with a warning, until you rename one of them). A generated spec stays valid for as
@@ -102,7 +103,10 @@ changes. Tool refusals are results with `is_error` and the body
 
 ## The `canvas` CLI
 
-`canvas [--repo PATH] <command>` works on one repository (default: the current directory). Exit
+`canvas [--project PATH] [--store SPEC] [--branch NAME] <command>` works on one project (default: the
+current directory). The code is read from the project; the model is read from its store, the
+project's own `.canvas/` unless a store is chosen (see [Where the model lives](#where-the-model-lives)).
+`--repo PATH` keeps the model in that repository's own `.canvas/` whatever store is configured. Exit
 codes: 0 ok, 1 findings or validation failure, 2 usage or environment error.
 
 - `init`: writes `.canvas/canvas.json` and `.canvas/guide.md` from detected facts; never overwrites. When the
@@ -123,7 +127,9 @@ codes: 0 ok, 1 findings or validation failure, 2 usage or environment error.
 - `check --ci [--rules ...] [--json]`: the check to run in CI. On top of the normal check, every
   file in `.canvas/` must be exactly what canvas itself would write (sorted keys, two-space
   indent, a final newline), so a hand edit or a stray reformat fails the build and names the
-  file. It works from the checked-out files only and never touches the network. In the JSON these
+  file. It works from the checked-out files only and never touches the network; with a store that
+  keeps the model outside the checkout (hidden-refs, sidecar), run `canvas pull --branch NAME`
+  first, because a fresh CI checkout has no model and its `HEAD` is detached. In the JSON these
   show up as ordinary issues with the rule `not-canonical`; the shape is the same as without
   `--ci`.
 - `check --rules[=NAME,NAME] [--rules-dir DIR] [--json]`: also runs the architecture rules kept in
@@ -134,6 +140,12 @@ codes: 0 ok, 1 findings or validation failure, 2 usage or environment error.
   name that exists in both places is an error. A bare `--rules` means all rules; `--rules=` with
   nothing after it is a usage error. With `--json` the output holds `findings` (the usual
   report) and `violations`; without `--rules` nothing changes.
+- `backend show` and `backend set SPEC [--committed]`: show where the model is kept and who chose
+  it, or choose a store for this machine (or for everyone, with `--committed`).
+- `pull [--theirs]`, `push`, `status [--json] [--fetch]`, `force-unlock ID`: keep a shared store's
+  local copy and its remote in step. `export DIR` and `import DIR [--replace]` move every branch's
+  model and the layer records between stores. All of them are described in
+  [docs/stores.md](docs/stores.md).
 - `sync [--apply]`: re-resolves code references after the default branch moves.
 - `diff REF [REF]`: layer summary between two refs (one ref: against the default branch). It also
   lists the rule violations the newer ref adds, judged by the rules that ref carries; a violation
@@ -144,7 +156,7 @@ codes: 0 ok, 1 findings or validation failure, 2 usage or environment error.
   (`must` before `should`), then what was added, changed and removed. Post it from CI with your
   usual comment tool. `--format text|json|markdown` picks the output; `--json` still works.
 - `schema [--kind ...]`: JSON Schema of the format for editors.
-- `serve`: the repo-mode server.
+- `serve`: the repo-mode server, over the model of the store in use.
 
 The agent is a command from `$XDG_CONFIG_HOME/canvas/config.toml` (or `--agent-config PATH`); it
 gets the prompt on stdin and answers on stdout, and the CLI handles no credentials:
@@ -202,6 +214,47 @@ directory without a manifest still loads as legacy v0. The full description (lay
 fields, node `notes` and `props`, invariants, check rules, id rules) is in
 [docs/canvas-format.md](docs/canvas-format.md). `canvas_core::serialize_canvas` and
 `canvas_core::deserialize_canvas` write and read it; `serialize` and `deserialize` handle the model alone.
+
+## Where the model lives
+
+By default the model is the `.canvas/` directory of the project, committed with the code. A project
+that cannot or does not want to carry canvas files can keep its model somewhere else, in a **store**,
+and a team can share the model through a remote the way it shares code. There are four: the project's
+own `.canvas/` (`in-repo`), hidden refs in the project's repository (`hidden-refs`), a separate git
+repository (`sidecar`) and a plain directory (`local-dir`). The model is the same files whichever
+store holds it, and `canvas export` and `canvas import` move it between them.
+
+The store is chosen with `--store`, else by a `[store]` table in a committed `canvas.toml`, else by
+your own `~/.config/canvas/stores.toml`. `canvas backend show` says which is in use and why. Models in
+a store that has a remote are edited locally and shared with `canvas pull` and `canvas push`; two
+people who change different parts of the model merge, and a part both changed is reported as a
+conflict and never overwritten silently. The full description, including safety, CI use and the
+limits, is in [docs/stores.md](docs/stores.md).
+
+Describing a project you do not own, with the model kept in a sidecar repository and nothing added to
+the project:
+
+```sh
+cd ~/code/someone-elses-app
+canvas backend set sidecar:git@host:me/models.git   # remembered for this project on this machine
+canvas init                                         # writes the model into the sidecar, not the tree
+canvas curate --all
+canvas push                                         # publish it to the sidecar's remote
+```
+
+A shared remote, two developers. The project's `canvas.toml` says `[store]` with
+`spec = "hidden-refs:origin"`, so both use the project's own remote:
+
+```sh
+# Ana
+canvas push                      # first publish of the model of her branch
+
+# Ben, in his own clone
+canvas pull                      # brings Ana's model in
+canvas curate api --update       # edits his local copy; no network
+canvas push                      # refused if Ana pushed meanwhile: pull first, then push
+canvas status                    # in-sync, ahead, behind, diverged, local-only or remote-only
+```
 
 ## Layers
 
