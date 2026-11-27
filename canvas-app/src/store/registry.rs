@@ -10,6 +10,7 @@ use super::sidecar;
 use super::in_repo::InRepoStore;
 use super::local_dir::LocalDirStore;
 use super::model_store::ModelStore;
+use super::services::Services;
 use super::types::{BackendId, StoreSpec};
 use crate::config::StoreConfig;
 use crate::error::Error;
@@ -23,6 +24,7 @@ pub struct StoreContext {
     /// Where a store that keeps a working copy of its own puts it (an absolute path).
     pub working_copy: Option<PathBuf>,
     pub config: StoreConfig,
+    pub services: Services,
 }
 
 pub type StoreFactory = fn(&StoreContext) -> Result<Arc<dyn ModelStore>, Error>;
@@ -68,6 +70,7 @@ impl StoreRegistry {
         project: GitRepo,
         working_copy: Option<PathBuf>,
         config: StoreConfig,
+        services: Services,
     ) -> Result<Arc<dyn ModelStore>, Error> {
         config.validate()?;
         let factory = self.factories.get(spec.backend()).ok_or_else(|| Error::UnknownBackend {
@@ -75,7 +78,7 @@ impl StoreRegistry {
             known: self.factories.keys().copied().collect::<Vec<_>>().join(", "),
         })?;
         let project = project.with_model_limits(config.model_limits);
-        factory(&StoreContext { project, location: spec.location().to_owned(), working_copy, config })
+        factory(&StoreContext { project, location: spec.location().to_owned(), working_copy, config, services })
     }
 }
 
@@ -90,7 +93,7 @@ fn in_repo_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error> {
 }
 
 fn local_dir_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error> {
-    Ok(Arc::new(LocalDirStore::new(&ctx.project, &ctx.location, ctx.config.clone())?))
+    Ok(Arc::new(LocalDirStore::new(&ctx.project, &ctx.location, ctx.config.clone(), ctx.services.clone())?))
 }
 
 fn hidden_refs_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error> {
@@ -125,7 +128,10 @@ mod tests {
     fn test_registry_lists_known_ids_for_an_unknown_backend() {
         let repo = crate::store::testutil::scratch_repo();
         let spec: StoreSpec = "nope:/x".parse().unwrap();
-        let err = StoreRegistry::builtin().open(&spec, repo.1, None, StoreConfig::default()).err().unwrap();
+        let err = StoreRegistry::builtin()
+            .open(&spec, repo.1, None, StoreConfig::default(), Services::system().unwrap())
+            .err()
+            .unwrap();
         assert!(
             matches!(&err, Error::UnknownBackend { known, .. } if known == "hidden-refs, in-repo, local-dir, sidecar"),
             "{err}"
@@ -136,7 +142,10 @@ mod tests {
     fn test_registry_in_repo_takes_no_location() {
         let repo = crate::store::testutil::scratch_repo();
         let spec: StoreSpec = "in-repo:/x".parse().unwrap();
-        let err = StoreRegistry::builtin().open(&spec, repo.1, None, StoreConfig::default()).err().unwrap();
+        let err = StoreRegistry::builtin()
+            .open(&spec, repo.1, None, StoreConfig::default(), Services::system().unwrap())
+            .err()
+            .unwrap();
         assert!(matches!(err, Error::InvalidStoreSpec { .. }));
     }
 }

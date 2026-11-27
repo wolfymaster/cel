@@ -14,6 +14,11 @@ const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_READ_CACHE_ENTRIES: usize = 64;
 /// Writing a model takes milliseconds; five minutes only matters to free a lock a crash left.
 const DEFAULT_LOCK_TTL: Duration = Duration::from_secs(300);
+/// Two writes landing during one read can prune the version it is loading; reading again settles it.
+const DEFAULT_READ_ATTEMPTS: u32 = 3;
+/// Taking over an expired lock takes one pass to clear it and one to create it; the third covers a
+/// writer that slipped in between.
+const DEFAULT_LOCK_ATTEMPTS: u32 = 3;
 /// Rebased code usually moves by a handful of commits; scanning more than this costs more than a
 /// stale-model warning is worth.
 const DEFAULT_MAX_REBASE_SCAN: usize = 500;
@@ -162,6 +167,10 @@ pub struct StoreConfig {
     /// Most project commits `freshness` compares by patch id when it looks for a rebased copy of
     /// the commit a model describes; a copy further back than this is not found.
     pub max_rebase_scan: usize,
+    /// How often a read that finds its version pruned starts over before it gives up.
+    pub read_attempts: u32,
+    /// How often a writer tries to take a branch's lock, clearing an expired one, before it gives up.
+    pub lock_attempts: u32,
     /// What a read of a stored model accepts, whichever backend holds it.
     pub model_limits: ModelLimits,
 }
@@ -171,6 +180,8 @@ impl Default for StoreConfig {
         Self {
             lock_ttl: DEFAULT_LOCK_TTL,
             max_rebase_scan: DEFAULT_MAX_REBASE_SCAN,
+            read_attempts: DEFAULT_READ_ATTEMPTS,
+            lock_attempts: DEFAULT_LOCK_ATTEMPTS,
             model_limits: ModelLimits::default(),
         }
     }
@@ -184,6 +195,9 @@ impl StoreConfig {
         }
         if self.max_rebase_scan == 0 {
             return Err(Error::InvalidConfig("max_rebase_scan must be greater than zero"));
+        }
+        if self.read_attempts == 0 || self.lock_attempts == 0 {
+            return Err(Error::InvalidConfig("read_attempts and lock_attempts must be greater than zero"));
         }
         self.model_limits.validate()
     }

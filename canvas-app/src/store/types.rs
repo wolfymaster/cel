@@ -262,7 +262,7 @@ impl fmt::Display for Revision {
 pub struct Lineage(String);
 
 impl Lineage {
-    pub fn from_entropy(entropy: &mut impl Entropy) -> Self {
+    pub fn from_entropy(entropy: &mut (impl Entropy + ?Sized)) -> Self {
         let mut bytes = [0u8; LINEAGE_BYTES];
         entropy.fill(&mut bytes);
         Self(to_hex(&bytes))

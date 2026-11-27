@@ -20,6 +20,10 @@ pub trait ModelStore: Send + Sync {
     /// Where the model is kept. Untrusted text: callers escape and shorten it.
     fn location(&self) -> &str;
 
+    /// Whether the store records a `StateMeta` with each model. When it does not, callers skip
+    /// building one.
+    fn keeps_meta(&self) -> bool;
+
     /// Branches that hold a model, sorted.
     fn branches(&self) -> Result<Vec<BranchName>, Error>;
 

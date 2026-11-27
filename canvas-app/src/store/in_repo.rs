@@ -102,6 +102,10 @@ impl ModelStore for InRepoStore {
         ".canvas"
     }
 
+    fn keeps_meta(&self) -> bool {
+        false
+    }
+
     /// Local branches whose last commit holds a `.canvas`; a branch whose name is not a valid
     /// `BranchName` cannot be addressed through a store and is left out.
     fn branches(&self) -> Result<Vec<BranchName>, Error> {

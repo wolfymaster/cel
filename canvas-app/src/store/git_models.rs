@@ -109,6 +109,10 @@ impl ModelStore for GitModelStore {
         &self.location
     }
 
+    fn keeps_meta(&self) -> bool {
+        true
+    }
+
     /// A ref whose branch part is not a valid `BranchName` cannot be addressed through a store
     /// and is left out.
     fn branches(&self) -> Result<Vec<BranchName>, Error> {

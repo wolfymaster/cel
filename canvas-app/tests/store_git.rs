@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use canvas_app::{
     AppConfig, CANVAS_MODELS_PREFIX, CANVAS_STATE_PREFIX, ContentId, Describes, Error, Expected, GitRefSource, GitRepo,
-    Lineage, ModelAt, ModelSource, ModelStore, ProjectIdentity, Serial, StateMeta, StoreConfig, StoreRegistry,
-    StoreSpec, WriteRequest, remote_models_prefix,
+    Lineage, ModelAt, ModelSource, ModelStore, ProjectIdentity, Serial, Services, StateMeta, StoreConfig,
+    StoreRegistry, StoreSpec, WriteRequest, remote_models_prefix,
 };
 use canvas_extract::{GitConfig, run_git};
 use common::store_support::{branch, commit_file, git_in, model_files, model_files_with_elements, scratch_git};
@@ -41,7 +41,9 @@ impl Rig {
 fn hidden_refs() -> Rig {
     let (project_dir, project) = scratch_git();
     let spec: StoreSpec = "hidden-refs".parse().expect("spec");
-    let store = StoreRegistry::builtin().open(&spec, project.clone(), None, StoreConfig::default()).expect("store");
+    let store = StoreRegistry::builtin()
+        .open(&spec, project.clone(), None, StoreConfig::default(), Services::system().expect("services"))
+        .expect("store");
     Rig { project_dir, project, store, clone: None, _keep: Vec::new() }
 }
 
@@ -58,7 +60,13 @@ fn sidecar() -> Rig {
     let clone = clones.path().join("clone");
     let spec: StoreSpec = format!("sidecar:{}", remote.path().display()).parse().expect("spec");
     let store = StoreRegistry::builtin()
-        .open(&spec, project.clone(), Some(clone.clone()), StoreConfig::default())
+        .open(
+            &spec,
+            project.clone(),
+            Some(clone.clone()),
+            StoreConfig::default(),
+            Services::system().expect("services"),
+        )
         .expect("store");
     Rig { project_dir, project, store, clone: Some(clone), _keep: vec![remote, clones] }
 }
@@ -225,7 +233,13 @@ fn test_sidecar_reopens_its_own_clone_and_refuses_anything_else() {
     let remote = rig._keep[0].path().display().to_string();
     let open = |location: &str, dir: &Path| {
         let spec: StoreSpec = format!("sidecar:{location}").parse().expect("spec");
-        StoreRegistry::builtin().open(&spec, rig.project.clone(), Some(dir.to_path_buf()), StoreConfig::default())
+        StoreRegistry::builtin().open(
+            &spec,
+            rig.project.clone(),
+            Some(dir.to_path_buf()),
+            StoreConfig::default(),
+            Services::system().expect("services"),
+        )
     };
 
     let again = open(&remote, &clone).expect("the same clone opens again");

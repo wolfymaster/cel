@@ -45,7 +45,7 @@ pub use store::{
     BackendId, BranchName, CanvasFiles, ConfigOrigin, ConfigText, ContentId, Describes, Expected, Freshness,
     GitLayerStore, GitModelStore, InMemoryLayerStore, InRepoStore, LayerBranch, LayerListing, LayerOrigin, LayerRecord,
     LayerSeed, LayerStore, Lineage, LocalDirStore, ModelAt, ModelStore, ProjectIdentity, Pruned, ResolvedStore,
-    Revision, Serial, StateMeta, StoreContext, StoreEnv, StoreFactory, StoreRegistry, StoreSpec, StoredModel,
+    Revision, Serial, Services, StateMeta, StoreContext, StoreEnv, StoreFactory, StoreRegistry, StoreSpec, StoredModel,
     WriteRequest, check_canvas_files, display_location, freshness, layer_branches, load_store_choice, resolve_store,
     validate_layer_name,
 };

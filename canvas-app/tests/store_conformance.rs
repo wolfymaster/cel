@@ -5,13 +5,13 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 use std::thread;
 
 use canvas_app::{
     BackendId, BranchName, CanvasFiles, ContentId, Describes, Error, Expected, InRepoStore, Lineage, LocalDirStore,
-    ModelAt, ModelLimits, ModelStore, ProjectIdentity, Revision, Serial, StateMeta, StoreConfig, StoreRegistry,
-    StoreSpec, WriteRequest,
+    ModelAt, ModelLimits, ModelStore, ProjectIdentity, Revision, Serial, Services, StateMeta, StoreConfig,
+    StoreRegistry, StoreSpec, WriteRequest,
 };
 use canvas_extract::{GitConfig, run_git};
 use common::fake_store::FakeStore;
@@ -56,7 +56,8 @@ fn make_local_dir() -> Rig {
     let (project_dir, repo) = scratch_git();
     let store_dir = tempfile::tempdir().expect("temp dir");
     let location = store_dir.path().to_str().expect("utf8").to_owned();
-    let store = LocalDirStore::new(&repo, &location, StoreConfig::default()).expect("store");
+    let store = LocalDirStore::new(&repo, &location, StoreConfig::default(), Services::system().expect("services"))
+        .expect("store");
     let dir = Some(store_dir.path().to_path_buf());
     Rig { store: Arc::new(store), home: branch("main"), dir, _keep: vec![project_dir, store_dir] }
 }
@@ -64,7 +65,9 @@ fn make_local_dir() -> Rig {
 fn make_hidden_refs() -> Rig {
     let (project_dir, repo) = scratch_git();
     let spec: StoreSpec = "hidden-refs".parse().expect("spec");
-    let store = StoreRegistry::builtin().open(&spec, repo, None, StoreConfig::default()).expect("store");
+    let store = StoreRegistry::builtin()
+        .open(&spec, repo, None, StoreConfig::default(), Services::system().expect("services"))
+        .expect("store");
     Rig { store, home: branch("main"), dir: None, _keep: vec![project_dir] }
 }
 
@@ -75,7 +78,9 @@ fn make_sidecar() -> Rig {
     let clones = tempfile::tempdir().expect("temp dir");
     let spec: StoreSpec = format!("sidecar:{}", remote.path().display()).parse().expect("spec");
     let working_copy = clones.path().join("clone");
-    let store = StoreRegistry::builtin().open(&spec, repo, Some(working_copy), StoreConfig::default()).expect("store");
+    let store = StoreRegistry::builtin()
+        .open(&spec, repo, Some(working_copy), StoreConfig::default(), Services::system().expect("services"))
+        .expect("store");
     Rig { store, home: branch("main"), dir: None, _keep: vec![project_dir, remote, clones] }
 }
 
@@ -137,7 +142,7 @@ fn get(store: &dyn ModelStore, on: &BranchName) -> Option<canvas_app::StoredMode
 }
 
 #[test]
-fn test_round_trip_returns_files_and_meta() {
+fn test_model_store_round_trip_returns_files_and_meta() {
     for backend in backends() {
         let rig = (backend.make)();
         let (files, state) = (model_files("one"), meta(1));
@@ -155,7 +160,7 @@ fn test_round_trip_returns_files_and_meta() {
 }
 
 #[test]
-fn test_read_of_a_missing_model_is_none() {
+fn test_model_store_read_of_a_missing_model_is_none() {
     for backend in backends() {
         let rig = (backend.make)();
         assert!(get(&*rig.store, &rig.home).is_none(), "{}", backend.name);
@@ -164,7 +169,7 @@ fn test_read_of_a_missing_model_is_none() {
 }
 
 #[test]
-fn test_unchanged_write_is_a_no_op() {
+fn test_model_store_unchanged_write_is_a_no_op() {
     for backend in backends() {
         let rig = (backend.make)();
         let (files, state) = (model_files("one"), meta(1));
@@ -178,7 +183,7 @@ fn test_unchanged_write_is_a_no_op() {
 }
 
 #[test]
-fn test_stale_write_is_refused_and_changes_nothing() {
+fn test_model_store_stale_write_is_refused_and_changes_nothing() {
     for backend in backends() {
         let rig = (backend.make)();
         let first = put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect(backend.name);
@@ -193,7 +198,7 @@ fn test_stale_write_is_refused_and_changes_nothing() {
 }
 
 #[test]
-fn test_write_expecting_a_revision_of_nothing_is_stale() {
+fn test_model_store_write_expecting_a_revision_of_nothing_is_stale() {
     for backend in backends() {
         let rig = (backend.make)();
         let result = put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::At(Revision::of_version(1)));
@@ -203,7 +208,7 @@ fn test_write_expecting_a_revision_of_nothing_is_stale() {
 }
 
 #[test]
-fn test_absent_over_an_existing_model_is_model_exists() {
+fn test_model_store_absent_over_an_existing_model_is_model_exists() {
     for backend in backends() {
         let rig = (backend.make)();
         put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect(backend.name);
@@ -214,7 +219,7 @@ fn test_absent_over_an_existing_model_is_model_exists() {
 }
 
 #[test]
-fn test_revision_reads_the_version_it_names() {
+fn test_model_store_revision_reads_the_version_it_names() {
     for backend in backends().into_iter().filter(|b| b.caps.multi_branch) {
         let rig = (backend.make)();
         let first = put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect(backend.name);
@@ -228,7 +233,7 @@ fn test_revision_reads_the_version_it_names() {
 }
 
 #[test]
-fn test_project_revisions_belong_to_the_in_repo_store() {
+fn test_model_store_project_revisions_belong_to_the_in_repo_store() {
     for backend in backends().into_iter().filter(|b| b.caps.multi_branch) {
         let rig = (backend.make)();
         let result = rig.store.read(&ModelAt::ProjectRev("main"));
@@ -237,7 +242,7 @@ fn test_project_revisions_belong_to_the_in_repo_store() {
 }
 
 #[test]
-fn test_branches_are_listed_sorted() {
+fn test_model_store_branches_are_listed_sorted() {
     for backend in backends().into_iter().filter(|b| b.caps.multi_branch) {
         let rig = (backend.make)();
         assert!(rig.store.branches().expect("branches").is_empty(), "{}", backend.name);
@@ -250,7 +255,7 @@ fn test_branches_are_listed_sorted() {
 }
 
 #[test]
-fn test_deleting_a_branch_leaves_the_others() {
+fn test_model_store_deleting_a_branch_leaves_the_others() {
     for backend in backends().into_iter().filter(|b| b.caps.multi_branch) {
         let rig = (backend.make)();
         let (keep, drop) = (branch("keep/me"), branch("drop"));
@@ -270,18 +275,48 @@ fn test_deleting_a_branch_leaves_the_others() {
 }
 
 #[test]
-fn test_two_writers_with_the_same_expectation_have_one_winner() {
+fn test_model_store_revisions_are_not_reused_after_a_delete() {
+    for backend in backends().into_iter().filter(|backend| backend.caps.multi_branch) {
+        let rig = (backend.make)();
+        let mut revision =
+            put(&*rig.store, &rig.home, &model_files("a1"), None, &Expected::Absent).expect(backend.name);
+        for guide in ["a2", "a3"] {
+            revision =
+                put(&*rig.store, &rig.home, &model_files(guide), None, &Expected::At(revision)).expect(backend.name);
+        }
+        let old = revision.clone();
+        rig.store.delete(&rig.home, &revision, NOW_MS).expect(backend.name);
+
+        let mut revision =
+            put(&*rig.store, &rig.home, &model_files("b1"), None, &Expected::Absent).expect(backend.name);
+        for guide in ["b2", "b3"] {
+            revision =
+                put(&*rig.store, &rig.home, &model_files(guide), None, &Expected::At(revision)).expect(backend.name);
+        }
+        assert_ne!(revision, old, "{}: a revision of the deleted model names the new one", backend.name);
+        let stale = put(&*rig.store, &rig.home, &model_files("c"), None, &Expected::At(old));
+        assert!(matches!(stale, Err(Error::StaleModel { .. })), "{}: {stale:?}", backend.name);
+    }
+}
+
+#[test]
+fn test_model_store_two_writers_with_the_same_expectation_have_one_winner() {
     for backend in backends() {
         for rounds in 0..8 {
             let rig = (backend.make)();
             let base = put(&*rig.store, &rig.home, &model_files("base"), None, &Expected::Absent).expect(backend.name);
             let expectation = Expected::At(base);
+            let start = Barrier::new(2);
             let results: Vec<Result<Revision, Error>> = thread::scope(|scope| {
                 let handles: Vec<_> = ["left", "right"]
                     .into_iter()
                     .map(|guide| {
-                        let (store, home, expected) = (&rig.store, &rig.home, &expectation);
-                        scope.spawn(move || put(&**store, home, &model_files(guide), None, expected))
+                        let (store, home, expected, start) = (&rig.store, &rig.home, &expectation, &start);
+                        scope.spawn(move || {
+                            let files = model_files(guide);
+                            start.wait();
+                            put(&**store, home, &files, None, expected)
+                        })
                     })
                     .collect();
                 handles.into_iter().map(|h| h.join().expect("writer thread")).collect()
@@ -299,16 +334,21 @@ fn test_two_writers_with_the_same_expectation_have_one_winner() {
 }
 
 #[test]
-fn test_two_creators_have_one_winner() {
+fn test_model_store_two_creators_have_one_winner() {
     for backend in backends() {
         for rounds in 0..8 {
             let rig = (backend.make)();
+            let start = Barrier::new(2);
             let results: Vec<Result<Revision, Error>> = thread::scope(|scope| {
                 let handles: Vec<_> = ["left", "right"]
                     .into_iter()
                     .map(|guide| {
-                        let (store, home) = (&rig.store, &rig.home);
-                        scope.spawn(move || put(&**store, home, &model_files(guide), None, &Expected::Absent))
+                        let (store, home, start) = (&rig.store, &rig.home, &start);
+                        scope.spawn(move || {
+                            let files = model_files(guide);
+                            start.wait();
+                            put(&**store, home, &files, None, &Expected::Absent)
+                        })
                     })
                     .collect();
                 handles.into_iter().map(|h| h.join().expect("creator thread")).collect()
@@ -322,7 +362,7 @@ fn test_two_creators_have_one_winner() {
 }
 
 #[test]
-fn test_invalid_models_are_refused_before_storing() {
+fn test_model_store_invalid_models_are_refused_before_storing() {
     let bad_json = {
         let mut files = model_files("one");
         files.insert(".canvas/canvas.json".to_owned(), "{ not json".to_owned());
@@ -349,7 +389,7 @@ fn test_invalid_models_are_refused_before_storing() {
 }
 
 #[test]
-fn test_branch_reads_the_current_model_of_any_branch() {
+fn test_model_store_branch_reads_the_current_model_of_any_branch() {
     for backend in backends().into_iter().filter(|b| b.caps.multi_branch) {
         let rig = (backend.make)();
         put(&*rig.store, &branch("main"), &model_files("main"), None, &Expected::Absent).expect(backend.name);
@@ -437,7 +477,7 @@ fn test_local_dir_lock_blocks_until_it_expires() {
     let base = put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect("write");
     let lock = dir.join("locks/main.lock");
     fs::create_dir_all(lock.parent().expect("parent")).expect("locks dir");
-    fs::write(&lock, format!("{{\"expires_ms\": {}}}", NOW_MS + 1_000)).expect("plant lock");
+    fs::write(&lock, format!("{{\"expires_ms\": {}, \"token\": \"planted\"}}", NOW_MS + 1_000)).expect("plant lock");
 
     let held = put(&*rig.store, &rig.home, &model_files("two"), None, &Expected::At(base.clone()));
     assert!(matches!(held, Err(Error::Locked { expires_ms, .. }) if expires_ms == NOW_MS + 1_000), "{held:?}");
@@ -460,16 +500,29 @@ fn test_local_dir_refuses_a_directory_that_is_not_a_store() {
     let foreign = tempfile::tempdir().expect("temp dir");
     fs::write(foreign.path().join("notes.txt"), "mine").expect("file");
     let location = foreign.path().to_str().expect("utf8");
-    let result = LocalDirStore::new(&repo, location, StoreConfig::default());
+    let result = LocalDirStore::new(&repo, location, StoreConfig::default(), Services::system().expect("services"));
     assert!(matches!(result, Err(Error::StoreLayout { .. })), "{:?}", result.err());
 
     let wrong = tempfile::tempdir().expect("temp dir");
     fs::write(wrong.path().join("canvas-store.json"), "{\"schema\": \"other\", \"version\": 1}").expect("marker");
-    let result = LocalDirStore::new(&repo, wrong.path().to_str().expect("utf8"), StoreConfig::default());
+    let result = LocalDirStore::new(
+        &repo,
+        wrong.path().to_str().expect("utf8"),
+        StoreConfig::default(),
+        Services::system().expect("services"),
+    );
     assert!(matches!(result, Err(Error::StoreLayout { .. })), "{:?}", result.err());
 
     let empty = tempfile::tempdir().expect("temp dir");
-    assert!(LocalDirStore::new(&repo, empty.path().to_str().expect("utf8"), StoreConfig::default()).is_ok());
+    assert!(
+        LocalDirStore::new(
+            &repo,
+            empty.path().to_str().expect("utf8"),
+            StoreConfig::default(),
+            Services::system().expect("services")
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -477,9 +530,11 @@ fn test_local_dir_survives_reopening() {
     let (_project, repo) = scratch_git();
     let store_dir = tempfile::tempdir().expect("temp dir");
     let location = store_dir.path().to_str().expect("utf8");
-    let first = LocalDirStore::new(&repo, location, StoreConfig::default()).expect("store");
+    let first = LocalDirStore::new(&repo, location, StoreConfig::default(), Services::system().expect("services"))
+        .expect("store");
     let revision = put(&first, &branch("main"), &model_files("one"), Some(&meta(3)), &Expected::Absent).expect("write");
-    let reopened = LocalDirStore::new(&repo, location, StoreConfig::default()).expect("reopen");
+    let reopened = LocalDirStore::new(&repo, location, StoreConfig::default(), Services::system().expect("services"))
+        .expect("reopen");
     let stored = get(&reopened, &branch("main")).expect("stored");
     assert_eq!((stored.revision, stored.meta), (revision, Some(meta(3))));
 }
@@ -544,16 +599,35 @@ fn test_registry_builds_every_builtin_backend_from_a_spec() {
         (spec(format!("sidecar:{}", remote.path().display())), BackendId::SIDECAR),
     ];
     for (spec, backend) in table {
-        let store = registry.open(&spec, repo.clone(), Some(clone.clone()), StoreConfig::default()).expect("open");
+        let store = registry
+            .open(
+                &spec,
+                repo.clone(),
+                Some(clone.clone()),
+                StoreConfig::default(),
+                Services::system().expect("services"),
+            )
+            .expect("open");
         assert_eq!(store.backend(), backend);
     }
     let refused = ["local-dir", "hidden-refs:not a remote", "sidecar", "sidecar:relative/path"];
     for text in refused {
-        let result = registry.open(&spec(text.to_owned()), repo.clone(), Some(clone.clone()), StoreConfig::default());
+        let result = registry.open(
+            &spec(text.to_owned()),
+            repo.clone(),
+            Some(clone.clone()),
+            StoreConfig::default(),
+            Services::system().expect("services"),
+        );
         assert!(result.is_err(), "{text} was accepted");
     }
-    let no_clone =
-        registry.open(&spec(format!("sidecar:{}", remote.path().display())), repo, None, StoreConfig::default());
+    let no_clone = registry.open(
+        &spec(format!("sidecar:{}", remote.path().display())),
+        repo,
+        None,
+        StoreConfig::default(),
+        Services::system().expect("services"),
+    );
     assert!(matches!(no_clone, Err(Error::InvalidStoreSpec { .. })), "a sidecar needs a working copy directory");
 }
 
@@ -575,7 +649,13 @@ fn tight_rigs(limits: ModelLimits) -> Vec<(&'static str, Arc<dyn ModelStore>, Ve
         let working_copy = (name == "sidecar")
             .then(|| tempfile::tempdir().expect("temp dir").keep().join(clone.file_name().expect("name")));
         let store = StoreRegistry::builtin()
-            .open(&spec.parse::<StoreSpec>().expect("spec"), repo, working_copy, config.clone())
+            .open(
+                &spec.parse::<StoreSpec>().expect("spec"),
+                repo,
+                working_copy,
+                config.clone(),
+                Services::system().expect("services"),
+            )
             .expect("open");
         rigs.push((name, store, vec![project_dir, extra]));
     }

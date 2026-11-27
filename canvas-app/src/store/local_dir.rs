@@ -4,12 +4,15 @@
 //! <dir>/canvas-store.json                       marker: schema and layout version
 //! <dir>/branches/<branch>/current.json          the live version and its metadata, written last
 //! <dir>/branches/<branch>/v<n>/.canvas/...      one immutable version per write
-//! <dir>/locks/<branch>.lock                     held by a writer, with an expiry
+//! <dir>/branches/<branch>/floor.json            the last version of a deleted model
+//! <dir>/locks/<branch>.lock                     held by a writer, with an expiry and its token
 //! ```
 //!
 //! `<branch>` is the branch name with `%` as `%25` and `/` as `%2F`. A write stages a whole new
 //! version directory and only then points `current.json` at it, so a reader sees the old model or
-//! the new one. The previous version is kept; older ones are removed. Everything read back is
+//! the new one. The previous version is kept; older ones are removed. Deleting a branch keeps
+//! `floor.json`, so a model created again continues the numbering and a revision is never issued
+//! twice. Everything read back is
 //! untrusted: sizes are capped, entries must be plain files and directories, and the model files
 //! go through the same loader as a working tree.
 
@@ -22,6 +25,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::model_store::{ModelStore, check_canvas_files};
+use super::services::Services;
 use super::types::{
     BackendId, BranchName, ContentId, Describes, Expected, Lineage, ModelAt, ProjectIdentity, Revision, Serial,
     StateMeta, StoredModel, WriteRequest,
@@ -38,12 +42,11 @@ const LAYOUT_VERSION: u32 = 1;
 const BRANCHES_DIR: &str = "branches";
 const LOCKS_DIR: &str = "locks";
 const CURRENT_FILE: &str = "current.json";
+const FLOOR_FILE: &str = "floor.json";
 const LOCK_SUFFIX: &str = ".lock";
 const VERSION_PREFIX: &str = "v";
 /// The marker, `current.json` and lock files are a few hundred bytes; anything bigger is not ours.
 const MAX_STATE_FILE_BYTES: u64 = 64 * 1024;
-/// A read that finds its version pruned (two writes landed meanwhile) starts over this many times.
-const READ_ATTEMPTS: u32 = 3;
 /// Versions kept per branch: the live one and its predecessor.
 const KEPT_VERSIONS: u64 = 2;
 
@@ -80,6 +83,14 @@ struct DescribesWire {
 #[serde(deny_unknown_fields)]
 struct LockWire {
     expires_ms: u64,
+    /// Drawn by the holder; only the holder that drew it releases the lock.
+    token: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FloorWire {
+    version: u64,
 }
 
 struct Current {
@@ -151,13 +162,22 @@ fn plain_dir(path: &Path) -> Result<Option<()>, Error> {
 /// A writer's claim on one branch, released when dropped.
 struct BranchLock {
     path: PathBuf,
+    token: String,
 }
 
 impl Drop for BranchLock {
     fn drop(&mut self) {
-        // Nowhere to report a failure from a destructor, and a lock left behind expires on its
-        // own after `StoreConfig::lock_ttl`.
-        let _ = fs::remove_file(&self.path);
+        // Only the file we wrote is ours to remove: after the lock expired another writer may
+        // have taken it over. A lock left behind by a failure here expires on its own after
+        // `StoreConfig::lock_ttl`, and nothing can report a failure from a destructor.
+        let ours = read_state_file(&self.path)
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str::<LockWire>(&text).ok())
+            .is_some_and(|held| held.token == self.token);
+        if ours {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -165,12 +185,13 @@ pub struct LocalDirStore {
     root: PathBuf,
     location: String,
     config: StoreConfig,
+    services: Services,
 }
 
 impl LocalDirStore {
     /// `location` is a directory, absolute or relative to the project's top level. Fails with
     /// `StoreLayout` when it exists, is not empty and is not a canvas store.
-    pub fn new(project: &GitRepo, location: &str, config: StoreConfig) -> Result<Self, Error> {
+    pub fn new(project: &GitRepo, location: &str, config: StoreConfig, services: Services) -> Result<Self, Error> {
         config.validate()?;
         if location.is_empty() {
             return Err(Error::InvalidStoreSpec {
@@ -179,7 +200,7 @@ impl LocalDirStore {
             });
         }
         let root = project.toplevel().join(location);
-        let store = Self { root, location: location.to_owned(), config };
+        let store = Self { root, location: location.to_owned(), config, services };
         store.check_marker()?;
         Ok(store)
     }
@@ -260,7 +281,7 @@ impl LocalDirStore {
     }
 
     fn read_branch(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error> {
-        for _ in 0..READ_ATTEMPTS {
+        for _ in 0..self.config.read_attempts {
             let Some(current) = self.read_current(branch)? else {
                 return Ok(None);
             };
@@ -274,10 +295,11 @@ impl LocalDirStore {
     fn lock(&self, branch: &BranchName, now_ms: u64) -> Result<BranchLock, Error> {
         let path = self.root.join(LOCKS_DIR).join(format!("{}{LOCK_SUFFIX}", encode_branch(branch)));
         let ttl_ms = u64::try_from(self.config.lock_ttl.as_millis()).unwrap_or(u64::MAX);
-        let body = encode_state(&path, &LockWire { expires_ms: now_ms.saturating_add(ttl_ms) })?;
-        for _ in 0..2 {
+        let token = self.services.token();
+        let body = encode_state(&path, &LockWire { expires_ms: now_ms.saturating_add(ttl_ms), token: token.clone() })?;
+        for _ in 0..self.config.lock_attempts {
             if link_new(&path, body.as_bytes())? == CreateOutcome::Created {
-                return Ok(BranchLock { path });
+                return Ok(BranchLock { path, token });
             }
             // Held, or just released: look at it, and take over only when it ran out.
             let Some(text) = read_state_file(&path)? else {
@@ -287,16 +309,44 @@ impl LocalDirStore {
             if held.expires_ms > now_ms {
                 return Err(Error::Locked { branch: branch.to_string(), expires_ms: held.expires_ms });
             }
-            // shortcut: two writers taking over the same expired lock can both succeed; the
-            // revision check under the lock still decides, and only a crashed writer's lock
-            // ever expires. Upgrade by renaming the stale lock away and checking what was moved.
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(io_error(&path)(e)),
-            }
+            self.clear_expired(&path, &text)?;
         }
         Err(layout_error(&path, "could not take the lock"))
+    }
+
+    /// Removes the lock at `path` if it still holds `expired`, the text that was seen to have run
+    /// out. The lock is first renamed to a name only this call uses, so of several writers
+    /// clearing the same lock exactly one gets the file, and only then is what it got compared:
+    /// a lock another writer took over in the meantime is put back, not deleted.
+    ///
+    /// shortcut: between the rename and the put-back that fresh lock is absent for a moment, and
+    /// a third writer arriving then can take it. Closing that needs `flock`, which a store on a
+    /// network file system cannot rely on.
+    fn clear_expired(&self, path: &Path, expired: &str) -> Result<(), Error> {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let parked = path.with_file_name(format!("{name}.stale-{}", self.services.token()));
+        match fs::rename(path, &parked) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io_error(path)(e)),
+        }
+        if read_state_file(&parked)?.as_deref() != Some(expired) {
+            match fs::hard_link(&parked, path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(io_error(path)(e)),
+            }
+        }
+        fs::remove_file(&parked).map_err(io_error(&parked))
+    }
+
+    /// The last version a deleted model of `branch` had, `0` when none was deleted.
+    fn read_floor(&self, branch: &BranchName) -> Result<u64, Error> {
+        let path = self.branch_dir(branch).join(FLOOR_FILE);
+        match read_state_file(&path)? {
+            Some(text) => Ok(parse_state::<FloorWire>(&path, &text)?.version),
+            None => Ok(0),
+        }
     }
 
     fn prune(&self, branch_dir: &Path, live: u64) {
@@ -322,6 +372,10 @@ impl ModelStore for LocalDirStore {
 
     fn location(&self) -> &str {
         &self.location
+    }
+
+    fn keeps_meta(&self) -> bool {
+        true
     }
 
     fn branches(&self) -> Result<Vec<BranchName>, Error> {
@@ -388,7 +442,10 @@ impl ModelStore for LocalDirStore {
         {
             return Ok(stored.revision);
         }
-        let version = current.as_ref().map_or(1, |live| live.version + 1);
+        let previous = current.as_ref().map_or(0, |live| live.version).max(self.read_floor(req.branch)?);
+        let version = previous
+            .checked_add(1)
+            .ok_or_else(|| layout_error(&self.branch_dir(req.branch), "version counter overflows"))?;
         let branch_dir = self.branch_dir(req.branch);
         let version_dir = branch_dir.join(format!("{VERSION_PREFIX}{version}"));
         // A crash after staging but before `current.json` leaves a directory nobody points at.
@@ -413,16 +470,77 @@ impl ModelStore for LocalDirStore {
             return Err(Error::StaleModel { branch: branch.to_string() });
         }
         let dir = self.branch_dir(branch);
-        // The branch stops existing the moment `current.json` goes.
+        let floor = dir.join(FLOOR_FILE);
+        write_atomic(&floor, encode_state(&floor, &FloorWire { version: current.version })?.as_bytes())?;
+        // The branch stops existing the moment `current.json` goes; the floor stays.
         let pointer = dir.join(CURRENT_FILE);
         fs::remove_file(&pointer).map_err(io_error(&pointer))?;
-        fs::remove_dir_all(&dir).map_err(io_error(&dir))
+        for entry in fs::read_dir(&dir).map_err(io_error(&dir))? {
+            let entry = entry.map_err(io_error(&dir))?;
+            if entry.file_name() == FLOOR_FILE {
+                continue;
+            }
+            let path = entry.path();
+            let removed = if entry.file_type().map_err(io_error(&path))?.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            removed.map_err(io_error(&path))?;
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::testutil::scratch_repo;
+
+    const NOW_MS: u64 = 1_000_000;
+
+    fn store_in(dir: &Path) -> (tempfile::TempDir, LocalDirStore) {
+        let (project, repo) = scratch_repo();
+        let store = LocalDirStore::new(
+            &repo,
+            dir.to_str().expect("utf8"),
+            StoreConfig::default(),
+            Services::system().expect("services"),
+        )
+        .expect("store");
+        (project, store)
+    }
+
+    fn after_ttl(store: &LocalDirStore) -> u64 {
+        NOW_MS + u64::try_from(store.config.lock_ttl.as_millis()).expect("ttl") + 1
+    }
+
+    #[test]
+    fn test_local_dir_lock_release_leaves_a_lock_taken_over_meanwhile() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (_project, store) = store_in(dir.path());
+        let branch = BranchName::new("main").expect("branch");
+        let first = store.lock(&branch, NOW_MS).expect("first");
+        let second = store.lock(&branch, after_ttl(&store)).expect("takes over the expired lock");
+        drop(first);
+        let result = store.lock(&branch, after_ttl(&store));
+        assert!(matches!(result, Err(Error::Locked { .. })), "the new holder's lock survived: {:?}", result.err());
+        drop(second);
+        drop(store.lock(&branch, NOW_MS).expect("released by its holder"));
+    }
+
+    #[test]
+    fn test_local_dir_lock_takeover_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (_project, store) = store_in(dir.path());
+        let branch = BranchName::new("main").expect("branch");
+        // A writer that died holding the lock never drops its guard.
+        std::mem::forget(store.lock(&branch, NOW_MS).expect("first"));
+        let taken = store.lock(&branch, after_ttl(&store)).expect("takeover");
+        drop(taken);
+        let left: Vec<_> = fs::read_dir(dir.path().join(LOCKS_DIR)).expect("locks").collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
 
     #[test]
     fn test_branch_encoding_round_trips_and_refuses_strangers() {

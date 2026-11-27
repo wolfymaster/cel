@@ -19,6 +19,8 @@ struct Version {
 #[derive(Default)]
 pub struct FakeStore {
     branches: Mutex<BTreeMap<BranchName, Version>>,
+    /// The last version of every deleted model, so numbers are never issued twice.
+    floors: Mutex<BTreeMap<BranchName, u64>>,
 }
 
 impl FakeStore {
@@ -47,6 +49,10 @@ impl ModelStore for FakeStore {
 
     fn location(&self) -> &str {
         "memory"
+    }
+
+    fn keeps_meta(&self) -> bool {
+        true
     }
 
     fn branches(&self) -> Result<Vec<BranchName>, Error> {
@@ -89,7 +95,8 @@ impl ModelStore for FakeStore {
         {
             return Ok(Revision::of_version(live.number));
         }
-        let number = branches.get(req.branch).map_or(1, |live| live.number + 1);
+        let floor = self.floors.lock().unwrap_or_else(PoisonError::into_inner).get(req.branch).copied().unwrap_or(0);
+        let number = branches.get(req.branch).map_or(0, |live| live.number).max(floor) + 1;
         branches.insert(
             req.branch.clone(),
             Version { number, files: Arc::new(req.files.clone()), meta: req.meta.cloned() },
@@ -103,6 +110,7 @@ impl ModelStore for FakeStore {
         if Revision::of_version(live.number) != *expected {
             return Err(Error::StaleModel { branch: branch.to_string() });
         }
+        self.floors.lock().unwrap_or_else(PoisonError::into_inner).insert(branch.clone(), live.number);
         branches.remove(branch);
         Ok(())
     }

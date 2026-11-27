@@ -9,6 +9,7 @@ mod local_dir;
 mod model_store;
 mod registry;
 mod resolve;
+mod services;
 mod sidecar;
 mod staleness;
 mod trailers;
@@ -27,6 +28,7 @@ pub use registry::{StoreContext, StoreFactory, StoreRegistry};
 pub use resolve::{
     ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
 };
+pub use services::Services;
 pub use staleness::{Freshness, freshness};
 pub use types::{
     BackendId, BranchName, CanvasFiles, ContentId, Describes, Expected, Lineage, ModelAt, ProjectIdentity, Revision,
