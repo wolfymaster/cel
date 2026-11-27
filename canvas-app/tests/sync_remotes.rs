@@ -521,3 +521,30 @@ fn test_remote_an_edge_into_a_node_the_other_side_removed_keeps_the_node_as_a_co
         assert!(b.has_node("cache"), "{name}: a model that does not load is never written");
     }
 }
+
+#[test]
+fn test_remote_a_pruned_base_makes_one_sided_elements_conflicts() {
+    let world = World::new(WorldKind::Fake);
+    let (a, b) = (Dev::new(world.peer(), "a", "main"), Dev::new(world.peer(), "b", "main"));
+    a.init("guide");
+    a.edit(|canvas| {
+        let cache = common::node("cache", "component", None, &[]);
+        canvas.model.nodes.insert(cache.id.clone(), cache);
+    });
+    a.sync().push(&a.main).expect("push");
+    b.sync().pull(&b.main, false).expect("pull");
+    remove_cache(&b);
+    a.rename("api", "api by a");
+    a.sync().push(&a.main).expect("push");
+    world.fake_remote().prune_history(&a.main);
+
+    let pull = b.sync().pull(&b.main, false).expect("pull without a base");
+    let found: Vec<_> = pull.conflicts.iter().map(|c| (c.target.as_str(), c.ours, c.theirs)).collect();
+    let expected = [
+        ("node:api", ConflictChange::Added, ConflictChange::Added),
+        ("node:cache", ConflictChange::Removed, ConflictChange::Added),
+    ];
+    assert_eq!(found, expected, "{pull:?}");
+    assert!(!b.has_node("cache"), "our removal is not undone by a base nobody can read");
+    assert_eq!(b.node_name("api"), "api name", "ours is kept where the sides differ");
+}

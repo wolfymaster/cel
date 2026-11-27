@@ -65,6 +65,37 @@ struct Versions {
     theirs: LoadedCanvas,
 }
 
+fn remove_element(model: &mut Model, reference: &Ref) {
+    match reference {
+        Ref::Node(id) => {
+            model.nodes.remove(id);
+        }
+        Ref::Edge(id) => {
+            model.edges.remove(id);
+        }
+        Ref::Machine(id) => {
+            model.machines.remove(id);
+        }
+    }
+}
+
+/// Without a base nothing says whether an element only one side has was added there or removed
+/// on the other, so each is a conflict. `ours` is what the elements of the first side look like
+/// to the second, and the reverse: an element only one side has is `Added` there and `Removed`
+/// on the other.
+fn unbased_conflicts(ours: &Model, theirs: &Model) -> Vec<(Ref, ElementConflict)> {
+    let (mine, other): (BTreeSet<Ref>, BTreeSet<Ref>) =
+        (ours.elements().map(|(r, _)| r).collect(), theirs.elements().map(|(r, _)| r).collect());
+    let only_ours = mine.difference(&other).map(|r| (r, ConflictChange::Added, ConflictChange::Removed));
+    let only_theirs = other.difference(&mine).map(|r| (r, ConflictChange::Removed, ConflictChange::Added));
+    only_ours
+        .chain(only_theirs)
+        .map(|(reference, ours, theirs)| {
+            (reference.clone(), ElementConflict { target: reference.to_string(), ours, theirs })
+        })
+        .collect()
+}
+
 /// Puts back, from whichever of `sides` kept it, every node the merge dropped that something else
 /// in `model` still points at (an edge end, a parent, a statechart), until nothing dangles, and
 /// returns those nodes. Removing an element and depending on it are changes to different
@@ -113,8 +144,8 @@ fn put_conflict(conflicts: &mut Vec<ElementConflict>, conflict: ElementConflict)
     conflicts.push(conflict);
 }
 
-/// Merges `ours` and `theirs`, which both grew from `base` (`None`: no common version is known,
-/// so everything either side has is an addition).
+/// Merges `ours` and `theirs`, which both grew from `base`. `None`: no common version is known,
+/// so an element only one side has is a conflict rather than an addition.
 ///
 /// The merged files always load: where removing an element on one side and depending on it on
 /// the other would leave a dangling reference, the element stays (from the side that kept it) and
@@ -159,6 +190,15 @@ pub(super) fn merge_models(
             })
         })
         .collect();
+    if base.is_none() {
+        for (reference, conflict) in unbased_conflicts(&versions.ours.model, &versions.theirs.model) {
+            let loser_is_theirs = keep == Keep::Ours;
+            if (conflict.ours == ConflictChange::Removed) == loser_is_theirs {
+                remove_element(&mut model, &reference);
+            }
+            put_conflict(&mut conflicts, conflict);
+        }
+    }
     for id in restore_referenced(&mut model, [&versions.ours.model, &versions.theirs.model]) {
         put_conflict(&mut conflicts, restored_conflict(&id, versions.ours.model.nodes.contains_key(&id)));
     }

@@ -132,6 +132,11 @@ impl World {
         Self { kind, fake: FakeRemote::new(), bare: bare_remote(), seeds: std::cell::Cell::new(1) }
     }
 
+    /// The in-memory remote of a `WorldKind::Fake` world, for tests that reach into it.
+    pub fn fake_remote(&self) -> &Arc<FakeRemote> {
+        &self.fake
+    }
+
     pub fn peer(&self) -> Peer {
         let seed = self.seeds.get();
         self.seeds.set(seed + 10);

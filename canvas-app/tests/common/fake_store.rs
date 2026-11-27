@@ -55,6 +55,15 @@ impl FakeRemote {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Drops every version of `branch` but the latest, as a backend that prunes its history does.
+    pub fn prune_history(&self, branch: &BranchName) {
+        if let Some(versions) = self.lock().versions.get_mut(branch) {
+            let latest = versions.pop();
+            versions.clear();
+            versions.extend(latest);
+        }
+    }
+
     /// The versions of `branch` held now, oldest first.
     pub fn version_count(&self, branch: &BranchName) -> usize {
         self.lock().versions.get(branch).map_or(0, Vec::len)
