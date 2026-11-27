@@ -1,0 +1,501 @@
+//! One suite, every model store: each test runs over each row of `backends()`, so a backend
+//! passes by satisfying the `ModelStore` contract and not by a test written around it.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+
+use canvas_app::{
+    AppConfig, BackendId, BranchName, CanvasFiles, ContentId, Describes, Error, Expected, GitRepo, InRepoStore,
+    Lineage, LocalDirStore, ModelAt, ModelStore, ProjectIdentity, RepoConfig, Revision, Serial, StateMeta, StoreConfig,
+    StoreRegistry, StoreSpec, WriteRequest,
+};
+use canvas_core::{Canvas, Conventions, ExtractSettings, Manifest, Model, Project, Vocabulary, serialize_canvas};
+use canvas_extract::{GitConfig, run_git};
+use common::fake_store::FakeStore;
+
+const NOW_MS: u64 = 1_700_000_000_000;
+
+/// What a backend can do, so tests skip what it cannot rather than fail it.
+struct Capabilities {
+    /// Keeps a model per branch, not only the checked-out one.
+    multi_branch: bool,
+    /// Stores the `StateMeta` it was given.
+    keeps_meta: bool,
+}
+
+/// A store under test and what keeps it alive.
+struct Rig {
+    store: Arc<dyn ModelStore>,
+    /// The branch a single-branch backend writes.
+    home: BranchName,
+    /// The directory a file-backed store keeps its model in, for planting hostile files.
+    dir: Option<PathBuf>,
+    _keep: Vec<tempfile::TempDir>,
+}
+
+struct Backend {
+    name: &'static str,
+    caps: Capabilities,
+    make: fn() -> Rig,
+}
+
+fn scratch_git() -> (tempfile::TempDir, GitRepo) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    run_git(dir.path(), &["init", "-q", "-b", "main"], &GitConfig::default()).expect("git init");
+    let repo = GitRepo::new(dir.path(), &AppConfig::default(), &RepoConfig::default()).expect("repo");
+    (dir, repo)
+}
+
+fn make_in_repo() -> Rig {
+    let (dir, repo) = scratch_git();
+    Rig { store: Arc::new(InRepoStore::new(repo)), home: branch("main"), dir: None, _keep: vec![dir] }
+}
+
+fn make_local_dir() -> Rig {
+    let (project_dir, repo) = scratch_git();
+    let store_dir = tempfile::tempdir().expect("temp dir");
+    let location = store_dir.path().to_str().expect("utf8").to_owned();
+    let store = LocalDirStore::new(&repo, &location, StoreConfig::default()).expect("store");
+    let dir = Some(store_dir.path().to_path_buf());
+    Rig { store: Arc::new(store), home: branch("main"), dir, _keep: vec![project_dir, store_dir] }
+}
+
+fn make_fake() -> Rig {
+    Rig { store: Arc::new(FakeStore::new()), home: branch("main"), dir: None, _keep: Vec::new() }
+}
+
+fn backends() -> Vec<Backend> {
+    vec![
+        Backend { name: "in-repo", caps: Capabilities { multi_branch: false, keeps_meta: false }, make: make_in_repo },
+        Backend {
+            name: "local-dir",
+            caps: Capabilities { multi_branch: true, keeps_meta: true },
+            make: make_local_dir,
+        },
+        Backend { name: "fake", caps: Capabilities { multi_branch: true, keeps_meta: true }, make: make_fake },
+    ]
+}
+
+fn branch(name: &str) -> BranchName {
+    BranchName::new(name).expect("test branch names are valid")
+}
+
+/// A model whose guide is `guide`: different guides, different files.
+fn model_files(guide: &str) -> CanvasFiles {
+    let project = Project { name: "demo".to_owned(), description: String::new(), default_branch: None };
+    let vocabulary =
+        Vocabulary { node_kinds: Vec::new(), edge_kinds: Vec::new(), areas: Vec::new(), levels: Vec::new() };
+    let extract = ExtractSettings { languages: Vec::new(), include: Vec::new(), exclude: Vec::new() };
+    let canvas = Canvas {
+        manifest: Some(Manifest::new(project, vocabulary, Conventions::default(), extract).expect("manifest")),
+        guide: Some(guide.to_owned()),
+        model: Model::new(),
+        rules: BTreeMap::new(),
+    };
+    serialize_canvas(&canvas).expect("serialize")
+}
+
+fn meta(serial: u64) -> StateMeta {
+    let identity: ProjectIdentity = "example.com/o/r".parse().expect("identity");
+    StateMeta {
+        lineage: "0123456789abcdef0123456789abcdef".parse::<Lineage>().expect("lineage"),
+        serial: Serial::new(serial).expect("serial"),
+        describes: Some(Describes::new(identity, &"a".repeat(40)).expect("describes")),
+    }
+}
+
+fn put(
+    store: &dyn ModelStore,
+    on: &BranchName,
+    files: &CanvasFiles,
+    meta: Option<&StateMeta>,
+    expected: &Expected,
+) -> Result<Revision, Error> {
+    store.write(&WriteRequest { branch: on, files, meta, expected, when_ms: NOW_MS })
+}
+
+fn get(store: &dyn ModelStore, on: &BranchName) -> Option<canvas_app::StoredModel> {
+    store.read(&ModelAt::Working { branch: on }).expect("read")
+}
+
+#[test]
+fn test_round_trip_returns_files_and_meta() {
+    for backend in backends() {
+        let rig = (backend.make)();
+        let (files, state) = (model_files("one"), meta(1));
+        let revision = put(&*rig.store, &rig.home, &files, Some(&state), &Expected::Absent).expect(backend.name);
+        let stored = get(&*rig.store, &rig.home).unwrap_or_else(|| panic!("{}: nothing stored", backend.name));
+        assert_eq!(*stored.files, files, "{}", backend.name);
+        assert_eq!(stored.content, ContentId::of_files(&files), "{}", backend.name);
+        assert_eq!(stored.revision, revision, "{}", backend.name);
+        assert_eq!(stored.meta, backend.caps.keeps_meta.then_some(state), "{}", backend.name);
+        let probed = rig.store.content_at(&ModelAt::Working { branch: &rig.home }).expect("content");
+        assert_eq!(probed, Some(stored.content), "{}", backend.name);
+    }
+}
+
+#[test]
+fn test_read_of_a_missing_model_is_none() {
+    for backend in backends() {
+        let rig = (backend.make)();
+        assert!(get(&*rig.store, &rig.home).is_none(), "{}", backend.name);
+        assert!(rig.store.content_at(&ModelAt::Working { branch: &rig.home }).expect("content").is_none());
+    }
+}
+
+#[test]
+fn test_unchanged_write_is_a_no_op() {
+    for backend in backends() {
+        let rig = (backend.make)();
+        let (files, state) = (model_files("one"), meta(1));
+        let first = put(&*rig.store, &rig.home, &files, Some(&state), &Expected::Absent).expect(backend.name);
+        let again =
+            put(&*rig.store, &rig.home, &files, Some(&state), &Expected::At(first.clone())).expect(backend.name);
+        assert_eq!(again, first, "{}: same content, same revision", backend.name);
+        let changed = put(&*rig.store, &rig.home, &model_files("two"), Some(&state), &Expected::At(first.clone()));
+        assert_ne!(changed.expect(backend.name), first, "{}: new content, new revision", backend.name);
+    }
+}
+
+#[test]
+fn test_stale_write_is_refused_and_changes_nothing() {
+    for backend in backends() {
+        let rig = (backend.make)();
+        let first = put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect(backend.name);
+        let second =
+            put(&*rig.store, &rig.home, &model_files("two"), None, &Expected::At(first.clone())).expect(backend.name);
+        let stale = put(&*rig.store, &rig.home, &model_files("three"), None, &Expected::At(first));
+        assert!(matches!(stale, Err(Error::StaleModel { .. })), "{}: {stale:?}", backend.name);
+        let stored = get(&*rig.store, &rig.home).expect("stored");
+        assert_eq!(*stored.files, model_files("two"), "{}", backend.name);
+        assert_eq!(stored.revision, second, "{}", backend.name);
+    }
+}
+
+#[test]
+fn test_write_expecting_a_revision_of_nothing_is_stale() {
+    for backend in backends() {
+        let rig = (backend.make)();
+        let result = put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::At(Revision::of_version(1)));
+        assert!(matches!(result, Err(Error::StaleModel { .. })), "{}: {result:?}", backend.name);
+        assert!(get(&*rig.store, &rig.home).is_none(), "{}", backend.name);
+    }
+}
+
+#[test]
+fn test_absent_over_an_existing_model_is_model_exists() {
+    for backend in backends() {
+        let rig = (backend.make)();
+        put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect(backend.name);
+        let again = put(&*rig.store, &rig.home, &model_files("two"), None, &Expected::Absent);
+        assert!(matches!(again, Err(Error::ModelExists(_))), "{}: {again:?}", backend.name);
+        assert_eq!(*get(&*rig.store, &rig.home).expect("stored").files, model_files("one"), "{}", backend.name);
+    }
+}
+
+#[test]
+fn test_branches_are_listed_sorted() {
+    for backend in backends().into_iter().filter(|b| b.caps.multi_branch) {
+        let rig = (backend.make)();
+        assert!(rig.store.branches().expect("branches").is_empty(), "{}", backend.name);
+        for name in ["main", "feature/b", "feature/a", "zed"] {
+            put(&*rig.store, &branch(name), &model_files(name), None, &Expected::Absent).expect(backend.name);
+        }
+        let listed: Vec<String> = rig.store.branches().expect("branches").iter().map(ToString::to_string).collect();
+        assert_eq!(listed, ["feature/a", "feature/b", "main", "zed"], "{}", backend.name);
+    }
+}
+
+#[test]
+fn test_deleting_a_branch_leaves_the_others() {
+    for backend in backends().into_iter().filter(|b| b.caps.multi_branch) {
+        let rig = (backend.make)();
+        let (keep, drop) = (branch("keep/me"), branch("drop"));
+        put(&*rig.store, &keep, &model_files("keep"), None, &Expected::Absent).expect(backend.name);
+        let revision = put(&*rig.store, &drop, &model_files("drop"), None, &Expected::Absent).expect(backend.name);
+
+        let stale = rig.store.delete(&drop, &Revision::of_version(99), NOW_MS);
+        assert!(matches!(stale, Err(Error::StaleModel { .. })), "{}: {stale:?}", backend.name);
+        rig.store.delete(&drop, &revision, NOW_MS).expect(backend.name);
+
+        assert!(get(&*rig.store, &drop).is_none(), "{}", backend.name);
+        assert_eq!(*get(&*rig.store, &keep).expect("kept").files, model_files("keep"), "{}", backend.name);
+        assert_eq!(rig.store.branches().expect("branches"), [keep], "{}", backend.name);
+        let gone = rig.store.delete(&drop, &revision, NOW_MS);
+        assert!(matches!(gone, Err(Error::NoStoredModel { .. })), "{}: {gone:?}", backend.name);
+    }
+}
+
+#[test]
+fn test_two_writers_with_the_same_expectation_have_one_winner() {
+    for backend in backends() {
+        for rounds in 0..8 {
+            let rig = (backend.make)();
+            let base = put(&*rig.store, &rig.home, &model_files("base"), None, &Expected::Absent).expect(backend.name);
+            let expectation = Expected::At(base);
+            let results: Vec<Result<Revision, Error>> = thread::scope(|scope| {
+                let handles: Vec<_> = ["left", "right"]
+                    .into_iter()
+                    .map(|guide| {
+                        let (store, home, expected) = (&rig.store, &rig.home, &expectation);
+                        scope.spawn(move || put(&**store, home, &model_files(guide), None, expected))
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().expect("writer thread")).collect()
+            });
+            let winners = results.iter().filter(|r| r.is_ok()).count();
+            assert_eq!(winners, 1, "{} round {rounds}: {results:?}", backend.name);
+            for loser in results.iter().filter_map(|r| r.as_ref().err()) {
+                assert!(matches!(loser, Error::StaleModel { .. } | Error::Locked { .. }), "{}: {loser}", backend.name);
+            }
+            let stored = get(&*rig.store, &rig.home).expect("stored");
+            let winner = results.iter().find_map(|r| r.as_ref().ok()).expect("a winner");
+            assert_eq!(&stored.revision, winner, "{}", backend.name);
+        }
+    }
+}
+
+#[test]
+fn test_two_creators_have_one_winner() {
+    for backend in backends() {
+        for rounds in 0..8 {
+            let rig = (backend.make)();
+            let results: Vec<Result<Revision, Error>> = thread::scope(|scope| {
+                let handles: Vec<_> = ["left", "right"]
+                    .into_iter()
+                    .map(|guide| {
+                        let (store, home) = (&rig.store, &rig.home);
+                        scope.spawn(move || put(&**store, home, &model_files(guide), None, &Expected::Absent))
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().expect("creator thread")).collect()
+            });
+            assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{} round {rounds}: {results:?}", backend.name);
+            for loser in results.iter().filter_map(|r| r.as_ref().err()) {
+                assert!(matches!(loser, Error::ModelExists(_) | Error::Locked { .. }), "{}: {loser}", backend.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn test_invalid_models_are_refused_before_storing() {
+    let bad_json = {
+        let mut files = model_files("one");
+        files.insert(".canvas/canvas.json".to_owned(), "{ not json".to_owned());
+        files
+    };
+    let outside = {
+        let mut files = model_files("one");
+        files.insert("src/main.rs".to_owned(), "fn main() {}".to_owned());
+        files
+    };
+    let traversal = {
+        let mut files = model_files("one");
+        files.insert(".canvas/../escape".to_owned(), "x".to_owned());
+        files
+    };
+    for backend in backends() {
+        for (why, files) in [("bad json", &bad_json), ("outside .canvas", &outside), ("traversal", &traversal)] {
+            let rig = (backend.make)();
+            let result = put(&*rig.store, &rig.home, files, None, &Expected::Absent);
+            assert!(result.is_err(), "{}: {why} was accepted", backend.name);
+            assert!(get(&*rig.store, &rig.home).is_none(), "{}: {why} left something behind", backend.name);
+        }
+    }
+}
+
+#[test]
+fn test_rev_names_a_branch_in_stores_that_keep_many() {
+    for backend in backends().into_iter().filter(|b| b.caps.multi_branch) {
+        let rig = (backend.make)();
+        put(&*rig.store, &branch("main"), &model_files("main"), None, &Expected::Absent).expect(backend.name);
+        let by_name = rig.store.read(&ModelAt::Rev("main")).expect("read").expect("stored");
+        assert_eq!(*by_name.files, model_files("main"), "{}", backend.name);
+        assert!(rig.store.read(&ModelAt::Rev("other")).expect("read").is_none(), "{}", backend.name);
+    }
+}
+
+fn local_dir_rig() -> (Rig, PathBuf) {
+    let rig = make_local_dir();
+    let dir = rig.dir.clone().expect("local-dir has a directory");
+    (rig, dir)
+}
+
+fn stored_version_dirs(branch_dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(branch_dir)
+        .expect("read dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with('v'))
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn test_local_dir_refuses_a_symlink_planted_in_a_stored_model() {
+    let (rig, dir) = local_dir_rig();
+    put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect("write");
+    std::os::unix::fs::symlink("/etc/hostname", dir.join("branches/main/v1/.canvas/planted")).expect("symlink");
+    let result = rig.store.read(&ModelAt::Working { branch: &rig.home });
+    assert!(matches!(result, Err(Error::UnsupportedEntry(_))), "{result:?}");
+}
+
+#[test]
+fn test_local_dir_refuses_hostile_state_files() {
+    let (rig, dir) = local_dir_rig();
+    put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect("write");
+    let current = dir.join("branches/main/current.json");
+    let good = fs::read_to_string(&current).expect("current");
+
+    let hostile = [
+        ("unknown field", good.replace("\"version\"", "\"extra\": 1, \"version\"")),
+        ("not json", "nope".to_owned()),
+        ("version zero", good.replace("\"version\": 1", "\"version\": 0")),
+        ("huge", " ".repeat(200_000)),
+    ];
+    for (why, text) in hostile {
+        fs::write(&current, text).expect("plant");
+        let result = rig.store.read(&ModelAt::Working { branch: &rig.home });
+        assert!(matches!(result, Err(Error::StoreLayout { .. })), "{why}: {result:?}");
+    }
+
+    fs::remove_file(&current).expect("remove");
+    std::os::unix::fs::symlink("/etc/hostname", &current).expect("symlink");
+    let result = rig.store.read(&ModelAt::Working { branch: &rig.home });
+    assert!(matches!(result, Err(Error::StoreLayout { .. })), "symlinked current.json: {result:?}");
+}
+
+#[test]
+fn test_local_dir_refuses_stray_entries_among_branches() {
+    let (rig, dir) = local_dir_rig();
+    put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect("write");
+    fs::write(dir.join("branches/stray.txt"), "x").expect("stray file");
+    assert!(matches!(rig.store.branches(), Err(Error::StoreLayout { .. })));
+    fs::remove_file(dir.join("branches/stray.txt")).expect("remove");
+    std::os::unix::fs::symlink("/tmp", dir.join("branches/linked")).expect("symlink");
+    assert!(matches!(rig.store.branches(), Err(Error::StoreLayout { .. })));
+}
+
+#[test]
+fn test_local_dir_keeps_one_previous_version() {
+    let (rig, dir) = local_dir_rig();
+    let mut revision = put(&*rig.store, &rig.home, &model_files("v1"), None, &Expected::Absent).expect("write");
+    for guide in ["v2", "v3", "v4"] {
+        revision = put(&*rig.store, &rig.home, &model_files(guide), None, &Expected::At(revision)).expect("write");
+    }
+    assert_eq!(stored_version_dirs(&dir.join("branches/main")), ["v3", "v4"]);
+}
+
+#[test]
+fn test_local_dir_lock_blocks_until_it_expires() {
+    let (rig, dir) = local_dir_rig();
+    let base = put(&*rig.store, &rig.home, &model_files("one"), None, &Expected::Absent).expect("write");
+    let lock = dir.join("locks/main.lock");
+    fs::create_dir_all(lock.parent().expect("parent")).expect("locks dir");
+    fs::write(&lock, format!("{{\"expires_ms\": {}}}", NOW_MS + 1_000)).expect("plant lock");
+
+    let held = put(&*rig.store, &rig.home, &model_files("two"), None, &Expected::At(base.clone()));
+    assert!(matches!(held, Err(Error::Locked { expires_ms, .. }) if expires_ms == NOW_MS + 1_000), "{held:?}");
+    assert_eq!(*get(&*rig.store, &rig.home).expect("stored").files, model_files("one"));
+
+    let later = WriteRequest {
+        branch: &rig.home,
+        files: &model_files("two"),
+        meta: None,
+        expected: &Expected::At(base),
+        when_ms: NOW_MS + 1_000,
+    };
+    rig.store.write(&later).expect("an expired lock is taken over");
+    assert!(!lock.exists(), "the lock is released after the write");
+}
+
+#[test]
+fn test_local_dir_refuses_a_directory_that_is_not_a_store() {
+    let (_project, repo) = scratch_git();
+    let foreign = tempfile::tempdir().expect("temp dir");
+    fs::write(foreign.path().join("notes.txt"), "mine").expect("file");
+    let location = foreign.path().to_str().expect("utf8");
+    let result = LocalDirStore::new(&repo, location, StoreConfig::default());
+    assert!(matches!(result, Err(Error::StoreLayout { .. })), "{:?}", result.err());
+
+    let wrong = tempfile::tempdir().expect("temp dir");
+    fs::write(wrong.path().join("canvas-store.json"), "{\"schema\": \"other\", \"version\": 1}").expect("marker");
+    let result = LocalDirStore::new(&repo, wrong.path().to_str().expect("utf8"), StoreConfig::default());
+    assert!(matches!(result, Err(Error::StoreLayout { .. })), "{:?}", result.err());
+
+    let empty = tempfile::tempdir().expect("temp dir");
+    assert!(LocalDirStore::new(&repo, empty.path().to_str().expect("utf8"), StoreConfig::default()).is_ok());
+}
+
+#[test]
+fn test_local_dir_survives_reopening() {
+    let (_project, repo) = scratch_git();
+    let store_dir = tempfile::tempdir().expect("temp dir");
+    let location = store_dir.path().to_str().expect("utf8");
+    let first = LocalDirStore::new(&repo, location, StoreConfig::default()).expect("store");
+    let revision = put(&first, &branch("main"), &model_files("one"), Some(&meta(3)), &Expected::Absent).expect("write");
+    let reopened = LocalDirStore::new(&repo, location, StoreConfig::default()).expect("reopen");
+    let stored = get(&reopened, &branch("main")).expect("stored");
+    assert_eq!((stored.revision, stored.meta), (revision, Some(meta(3))));
+}
+
+#[test]
+fn test_in_repo_lists_committed_branches_and_reads_any_revision() {
+    let (dir, repo) = scratch_git();
+    let git = |args: &[&str]| {
+        let mut full = vec!["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+        full.extend_from_slice(args);
+        run_git(dir.path(), &full, &GitConfig::default()).expect("git")
+    };
+    let store = InRepoStore::new(repo);
+    let on = branch("main");
+    put(&store, &on, &model_files("one"), None, &Expected::Absent).expect("write");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "model"]);
+    git(&["branch", "feature/x"]);
+    git(&["branch", "Odd+Name"]);
+    git(&["switch", "-q", "-c", "bare"]);
+    git(&["rm", "-q", "-r", ".canvas"]);
+    git(&["commit", "-q", "-m", "no model"]);
+
+    let listed: Vec<String> = store.branches().expect("branches").iter().map(ToString::to_string).collect();
+    assert_eq!(listed, ["feature/x", "main"], "branches without a model or a valid name are left out");
+    let old = store.read(&ModelAt::Rev("main")).expect("read").expect("model at main");
+    assert_eq!(*old.files, model_files("one"));
+    assert!(store.read(&ModelAt::Rev("bare")).expect("read").is_none());
+    assert!(store.read(&ModelAt::Rev("nonexistent-rev")).expect("read").is_none());
+    assert!(matches!(store.delete(&on, &old.revision, NOW_MS), Err(Error::ReadOnlyBranch { .. })));
+}
+
+#[test]
+fn test_in_repo_refuses_to_write_through_a_symlinked_canvas_dir() {
+    let (dir, repo) = scratch_git();
+    let outside = tempfile::tempdir().expect("temp dir");
+    std::os::unix::fs::symlink(outside.path(), dir.path().join(".canvas")).expect("symlink");
+    let store = InRepoStore::new(repo);
+    let result = put(&store, &branch("main"), &model_files("one"), None, &Expected::Absent);
+    assert!(matches!(result, Err(Error::UnsafeCanvasDir(_))), "{result:?}");
+    assert_eq!(fs::read_dir(outside.path()).expect("read").count(), 0, "nothing escaped");
+}
+
+#[test]
+fn test_registry_builds_every_builtin_backend_from_a_spec() {
+    let (_project, repo) = scratch_git();
+    let store_dir = tempfile::tempdir().expect("temp dir");
+    let registry = StoreRegistry::builtin();
+    let local: StoreSpec = format!("local-dir:{}", store_dir.path().display()).parse().expect("spec");
+    for (spec, backend) in
+        [("in-repo".parse::<StoreSpec>().expect("spec"), BackendId::IN_REPO), (local, BackendId::LOCAL_DIR)]
+    {
+        let store = registry.open(&spec, repo.clone(), StoreConfig::default()).expect("open");
+        assert_eq!(store.backend(), backend);
+    }
+    let missing: StoreSpec = "local-dir".parse().expect("spec");
+    assert!(registry.open(&missing, repo, StoreConfig::default()).is_err(), "local-dir needs a directory");
+}

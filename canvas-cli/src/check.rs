@@ -203,7 +203,7 @@ fn check_canvas(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Che
         Err(Error::App(canvas_app::Error::NotUtf8(path))) => {
             return Ok(unloaded(format_failure(format!("{path}: not valid UTF-8"))));
         }
-        Err(other) => return Err(other.into()),
+        Err(other) => return Err(other),
     };
     let rule_files = files
         .keys()
