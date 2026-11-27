@@ -1059,11 +1059,6 @@ impl GitRepo {
     }
 }
 
-/// Checks a repository-relative path before it is given to git. Accepted: `a/b.ts`, a plain
-/// `/`-separated list of non-empty components. Refused: empty, absolute, starting with `:` (git
-/// pathspec magic such as `:(top)a` or `:!a`; a file literally named that way is unreachable),
-/// containing NUL or a line break (a line break cannot be sent through `cat-file --batch`),
-/// and any empty, `.` or `..` component, which also rules out a trailing `/` and `a//b`.
 /// `text` with the userinfo of every URL in it removed: git quotes the URLs it fails on.
 fn redact_userinfo(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1088,6 +1083,11 @@ fn redact_userinfo(text: &str) -> String {
     out
 }
 
+/// Checks a repository-relative path before it is given to git. Accepted: `a/b.ts`, a plain
+/// `/`-separated list of non-empty components. Refused: empty, absolute, starting with `:` (git
+/// pathspec magic such as `:(top)a` or `:!a`; a file literally named that way is unreachable),
+/// containing NUL or a line break (a line break cannot be sent through `cat-file --batch`),
+/// and any empty, `.` or `..` component, which also rules out a trailing `/` and `a//b`.
 pub(crate) fn check_repo_path(path: &str) -> Result<(), Error> {
     let reason = if path.is_empty() {
         "must not be empty"
