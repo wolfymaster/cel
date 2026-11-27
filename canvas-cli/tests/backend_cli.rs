@@ -87,6 +87,8 @@ fn test_backend_set_committed_writes_canvas_toml_without_a_clone_and_wins_over_t
     assert!(show.stdout.contains("the project's canvas.toml"), "{}", show.stdout);
     assert!(show.stdout.contains("working copy:") && show.stdout.contains("locks: atomic"), "{}", show.stdout);
     assert!(show.stdout.contains("remote: yes"), "{}", show.stdout);
+    let home = world.home.path().to_str().expect("utf8");
+    assert!(!show.stdout.contains(home), "the working copy path is shortened like every other path: {}", show.stdout);
 }
 
 #[test]

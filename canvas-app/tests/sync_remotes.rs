@@ -366,8 +366,8 @@ fn test_remote_status_covers_every_sync_state() {
         a.rename("api", "a");
         a.sync().push(&a.main).expect("push");
         assert_eq!(b.state(true), SyncState::Diverged, "{name}");
-        let missing = a.sync().status(&branch("nothing"), false, None);
-        assert!(matches!(missing, Err(Error::NoStoredModel { .. })), "{name}");
+        let missing = a.sync().status(&branch("nothing"), false, None).expect("status of a branch with no model");
+        assert_eq!(missing.sync, SyncState::NotStored, "{name}");
     }
 }
 

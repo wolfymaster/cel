@@ -57,6 +57,7 @@ fn sync_label(state: SyncState) -> &'static str {
         SyncState::Diverged => "diverged",
         SyncState::LocalOnly => "local only",
         SyncState::RemoteOnly => "remote only",
+        SyncState::NotStored => "no model yet",
     }
 }
 
@@ -84,6 +85,7 @@ mod tests {
             (SyncState::Diverged, "diverged"),
             (SyncState::LocalOnly, "local only"),
             (SyncState::RemoteOnly, "remote only"),
+            (SyncState::NotStored, "no model yet"),
         ];
         for (state, label) in table {
             let html = StoreBadge::new("sidecar", "", standing(Some(state), None, None), None).html();

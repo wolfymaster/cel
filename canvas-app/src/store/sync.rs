@@ -34,6 +34,9 @@ pub enum SyncState {
     LocalOnly,
     /// Only the remote has the model.
     RemoteOnly,
+    /// Neither side has a model of the branch, as far as the last fetch saw: nothing was pulled or
+    /// written yet, or the remote was never fetched.
+    NotStored,
 }
 
 #[derive(Clone, Debug)]
@@ -146,10 +149,10 @@ fn lost_race(error: Error, pulled_serial: Option<u64>) -> Error {
 }
 
 /// The state a pair of models is in, given what was pulled last. Pure: no store is asked.
-fn classify(local: Option<&StoredModel>, remote: Option<&StoredModel>, state: &WorkingState) -> Option<SyncState> {
+fn classify(local: Option<&StoredModel>, remote: Option<&StoredModel>, state: &WorkingState) -> SyncState {
     let pulled = state.pulled.as_ref();
-    Some(match (local, remote) {
-        (None, None) => return None,
+    match (local, remote) {
+        (None, None) => SyncState::NotStored,
         (Some(l), None) => match pulled {
             None => SyncState::LocalOnly,
             Some(p) if l.content == p.content => SyncState::Behind,
@@ -170,7 +173,7 @@ fn classify(local: Option<&StoredModel>, remote: Option<&StoredModel>, state: &W
                 (true, true) => SyncState::Diverged,
             },
         },
-    })
+    }
 }
 
 impl<'a> Syncer<'a> {
@@ -265,8 +268,7 @@ impl<'a> Syncer<'a> {
         let state = remote.working_state(branch)?;
         let local = self.local(branch)?;
         let theirs = remote.read_remote(branch)?;
-        let sync = classify(local.as_ref(), theirs.as_ref(), &state)
-            .ok_or_else(|| Error::NoStoredModel { branch: branch.to_string() })?;
+        let sync = classify(local.as_ref(), theirs.as_ref(), &state);
         let now = self.services.now_millis();
         let lock = remote.current_lock(branch)?.filter(|lock| lock.expires_ms > now);
         let describes = local.as_ref().and_then(|l| l.meta.as_ref()).and_then(|m| m.describes.as_ref());
@@ -317,11 +319,11 @@ impl<'a> Syncer<'a> {
         let theirs = remote.read_remote(branch)?;
         let sync = classify(local.as_ref(), theirs.as_ref(), &state);
         let adopted = match (sync, local.as_ref(), theirs.as_ref()) {
-            (Some(SyncState::RemoteOnly), None, Some(theirs)) => remote.adopt(branch, None).map(|_| Some(theirs)),
-            (Some(SyncState::Behind), Some(local), Some(theirs)) => {
+            (SyncState::RemoteOnly, None, Some(theirs)) => remote.adopt(branch, None).map(|_| Some(theirs)),
+            (SyncState::Behind, Some(local), Some(theirs)) => {
                 remote.adopt(branch, Some(&local.revision)).map(|_| Some(theirs))
             }
-            (Some(SyncState::Behind), Some(local), None) => {
+            (SyncState::Behind, Some(local), None) => {
                 self.store.delete(branch, &local.revision, self.services.now_millis()).map(|()| None)
             }
             _ => return Ok(false),
@@ -667,24 +669,18 @@ mod tests {
     fn test_classify_sync_states() {
         let none = WorkingState::default();
         let table = [
-            ("nothing anywhere", None, None, none.clone(), None),
-            ("local only", Some(model("a", 1)), None, none.clone(), Some(SyncState::LocalOnly)),
-            ("remote only", None, Some(model("a", 1)), none.clone(), Some(SyncState::RemoteOnly)),
-            ("same content", Some(model("a", 1)), Some(model("a", 2)), none.clone(), Some(SyncState::InSync)),
-            ("never matched, differ", Some(model("a", 1)), Some(model("b", 2)), none, Some(SyncState::Diverged)),
-            ("local edited", Some(model("b", 2)), Some(model("a", 1)), state("a", 1, false), Some(SyncState::Ahead)),
-            ("remote edited", Some(model("a", 1)), Some(model("b", 2)), state("a", 1, false), Some(SyncState::Behind)),
-            ("both edited", Some(model("c", 3)), Some(model("b", 2)), state("a", 1, false), Some(SyncState::Diverged)),
-            ("remote deleted, local clean", Some(model("a", 1)), None, state("a", 1, false), Some(SyncState::Behind)),
-            (
-                "remote deleted, local edited",
-                Some(model("b", 2)),
-                None,
-                state("a", 1, false),
-                Some(SyncState::Diverged),
-            ),
-            ("deleted here, remote same", None, Some(model("a", 1)), state("a", 1, true), Some(SyncState::Ahead)),
-            ("deleted here, remote moved", None, Some(model("b", 2)), state("a", 1, true), Some(SyncState::Diverged)),
+            ("nothing anywhere", None, None, none.clone(), SyncState::NotStored),
+            ("local only", Some(model("a", 1)), None, none.clone(), SyncState::LocalOnly),
+            ("remote only", None, Some(model("a", 1)), none.clone(), SyncState::RemoteOnly),
+            ("same content", Some(model("a", 1)), Some(model("a", 2)), none.clone(), SyncState::InSync),
+            ("never matched, differ", Some(model("a", 1)), Some(model("b", 2)), none, SyncState::Diverged),
+            ("local edited", Some(model("b", 2)), Some(model("a", 1)), state("a", 1, false), SyncState::Ahead),
+            ("remote edited", Some(model("a", 1)), Some(model("b", 2)), state("a", 1, false), SyncState::Behind),
+            ("both edited", Some(model("c", 3)), Some(model("b", 2)), state("a", 1, false), SyncState::Diverged),
+            ("remote deleted, local clean", Some(model("a", 1)), None, state("a", 1, false), SyncState::Behind),
+            ("remote deleted, local edited", Some(model("b", 2)), None, state("a", 1, false), SyncState::Diverged),
+            ("deleted here, remote same", None, Some(model("a", 1)), state("a", 1, true), SyncState::Ahead),
+            ("deleted here, remote moved", None, Some(model("b", 2)), state("a", 1, true), SyncState::Diverged),
         ];
         for (name, local, remote, state, expected) in table {
             assert_eq!(classify(local.as_ref(), remote.as_ref(), &state), expected, "{name}");

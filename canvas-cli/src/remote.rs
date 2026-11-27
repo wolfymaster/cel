@@ -243,6 +243,7 @@ fn sync_name(state: SyncState) -> &'static str {
         SyncState::Diverged => "diverged",
         SyncState::LocalOnly => "local-only",
         SyncState::RemoteOnly => "remote-only",
+        SyncState::NotStored => "not-stored",
     }
 }
 
@@ -254,6 +255,9 @@ fn sync_meaning(state: SyncState) -> &'static str {
         SyncState::Diverged => "both sides changed; pull merges them",
         SyncState::LocalOnly => "the remote has no model for this branch; push publishes it",
         SyncState::RemoteOnly => "only the remote has a model for this branch; pull brings it in",
+        SyncState::NotStored => {
+            "no model is stored for this branch, here or as far as the last fetch saw; run `canvas status --fetch` or `canvas pull`"
+        }
     }
 }
 

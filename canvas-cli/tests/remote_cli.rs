@@ -288,6 +288,22 @@ fn test_remote_cli_status_json_has_a_stable_shape() {
 }
 
 #[test]
+fn test_remote_cli_status_of_a_branch_nothing_is_stored_for_reports_it_and_exits_zero() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let (a, b) = two_devs(parent.path(), sidecar);
+    for args in [&["status"][..], &["status", "--json"]] {
+        let run = b.ok(args);
+        assert!(run.stdout.contains("not-stored"), "{args:?}: {}", run.stdout);
+    }
+    let text = b.ok(&["status"]).stdout;
+    assert!(text.contains("canvas status --fetch") && text.contains("canvas pull"), "a hint: {text}");
+
+    a.ok(&["init"]);
+    a.ok(&["push"]);
+    assert!(b.ok(&["status", "--fetch"]).stdout.contains("remote-only"));
+}
+
+#[test]
 fn test_remote_cli_init_stamps_lineage_and_leaves_git_config_alone_for_a_sidecar() {
     let parent = tempfile::tempdir().expect("temp dir");
     let (a, _b) = two_devs(parent.path(), sidecar);
