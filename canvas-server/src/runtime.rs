@@ -135,8 +135,15 @@ fn repo_app(
     } else {
         load_store_choice(spec.as_ref(), &project, &env).map_err(app)?
     };
-    if config.include_working_tree && resolved.spec.backend() != BackendId::IN_REPO.as_str() {
-        return Err(ConfigError::WorkingTreeNeedsInRepo { store: resolved.spec.to_string() }.into());
+    if resolved.spec.backend() != BackendId::IN_REPO.as_str() {
+        let flag = match (config.include_working_tree, config.include_worktrees) {
+            (true, _) => Some("--include-working-tree"),
+            (false, true) => Some("--include-worktrees"),
+            (false, false) => None,
+        };
+        if let Some(flag) = flag {
+            return Err(ConfigError::FlagNeedsInRepo { flag, store: resolved.spec.to_string() }.into());
+        }
     }
     let wiring = StoreWiring {
         resolved,
@@ -148,7 +155,8 @@ fn repo_app(
     live_repo_app(project, wiring, config, app_config).map_err(app)
 }
 
-/// Repo mode's polling, started when the server starts serving.
+/// Repo mode's polling, started when the server starts serving. `period` is the watcher's
+/// `tick_interval`.
 struct Polling {
     app: Arc<LiveApp>,
     watcher: RepoWatcher<SystemClock>,
@@ -188,14 +196,16 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, ServerErro
     let shutdown = state.shutdown_token();
     let listener = bind(config.bind).await?;
     let polling = match (watcher, &config.source) {
-        (Some(watcher), ModelSource::Repo { config: repo, store, .. }) => {
+        (Some(watcher), ModelSource::Repo { store, .. }) => {
             if let Some(report) = watcher.last_report() {
                 refresh::log_report(report);
             }
             apply_manifest(&state, watcher.manifest());
             let home = store.env.home.clone();
             refresh::publish_store_badge(&state, &watcher, home.as_deref());
-            Some(Polling { app: app.clone(), watcher, state: state.clone(), period: repo.poll_interval, home })
+            state.set_worktree_marks(watcher.worktree_marks());
+            let period = watcher.tick_interval();
+            Some(Polling { app: app.clone(), watcher, state: state.clone(), period, home })
         }
         _ => None,
     };

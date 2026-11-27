@@ -42,8 +42,11 @@ pub fn server_config(repo: &Repo, cli: &Cli, args: &ServeArgs, env: &StoreEnv) -
             argv.extend([flag.to_string(), value.clone()]);
         }
     }
-    for (flag, on) in [("--include-remote", args.include_remote), ("--include-working-tree", args.include_working_tree)]
-    {
+    for (flag, on) in [
+        ("--include-remote", args.include_remote),
+        ("--include-working-tree", args.include_working_tree),
+        ("--include-worktrees", args.include_worktrees),
+    ] {
         if on {
             argv.push(flag.to_string());
         }

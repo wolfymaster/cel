@@ -33,7 +33,7 @@ use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
-use canvas_app::{Error as AppError, LayerInfo, LiveApp};
+use canvas_app::{Error as AppError, LayerInfo, LiveApp, WorktreeMark};
 use canvas_core::{Error as CoreError, Id, Layer, Ref};
 use serde::Deserialize;
 use serde_json::json;
@@ -185,6 +185,9 @@ impl IntoResponse for ViewError {
 /// Area slug to the `#rrggbb` colour the base manifest declares for it.
 pub type AreaColours = Arc<BTreeMap<String, String>>;
 
+/// Layer name to how the linked worktree it is read from looks; layers from git have none.
+pub type WorktreeMarks = Arc<BTreeMap<String, WorktreeMark>>;
+
 /// Everything handlers share. Cheap to clone.
 #[derive(Clone)]
 pub struct ServerState {
@@ -194,6 +197,7 @@ pub struct ServerState {
     stream: StreamConfig,
     area_colours: Arc<watch::Sender<AreaColours>>,
     store_badge: Arc<watch::Sender<Option<StoreBadge>>>,
+    worktree_marks: Arc<watch::Sender<WorktreeMarks>>,
     shutdown: CancellationToken,
 }
 
@@ -219,6 +223,7 @@ impl ServerState {
             stream,
             area_colours: Arc::new(watch::Sender::new(AreaColours::default())),
             store_badge: Arc::new(watch::Sender::new(None)),
+            worktree_marks: Arc::new(watch::Sender::new(WorktreeMarks::default())),
             shutdown: CancellationToken::new(),
         })
     }
@@ -255,12 +260,26 @@ impl ServerState {
         self.store_badge.borrow().clone()
     }
 
-    pub(crate) fn subscribe_store_badge(&self) -> watch::Receiver<Option<StoreBadge>> {
-        self.store_badge.subscribe()
+    /// Receivers of the area colours, worktree marks and store indicator, for one stream.
+    pub(crate) fn decorations(&self) -> stream::Decorations {
+        stream::Decorations {
+            colours: self.area_colours.subscribe(),
+            marks: self.worktree_marks.subscribe(),
+            badge: self.store_badge.subscribe(),
+        }
     }
 
-    pub(crate) fn subscribe_colours(&self) -> watch::Receiver<AreaColours> {
-        self.area_colours.subscribe()
+    /// Sets how each worktree layer looks and returns whether that differs from before, in which
+    /// case open streams re-render their layer buttons and sidebar. The marks change on their own
+    /// (an activity pulse ends), so they get their own wake-up, like the area colours.
+    pub fn set_worktree_marks(&self, marks: BTreeMap<String, WorktreeMark>) -> bool {
+        self.worktree_marks.send_if_modified(|current| {
+            let changed = **current != marks;
+            if changed {
+                *current = Arc::new(marks);
+            }
+            changed
+        })
     }
 
     pub fn app(&self) -> &Arc<LiveApp> {
@@ -332,6 +351,7 @@ impl ServerState {
         };
 
         let colours = self.area_colours.borrow().clone();
+        let marks = self.worktree_marks.borrow().clone();
         let mut levels: Vec<Option<Id>> = focus.map(|f| view_world_ancestors(&view_world, f)).unwrap_or_default();
         levels.extend(
             view_scene.members.iter().filter(|(_, m)| m.role == Role::Container).map(|(k, _)| Some(k.id.clone())),
@@ -366,6 +386,7 @@ impl ServerState {
                     world: layer_worlds.remove(name).ok_or_else(unknown)?,
                     rules,
                     violations,
+                    mark: marks.get(name).cloned(),
                 })
             })
             .collect::<Result<_, ViewError>>()?;
@@ -387,7 +408,8 @@ impl ServerState {
     }
 
     pub(crate) fn layers_panel(&self) -> Result<String, AppError> {
-        Ok(page::layers_panel(&self.app.layers()?))
+        let marks = self.worktree_marks.borrow().clone();
+        Ok(page::layers_panel(&self.app.layers()?, &marks))
     }
 
     pub(crate) fn stream_queue(&self) -> usize {
@@ -416,7 +438,8 @@ async fn method_not_allowed() -> Response {
 }
 
 async fn index(State(state): State<ServerState>) -> Result<Html<String>, ViewError> {
-    Ok(Html(page::page(&state.app.layers()?, state.store_badge().as_ref())))
+    let marks = state.worktree_marks.borrow().clone();
+    Ok(Html(page::page(&state.app.layers()?, &marks, state.store_badge().as_ref())))
 }
 
 async fn datastar_js() -> impl IntoResponse {
@@ -454,7 +477,7 @@ async fn stream_handler(
     };
     // Subscribe before the first render so no event between the two is missed.
     let events = state.app.subscribe();
-    let colours = state.subscribe_colours();
+    let decorations = state.decorations();
     let first = match state.render_view_blocking(&view).await {
         Ok(first) => first,
         Err(error) if error.is_bad_view() => return reset_response(&state, &requested_layers),
@@ -462,7 +485,7 @@ async fn stream_handler(
     };
     let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
-    tokio::spawn(stream::run(state, view, events, colours, first, tx));
+    tokio::spawn(stream::run(state, view, events, decorations, first, tx));
     Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).keep_alive(keep_alive).into_response())
 }
 

@@ -395,26 +395,92 @@ async fn test_project_with_a_store_serves_its_models_and_keeps_layer_records_in_
 }
 
 #[tokio::test]
-async fn test_working_tree_layer_with_another_store_is_a_startup_error() {
+async fn test_checkout_layers_with_another_store_are_a_startup_error() {
     let repo = repo_with_feature_branch();
     let store_dir = tempfile::tempdir().expect("tempdir");
     local_dir_models(repo.path(), store_dir.path());
     let store = format!("local-dir:{}", store_dir.path().display());
-    let cli = Cli::try_parse_from([
-        "canvas-server",
-        "--project",
-        repo.path().to_str().expect("utf8"),
-        "--store",
-        &store,
-        "--include-working-tree",
-    ])
-    .expect("cli parses");
-    let config = ServerConfig::from_cli(cli, canvas_app::StoreEnv::default()).expect("config validates");
-    let refused = canvas_server::prepare(&config).await.err().expect("refused");
+    for flag in ["--include-working-tree", "--include-worktrees"] {
+        let cli = Cli::try_parse_from([
+            "canvas-server",
+            "--project",
+            repo.path().to_str().expect("utf8"),
+            "--store",
+            &store,
+            flag,
+        ])
+        .expect("cli parses");
+        let config = ServerConfig::from_cli(cli, canvas_app::StoreEnv::default()).expect("config validates");
+        let refused = canvas_server::prepare(&config).await.err().expect("refused");
+        assert!(
+            matches!(refused, canvas_server::ServerError::Config(ConfigError::FlagNeedsInRepo { .. })),
+            "{flag}: {refused}"
+        );
+        let said = refused.to_string();
+        assert!(said.contains(flag) && said.contains("local-dir"), "{said}");
+    }
+}
+
+/// Frames until one contains `needle`, all of them, so a test can check what came before it.
+async fn frames_until(sse: &mut SseReader, needle: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    loop {
+        let frame = sse.next_frame().await.unwrap_or_else(|| panic!("stream ended before {needle:?}"));
+        let done = frame.contains(needle);
+        seen.push(frame);
+        if done {
+            return seen;
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_repo_mode_streams_uncommitted_worktree_edits_and_new_worktrees() {
+    let repo = repo_with_feature_branch();
+    let trees = tempfile::tempdir().expect("tempdir");
+    let feature = trees.path().join("feature");
+    git(repo.path(), &["worktree", "add", "-q", feature.to_str().expect("utf8"), "feature"]);
+    let served = serve_repo(repo.path(), &["--include-worktrees"]).await;
+    let mut sse = SseReader::open(&served, json!({"layers": ["feature"], "focus": ""})).await;
+    let opening = frames_until(&mut sse, r#"id="layers""#).await.concat();
+    assert!(opening.contains("n-cache") && !opening.contains("uncommitted"), "a clean worktree: {opening}");
+
+    let mut edited = base_model();
+    for name in ["cache", "live"] {
+        let extra = node(name, None, &["area:core"]);
+        edited.nodes.insert(extra.id.clone(), extra);
+    }
+    let written = std::time::Instant::now();
+    write_canvas(&feature, &edited, "#112233");
+    let frames = frames_until(&mut sse, "n-live").await;
+    let latency = written.elapsed();
+    let panel = frames_until(&mut sse, r#"id="layers""#).await.concat();
+    assert!(panel.contains(r#"<small class="worktree-mark">uncommitted</small>"#), "{panel}");
+    assert!(panel.contains(r#"class="layer activity""#), "{panel}");
     assert!(
-        matches!(refused, canvas_server::ServerError::Config(ConfigError::WorkingTreeNeedsInRepo { .. })),
-        "{refused}"
+        !frames.concat().contains("datastar-patch-signals") && !panel.contains("datastar-patch-signals"),
+        "the toggled layers stay as they were"
     );
-    let said = refused.to_string();
-    assert!(said.contains("--include-working-tree") && said.contains("local-dir"), "{said}");
+    assert!(latency < std::time::Duration::from_millis(1500), "file write to patch took {latency:?}");
+    println!("worktree edit reached the stream in {latency:?}");
+
+    // A hostile directory name and a branch git accepts but a layer name does not.
+    let fresh = trees.path().join("<i>fresh");
+    git(repo.path(), &["worktree", "add", "-q", "-b", "fresh", fresh.to_str().expect("utf8"), "main"]);
+    let hostile = trees.path().join("hostile");
+    git(repo.path(), &["worktree", "add", "-q", "-b", "x\"<y>", hostile.to_str().expect("utf8"), "main"]);
+    let mut started = base_model();
+    let extra = node("started", None, &[]);
+    started.nodes.insert(extra.id.clone(), extra);
+    write_canvas(&fresh, &started, "#112233");
+    write_canvas(&hostile, &started, "#112233");
+    let panel = sse.until("includes(&quot;fresh&quot;)").await;
+    assert!(panel.contains("uncommitted"), "{panel}");
+    assert!(!panel.contains("<y>") && !panel.contains("&lt;y&gt;"), "the hostile branch is no layer: {panel}");
+
+    let mut fresh_sse = SseReader::open(&served, json!({"layers": ["fresh"], "focus": ""})).await;
+    let sidebar = fresh_sse.until(r#"class="worktree-place""#).await;
+    assert!(sidebar.contains("/&lt;i&gt;fresh, modified "), "only the last two segments, escaped: {sidebar}");
+    assert!(!sidebar.contains("<i>fresh") && !sidebar.contains(trees.path().to_str().expect("utf8")), "{sidebar}");
+    stop(served).await;
 }

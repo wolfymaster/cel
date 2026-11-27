@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::UNIX_EPOCH;
 
 use canvas_core::{Canvas, Model, deserialize_canvas};
 use canvas_extract::{GitConfig, run_git};
@@ -61,6 +63,62 @@ pub(crate) fn read_canvas_dir(root: &Path, limits: &ModelLimits) -> Result<BTree
     let mut spent = 0;
     read_tree(&canvas, CANVAS_DIR, 1, limits, &mut spent, &mut files)?;
     Ok(files)
+}
+
+/// What `canvas_stamp` saw of a `.canvas/` directory: enough to tell that something in it changed
+/// without reading any file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CanvasStamp {
+    digest: u64,
+    /// Newest modification time of an entry, in milliseconds since the Unix epoch.
+    pub newest_modified_ms: Option<u64>,
+}
+
+/// Stats every entry under `<root>/.canvas/` (names, kinds, sizes, modification times; never
+/// contents, never following a symlink) and hashes what it saw; `None` when `.canvas` is not a
+/// directory. An entry that cannot be stat-ed is hashed as such rather than failing: the stamp only
+/// decides whether to read again, and the read reports the problem.
+pub(crate) fn canvas_stamp(root: &Path) -> Option<CanvasStamp> {
+    let canvas = root.join(CANVAS_DIR);
+    if !fs::symlink_metadata(&canvas).is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let mut hasher = DefaultHasher::new();
+    let mut newest = None;
+    stamp_tree(&canvas, &mut hasher, &mut newest);
+    Some(CanvasStamp { digest: hasher.finish(), newest_modified_ms: newest })
+}
+
+fn stamp_tree(dir: &Path, hasher: &mut DefaultHasher, newest: &mut Option<u64>) {
+    let Ok(read) = fs::read_dir(dir) else {
+        "unreadable directory".hash(hasher);
+        return;
+    };
+    // `read_dir` order is unspecified, and the digest must not depend on it.
+    let mut entries = Vec::new();
+    for entry in read {
+        match entry {
+            Ok(entry) => entries.push(entry),
+            Err(_) => "unreadable entry".hash(hasher),
+        }
+    }
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        entry.file_name().hash(hasher);
+        let Ok(meta) = entry.metadata() else {
+            "unreadable entry".hash(hasher);
+            continue;
+        };
+        let modified = meta.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        (meta.is_dir(), meta.is_file(), meta.len(), modified).hash(hasher);
+        if let Some(at) = modified {
+            let millis = u64::try_from(at.as_millis()).unwrap_or(u64::MAX);
+            *newest = Some(newest.map_or(millis, |known| known.max(millis)));
+        }
+        if meta.is_dir() {
+            stamp_tree(&entry.path(), hasher, newest);
+        }
+    }
 }
 
 /// Maps the runner's error to this crate's, naming the git command that failed.
@@ -301,5 +359,49 @@ pub fn check_unique(sources: &[NamedSource]) -> Result<(), Error> {
     match sources.iter().find(|s| !seen.insert(s.name.as_str())) {
         Some(duplicate) => Err(Error::DuplicateLayer(duplicate.name.clone())),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn canvas_with(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (path, text) in files {
+            let target = dir.path().join(CANVAS_DIR).join(path);
+            fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
+            fs::write(target, text).expect("write");
+        }
+        dir
+    }
+
+    #[test]
+    fn test_read_canvas_dir_stops_at_the_byte_limit() {
+        let dir = canvas_with(&[("a.json", "1234"), ("nodes/b.json", "5678")]);
+        for (max_bytes, fits) in [(8, true), (7, false)] {
+            let limits = ModelLimits { max_bytes, ..ModelLimits::default() };
+            let read = read_canvas_dir(dir.path(), &limits);
+            assert_eq!(read.is_ok(), fits, "limit {max_bytes}: {read:?}");
+            if !fits {
+                assert!(matches!(read, Err(Error::ModelTooLarge { what: "bytes", .. })), "{read:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_canvas_stamp_moves_with_any_entry_and_only_then() {
+        let dir = canvas_with(&[("a.json", "1")]);
+        assert_eq!(canvas_stamp(&dir.path().join("missing")), None);
+        let first = canvas_stamp(dir.path()).expect("stamp");
+        assert_eq!(canvas_stamp(dir.path()), Some(first), "nothing changed");
+        assert!(first.newest_modified_ms.is_some());
+
+        fs::write(dir.path().join(".canvas/a.json"), "12").expect("rewrite");
+        let resized = canvas_stamp(dir.path()).expect("stamp");
+        assert_ne!(resized, first, "a size change");
+        fs::create_dir(dir.path().join(".canvas/nodes")).expect("mkdir");
+        fs::write(dir.path().join(".canvas/nodes/b.json"), "").expect("new file");
+        assert_ne!(canvas_stamp(dir.path()), Some(resized), "a new file");
     }
 }

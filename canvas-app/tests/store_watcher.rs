@@ -169,13 +169,18 @@ fn test_store_watcher_keeps_the_record_of_a_branch_the_store_has_no_model_of_yet
 }
 
 #[test]
-fn test_store_watcher_refuses_the_working_tree_layer_for_a_store_that_does_not_hold_it() {
+fn test_store_watcher_refuses_checkout_layers_for_a_store_that_does_not_hold_them() {
     for kind in GIT_KINDS {
-        let world = World::new(WorldKind::HiddenRefs);
-        let peer = git_peer(kind, world.bare_path(), 1);
-        let config = RepoConfig { include_working_tree: true, ..RepoConfig::default() };
-        let refused = RepoWatcher::new(peer.project.clone(), peer.store, config, FakeClock::default());
-        assert!(matches!(refused, Err(Error::InvalidConfig(_))), "{}", kind_name(kind));
+        let configs = [
+            RepoConfig { include_working_tree: true, ..RepoConfig::default() },
+            RepoConfig { include_worktrees: true, ..RepoConfig::default() },
+        ];
+        for config in configs {
+            let world = World::new(WorldKind::HiddenRefs);
+            let peer = git_peer(kind, world.bare_path(), 1);
+            let refused = RepoWatcher::new(peer.project.clone(), peer.store, config, FakeClock::default());
+            assert!(matches!(refused, Err(Error::InvalidConfig(_))), "{}", kind_name(kind));
+        }
     }
 }
 

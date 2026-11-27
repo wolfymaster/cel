@@ -365,6 +365,9 @@ pub struct ServeArgs {
     /// Also offer the uncommitted .canvas/ of the working tree as a layer.
     #[arg(long)]
     pub include_working_tree: bool,
+    /// Also read every linked worktree, so a branch checked out in one shows its uncommitted .canvas/ edits live.
+    #[arg(long)]
+    pub include_worktrees: bool,
     /// Name of the default branch, overriding the manifest and git's own hints.
     #[arg(long, value_name = "BRANCH")]
     pub default_branch: Option<String>,

@@ -469,7 +469,7 @@ impl GitRepo {
         self.inner.uncached_reads.load(Ordering::Relaxed)
     }
 
-    fn git(&self, args: &[&str]) -> Result<Vec<u8>, Error> {
+    pub(crate) fn git(&self, args: &[&str]) -> Result<Vec<u8>, Error> {
         run_git(&self.inner.toplevel, args, &self.inner.git).map_err(|e| git_error(args, self.inner.git.timeout, e))
     }
 
@@ -1072,7 +1072,13 @@ impl GitRepo {
     /// The uncommitted `.canvas/` of the working tree, keyed `.canvas/<path>`, or `None` when the
     /// directory does not exist. Symlinks and special files are refused as `DirSource` does.
     pub fn working_tree_canvas(&self) -> Result<Option<BTreeMap<String, String>>, Error> {
-        match read_canvas_dir(&self.inner.toplevel, &self.limits) {
+        self.canvas_dir_of(&self.inner.toplevel)
+    }
+
+    /// `working_tree_canvas` for the checkout at `root` (a linked worktree of this repository),
+    /// held to the same model limits and refusals.
+    pub(crate) fn canvas_dir_of(&self, root: &Path) -> Result<Option<BTreeMap<String, String>>, Error> {
+        match read_canvas_dir(root, &self.limits) {
             Ok(files) => Ok(Some(files)),
             Err(Error::MissingCanvas(_)) => Ok(None),
             Err(other) => Err(other),

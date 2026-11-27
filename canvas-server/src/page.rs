@@ -2,7 +2,9 @@
 //! only script of our own is client-side pan and zoom on `#viewport`, which the server never
 //! patches so its transform survives every morph.
 
-use canvas_app::LayerInfo;
+use std::collections::BTreeMap;
+
+use canvas_app::{LayerInfo, WorktreeMark};
 
 use crate::badge::StoreBadge;
 use crate::layout::Bounds;
@@ -126,7 +128,38 @@ const STYLE: &str = r#"
   #selection.pulse { animation: pulse var(--pulse-duration) ease-out 1; }
   @keyframes pulse { from { stroke-width: 14; stroke-opacity: .25; } to { stroke-width: 3; stroke-opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { #selection.pulse { animation: none; } }
+  .worktree-mark { color: #d29922; }
+  .model-invalid { color: #f85149; }
+  .worktree-place { color: #8b949e; }
+  .layer.activity { animation: activity 1s ease-in-out infinite alternate; }
+  @keyframes activity { from { box-shadow: 0 0 0 0 #3fb95000; } to { box-shadow: 0 0 0 4px #3fb95099; } }
+  @media (prefers-reduced-motion: reduce) { .layer.activity { animation: none; box-shadow: 0 0 0 2px #3fb950; } }
 "#;
+
+const SECONDS_PER_DAY: u64 = 86_400;
+
+/// `ms` since the Unix epoch as a UTC time of day, `14:03:22 UTC`. The server's clock and the
+/// viewer's may be in different zones, so the zone is named rather than guessed.
+pub(crate) fn utc_time_of_day(ms: u64) -> String {
+    let seconds = (ms / 1000) % SECONDS_PER_DAY;
+    format!("{:02}:{:02}:{:02} UTC", seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
+/// The badges a worktree layer carries wherever it is named: `uncommitted` and why its newest
+/// model did not load. Empty for a layer read from git.
+pub(crate) fn worktree_badges(mark: Option<&WorktreeMark>) -> String {
+    let Some(mark) = mark else {
+        return String::new();
+    };
+    let mut out = String::new();
+    if mark.uncommitted {
+        out.push_str(r#" <small class="worktree-mark">uncommitted</small>"#);
+    }
+    if let Some(reason) = &mark.invalid {
+        out.push_str(&format!(r#" <small class="model-invalid">model invalid: {}</small>"#, esc(reason)));
+    }
+    out
+}
 
 /// Fires on any click inside the canvas: drills into the nearest node that has children, and
 /// clears the selection when the click lands on neither a box nor a line. The click that ends a pan
@@ -279,20 +312,26 @@ pub(crate) fn js_literal(text: &str) -> String {
     esc(&serde_json::Value::String(text.to_owned()).to_string())
 }
 
-/// The layer toggles.
-pub fn layers_panel(layers: &[LayerInfo]) -> String {
+/// The layer toggles. A layer read from a linked worktree carries its badges, and the class
+/// `activity` while its model changed recently; the server sends the class, so it survives every
+/// morph and ends when the server says so.
+pub fn layers_panel(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>) -> String {
     let mut out = String::from(r#"<div id="layers"><strong>Layers</strong>"#);
     if layers.is_empty() {
         out.push_str(r#"<span class="empty">none loaded</span>"#);
     }
     for layer in layers {
         let (name, literal) = (esc(&layer.name), js_literal(&layer.name));
+        let mark = marks.get(&layer.name);
+        let class = if mark.is_some_and(|m| m.active) { "layer activity" } else { "layer" };
         out.push_str(&format!(
             concat!(
-                r#"<button class="layer" data-class="{{active: $layers.includes({literal})}}" "#,
+                r#"<button class="{class}" data-class="{{active: $layers.includes({literal})}}" "#,
                 r#"data-on:click="$layers = $layers.includes({literal}) ? $layers.filter(l => l !== {literal}) : [...$layers, {literal}]">"#,
-                r#"<span class="order" data-text="$layers.indexOf({literal}) + 1 || ''"></span>{name} <small>{state}, {changes} changes</small></button>"#,
+                r#"<span class="order" data-text="$layers.indexOf({literal}) + 1 || ''"></span>{name} <small>{state}, {changes} changes</small>{badges}</button>"#,
             ),
+            class = class,
+            badges = worktree_badges(mark),
             name = name,
             literal = literal,
             state = layer.state,
@@ -304,7 +343,7 @@ pub fn layers_panel(layers: &[LayerInfo]) -> String {
 }
 
 /// The whole page. Every loaded layer starts toggled on, in name order.
-pub fn page(layers: &[LayerInfo], store: Option<&StoreBadge>) -> String {
+pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store: Option<&StoreBadge>) -> String {
     let signals = serde_json::json!({
         "layers": layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         "focus": "",
@@ -344,7 +383,7 @@ pub fn page(layers: &[LayerInfo], store: Option<&StoreBadge>) -> String {
 </body></html>"##,
         signals = esc(&signals.to_string()),
         effect = esc(&stream_effect()),
-        panel = layers_panel(layers),
+        panel = layers_panel(layers, marks),
         store = store.map(StoreBadge::html).unwrap_or_default(),
         back = esc(BACK_HANDLER),
         rules_toggle = esc(RULES_HANDLER),
@@ -377,7 +416,7 @@ mod tests {
 
     #[test]
     fn test_page_lists_one_toggle_per_layer() {
-        let html = page(&layers(&["rel/1.0", "exp"]), None);
+        let html = page(&layers(&["rel/1.0", "exp"]), &BTreeMap::new(), None);
         assert_eq!(html.matches(r#"class="layer""#).count(), 2);
         assert!(html.contains("$layers.includes(&quot;rel/1.0&quot;)"));
         assert!(html.contains("0 changes"));
@@ -400,18 +439,18 @@ mod tests {
         let hostile = r#"</header><script>alert(1)</script>"#;
         let home = std::path::Path::new("/home/wolfy");
         let badge = StoreBadge::new(hostile, "/home/wolfy/code/team/models", StoreStanding::default(), Some(home));
-        let html = page(&[], Some(&badge));
+        let html = page(&[], &BTreeMap::new(), Some(&badge));
         assert!(!html.contains("<script>alert(1)"), "{html}");
         assert!(html.contains("&lt;/header&gt;&lt;script&gt;"), "{html}");
         assert!(html.contains("team/models") && !html.contains("/home/wolfy"), "last two segments only: {html}");
         let header = &html[html.find("<header>").expect("header")..html.find("</header>").expect("end")];
         assert!(header.contains(r#"id="store""#), "{header}");
-        assert!(!page(&[], None).contains(r#"id="store""#), "no store, no indicator");
+        assert!(!page(&[], &BTreeMap::new(), None).contains(r#"id="store""#), "no store, no indicator");
     }
 
     #[test]
     fn test_page_preselects_every_layer_in_name_order() {
-        let html = page(&layers(&["b", "a"]), None);
+        let html = page(&layers(&["b", "a"]), &BTreeMap::new(), None);
         assert!(html.contains("&quot;layers&quot;:[&quot;a&quot;,&quot;b&quot;]"), "{html}");
     }
 
@@ -424,7 +463,7 @@ mod tests {
 
     #[test]
     fn test_page_has_a_rules_toggle_on_by_default_that_reopens_the_stream() {
-        let html = page(&[], None);
+        let html = page(&[], &BTreeMap::new(), None);
         assert!(html.contains(r#"id="rules-toggle""#) && html.contains("$rules = !$rules"));
         assert!(html.contains("&quot;rules&quot;:true"), "{html}");
         assert!(html.contains("$layers; $focus; $rules; $selected; $sidebarLimit; @get"), "{html}");
@@ -437,7 +476,7 @@ mod tests {
 
     #[test]
     fn test_page_starts_with_no_selection_and_the_first_page_of_sidebar_rows() {
-        let html = page(&[], None);
+        let html = page(&[], &BTreeMap::new(), None);
         for signal in [
             "&quot;selected&quot;:&quot;&quot;",
             "&quot;sidebarLimit&quot;:400",
@@ -450,7 +489,7 @@ mod tests {
 
     #[test]
     fn test_page_has_a_collapsible_sidebar_with_one_scroller() {
-        let html = page(&[], None);
+        let html = page(&[], &BTreeMap::new(), None);
         let toggle =
             html.split(r#"<button id="sidebar-toggle""#).nth(1).expect("toggle").split("</button>").next().unwrap();
         assert!(toggle.contains(r#"aria-controls="sidebar-scroll""#) && toggle.contains("aria-expanded"), "{toggle}");
@@ -463,7 +502,7 @@ mod tests {
 
     #[test]
     fn test_page_guards_every_local_storage_access_with_try() {
-        let html = page(&[], None);
+        let html = page(&[], &BTreeMap::new(), None);
         assert_eq!(html.matches("localStorage").count(), 2, "{html}");
         for handler in [sidebar_restore_handler(), sidebar_toggle_handler()] {
             assert!(handler.starts_with("$_sidebarCollapsed = ") || handler.starts_with("try {"), "{handler}");
@@ -480,7 +519,7 @@ mod tests {
 
     #[test]
     fn test_page_swallows_the_click_that_ends_a_pan_and_listens_for_reveal_requests() {
-        let html = page(&[], None);
+        let html = page(&[], &BTreeMap::new(), None);
         assert!(html.contains("const PAN_CLICK_SLOP"), "{html}");
         assert!(
             html.contains(r#"svg.addEventListener("click""#)
@@ -492,11 +531,52 @@ mod tests {
 
     #[test]
     fn test_page_stream_effect_raises_the_retry_limit() {
-        assert!(page(&[], None).contains("retryMaxCount: 1000"));
+        assert!(page(&[], &BTreeMap::new(), None).contains("retryMaxCount: 1000"));
+    }
+
+    fn mark(active: bool, uncommitted: bool, invalid: Option<&str>) -> WorktreeMark {
+        WorktreeMark {
+            place: "wt/<b>\"x&'".to_owned(),
+            uncommitted,
+            modified_ms: Some(0),
+            active,
+            invalid: invalid.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn test_layers_panel_shows_worktree_badges_and_activity_escaped() {
+        let infos = layers(&["feat/x", "plain"]);
+        let hostile = r#"<script>alert("x")</script>"#;
+        let marks = BTreeMap::from([("feat/x".to_owned(), mark(true, true, Some(hostile)))]);
+        let html = layers_panel(&infos, &marks);
+        assert_eq!(html.matches(r#"<button class="layer activity""#).count(), 1, "{html}");
+        assert_eq!(html.matches(r#"<button class="layer""#).count(), 1, "the git layer is plain: {html}");
+        assert!(html.contains(r#"<small class="worktree-mark">uncommitted</small>"#), "{html}");
+        assert!(html.contains("model invalid: &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"), "{html}");
+        assert!(!html.contains("<script>"), "{html}");
+
+        let calm = BTreeMap::from([("feat/x".to_owned(), mark(false, false, None))]);
+        let html = layers_panel(&infos, &calm);
+        assert!(!html.contains("activity") && !html.contains("uncommitted") && !html.contains("invalid"), "{html}");
+    }
+
+    #[test]
+    fn test_utc_time_of_day_cases() {
+        for (ms, text) in [(0, "00:00:00 UTC"), (86_399_999, "23:59:59 UTC"), (1_764_252_202_000, "14:03:22 UTC")] {
+            assert_eq!(utc_time_of_day(ms), text, "{ms}");
+        }
+    }
+
+    #[test]
+    fn test_page_activity_pulse_respects_reduced_motion() {
+        let html = page(&[], &BTreeMap::new(), None);
+        assert!(html.contains(".layer.activity { animation: activity"), "{html}");
+        assert!(html.contains("@media (prefers-reduced-motion: reduce) { .layer.activity { animation: none;"));
     }
 
     #[test]
     fn test_layers_panel_without_layers_says_so() {
-        assert!(layers_panel(&[]).contains("none loaded"));
+        assert!(layers_panel(&[], &BTreeMap::new()).contains("none loaded"));
     }
 }
