@@ -209,7 +209,7 @@ fn test_remote_working_state_round_trips_and_stays_local() {
                 serial: Serial::new(4).expect("serial"),
             }),
             conflicts: vec![ElementConflict {
-                target: "node:api".to_owned(),
+                target: "node:api".parse().expect("target"),
                 ours: ConflictChange::Modified,
                 theirs: ConflictChange::Removed,
             }],
@@ -238,21 +238,40 @@ fn model_content(guide: &str) -> canvas_app::ContentId {
 
 #[test]
 fn test_remote_working_state_refuses_hostile_files() {
-    let cases: [(&str, &str); 4] = [
-        ("not json", "{"),
-        ("unknown key", r#"{"conflicts":[],"extra":1,"pulled":null,"tombstone":false,"version":1}"#),
-        ("unknown version", r#"{"conflicts":[],"pulled":null,"tombstone":false,"version":9}"#),
-        (
-            "control characters in a target",
-            r#"{"conflicts":[{"ours":"added","target":"a\nb","theirs":"added"}],"pulled":null,"tombstone":false,"version":1}"#,
-        ),
+    let pulled = |revision: &str, content: &str, serial: u64| {
+        format!(
+            r#"{{"conflicts":[],"pulled":{{"content":"{content}","revision":"{revision}","serial":{serial}}},"tombstone":false,"version":1}}"#
+        )
+    };
+    let conflicts = |count: usize| {
+        let one = r#"{"ours":"added","target":"node:a","theirs":"added"}"#;
+        format!(r#"{{"conflicts":[{}],"pulled":null,"tombstone":false,"version":1}}"#, vec![one; count].join(","))
+    };
+    let target = |target: &str| {
+        format!(
+            r#"{{"conflicts":[{{"ours":"added","target":"{target}","theirs":"added"}}],"pulled":null,"tombstone":false,"version":1}}"#
+        )
+    };
+    let cases: Vec<(&str, String)> = vec![
+        ("not json", "{".to_owned()),
+        ("unknown key", r#"{"conflicts":[],"extra":1,"pulled":null,"tombstone":false,"version":1}"#.to_owned()),
+        ("unknown version", r#"{"conflicts":[],"pulled":null,"tombstone":false,"version":9}"#.to_owned()),
+        ("control characters in a target", target("node:a\\nb")),
+        ("a target of no known kind", target("what:x")),
+        ("a file target that climbs out", target("file:../x")),
+        ("an empty file target", target("file:")),
+        ("a bad revision", pulled("a b", "0123456789abcdef", 1)),
+        ("a bad content id", pulled("s1", "not hex!", 1)),
+        ("serial zero", pulled("s1", "0123456789abcdef", 0)),
+        ("too many conflicts", conflicts(10_001)),
+        ("an oversized file", format!("{}{}", conflicts(1), " ".repeat(1 << 21))),
     ];
     for (name, kind) in KINDS {
         let shared = bare_remote();
         let a = git_peer(kind, shared.path(), 1);
         let on = branch("main");
         save(&a, "main", "one", &Expected::Absent, 1);
-        for (why, text) in cases {
+        for (why, text) in &cases {
             let blob = {
                 fs::write(a.models_repo.join("state.tmp"), text).expect("write");
                 git_in(&a.models_repo, &["hash-object", "-w", "state.tmp"])
@@ -263,6 +282,13 @@ fn test_remote_working_state_refuses_hostile_files() {
             let result = remote(&a).working_state(&on);
             assert!(matches!(result, Err(Error::InvalidWorkingState { .. })), "{name}/{why}: {result:?}");
         }
+
+        // A state commit that holds no state file at all.
+        let empty = git_in_input(&a.models_repo, "");
+        let commit = git_in(&a.models_repo, &["commit-tree", &empty, "-m", "forged"]);
+        git_in(&a.models_repo, &["update-ref", "refs/canvas/state/main", &commit]);
+        let result = remote(&a).working_state(&on);
+        assert!(matches!(result, Err(Error::InvalidWorkingState { .. })), "{name}/missing file: {result:?}");
     }
 }
 

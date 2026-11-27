@@ -19,8 +19,8 @@ use super::git_models::GitModelStore;
 use super::model_store::ModelStore;
 use super::remote::{PushReceipt, RemoteState};
 use super::types::{
-    BranchName, ConflictChange, ContentId, ElementConflict, LockId, LockInfo, LockMode, LockRequest, Pulled, Revision,
-    Serial, StoredModel, WorkingState,
+    BranchName, ConflictChange, ConflictTarget, ContentId, ElementConflict, LockId, LockInfo, LockMode, LockRequest,
+    Pulled, Revision, Serial, StoredModel, WorkingState,
 };
 use crate::error::Error;
 use crate::namespace::{
@@ -132,7 +132,11 @@ fn state_to_wire(state: &WorkingState) -> StateWire {
         conflicts: state
             .conflicts
             .iter()
-            .map(|c| ConflictWire { ours: c.ours.to_string(), target: c.target.clone(), theirs: c.theirs.to_string() })
+            .map(|c| ConflictWire {
+                ours: c.ours.to_string(),
+                target: c.target.to_string(),
+                theirs: c.theirs.to_string(),
+            })
             .collect(),
         pulled: state.pulled.as_ref().map(|p| PulledWire {
             content: p.content.to_string(),
@@ -159,7 +163,7 @@ fn state_from_wire(branch: &BranchName, wire: StateWire) -> Result<WorkingState,
             return Err(bad("a conflict target is empty, too long or has control characters".to_owned()));
         }
         conflicts.push(ElementConflict {
-            target: c.target,
+            target: c.target.parse::<ConflictTarget>().map_err(|e| bad(e.to_string()))?,
             ours: ConflictChange::from_str(&c.ours).map_err(|e| bad(e.to_string()))?,
             theirs: ConflictChange::from_str(&c.theirs).map_err(|e| bad(e.to_string()))?,
         });

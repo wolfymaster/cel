@@ -15,6 +15,16 @@ use canvas_rules::EngineRegistry;
 use common::remote_rig::{Peer, World, WorldKind};
 use common::store_support::{branch, git_in, model_files_with_elements};
 
+type Row = (String, ConflictChange, ConflictChange);
+
+fn row(target: &str, ours: ConflictChange, theirs: ConflictChange) -> Row {
+    (target.to_owned(), ours, theirs)
+}
+
+fn rows(conflicts: &[canvas_app::ElementConflict]) -> Vec<Row> {
+    conflicts.iter().map(|c| (c.target.to_string(), c.ours, c.theirs)).collect()
+}
+
 struct Dev {
     peer: Peer,
     engines: EngineRegistry,
@@ -169,8 +179,8 @@ fn test_remote_same_element_edited_on_both_sides_is_a_conflict_until_resolved() 
 
         let pull = b.sync().pull(&b.main, false).expect("pull");
         assert_eq!(pull.outcome, PullOutcome::Merged, "{name}");
-        let targets: Vec<_> = pull.conflicts.iter().map(|c| (c.target.as_str(), c.ours, c.theirs)).collect();
-        assert_eq!(targets, [("node:handler", ConflictChange::Modified, ConflictChange::Modified)], "{name}");
+        let targets = rows(&pull.conflicts);
+        assert_eq!(targets, [row("node:handler", ConflictChange::Modified, ConflictChange::Modified)], "{name}");
         assert_eq!(b.node_name("handler"), "ours", "{name}: the local value is kept");
         assert_eq!(b.sync().status(&b.main, false, None).expect("status").conflicts.len(), 1, "{name}");
 
@@ -219,8 +229,12 @@ fn test_remote_a_document_both_sides_changed_is_a_conflict_and_one_side_is_not()
         b.edit(|canvas| canvas.guide = Some("b's guide".to_owned()));
         a.sync().push(&a.main).expect("push");
         let pull = b.sync().pull(&b.main, false).expect("pull");
-        let targets: Vec<_> = pull.conflicts.iter().map(|c| c.target.as_str()).collect();
-        assert_eq!(targets, [".canvas/guide.md"].map(|p| format!("file:{p}")), "{name}");
+        let targets = rows(&pull.conflicts);
+        assert_eq!(
+            targets,
+            [row("file:.canvas/guide.md", ConflictChange::Modified, ConflictChange::Modified)],
+            "{name}"
+        );
         assert_eq!(b.guide(), "b's guide", "{name}");
 
         let (_world, a, b) = synced(kind);
@@ -495,8 +509,8 @@ fn test_remote_an_edge_into_a_node_the_other_side_removed_keeps_the_node_as_a_co
         a.sync().push(&a.main).expect("push");
         let pull = b.sync().pull(&b.main, false).expect("the merge must not fail");
         assert_eq!(pull.outcome, PullOutcome::Merged, "{name}");
-        let found: Vec<_> = pull.conflicts.iter().map(|c| (c.target.as_str(), c.ours, c.theirs)).collect();
-        assert_eq!(found, [("node:cache", ConflictChange::Removed, ConflictChange::Modified)], "{name}");
+        let found = rows(&pull.conflicts);
+        assert_eq!(found, [row("node:cache", ConflictChange::Removed, ConflictChange::Modified)], "{name}");
         assert!(b.has_node("cache"), "{name}: the node the edge needs is back");
         assert!(matches!(b.sync().push(&b.main), Err(Error::UnresolvedConflicts { .. })), "{name}");
         assert!(b.sync().pull(&b.main, true).expect("resolve").conflicts.is_empty(), "{name}");
@@ -512,8 +526,8 @@ fn test_remote_an_edge_into_a_node_the_other_side_removed_keeps_the_node_as_a_co
         add_edge_to_cache(&b);
         a.sync().push(&a.main).expect("push");
         let pull = b.sync().pull(&b.main, false).expect("the merge must not fail");
-        let found: Vec<_> = pull.conflicts.iter().map(|c| (c.target.as_str(), c.ours, c.theirs)).collect();
-        assert_eq!(found, [("node:cache", ConflictChange::Modified, ConflictChange::Removed)], "{name}");
+        let found = rows(&pull.conflicts);
+        assert_eq!(found, [row("node:cache", ConflictChange::Modified, ConflictChange::Removed)], "{name}");
         assert!(b.has_node("cache"), "{name}");
 
         // Taking their removal cannot work while our edge needs the node: the conflict stays.
@@ -540,10 +554,10 @@ fn test_remote_a_pruned_base_makes_one_sided_elements_conflicts() {
     world.fake_remote().prune_history(&a.main);
 
     let pull = b.sync().pull(&b.main, false).expect("pull without a base");
-    let found: Vec<_> = pull.conflicts.iter().map(|c| (c.target.as_str(), c.ours, c.theirs)).collect();
+    let found = rows(&pull.conflicts);
     let expected = [
-        ("node:api", ConflictChange::Added, ConflictChange::Added),
-        ("node:cache", ConflictChange::Removed, ConflictChange::Added),
+        row("node:api", ConflictChange::Added, ConflictChange::Added),
+        row("node:cache", ConflictChange::Removed, ConflictChange::Added),
     ];
     assert_eq!(found, expected, "{pull:?}");
     assert!(!b.has_node("cache"), "our removal is not undone by a base nobody can read");

@@ -41,9 +41,9 @@ pub use staleness::{Freshness, freshness};
 pub use sync::{PullOutcome, PullReport, PushOutcome, PushReport, Status, SyncState, Syncer};
 pub(crate) use types::strip_userinfo;
 pub use types::{
-    BackendId, BranchName, CanvasFiles, ConflictChange, ContentId, Describes, ElementConflict, Expected, Lineage,
-    LockId, LockInfo, LockMode, LockRequest, ModelAt, ProjectIdentity, Pulled, Revision, Serial, StateMeta, StoreSpec,
-    StoredModel, WorkingState, WriteRequest,
+    BackendId, BranchName, CanvasFiles, ConflictChange, ConflictTarget, ContentId, Describes, ElementConflict,
+    Expected, Lineage, LockId, LockInfo, LockMode, LockRequest, ModelAt, ProjectIdentity, Pulled, Revision, Serial,
+    StateMeta, StoreSpec, StoredModel, WorkingState, WriteRequest,
 };
 
 #[cfg(test)]

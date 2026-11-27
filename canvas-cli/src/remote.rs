@@ -139,7 +139,7 @@ fn with_syncer<T>(
 }
 
 fn conflict_line(conflict: &ElementConflict) -> String {
-    format!("  {} (you {}, the remote {})", tame(&conflict.target), conflict.ours, conflict.theirs)
+    format!("  {} (you {}, the remote {})", tame(&conflict.target.to_string()), conflict.ours, conflict.theirs)
 }
 
 /// What a sync says about layer records both sides advanced: they were left as they are.
@@ -295,7 +295,7 @@ fn status_json(branch: &BranchName, status: &Status) -> Value {
         "lock": status.lock.as_ref().map(lock_json),
         "lock_mode": lock_mode_name(status.lock_mode),
         "conflicts": status.conflicts.iter().map(|c| json!({
-            "target": tame(&c.target),
+            "target": tame(&c.target.to_string()),
             "ours": c.ours.as_str(),
             "theirs": c.theirs.as_str(),
         })).collect::<Vec<_>>(),

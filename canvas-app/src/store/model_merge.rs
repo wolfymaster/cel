@@ -16,7 +16,7 @@ use canvas_core::{ChangeKind, Diff, GUIDE_PATH, Id, Issue, Layer, MANIFEST_PATH,
 use canvas_core::{diff, merge, serialize};
 use canvas_rules::{EngineRegistry, RuleSet, Violation, merge_checked};
 
-use super::types::{CanvasFiles, ConflictChange, ElementConflict};
+use super::types::{CanvasFiles, ConflictChange, ConflictTarget, ElementConflict};
 use crate::error::Error;
 use crate::repo::{LoadedCanvas, load_canvas};
 
@@ -91,7 +91,7 @@ fn unbased_conflicts(ours: &Model, theirs: &Model) -> Vec<(Ref, ElementConflict)
     only_ours
         .chain(only_theirs)
         .map(|(reference, ours, theirs)| {
-            (reference.clone(), ElementConflict { target: reference.to_string(), ours, theirs })
+            (reference.clone(), ElementConflict { target: ConflictTarget::Element(reference.clone()), ours, theirs })
         })
         .collect()
 }
@@ -135,7 +135,7 @@ fn restored_conflict(id: &Id, kept_by_ours: bool) -> ElementConflict {
     } else {
         (ConflictChange::Removed, ConflictChange::Modified)
     };
-    ElementConflict { target: Ref::Node(id.clone()).to_string(), ours, theirs }
+    ElementConflict { target: ConflictTarget::Element(Ref::Node(id.clone())), ours, theirs }
 }
 
 /// Records `conflict`, replacing an earlier one about the same target.
@@ -184,7 +184,7 @@ pub(super) fn merge_models(
         .filter_map(|reference| {
             let (mine, theirs) = (ours_diff.get(&reference)?, theirs_diff.get(&reference)?);
             (mine != theirs).then(|| ElementConflict {
-                target: reference.to_string(),
+                target: ConflictTarget::Element(reference),
                 ours: change_of(mine.kind),
                 theirs: change_of(theirs.kind),
             })
@@ -214,7 +214,7 @@ pub(super) fn merge_models(
             t
         } else {
             conflicts.push(ElementConflict {
-                target: format!("file:{path}"),
+                target: ConflictTarget::File(path.clone()),
                 ours: change_between(b, o),
                 theirs: change_between(b, t),
             });
@@ -268,17 +268,17 @@ pub(super) fn take_theirs(
     let mut files = ours.clone();
     let mut elements = BTreeSet::new();
     for conflict in targets {
-        match conflict.target.strip_prefix("file:") {
-            Some(path) => match theirs.get(path) {
+        match &conflict.target {
+            ConflictTarget::File(path) => match theirs.get(path) {
                 Some(text) => {
-                    files.insert(path.to_owned(), text.clone());
+                    files.insert(path.clone(), text.clone());
                 }
                 None => {
                     files.remove(path);
                 }
             },
-            None => {
-                elements.insert(conflict.target.parse::<Ref>()?);
+            ConflictTarget::Element(reference) => {
+                elements.insert(reference.clone());
             }
         }
     }
@@ -288,8 +288,10 @@ pub(super) fn take_theirs(
     let (mine, other) = (load_canvas(ours)?.model, load_canvas(theirs)?.model);
     let changes: Diff = diff(&mine, &other).into_iter().filter(|(reference, _)| elements.contains(reference)).collect();
     let mut model = merge(&mine, &[Layer { name: "theirs".to_owned(), changes }]).model;
-    let kept: BTreeSet<String> =
-        restore_referenced(&mut model, [&mine, &other]).into_iter().map(|id| Ref::Node(id).to_string()).collect();
+    let kept: BTreeSet<ConflictTarget> = restore_referenced(&mut model, [&mine, &other])
+        .into_iter()
+        .map(|id| ConflictTarget::Element(Ref::Node(id)))
+        .collect();
     let unresolved = targets.iter().filter(|conflict| kept.contains(&conflict.target)).cloned().collect();
     files.retain(|path, _| is_document(path));
     files.extend(serialize(&model)?);
@@ -323,18 +325,17 @@ mod tests {
         };
         let ours = files(&[(GUIDE_PATH, "ours"), (MANIFEST_PATH, "m-ours")]);
         let theirs = files(&[(GUIDE_PATH, "theirs"), (MANIFEST_PATH, "m-theirs")]);
-        let conflict = |target: &str| ElementConflict {
-            target: target.to_owned(),
+        let conflict = || ElementConflict {
+            target: ConflictTarget::File(GUIDE_PATH.to_owned()),
             ours: ConflictChange::Modified,
             theirs: ConflictChange::Modified,
         };
-        let taken = take_theirs(&ours, &theirs, &[conflict(&format!("file:{GUIDE_PATH}"))]).expect("take").files;
+        let taken = take_theirs(&ours, &theirs, &[conflict()]).expect("take").files;
         assert_eq!(taken[GUIDE_PATH], "theirs");
         assert_eq!(taken[MANIFEST_PATH], "m-ours");
 
-        let gone = take_theirs(&ours, &files(&[]), &[conflict(&format!("file:{GUIDE_PATH}"))]).expect("take").files;
+        let gone = take_theirs(&ours, &files(&[]), &[conflict()]).expect("take").files;
         assert!(!gone.contains_key(GUIDE_PATH));
-        assert!(matches!(take_theirs(&ours, &theirs, &[conflict("what:x")]), Err(Error::Core(_))));
     }
 
     #[test]

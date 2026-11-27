@@ -8,12 +8,12 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use canvas_core::Entropy;
+use canvas_core::{Entropy, Ref};
 use xxhash_rust::xxh3::xxh3_128;
 
 use super::layers::validate_layer_name;
 use crate::error::Error;
-use crate::repo::TreeHash;
+use crate::repo::{TreeHash, check_repo_path};
 
 /// The files of a `.canvas/` model keyed by repo-relative path (`.canvas/...`) with `/`
 /// separators; contents are UTF-8 text.
@@ -611,12 +611,45 @@ impl fmt::Display for ConflictChange {
     }
 }
 
+/// What a conflict is about: one element of the model, or one of its document files.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConflictTarget {
+    Element(Ref),
+    /// A repository-relative path (`check_repo_path` holds for it).
+    File(String),
+}
+
+const FILE_TARGET_PREFIX: &str = "file:";
+
+impl FromStr for ConflictTarget {
+    type Err = Error;
+
+    /// `node:<id>`, `edge:<id>`, `machine:<id>` or `file:<path>`.
+    fn from_str(input: &str) -> Result<Self, Error> {
+        match input.strip_prefix(FILE_TARGET_PREFIX) {
+            Some(path) => {
+                check_repo_path(path)?;
+                Ok(Self::File(path.to_owned()))
+            }
+            None => Ok(Self::Element(input.parse()?)),
+        }
+    }
+}
+
+impl fmt::Display for ConflictTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Element(reference) => reference.fmt(f),
+            Self::File(path) => write!(f, "{FILE_TARGET_PREFIX}{path}"),
+        }
+    }
+}
+
 /// One thing both sides changed differently since they last agreed. The merged model kept the
 /// local side's value until the conflict is resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ElementConflict {
-    /// `node:<id>`, `edge:<id>`, `machine:<id>` or `file:<path>`.
-    pub target: String,
+    pub target: ConflictTarget,
     pub ours: ConflictChange,
     pub theirs: ConflictChange,
 }
@@ -790,6 +823,31 @@ mod tests {
             assert!(bad.parse::<ContentId>().is_err(), "{bad:?}");
         }
         assert_eq!(Revision::of_version(7).as_str(), "s7");
+    }
+
+    #[test]
+    fn test_conflict_target_parses_elements_and_checked_paths_only() {
+        let table = [
+            ("node:api", true),
+            ("edge:e1", true),
+            ("machine:flow", true),
+            ("file:.canvas/guide.md", true),
+            ("file:", false),
+            ("file:/etc/passwd", false),
+            ("file:../x", false),
+            ("file::(top)x", false),
+            ("file:a\nb", false),
+            ("what:x", false),
+            ("node:", false),
+            ("", false),
+        ];
+        for (text, ok) in table {
+            let parsed = text.parse::<ConflictTarget>();
+            assert_eq!(parsed.is_ok(), ok, "{text:?}: {parsed:?}");
+            if let Ok(target) = parsed {
+                assert_eq!(target.to_string(), text);
+            }
+        }
     }
 
     #[test]
