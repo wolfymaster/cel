@@ -1,0 +1,9 @@
+{
+  "code_refs": [],
+  "contract": "",
+  "id": "orders-flow",
+  "kind": "statechart",
+  "name": "Order lifecycle",
+  "parent_id": "shop",
+  "tags": []
+}

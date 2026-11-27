@@ -1,0 +1,12 @@
+{
+  "code_refs": [],
+  "contract": "Sells things.",
+  "id": "shop",
+  "kind": "system",
+  "name": "Shop",
+  "parent_id": null,
+  "tags": [
+    "area:core",
+    "level:0"
+  ]
+}

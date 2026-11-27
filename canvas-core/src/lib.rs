@@ -1,0 +1,52 @@
+//! Pure core of the layered architecture canvas: model, ops, diff, compose and the on-disk
+//! format. No I/O, clock or randomness; callers own all three.
+//!
+//! Layer ordering: layers are applied in the order the caller passes them, and later layers win
+//! element values. Which elements conflict does not depend on that order; what the merged model
+//! holds does. The caller owns the order.
+
+mod check;
+mod diff_ops;
+mod error;
+mod ids;
+mod layers;
+mod lifecycle;
+mod manifest;
+mod ops;
+mod rules;
+mod schema;
+mod schemas;
+mod serialize;
+mod statechart;
+
+pub use check::{
+    CONSTRAINS_EDGE, Finding, INVARIANT_KIND, PROP_CHECK, PROP_SEVERITY, PROP_SOURCE, Rule, SEVERITY_MUST,
+    SEVERITY_SHOULD, Severity, check,
+};
+pub use diff_ops::diff_to_ops;
+pub use error::{ApplyError, Error};
+pub use ids::{Clock, Entropy, IdGenerator};
+pub use layers::{
+    Change, ChangeKind, Composed, Diff, Layer, Merged, Touch, Touched, compose, diff, materialize, merge,
+};
+pub use lifecycle::{Facts, Guard, LifecycleEvent, LifecycleState};
+pub use manifest::{
+    AreaDef, Conventions, DEFAULT_ID_SEPARATOR, DEFAULT_MAX_CHILDREN, DEFAULT_MIN_CHILDREN, EdgeKindDef,
+    ExtractSettings, FORMAT_VERSION_V1, FormatVersion, IdRules, LevelDef, Manifest, NodeKindDef, Project, Shape,
+    Vocabulary, VocabularyList, slug_id,
+};
+pub use ops::{Op, apply_op, apply_ops, apply_raw_ops};
+pub use rules::{
+    CHECK_MANUAL, CHECK_RULE_PREFIX, Check, Clause, EngineId, RULE_FORMAT, RuleDef, RuleName, RuleSeverity, RuleSpec,
+    UNKNOWN_NODE_VIOLATION, UNKNOWN_RULE_VIOLATION,
+};
+pub use schema::{CodeRef, Edge, EdgePatch, Element, Id, Issue, Kind, Model, Node, NodePatch, Ref, STATECHART_KIND};
+pub use schemas::format_schemas;
+pub use serialize::{
+    Canvas, GUIDE_PATH, Loaded, MANIFEST_PATH, RULES_PATH, Warning, canonical, deserialize, deserialize_canvas,
+    serialize, serialize_canvas,
+};
+pub use statechart::{
+    Canonical, ChartDiff, Delta, FlatState, FlatTransition, Modified, State, StateFault, StateField, StateKind,
+    Statechart, Transition, TransitionField, Trigger, diff_canonical, diff_charts, spec_skeleton,
+};

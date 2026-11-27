@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "",
+  "id": "db",
+  "kind": "store",
+  "name": "Orders database",
+  "parent_id": "shop",
+  "tags": [
+    "area:core"
+  ]
+}

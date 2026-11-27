@@ -1,0 +1,7 @@
+{
+  "from": "inv-single-writer",
+  "id": "e-inv-api",
+  "kind": "constrains",
+  "label": "",
+  "to": "api"
+}

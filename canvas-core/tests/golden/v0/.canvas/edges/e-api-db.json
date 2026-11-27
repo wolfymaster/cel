@@ -1,0 +1,7 @@
+{
+  "from": "api",
+  "id": "e-api-db",
+  "kind": "writes",
+  "label": "orders",
+  "to": "db"
+}

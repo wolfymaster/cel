@@ -1,0 +1,11 @@
+{
+  "code_refs": [],
+  "contract": "Accepts orders.",
+  "id": "api",
+  "kind": "service",
+  "name": "Shop API",
+  "parent_id": "shop",
+  "tags": [
+    "area:core"
+  ]
+}

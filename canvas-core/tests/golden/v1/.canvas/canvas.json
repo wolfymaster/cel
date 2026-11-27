@@ -1,0 +1,78 @@
+{
+  "conventions": {
+    "ids": {
+      "separator": "-"
+    },
+    "max_children": 8,
+    "min_children": 3
+  },
+  "extract": {
+    "exclude": [
+      "**/*.test.ts"
+    ],
+    "include": [
+      "src/**"
+    ],
+    "languages": [
+      "typescript"
+    ]
+  },
+  "format_version": 1,
+  "project": {
+    "default_branch": "main",
+    "description": "A toy shop used as a format example.",
+    "name": "Shop"
+  },
+  "vocabulary": {
+    "areas": [
+      {
+        "color": "#3b82f6",
+        "description": "Order handling.",
+        "name": "core"
+      }
+    ],
+    "edge_kinds": [
+      {
+        "description": "Changes data.",
+        "name": "writes"
+      },
+      {
+        "description": "An invariant governs its target.",
+        "name": "constrains"
+      }
+    ],
+    "levels": [
+      {
+        "depth": 0,
+        "name": "Context"
+      }
+    ],
+    "node_kinds": [
+      {
+        "description": "The whole product.",
+        "name": "system",
+        "shape": "box"
+      },
+      {
+        "description": "A deployable process.",
+        "name": "service",
+        "shape": "rounded"
+      },
+      {
+        "description": "Durable data.",
+        "name": "store",
+        "shape": "cylinder"
+      },
+      {
+        "description": "A state machine.",
+        "name": "statechart",
+        "shape": "hexagon"
+      },
+      {
+        "description": "A rule the code must keep.",
+        "name": "invariant",
+        "shape": "pill"
+      }
+    ]
+  }
+}

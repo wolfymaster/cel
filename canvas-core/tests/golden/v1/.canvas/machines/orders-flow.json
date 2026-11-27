@@ -1,0 +1,46 @@
+{
+  "root": {
+    "entry": [],
+    "exit": [],
+    "id": "root",
+    "initial": "pending",
+    "kind": "compound",
+    "name": "Order",
+    "states": [
+      {
+        "entry": [],
+        "exit": [],
+        "id": "pending",
+        "initial": null,
+        "kind": "atomic",
+        "name": "Pending",
+        "states": [],
+        "transitions": [
+          {
+            "actions": [
+              "charge"
+            ],
+            "guard": "card_ok",
+            "id": "t-pay",
+            "target": "paid",
+            "trigger": {
+              "type": "event",
+              "value": "pay"
+            }
+          }
+        ]
+      },
+      {
+        "entry": [],
+        "exit": [],
+        "id": "paid",
+        "initial": null,
+        "kind": "final",
+        "name": "Paid",
+        "states": [],
+        "transitions": []
+      }
+    ],
+    "transitions": []
+  }
+}

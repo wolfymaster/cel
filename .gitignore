@@ -1,0 +1,22 @@
+# Build output: the workspace target and the one inside the dogfood spike.
+target/
+
+# JavaScript dependencies of the TypeScript spikes (restored by `bun install`).
+node_modules/
+
+# Logs and pid files of locally started servers.
+/.run/
+
+# Python bytecode from the Bend spike drivers.
+__pycache__/
+
+# Editors and operating systems.
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# Local environment files.
+.env
+.env.*

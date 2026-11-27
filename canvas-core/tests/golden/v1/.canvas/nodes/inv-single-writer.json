@@ -1,0 +1,17 @@
+{
+  "code_refs": [],
+  "contract": "Nothing but the API service writes to the orders database.",
+  "id": "inv-single-writer",
+  "kind": "invariant",
+  "name": "Only the API writes orders",
+  "notes": "Two writers raced on order totals in an early prototype.\n\nKeep the write path single so totals stay consistent.",
+  "parent_id": "shop",
+  "props": {
+    "check": "manual",
+    "severity": "must",
+    "source": "docs/rules.md#single-writer"
+  },
+  "tags": [
+    "invariant"
+  ]
+}
