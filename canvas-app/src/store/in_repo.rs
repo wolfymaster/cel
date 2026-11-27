@@ -102,6 +102,14 @@ impl ModelStore for InRepoStore {
         ".canvas"
     }
 
+    fn tracks_checkout(&self) -> bool {
+        true
+    }
+
+    fn forks_base_model(&self) -> bool {
+        false
+    }
+
     fn keeps_meta(&self) -> bool {
         false
     }

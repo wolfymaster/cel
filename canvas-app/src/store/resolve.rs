@@ -240,9 +240,14 @@ pub fn sidecar_dir(env: &StoreEnv, identity: &ProjectIdentity, location: &str) -
             input: format!("{}:{}", BackendId::SIDECAR, strip_userinfo(location)),
             reason: "no working copy directory: set clone, XDG_DATA_HOME or HOME",
         })?;
+    Ok(SIDECAR_DATA_DIR.iter().fold(base, |path, part| path.join(part)).join(sidecar_key(identity, location)))
+}
+
+/// Names one project's use of one sidecar: the xxh3-128 of identity and location, in hex. It is
+/// the working copy's directory name and the marker inside it.
+pub(super) fn sidecar_key(identity: &ProjectIdentity, location: &str) -> String {
     let key = format!("{identity}\0{location}");
-    let hash: String = xxh3_128(key.as_bytes()).to_be_bytes().iter().map(|b| format!("{b:02x}")).collect();
-    Ok(SIDECAR_DATA_DIR.iter().fold(base, |path, part| path.join(part)).join(hash))
+    xxh3_128(key.as_bytes()).to_be_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn read_config(path: &Path) -> Result<Option<String>, Error> {

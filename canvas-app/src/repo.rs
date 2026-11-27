@@ -32,6 +32,8 @@ const REGULAR_FILE_MODES: [&str; 2] = ["100644", "100755"];
 const SHA1_HEX_LEN: usize = 40;
 const SHA256_HEX_LEN: usize = 64;
 /// `git ... --quiet` commands that find nothing exit with this code instead of failing.
+/// The repository setting that marks a directory as a sidecar working copy canvas made.
+pub(crate) const SIDECAR_MARKER_KEY: &str = "canvas.sidecar";
 const NOT_FOUND_EXIT_CODE: i32 = 1;
 /// Author and committer of every commit the layer store writes; fixed so records never depend on
 /// the user's git configuration.
@@ -395,15 +397,43 @@ impl GitRepo {
         self
     }
 
-    /// Creates the directory `path` (and its parents) as a new non-bare repository whose
-    /// `origin` is `origin_url`, and opens it like `open_sibling`. Nothing is fetched and nothing
-    /// is checked out; the repository's `HEAD` names the unborn branch `head_branch`.
-    pub(crate) fn init_sibling(&self, path: &Path, origin_url: &str, head_branch: &str) -> Result<Self, Error> {
-        std::fs::create_dir_all(path).map_err(|source| Error::Io { path: path.display().to_string(), source })?;
-        for args in [vec!["init", "-q", "-b", head_branch], vec!["remote", "add", "--", REMOTE_NAME, origin_url]] {
+    /// Initialises `path` (an existing, empty directory) as a new non-bare repository whose
+    /// `origin` is `origin_url` and whose `canvas.sidecar` setting is `marker`. Nothing is fetched
+    /// and nothing is checked out; the repository's `HEAD` names the unborn branch `head_branch`.
+    pub(crate) fn init_sibling(
+        &self,
+        path: &Path,
+        origin_url: &str,
+        head_branch: &str,
+        marker: &str,
+    ) -> Result<(), Error> {
+        let steps = [
+            vec!["init", "-q", "-b", head_branch],
+            vec!["remote", "add", "--", REMOTE_NAME, origin_url],
+            vec!["config", "--local", SIDECAR_MARKER_KEY, marker],
+        ];
+        for args in steps {
             run_git(path, &args, &self.inner.git).map_err(|e| git_error(&args, self.inner.git.timeout, e))?;
         }
-        self.open_sibling(path)
+        Ok(())
+    }
+
+    /// The value of the repository's own (not global) setting `key`.
+    pub(crate) fn local_config(&self, key: &str) -> Result<Option<String>, Error> {
+        self.git_probe(&["config", "--local", "--get", key])
+    }
+
+    /// True for a repository cloned with a depth: its history stops short, so ancestry questions
+    /// about older commits have no answer.
+    pub fn is_shallow(&self) -> Result<bool, Error> {
+        Ok(self.git_text(&["rev-parse", "--is-shallow-repository"])?.trim() == "true")
+    }
+
+    /// The entries at the top of the tree of `commit`, not descending: a commit's own listing of
+    /// what it holds. Fails with `InvalidRev`.
+    pub(crate) fn root_entries(&self, commit: &str) -> Result<TreeListing, Error> {
+        check_rev(commit)?;
+        parse_listing(&self.git(&["ls-tree", "-z", "--end-of-options", commit])?)
     }
 
     /// The repository's top level directory.
@@ -914,6 +944,9 @@ impl GitRepo {
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
+            "--no-show-signature",
+            "--no-notes",
+            "--format=medium",
             &limit,
             "--end-of-options",
             range,

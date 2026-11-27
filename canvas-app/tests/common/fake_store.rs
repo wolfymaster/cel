@@ -51,6 +51,14 @@ impl ModelStore for FakeStore {
         "memory"
     }
 
+    fn tracks_checkout(&self) -> bool {
+        false
+    }
+
+    fn forks_base_model(&self) -> bool {
+        false
+    }
+
     fn keeps_meta(&self) -> bool {
         true
     }

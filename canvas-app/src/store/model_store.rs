@@ -24,6 +24,15 @@ pub trait ModelStore: Send + Sync {
     /// building one.
     fn keeps_meta(&self) -> bool;
 
+    /// Whether the model is the project's own checked-out `.canvas/`, versioned with the code: it
+    /// then needs no branch name to be addressed (a detached `HEAD` works), and any project
+    /// revision names a model (`ModelAt::ProjectRev`).
+    fn tracks_checkout(&self) -> bool;
+
+    /// Whether a branch that has no model yet starts from the base branch's model, which the first
+    /// write then copies under the new branch.
+    fn forks_base_model(&self) -> bool;
+
     /// Branches that hold a model, sorted.
     fn branches(&self) -> Result<Vec<BranchName>, Error>;
 

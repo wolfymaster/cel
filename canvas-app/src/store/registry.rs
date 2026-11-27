@@ -102,10 +102,10 @@ fn hidden_refs_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error>
 
 fn sidecar_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error> {
     let clone = ctx.working_copy.as_deref().ok_or_else(|| Error::InvalidStoreSpec {
-        input: format!("{}:{}", BackendId::SIDECAR, ctx.location),
+        input: format!("{}:{}", BackendId::SIDECAR, strip_userinfo(&ctx.location)),
         reason: "needs a directory for its working copy",
     })?;
-    Ok(Arc::new(sidecar::open(&ctx.project, &ctx.location, clone)?))
+    Ok(Arc::new(sidecar::open(&ctx.project, &ctx.location, clone, ctx.services.clone())?))
 }
 
 #[cfg(test)]
