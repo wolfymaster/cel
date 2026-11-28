@@ -184,6 +184,8 @@ impl Bucket {
             .with_region(region)
             .with_client_options(options)
             .with_retry(no_retry)
+            // The bulk delete is a POST that several S3-compatible servers lack; a plain DELETE works on all.
+            .with_disable_bulk_delete(true)
             .with_virtual_hosted_style_request(!location.path_style());
         if let Some(endpoint) = &endpoint {
             builder = if location.path_style() {
