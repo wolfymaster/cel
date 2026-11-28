@@ -194,6 +194,10 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
     .map_err(Error::ServerTask)??;
     let app = Arc::new(app);
     let state = ServerState::new(app.clone(), config.layout.clone(), config.stream.clone())?;
+    let state = match &repo {
+        Some(repo) => state.with_repo(repo.clone()),
+        None => state,
+    };
     let shutdown = state.shutdown_token();
     let listener = bind(config.bind).await?;
     let polling = match (watcher, &config.source) {

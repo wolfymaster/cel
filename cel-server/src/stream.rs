@@ -15,6 +15,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use axum::response::sse::Event;
 
 use crate::badge::StoreBadge;
+use crate::impact::ImpactState;
 use crate::render::Fragments;
 use crate::server::{AreaColours, ServerState, View, WorktreeMarks};
 
@@ -34,6 +35,7 @@ pub fn snapshot(fragments: &Fragments) -> Vec<PatchElements> {
     out.push(PatchElements::new(fragments.problems.clone()));
     out.push(PatchElements::new(fragments.sidebar.clone()));
     out.push(PatchElements::new(fragments.banner.clone()));
+    out.push(PatchElements::new(fragments.impact.clone()));
     out
 }
 
@@ -47,9 +49,12 @@ pub fn patches(prev: &Fragments, next: &Fragments) -> Vec<PatchElements> {
             out.push(svg(after.clone()));
         }
     }
-    for (before, after) in
-        [(&prev.problems, &next.problems), (&prev.sidebar, &next.sidebar), (&prev.banner, &next.banner)]
-    {
+    for (before, after) in [
+        (&prev.problems, &next.problems),
+        (&prev.sidebar, &next.sidebar),
+        (&prev.banner, &next.banner),
+        (&prev.impact, &next.impact),
+    ] {
         if before != after {
             out.push(PatchElements::new(after.clone()));
         }
@@ -156,11 +161,12 @@ enum Change {
 }
 
 /// The wake-ups that come from outside the app: the base manifest's area colours, the marks of
-/// worktree layers and the store indicator.
+/// worktree layers, the store indicator and the code-change overlay.
 pub(crate) struct Decorations {
     pub colours: watch::Receiver<AreaColours>,
     pub marks: watch::Receiver<WorktreeMarks>,
     pub badge: watch::Receiver<Option<StoreBadge>>,
+    pub impact: watch::Receiver<ImpactState>,
 }
 
 /// Waits for the next change of the app, the area colours, the worktree marks or the store
@@ -190,6 +196,11 @@ async fn wait_for_change(
             Ok(()) => (false, false),
             Err(_) => return Err(Stop::AppClosed),
         },
+        // So does the code-change overlay, which follows what a viewer asked for.
+        changed = decorations.impact.changed() => match changed {
+            Ok(()) => (false, false),
+            Err(_) => return Err(Stop::AppClosed),
+        },
         // So does the store indicator, which follows the store's remote, not the model.
         changed = decorations.badge.changed() => match changed {
             Ok(()) => (false, true),
@@ -201,8 +212,9 @@ async fn wait_for_change(
     let drained = drain_pending(events)?;
     let resend = drained.lagged || lagged;
     // A closed channel is reported by the next wait; here it only means "do not skip the render".
-    let decorated =
-        decorations.colours.has_changed().unwrap_or(true) || decorations.marks.has_changed().unwrap_or(true);
+    let decorated = decorations.colours.has_changed().unwrap_or(true)
+        || decorations.marks.has_changed().unwrap_or(true)
+        || decorations.impact.has_changed().unwrap_or(true);
     if badge_woke && !drained.any && !resend && !decorated {
         return Ok(Change::BadgeOnly);
     }
@@ -326,6 +338,7 @@ mod tests {
             selection: String::new(),
             sidebar: String::new(),
             banner: String::new(),
+            impact: String::new(),
             problems: String::new(),
             containers: BTreeMap::new(),
             edges: map(edges),
@@ -446,8 +459,8 @@ mod tests {
         let out = describe(&snapshot(&next));
         assert_eq!(
             out.len(),
-            9,
-            "style, extent, selection, three groups, the header badge, the sidebar and the banner"
+            10,
+            "style, extent, selection, three groups, the header badge, the sidebar, the banner and the code changes"
         );
         assert!(out[3].ends_with(r#"<g id="containers"></g>"#), "{}", out[3]);
         assert!(out[4].ends_with(r#"<g id="edges"><g id="e-1"/></g>"#), "{}", out[4]);
@@ -517,7 +530,7 @@ mod tests {
         while out.recv().await.is_some() {
             frames += 1;
         }
-        assert_eq!(frames, 10, "snapshot (9) and layers panel, then the stream closes");
+        assert_eq!(frames, 11, "snapshot (10) and layers panel, then the stream closes");
     }
 
     #[tokio::test]

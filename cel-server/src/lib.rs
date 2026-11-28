@@ -8,6 +8,7 @@
 mod badge;
 mod config;
 mod error;
+mod impact;
 mod layered;
 mod layout;
 mod logging;
@@ -27,6 +28,7 @@ pub use config::{
     ServerConfig, StoreChoice, StreamConfig,
 };
 pub use error::Error;
+pub use impact::{ImpactSignals, ImpactState, Touch};
 pub use layered::LayeredEngine;
 pub use layout::{
     EngineEdge, EngineInput, EngineNode, EngineOutput, Flow, LabelSize, LayoutConfig, LayoutEngine, Point, Route,

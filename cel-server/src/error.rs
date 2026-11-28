@@ -80,6 +80,10 @@ pub enum Error {
     App(#[from] AppError),
     #[error("render task failed: {0}")]
     RenderTask(#[source] JoinError),
+    #[error("impact task failed: {0}")]
+    ImpactTask(#[source] JoinError),
+    #[error("this server has no git repository to compare revisions in")]
+    NoRepository,
 
     #[error("invalid {LOG_ENV}: {0}")]
     InvalidLogFilter(#[source] ParseError),

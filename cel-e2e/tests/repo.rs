@@ -278,3 +278,152 @@ async fn test_repo_mode_impact_tool_maps_a_code_change_to_the_diagram() {
     agent.close().await;
     served.stop(Vec::new()).await;
 }
+
+/// POSTs `signals` to `/impact` the way the page's form does: every signal as a JSON body.
+async fn post_impact(served: &Served, signals: Value) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(served.url("/impact"))
+        .header("content-type", "application/json")
+        .body(signals.to_string())
+        .send()
+        .await
+        .expect("post")
+}
+
+/// A named test on a stream frame.
+type Condition<'a> = (&'a str, &'a dyn Fn(&str) -> bool);
+
+/// Reads frames until every condition held for some frame, in whatever order they arrive: one
+/// update sends its HTML patches before its SVG ones. Returns the frames read.
+async fn until_each(view: &mut SseReader, conditions: &[Condition<'_>]) -> Vec<String> {
+    let mut met = vec![false; conditions.len()];
+    let mut seen = Vec::new();
+    let read = tokio::time::timeout(WAIT, async {
+        while met.iter().any(|met| !met) {
+            let frame = view.next_frame().await;
+            for (done, (_, accept)) in met.iter_mut().zip(conditions) {
+                *done = *done || accept(&frame);
+            }
+            seen.push(frame);
+        }
+    })
+    .await;
+    let unmet: Vec<&str> = conditions.iter().zip(&met).filter(|(_, met)| !**met).map(|((name, _), _)| *name).collect();
+    assert!(read.is_ok(), "within {WAIT:?} no frame showed: {unmet:?}; saw {seen:#?}");
+    seen
+}
+
+async fn impact_state(served: &Served) -> Value {
+    reqwest::get(served.url("/impact")).await.expect("get").json().await.expect("json")
+}
+
+#[tokio::test]
+async fn test_repo_mode_code_change_overlay_marks_the_diagram_and_fills_the_sidebar() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    git(repo, &["init", "--quiet", "-b", "main"]);
+    std::fs::create_dir_all(repo.join("src")).expect("src");
+    std::fs::write(repo.join("src/api.ts"), "export function route(): void {}\n").expect("api");
+    std::fs::write(repo.join("src/db.ts"), "export const TABLE = 1;\n").expect("db");
+    // `api` lives inside `platform`, which no file names: a change to api must still show on it.
+    let mut model = Model::new();
+    for n in [
+        node("platform", "service", None, &[]),
+        node("api", "service", Some("platform"), &[]),
+        node("db", "store", None, &[]),
+    ] {
+        model.nodes.insert(n.id.clone(), n);
+    }
+    for (node, path) in [("api", "src/api.ts"), ("db", "src/db.ts")] {
+        model.nodes.get_mut(&id(node)).expect("node").code_refs.push(code_ref(path));
+    }
+    commit_model(repo, &model, "base");
+    let scratch = Scratch::new(repo);
+    let tree = scratch.dir.path();
+    git(tree, &["checkout", "--quiet", "-b", "feat", "main"]);
+    std::fs::write(tree.join("src/api.ts"), "export function route(): void { /* v2 */ }\n").expect("edit");
+    git(tree, &["add", "-A"]);
+    git(tree, &["commit", "--quiet", "-m", "edit the route"]);
+    git(tree, &["checkout", "--quiet", "--detach"]);
+
+    let repo_arg = repo.to_str().expect("utf8");
+    let served =
+        start(config_from(&["--repo", repo_arg, "--poll-interval", POLL_SECS, "--layer-store", "store"])).await;
+    let page = reqwest::get(served.url("/")).await.expect("page").text().await.expect("text");
+    assert!(page.contains(r#"id="impact-form""#) && page.contains(r#"data-bind="impactBase""#), "{page}");
+    assert_eq!(impact_state(&served).await["state"], "idle");
+
+    let mut view = SseReader::open(&served, json!({"layers": [], "focus": ""})).await;
+    view.until(r#"<g id="nodes">"#).await;
+
+    // Asking marks the nodes the change touches and the container holding one, and lists the files.
+    let asked = post_impact(&served, json!({"layers": [], "impactBase": "main", "impactHead": "feat"})).await;
+    assert_eq!(asked.status(), 200);
+    assert!(asked.headers()["content-type"].to_str().expect("utf8").starts_with("text/event-stream"), "{asked:?}");
+    let seen = until_each(
+        &mut view,
+        &[
+            ("platform marked as holding a change", &|frame| {
+                frame.contains(r#"id="n-platform""#) && frame.contains("impacted-below")
+            }),
+            ("the file list", &|frame| element_has(frame, "impact-results", "src/api.ts")),
+        ],
+    )
+    .await;
+    let marked = seen.iter().find(|frame| frame.contains(r#"id="n-platform""#)).expect("marked frame");
+    assert!(!class_of(marked, "n-platform").contains(&"impacted"), "{marked}");
+    let results = seen.iter().find(|frame| element_has(frame, "impact-results", "src/api.ts")).expect("results frame");
+    for needle in ["main..feat: 1 nodes touched, 0 unmapped files", "~ route 1 (edited 1)", "api name"] {
+        assert!(results.contains(needle), "missing {needle:?} in {results}");
+    }
+    let state = impact_state(&served).await;
+    assert_eq!(
+        (state["state"].as_str(), state["report"]["nodes"][0]["node"].as_str()),
+        (Some("ready"), Some("node:api"))
+    );
+
+    // A revision that is no revision is shown in the panel, and the marks go.
+    let refused = post_impact(&served, json!({"layers": [], "impactBase": "main", "impactHead": "no-such"})).await;
+    assert_eq!(refused.status(), 200, "the page asked; its panel says why");
+    until_each(
+        &mut view,
+        &[
+            ("the refusal", &|frame| element_has(frame, "impact-results", "does not name a commit")),
+            ("platform unmarked", &|frame| frame.contains(r#"id="n-platform""#) && !frame.contains("impacted-below")),
+        ],
+    )
+    .await;
+    assert_eq!(impact_state(&served).await["state"], "failed");
+
+    // A request that is not even shaped like the page's signals is an HTTP error in the one envelope.
+    let malformed = reqwest::Client::new()
+        .post(served.url("/impact"))
+        .header("content-type", "application/json")
+        .body("[1,2]")
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(malformed.status(), 400);
+    let body: Value = malformed.json().await.expect("envelope");
+    assert_eq!(body["error"]["code"], "invalid_signals", "{body}");
+
+    let cleared = reqwest::Client::new().delete(served.url("/impact")).send().await.expect("delete");
+    assert_eq!(cleared.status(), 200);
+    assert_eq!(impact_state(&served).await["state"], "idle");
+
+    served.stop(vec![view]).await;
+}
+
+#[tokio::test]
+async fn test_a_server_without_a_repository_says_so_in_the_panel() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_cel(dir.path(), &base_model(), None);
+    let base_arg = dir.path().to_str().expect("utf8");
+    let served = start(config_from(&["--base", base_arg])).await;
+    let asked = post_impact(&served, json!({"layers": []})).await;
+    assert_eq!(asked.status(), 200);
+    let state = impact_state(&served).await;
+    assert_eq!(state["state"], "failed", "{state}");
+    assert!(state["message"].as_str().expect("message").contains("no git repository"), "{state}");
+    served.stop(Vec::new()).await;
+}

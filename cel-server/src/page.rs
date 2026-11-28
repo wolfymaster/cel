@@ -35,6 +35,7 @@ const STYLE: &str = r#"
   .swatch.violation-must { border-color: #ff4fd8; border-width: 3px; border-radius: 6px; }
   .swatch.violation-should { border-color: #e3b341; border-width: 3px; border-style: dashed; border-radius: 6px; }
   .swatch.violation-glow { border-color: #6e7681; border-radius: 6px; box-shadow: 0 0 5px #ff4fd8; }
+  .swatch.impacted { border-color: #39d0d8; border-width: 3px; box-shadow: 0 0 5px #39d0d8; }
   .rule-problems { color: #ff4fd8; border: 1px solid #ff4fd8; border-radius: 6px; padding: 2px 8px; }
   #rules-toggle { background: #161b22; color: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   #rules-toggle.active { border-color: #58a6ff; background: #1f2d3d; }
@@ -105,6 +106,9 @@ const STYLE: &str = r#"
   .node.status-removed .body { stroke: #f85149; stroke-width: 2; stroke-dasharray: 2 4; }
   .node.status-removed text.name { text-decoration: line-through; }
   .node.changed-below .body { filter: drop-shadow(0 0 5px #d29922); }
+  .node.impacted .body { stroke: #39d0d8; stroke-width: 3.5; filter: drop-shadow(0 0 6px #39d0d8); }
+  .node.impacted-below .body { filter: drop-shadow(0 0 6px #39d0d8); }
+  .node.changed-below.impacted .body, .node.changed-below.impacted-below .body { filter: drop-shadow(0 0 5px #d29922) drop-shadow(0 0 6px #39d0d8); }
   .node.conflict .body { stroke: #ff4fd8; stroke-width: 4; }
   .rule-ring { fill: none; pointer-events: none; }
   .node .rule-ring { stroke-width: 3; }
@@ -161,6 +165,19 @@ const STYLE: &str = r#"
   .row.annotation .sev-label { font-size: 11px; text-transform: uppercase; color: #8b949e; }
   .row.ann-resolved, .row.ann-dismissed { opacity: .6; }
   div.row.annotation { cursor: default; }
+  #impact-form { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-bottom: 1px solid #30363d; }
+  #impact-form .impact-title { font-weight: 600; }
+  #impact-form input { background: #0d1117; color: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .impact-buttons { display: flex; gap: 4px; }
+  #impact-results { padding: 0 8px; }
+  .impact-summary { color: #8b949e; font-size: 12px; margin: 6px 0; }
+  .impact-error { color: #f85149; overflow-wrap: anywhere; }
+  .impact-node { margin: 6px 0; }
+  .impact-node-name { background: none; border: 0; color: #58a6ff; font: inherit; font-weight: 600; padding: 0; cursor: pointer; text-align: left; }
+  span.impact-node-name { color: inherit; cursor: default; }
+  .impact-file { margin: 2px 0 2px 10px; }
+  .impact-path { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
+  .impact-detail { margin-left: 12px; font-size: 12px; color: #8b949e; font-family: ui-monospace, monospace; }
   .worktree-mark { color: #d29922; }
   .model-invalid { color: #f85149; }
   .worktree-place { color: #8b949e; }
@@ -170,6 +187,11 @@ const STYLE: &str = r#"
 "#;
 
 const SECONDS_PER_DAY: u64 = 86_400;
+
+/// The sidebar's code-change form and the element its results are patched into. The inputs are
+/// bound to the `impactBase` and `impactHead` signals; submitting posts every signal, and the
+/// answer arrives through the open stream, which re-renders the results.
+const IMPACT_FORM: &str = r#"<form id="impact-form" data-on:submit__prevent="@post('/impact')"><div class="impact-title">Code changes</div><input type="text" data-bind="impactBase" placeholder="base revision (default branch)" aria-label="base revision" autocomplete="off"><input type="text" data-bind="impactHead" placeholder="head revision (HEAD)" aria-label="head revision" autocomplete="off"><div class="impact-buttons"><button type="submit">Show</button><button type="button" data-on:click="@delete('/impact')">Clear</button></div></form><div id="impact-results"></div>"#;
 
 /// `ms` since the Unix epoch as a UTC time of day, `14:03:22 UTC`. The server's clock and the
 /// viewer's may be in different zones, so the zone is named rather than guessed.
@@ -403,6 +425,8 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
         "_sidebarCollapsed": false,
         "_bannerHidden": false,
         "annotationFilter": "open",
+        "impactBase": "",
+        "impactHead": "",
     });
     format!(
         r##"<!doctype html>
@@ -416,7 +440,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
 <button id="rules-toggle" data-class="{{active: $rules}}" data-on:click="{rules_toggle}">Rules</button><span id="rule-problems"></span>
 <nav id="crumbs"><button data-attr="{{disabled: $focus === ''}}" data-on:click="{back}">Back</button>
 <span data-text="'/ ' + [...$_trail, $focus].filter(x => x).join(' / ')"></span></nav>
-<div class="legend"><span><i class="swatch added"></i>added</span><span><i class="swatch modified"></i>modified</span><span><i class="swatch removed"></i>removed</span><span><i class="swatch conflict"></i>conflict</span><span data-show="$rules"><i class="swatch violation-must"></i>must</span><span data-show="$rules"><i class="swatch violation-should"></i>should</span><span data-show="$rules"><i class="swatch violation-glow"></i>glow: violation inside</span><span>glow: changes inside</span></div>
+<div class="legend"><span><i class="swatch added"></i>added</span><span><i class="swatch modified"></i>modified</span><span><i class="swatch removed"></i>removed</span><span><i class="swatch conflict"></i>conflict</span><span data-show="$rules"><i class="swatch violation-must"></i>must</span><span data-show="$rules"><i class="swatch violation-should"></i>should</span><span data-show="$rules"><i class="swatch violation-glow"></i>glow: violation inside</span><span>glow: changes inside</span><span><i class="swatch impacted"></i>code change</span></div>
 </header>
 <div id="banner-slot" data-init="{banner_restore}"><button type="button" class="banner-toggle" aria-controls="{banner_body}" data-attr="{{'aria-expanded': $_bannerHidden ? 'false' : 'true'}}" data-on:click="{banner_toggle}" data-text="$_bannerHidden ? 'Show description' : 'Hide description'">Hide description</button><div id="narration-banner"></div></div>
 <main id="workspace">
@@ -427,7 +451,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
 </svg>
 <aside id="sidebar" data-class="{{collapsed: $_sidebarCollapsed}}" data-init="{sidebar_restore}">
 <button id="sidebar-toggle" type="button" aria-expanded="true" aria-controls="sidebar-scroll" data-attr="{{'aria-expanded': $_sidebarCollapsed ? 'false' : 'true'}}" data-on:click="{sidebar_toggle}"><span aria-hidden="true" data-text="$_sidebarCollapsed ? '\u25c0' : '\u25b6'">&#9654;</span>Changes</button>
-<div id="sidebar-scroll"><div id="sidebar-body"></div></div>
+<div id="sidebar-scroll">{IMPACT_FORM}<div id="sidebar-body"></div></div>
 </aside>
 </main>
 <script>{PAN_ZOOM}</script>
@@ -548,13 +572,35 @@ mod tests {
     }
 
     #[test]
+    fn test_page_has_a_code_change_form_bound_to_two_signals() {
+        let html = page(&[], &BTreeMap::new(), None);
+        for needle in [
+            r#"data-on:submit__prevent="@post('/impact')""#,
+            r#"data-bind="impactBase""#,
+            r#"data-bind="impactHead""#,
+            r#"data-on:click="@delete('/impact')""#,
+            r#"<div id="impact-results"></div>"#,
+            "&quot;impactBase&quot;:&quot;&quot;",
+            "&quot;impactHead&quot;:&quot;&quot;",
+            "swatch impacted",
+        ] {
+            assert!(html.contains(needle), "{needle}: {html}");
+        }
+        // Neither revision signal re-opens the stream: typing must not reload the diagram.
+        assert!(!stream_effect().contains("impact"), "{}", stream_effect());
+    }
+
+    #[test]
     fn test_page_has_a_collapsible_sidebar_with_one_scroller() {
         let html = page(&[], &BTreeMap::new(), None);
         let toggle =
             html.split(r#"<button id="sidebar-toggle""#).nth(1).expect("toggle").split("</button>").next().unwrap();
         assert!(toggle.contains(r#"aria-controls="sidebar-scroll""#) && toggle.contains("aria-expanded"), "{toggle}");
         assert!(toggle.contains("$_sidebarCollapsed = !$_sidebarCollapsed"), "{toggle}");
-        assert!(html.contains(r#"<div id="sidebar-scroll"><div id="sidebar-body"></div></div>"#), "{html}");
+        assert!(
+            html.contains(&format!(r#"<div id="sidebar-scroll">{IMPACT_FORM}<div id="sidebar-body"></div></div>"#)),
+            "{html}"
+        );
         assert!(html.contains(r#"data-class="{collapsed: $_sidebarCollapsed}""#), "{html}");
         assert!(html.contains("overflow-y: auto") && html.contains("body { margin: 0; overflow: hidden;"));
         assert!(html.contains("prefers-reduced-motion: reduce"));
