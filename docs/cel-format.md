@@ -251,8 +251,10 @@ letter or digit, at most 64 characters, and not a Windows reserved stem (`con`, 
 `slug_id(prefix, name, rules)` builds an id deterministically: it lowercases ASCII letters,
 collapses every run of other characters (spaces, punctuation, non-ASCII text) into the
 separator, trims the ends and joins `prefix`, the separator and the slug. The prefix must already be lowercase and may contain the separator. A slug that would pass
-64 characters is cut at the last separator that fits, or mid-word when the first word alone is
-too long. `slug_id("svc", "Café Über", ..)` is `svc-caf-ber`. A name with no ASCII letters or
+64 characters is cut at the last separator that fits (or mid-word when the first word alone is
+too long) and ends in the separator and 8 hex digits: the top 32 bits of the XXH3-64 of the whole
+slug, so two long names that share their first words still get different ids. A slug that fits
+is used as is. `slug_id("svc", "Café Über", ..)` is `svc-caf-ber`. A name with no ASCII letters or
 digits fails with `EmptySlug`; an uppercase or otherwise invalid prefix fails with `InvalidId`.
 
 ## Legacy v0

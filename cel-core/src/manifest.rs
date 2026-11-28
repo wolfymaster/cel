@@ -8,9 +8,15 @@ use std::fmt;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
+use xxhash_rust::xxh3::xxh3_64;
+
 use crate::error::Error;
 use crate::schema::{Id, MAX_ID_LEN};
 use crate::serialize::MANIFEST_PATH;
+
+/// Hex digits of the hash that ends a shortened slug: the top 32 bits of its XXH3-64, which is
+/// fixed by its specification, so ids stay the same on every build and platform.
+const SLUG_HASH_HEX: usize = 8;
 
 /// The only format version this build reads and writes.
 pub const FORMAT_VERSION_V1: FormatVersion = FormatVersion(1);
@@ -365,7 +371,9 @@ fn is_color(value: &str) -> bool {
 /// Builds an id from `prefix`, the separator and a slug of `name`: ASCII letters lowercased,
 /// every run of other characters (spaces, punctuation, non-ASCII) collapsed to one separator,
 /// separators trimmed from both ends. A slug that would push the id past the id length limit is
-/// cut at the last separator that fits, or mid-word when the first word alone is too long.
+/// cut at the last separator that fits (or mid-word when the first word alone is too long) and
+/// ends in the separator and `SLUG_HASH_HEX` hex digits of the whole slug, so two long names that
+/// share their first words still get different ids. A slug that fits is used as is.
 /// Deterministic: the same inputs always give the same id.
 ///
 /// `prefix` must already be lowercase; it may itself contain the separator.
@@ -401,9 +409,15 @@ pub fn slug_id(prefix: &str, name: &str, rules: &IdRules) -> Result<Id, Error> {
         .filter(|budget| *budget > 0)
         .ok_or_else(|| Error::InvalidId(prefix.to_owned()))?;
     if slug.len() > budget {
-        let ends_on_boundary = slug.as_bytes()[budget] == separator as u8;
-        let cut = if ends_on_boundary { budget } else { slug[..budget].rfind(separator).unwrap_or(budget) };
+        let suffix = format!("{separator}{:0width$x}", xxh3_64(slug.as_bytes()) >> 32, width = SLUG_HASH_HEX);
+        let keep = budget
+            .checked_sub(suffix.len())
+            .filter(|keep| *keep > 0)
+            .ok_or_else(|| Error::InvalidId(prefix.to_owned()))?;
+        let ends_on_boundary = slug.as_bytes()[keep] == separator as u8;
+        let cut = if ends_on_boundary { keep } else { slug[..keep].rfind(separator).unwrap_or(keep) };
         slug.truncate(cut);
+        slug.push_str(&suffix);
     }
     Id::new(format!("{prefix}{separator}{slug}"))
 }
@@ -581,9 +595,9 @@ mod tests {
         let long_words = "word ".repeat(30);
         let x = |count: usize| "x".repeat(count);
         let (x60, x61) = (x(60), x(61));
-        let at_boundary = format!("{} y", x(60));
-        let cut_back = format!("{} yyyy", x(58));
-        let cut_back_underscore = format!("{} yy", x(59));
+        let at_boundary = format!("{} {}", x(51), "y".repeat(9));
+        let cut_back = format!("{} {}", x(49), "y".repeat(11));
+        let cut_back_underscore = format!("{} {}", x(50), "y".repeat(10));
         let ok = |id: &str| Ok(id.to_owned());
         type SlugCase<'a> = (&'a str, &'a str, &'a str, &'a IdRules, Result<String, Error>);
         let cases: Vec<SlugCase> = vec![
@@ -600,10 +614,10 @@ mod tests {
             ("uppercase prefix", "Svc", "x", &dash, Err(Error::InvalidId("Svc".to_owned()))),
             ("prefix containing the separator", "a-b", "c d", &dash, ok("a-b-c-d")),
             ("slug exactly at the budget", "svc", &x60, &dash, ok(&format!("svc-{}", x(60)))),
-            ("one over the budget, one word", "svc", &x61, &dash, ok(&format!("svc-{}", x(60)))),
-            ("separator right after the budget", "svc", &at_boundary, &dash, ok(&format!("svc-{}", x(60)))),
-            ("cut at the last separator that fits", "svc", &cut_back, &dash, ok(&format!("svc-{}", x(58)))),
-            ("underscore cut", "svc", &cut_back_underscore, &underscore, ok(&format!("svc_{}", x(59)))),
+            ("one over the budget, one word", "svc", &x61, &dash, ok(&format!("svc-{}-47b63f13", x(51)))),
+            ("separator right after the kept part", "svc", &at_boundary, &dash, ok(&format!("svc-{}-acb3a9c2", x(51)))),
+            ("cut at the last separator that fits", "svc", &cut_back, &dash, ok(&format!("svc-{}-2aef710b", x(49)))),
+            ("underscore cut", "svc", &cut_back_underscore, &underscore, ok(&format!("svc_{}_3c0ef2c5", x(50)))),
         ];
         for (name, prefix, input, rules, expected) in cases {
             assert_eq!(slug_id(prefix, input, rules).map(|id| id.as_str().to_owned()), expected, "{name}");
@@ -611,8 +625,18 @@ mod tests {
 
         let long = slug_id("svc", &long_words, &dash).expect("long");
         assert!(long.as_str().len() <= MAX_ID_LEN, "{long}");
-        assert!(long.as_str().ends_with("-word"), "cut at a word boundary: {long}");
+        assert!(long.as_str().contains("-word-word-"), "cut at a word boundary: {long}");
         assert_eq!(slug_id("svc", &long_words, &dash), slug_id("svc", &long_words, &dash));
+    }
+
+    #[test]
+    fn test_slug_id_long_names_sharing_their_start_get_distinct_ids() {
+        let dash = IdRules::default();
+        let stem = "word ".repeat(20);
+        let (a, b) = (slug_id("svc", &format!("{stem}alpha"), &dash), slug_id("svc", &format!("{stem}beta"), &dash));
+        let (a, b) = (a.expect("a"), b.expect("b"));
+        assert_ne!(a, b);
+        assert!(a.as_str().len() <= MAX_ID_LEN && b.as_str().len() <= MAX_ID_LEN, "{a} {b}");
     }
 
     #[test]
