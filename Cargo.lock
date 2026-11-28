@@ -298,6 +298,7 @@ dependencies = [
 name = "cel-cli"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "cel-app",
  "cel-core",
  "cel-extract",
@@ -310,6 +311,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",

@@ -118,11 +118,24 @@ pub fn cel_in(cwd: &Path, args: &[&str]) -> Run {
 /// Like `cel_in`, with `home` as `HOME` and both XDG directories, so a test can look at what
 /// the run put there.
 pub fn cel_with_home(cwd: &Path, home: &Path, args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_cel"))
+    cel_with_env(cwd, home, &[], args)
+}
+
+/// Like `cel_with_home`, with `env` set on top of the inherited environment; the AWS variables the
+/// object-store reads are removed first, so the machine's own credentials never reach a test.
+pub fn cel_with_env(cwd: &Path, home: &Path, env: &[(&str, &str)], args: &[&str]) -> Run {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cel"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("AWS_") {
+            command.env_remove(&name);
+        }
+    }
+    let out = command
         .current_dir(cwd)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home)
         .env("XDG_DATA_HOME", home)
+        .envs(env.iter().copied())
         .args(args)
         .output()
         .expect("run cel");

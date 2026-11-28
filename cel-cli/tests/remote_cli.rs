@@ -3,15 +3,31 @@
 //! is a local bare repository, every run has its own home directory, nothing touches the network.
 
 mod common;
+#[allow(dead_code, reason = "each test binary uses a different subset of the test server")]
+#[path = "../../cel-app/tests/common/s3_server.rs"]
+mod s3_server;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use cel_app::{LayerOrigin, LayerRecord, Services, StoreEnv, StoreSpec};
 use cel_cli::Repo;
 use cel_core::{Id, Kind, LifecycleState, Model, Node, deserialize_cel};
-use common::{Fixture, Run, cel_with_home, ts_repo};
+use common::{Fixture, Run, cel_with_env, cel_with_home, ts_repo};
+use s3_server::S3Server;
+
+const BUCKET: &str = "cel-models";
+/// Fake credentials every developer's runs carry; the test server does not check signatures.
+const FAKE_AWS: [(&str, &str); 2] = [("AWS_ACCESS_KEY_ID", "AKIATESTKEYID"), ("AWS_SECRET_ACCESS_KEY", "test-secret")];
+
+/// The system services with the fake AWS credentials as the environment a store reads.
+fn services() -> Services {
+    Services::system()
+        .expect("services")
+        .with_env(|name| FAKE_AWS.iter().find(|(known, _)| *known == name).map(|(_, value)| OsString::from(*value)))
+}
 
 /// A bare repository, the shared place of one test.
 fn bare(parent: &Path, name: &str) -> PathBuf {
@@ -35,7 +51,7 @@ impl Dev {
         let project = self.project.to_str().expect("utf8");
         let mut full = vec!["--project", project, "--store", &self.spec];
         full.extend_from_slice(args);
-        cel_with_home(&self.project, self.home.path(), &full)
+        cel_with_env(&self.project, self.home.path(), &FAKE_AWS, &full)
     }
 
     fn ok(&self, args: &[&str]) -> Run {
@@ -50,8 +66,7 @@ impl Dev {
         let env =
             StoreEnv { config_home: Some(home.clone()), data_home: Some(home.clone()), home: Some(home), user: None };
         let spec: StoreSpec = self.spec.parse().expect("spec");
-        let repo = Repo::open_resolved(&self.project, Some(&spec), None, &env, Services::system().expect("services"))
-            .expect("open");
+        let repo = Repo::open_resolved(&self.project, Some(&spec), None, &env, services()).expect("open");
         let base = repo.working_model().expect("read").expect("a model");
         let old = deserialize_cel(&base.files).expect("load").cel.model;
         let mut new = old.clone();
@@ -68,8 +83,7 @@ impl Dev {
         let env =
             StoreEnv { config_home: Some(home.clone()), data_home: Some(home.clone()), home: Some(home), user: None };
         let spec: StoreSpec = self.spec.parse().expect("spec");
-        Repo::open_resolved(&self.project, Some(&spec), None, &env, Services::system().expect("services"))
-            .expect("open")
+        Repo::open_resolved(&self.project, Some(&spec), None, &env, services()).expect("open")
     }
 
     /// Creates the draft layer record `name`, or moves it to `state`, in this developer's store.
@@ -152,6 +166,31 @@ fn hidden_origin(_parent: &Path) -> String {
     "hidden-refs:origin".to_owned()
 }
 
+/// The spec of the object-store over `server`'s bucket.
+fn object_spec(server: &S3Server) -> String {
+    format!(
+        "object-store:s3://{}/models?endpoint={}&path_style=true&allow_http=true",
+        server.bucket(),
+        server.endpoint()
+    )
+}
+
+/// Runs `body` once per backend that shares models through a remote, each with a fresh bucket for
+/// the object-store; `skip` names the backends a test leaves out.
+fn for_each_remote(skip: &[&str], mut body: impl FnMut(&str, &dyn Fn(&Path) -> String, Option<&S3Server>)) {
+    let server = S3Server::start(BUCKET).expect("s3 server");
+    let object = |_: &Path| object_spec(&server);
+    for (name, spec_for) in [
+        ("sidecar", &sidecar_with_spare_head as &dyn Fn(&Path) -> String),
+        ("hidden-refs", &hidden_origin),
+        ("object-store", &object),
+    ] {
+        if !skip.contains(&name) {
+            body(name, spec_for, (name == "object-store").then_some(&server));
+        }
+    }
+}
+
 fn status_json(dev: &Dev, fetch: bool) -> serde_json::Value {
     let mut args = vec!["status", "--json"];
     if fetch {
@@ -176,7 +215,7 @@ fn shared_base(parent: &Path, spec_for: impl Fn(&Path) -> String) -> (Dev, Dev) 
 
 #[test]
 fn test_remote_cli_disjoint_edits_merge_and_both_sides_end_equal() {
-    for (name, spec_for) in [("sidecar", sidecar as fn(&Path) -> String), ("hidden-refs", hidden_origin)] {
+    for_each_remote(&[], |name, spec_for, _| {
         let parent = tempfile::tempdir().expect("temp dir");
         let (a, b) = shared_base(parent.path(), spec_for);
         assert_eq!(status_json(&b, false)["sync"], "in-sync", "{name}");
@@ -204,7 +243,7 @@ fn test_remote_cli_disjoint_edits_merge_and_both_sides_end_equal() {
             fs::read_to_string(latest_version(&parent.path().join("export-a"), "main").join(".cel/nodes/beta.json"))
                 .expect("beta");
         assert!(beta.contains("Beta by B"), "{name}: {beta}");
-    }
+    });
 }
 
 /// The newest `v<n>` directory of `branch` in a local-dir store.
@@ -224,40 +263,44 @@ fn latest_version(store: &Path, branch: &str) -> PathBuf {
 
 #[test]
 fn test_remote_cli_same_element_conflicts_block_push_until_pull_theirs() {
-    let parent = tempfile::tempdir().expect("temp dir");
-    let (a, b) = shared_base(parent.path(), sidecar);
-    a.edit(|m| set_node(m, "beta", "Beta by A"));
-    a.ok(&["push"]);
-    b.edit(|m| set_node(m, "beta", "Beta by B"));
+    for_each_remote(&["hidden-refs"], |_, spec_for, _| {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let (a, b) = shared_base(parent.path(), spec_for);
+        a.edit(|m| set_node(m, "beta", "Beta by A"));
+        a.ok(&["push"]);
+        b.edit(|m| set_node(m, "beta", "Beta by B"));
 
-    let pulled = b.run(&["pull"]);
-    assert_eq!(pulled.code, 1, "{}{}", pulled.stdout, pulled.stderr);
-    assert!(pulled.stdout.contains("node:beta"), "{}", pulled.stdout);
+        let pulled = b.run(&["pull"]);
+        assert_eq!(pulled.code, 1, "{}{}", pulled.stdout, pulled.stderr);
+        assert!(pulled.stdout.contains("node:beta"), "{}", pulled.stdout);
 
-    let status = b.ok(&["status"]);
-    assert!(status.stdout.contains("conflicts: 1") && status.stdout.contains("node:beta"), "{}", status.stdout);
+        let status = b.ok(&["status"]);
+        assert!(status.stdout.contains("conflicts: 1") && status.stdout.contains("node:beta"), "{}", status.stdout);
 
-    let push = b.run(&["push"]);
-    assert_eq!(push.code, 1, "{}{}", push.stdout, push.stderr);
-    assert!(push.stdout.contains("node:beta") && push.stdout.contains("blocked"), "{}", push.stdout);
+        let push = b.run(&["push"]);
+        assert_eq!(push.code, 1, "{}{}", push.stdout, push.stderr);
+        assert!(push.stdout.contains("node:beta") && push.stdout.contains("blocked"), "{}", push.stdout);
 
-    b.ok(&["pull", "--theirs"]);
-    let settled = status_json(&b, false);
-    assert_eq!(settled["conflicts"], serde_json::json!([]), "{settled}");
-    assert_eq!(settled["sync"], "in-sync", "{settled}");
+        b.ok(&["pull", "--theirs"]);
+        let settled = status_json(&b, false);
+        assert_eq!(settled["conflicts"], serde_json::json!([]), "{settled}");
+        assert_eq!(settled["sync"], "in-sync", "{settled}");
+    });
 }
 
 #[test]
 fn test_remote_cli_a_stale_push_says_to_pull() {
-    let parent = tempfile::tempdir().expect("temp dir");
-    let (a, b) = shared_base(parent.path(), sidecar);
-    a.edit(|m| set_node(m, "alpha", "Alpha by A"));
-    a.ok(&["push"]);
-    b.edit(|m| set_node(m, "beta", "Beta by B"));
+    for_each_remote(&["hidden-refs"], |_, spec_for, _| {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let (a, b) = shared_base(parent.path(), spec_for);
+        a.edit(|m| set_node(m, "alpha", "Alpha by A"));
+        a.ok(&["push"]);
+        b.edit(|m| set_node(m, "beta", "Beta by B"));
 
-    let stale = b.run(&["push"]);
-    assert_eq!(stale.code, 1, "{}{}", stale.stdout, stale.stderr);
-    assert!(stale.stderr.contains("cel pull"), "{}", stale.stderr);
+        let stale = b.run(&["push"]);
+        assert_eq!(stale.code, 1, "{}{}", stale.stdout, stale.stderr);
+        assert!(stale.stderr.contains("cel pull"), "{}", stale.stderr);
+    });
 }
 
 #[test]
@@ -290,33 +333,37 @@ fn test_remote_cli_status_json_has_a_stable_shape() {
 
 #[test]
 fn test_remote_cli_status_names_the_layer_records_that_are_not_level_with_the_remote() {
-    let parent = tempfile::tempdir().expect("temp dir");
-    let (a, _b) = shared_base(parent.path(), sidecar);
-    a.put_draft("plan", LifecycleState::Drafting);
-    assert_eq!(
-        status_json(&a, false)["records"],
-        serde_json::json!({"ahead": ["drafts/plan"], "behind": [], "diverged": []})
-    );
-    let text = a.ok(&["status"]).stdout;
-    assert!(text.contains("layer records: 1 ahead (push sends them)"), "{text}");
-    a.ok(&["push"]);
-    assert!(!a.ok(&["status"]).stdout.contains("layer records"), "nothing to say when level");
+    for_each_remote(&["hidden-refs"], |_, spec_for, _| {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let (a, _b) = shared_base(parent.path(), spec_for);
+        a.put_draft("plan", LifecycleState::Drafting);
+        assert_eq!(
+            status_json(&a, false)["records"],
+            serde_json::json!({"ahead": ["drafts/plan"], "behind": [], "diverged": []})
+        );
+        let text = a.ok(&["status"]).stdout;
+        assert!(text.contains("layer records: 1 ahead (push sends them)"), "{text}");
+        a.ok(&["push"]);
+        assert!(!a.ok(&["status"]).stdout.contains("layer records"), "nothing to say when level");
+    });
 }
 
 #[test]
 fn test_remote_cli_status_of_a_branch_nothing_is_stored_for_reports_it_and_exits_zero() {
-    let parent = tempfile::tempdir().expect("temp dir");
-    let (a, b) = two_devs(parent.path(), sidecar);
-    for args in [&["status"][..], &["status", "--json"]] {
-        let run = b.ok(args);
-        assert!(run.stdout.contains("not-stored"), "{args:?}: {}", run.stdout);
-    }
-    let text = b.ok(&["status"]).stdout;
-    assert!(text.contains("cel status --fetch") && text.contains("cel pull"), "a hint: {text}");
+    for_each_remote(&["hidden-refs"], |_, spec_for, _| {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let (a, b) = two_devs(parent.path(), spec_for);
+        for args in [&["status"][..], &["status", "--json"]] {
+            let run = b.ok(args);
+            assert!(run.stdout.contains("not-stored"), "{args:?}: {}", run.stdout);
+        }
+        let text = b.ok(&["status"]).stdout;
+        assert!(text.contains("cel status --fetch") && text.contains("cel pull"), "a hint: {text}");
 
-    a.ok(&["init"]);
-    a.ok(&["push"]);
-    assert!(b.ok(&["status", "--fetch"]).stdout.contains("remote-only"));
+        a.ok(&["init"]);
+        a.ok(&["push"]);
+        assert!(b.ok(&["status", "--fetch"]).stdout.contains("remote-only"));
+    });
 }
 
 /// A sidecar whose own `HEAD` names a branch no model uses: git refuses to delete the current branch.
@@ -328,33 +375,37 @@ fn sidecar_with_spare_head(parent: &Path) -> String {
 
 #[test]
 fn test_delete_model_is_pushed_and_the_other_developer_loses_it_on_pull() {
-    let parent = tempfile::tempdir().expect("temp dir");
-    let (a, b) = shared_base(parent.path(), sidecar_with_spare_head);
+    for_each_remote(&["hidden-refs"], |_, spec_for, _| {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let (a, b) = shared_base(parent.path(), spec_for);
 
-    let deleted = b.ok(&["delete-model"]);
-    assert!(deleted.stdout.contains("the next `cel push` deletes it"), "{}", deleted.stdout);
-    assert!(b.ok(&["status"]).stdout.contains("ahead"), "the deletion is waiting to be pushed");
-    let pushed = b.ok(&["push"]);
-    assert!(pushed.stdout.contains("deleted the remote's model"), "{}", pushed.stdout);
+        let deleted = b.ok(&["delete-model"]);
+        assert!(deleted.stdout.contains("the next `cel push` deletes it"), "{}", deleted.stdout);
+        assert!(b.ok(&["status"]).stdout.contains("ahead"), "the deletion is waiting to be pushed");
+        let pushed = b.ok(&["push"]);
+        assert!(pushed.stdout.contains("deleted the remote's model"), "{}", pushed.stdout);
 
-    let pulled = a.ok(&["pull"]);
-    assert!(pulled.stdout.contains("the remote deleted this model"), "{}", pulled.stdout);
-    assert!(a.ok(&["status"]).stdout.contains("not-stored"));
+        let pulled = a.ok(&["pull"]);
+        assert!(pulled.stdout.contains("the remote deleted this model"), "{}", pulled.stdout);
+        assert!(a.ok(&["status"]).stdout.contains("not-stored"));
+    });
 }
 
 #[test]
 fn test_delete_model_of_a_model_never_pulled_stays_local() {
-    let parent = tempfile::tempdir().expect("temp dir");
-    let (a, b) = two_devs(parent.path(), sidecar_with_spare_head);
-    a.ok(&["init"]);
-    a.ok(&["push"]);
-    b.ok(&["init"]);
+    for_each_remote(&["hidden-refs"], |_, spec_for, _| {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let (a, b) = two_devs(parent.path(), spec_for);
+        a.ok(&["init"]);
+        a.ok(&["push"]);
+        b.ok(&["init"]);
 
-    let deleted = b.ok(&["delete-model"]);
-    assert!(!deleted.stdout.contains("push"), "nothing to push: {}", deleted.stdout);
-    assert!(a.ok(&["status", "--fetch"]).stdout.contains("in-sync"), "a teammate's model is untouched");
-    let again = b.run(&["delete-model"]);
-    assert_eq!(again.code, 2, "{}{}", again.stdout, again.stderr);
+        let deleted = b.ok(&["delete-model"]);
+        assert!(!deleted.stdout.contains("push"), "nothing to push: {}", deleted.stdout);
+        assert!(a.ok(&["status", "--fetch"]).stdout.contains("in-sync"), "a teammate's model is untouched");
+        let again = b.run(&["delete-model"]);
+        assert_eq!(again.code, 2, "{}{}", again.stdout, again.stderr);
+    });
 }
 
 #[test]
@@ -489,7 +540,9 @@ fn test_export_and_import_round_trip_the_canonical_bytes_through_every_store() {
     assert_eq!(tree(&latest_version(&first, "main").join(".cel")), original, "export keeps every byte");
     assert!(first.join("layers/idea").is_dir(), "the layer record travels");
 
+    let server = S3Server::start(BUCKET).expect("s3 server");
     let targets = [
+        ("object-store", object_spec(&server)),
         ("local-dir", format!("local-dir:{}", parent.path().join("target").display())),
         ("hidden-refs", "hidden-refs:".to_owned()),
         ("sidecar", sidecar(parent.path())),
@@ -583,36 +636,38 @@ fn test_import_into_the_in_repo_store_takes_only_the_checked_out_branch() {
 
 #[test]
 fn test_import_after_editing_an_export_settles_the_conflicts_of_a_pull() {
-    let parent = tempfile::tempdir().expect("temp dir");
-    let (a, b) = shared_base(parent.path(), sidecar);
-    a.edit(|m| set_node(m, "beta", "Beta by A"));
-    a.ok(&["push"]);
-    b.edit(|m| set_node(m, "beta", "Beta by B"));
-    assert_eq!(b.run(&["pull"]).code, 1);
-    assert_eq!(b.run(&["push"]).code, 1);
+    for_each_remote(&["hidden-refs"], |_, spec_for, _| {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let (a, b) = shared_base(parent.path(), spec_for);
+        a.edit(|m| set_node(m, "beta", "Beta by A"));
+        a.ok(&["push"]);
+        b.edit(|m| set_node(m, "beta", "Beta by B"));
+        assert_eq!(b.run(&["pull"]).code, 1);
+        assert_eq!(b.run(&["push"]).code, 1);
 
-    let dir = parent.path().join("resolve");
-    export_of(&b, &dir);
-    let beta = latest_version(&dir, "main").join(".cel/nodes/beta.json");
-    let text = fs::read_to_string(&beta).expect("beta");
-    fs::write(&beta, text.replace("Beta by B", "Beta resolved")).expect("edit");
+        let dir = parent.path().join("resolve");
+        export_of(&b, &dir);
+        let beta = latest_version(&dir, "main").join(".cel/nodes/beta.json");
+        let text = fs::read_to_string(&beta).expect("beta");
+        fs::write(&beta, text.replace("Beta by B", "Beta resolved")).expect("edit");
 
-    let refused = b.run(&["import", dir.to_str().expect("utf8")]);
-    assert_eq!(refused.code, 1, "an edit is a different model: {}{}", refused.stdout, refused.stderr);
-    b.ok(&["import", "--replace", dir.to_str().expect("utf8")]);
-    let status = status_json(&b, false);
-    assert_eq!(status["conflicts"], serde_json::json!([]), "{status}");
-    b.ok(&["push"]);
-    a.ok(&["pull"]);
-    let check = parent.path().join("check");
-    export_of(&a, &check);
-    let merged = fs::read_to_string(latest_version(&check, "main").join(".cel/nodes/beta.json")).expect("beta");
-    assert!(merged.contains("Beta resolved"), "{merged}");
+        let refused = b.run(&["import", dir.to_str().expect("utf8")]);
+        assert_eq!(refused.code, 1, "an edit is a different model: {}{}", refused.stdout, refused.stderr);
+        b.ok(&["import", "--replace", dir.to_str().expect("utf8")]);
+        let status = status_json(&b, false);
+        assert_eq!(status["conflicts"], serde_json::json!([]), "{status}");
+        b.ok(&["push"]);
+        a.ok(&["pull"]);
+        let check = parent.path().join("check");
+        export_of(&a, &check);
+        let merged = fs::read_to_string(latest_version(&check, "main").join(".cel/nodes/beta.json")).expect("beta");
+        assert!(merged.contains("Beta resolved"), "{merged}");
+    });
 }
 
 #[test]
 fn test_layer_records_both_sides_advanced_are_reported_and_model_pushes_keep_working() {
-    for (name, spec_for) in [("sidecar", sidecar as fn(&Path) -> String), ("hidden-refs", hidden_origin)] {
+    for_each_remote(&[], |name, spec_for, _| {
         let parent = tempfile::tempdir().expect("temp dir");
         let (a, b) = shared_base(parent.path(), spec_for);
         a.put_draft("plan", LifecycleState::Drafting);
@@ -646,24 +701,26 @@ fn test_layer_records_both_sides_advanced_are_reported_and_model_pushes_keep_wor
         b.edit(|m| set_node(m, "delta", "Delta by b"));
         b.ok(&["push"]);
         a.ok(&["pull"]);
-    }
+    });
 }
 
 #[test]
 fn test_import_replace_of_an_unchanged_export_keeps_mine_and_settles_the_conflicts() {
-    let parent = tempfile::tempdir().expect("temp dir");
-    let (a, b) = shared_base(parent.path(), sidecar);
-    a.edit(|m| set_node(m, "beta", "Beta by A"));
-    a.ok(&["push"]);
-    b.edit(|m| set_node(m, "beta", "Beta by B"));
-    assert_eq!(b.run(&["pull"]).code, 1);
+    for_each_remote(&["hidden-refs"], |_, spec_for, _| {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let (a, b) = shared_base(parent.path(), spec_for);
+        a.edit(|m| set_node(m, "beta", "Beta by A"));
+        a.ok(&["push"]);
+        b.edit(|m| set_node(m, "beta", "Beta by B"));
+        assert_eq!(b.run(&["pull"]).code, 1);
 
-    let dir = parent.path().join("keep-mine");
-    export_of(&b, &dir);
-    let kept = b.ok(&["import", "--replace", dir.to_str().expect("utf8")]);
-    assert!(kept.stdout.contains("1 conflict(s) marked resolved"), "{}", kept.stdout);
-    assert_eq!(status_json(&b, false)["conflicts"], serde_json::json!([]));
-    b.ok(&["push"]);
+        let dir = parent.path().join("keep-mine");
+        export_of(&b, &dir);
+        let kept = b.ok(&["import", "--replace", dir.to_str().expect("utf8")]);
+        assert!(kept.stdout.contains("1 conflict(s) marked resolved"), "{}", kept.stdout);
+        assert_eq!(status_json(&b, false)["conflicts"], serde_json::json!([]));
+        b.ok(&["push"]);
+    });
 }
 
 /// A draft layer record whose commit holds nothing, which no layer store can read.
