@@ -1,0 +1,79 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  build:
+    # ubuntu-22.04 links an older glibc than the latest image, so the binaries run on more distros.
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      - name: Check the tag matches the workspace version
+        id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked \
+            | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "cel-cli"))')
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match the workspace version ${version} in Cargo.toml" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      # The action publishes the toolchain channel as its ref, so @stable is the pin.
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2.7.7
+
+      # gcc comes with the runner image; the tree-sitter grammars only need a C compiler.
+      - name: Build
+        run: cargo build --release --locked -p cel-cli -p cel-server -p cel-mcp
+
+      - name: Package
+        run: scripts/package-release "${{ steps.version.outputs.version }}" "$TARGET"
+
+      - name: Smoke test the tarball
+        run: |
+          dir=$(mktemp -d)
+          tar -xzf "dist/cel-${{ steps.version.outputs.version }}-${TARGET}.tar.gz" -C "$dir" --strip-components=1
+          "$dir/cel" --version
+          "$dir/cel-server" --help
+          "$dir/cel-mcp" --help
+
+      - uses: actions/upload-artifact@v4.6.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    # Dry runs from workflow_dispatch stop after the build.
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4.3.0
+        with:
+          name: dist
+          path: dist
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
