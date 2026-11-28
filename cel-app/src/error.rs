@@ -178,6 +178,22 @@ pub enum Error {
     UnknownAnnotation { layer: String, id: cel_core::Id },
     #[error("annotation anchor {anchor} is in neither the base nor the branch of layer {layer}")]
     UnknownAnchor { layer: String, anchor: crate::narration::Anchor },
+    #[error(
+        "no credentials for {store}: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (and AWS_SESSION_TOKEN for \
+         temporary keys), or AWS_CONTAINER_CREDENTIALS_RELATIVE_URI, or AWS_WEB_IDENTITY_TOKEN_FILE with AWS_ROLE_ARN, \
+         or add credentials=instance to the store location"
+    )]
+    MissingCredentials { store: String },
+    #[error("{store} refused the credentials (HTTP {status}): check the access key, its permissions and the bucket")]
+    StoreAuth { store: String, status: u16 },
+    #[error("{store} is unavailable: {operation} did not succeed after retrying")]
+    StoreUnavailable { store: String, operation: &'static str },
+    #[error("{store} refused the request (HTTP {status})")]
+    StoreRefused { store: String, status: u16 },
+    #[error("{store} is damaged at {key:?}: {reason}")]
+    CorruptStore { store: String, key: String, reason: &'static str },
+    #[error("{store} ignores conditional writes (If-None-Match, If-Match): it cannot hold a model safely")]
+    ConditionsIgnored { store: String },
     #[error("layer store failed")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("fact source failed")]

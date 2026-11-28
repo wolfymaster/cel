@@ -29,6 +29,15 @@ const DEFAULT_MAX_MODEL_FILES: usize = 20_000;
 const DEFAULT_MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
 /// `.cel/nodes/x.json` is two levels under `.cel`.
 const DEFAULT_MAX_MODEL_DEPTH: usize = 16;
+/// Deadline for one object-store request, from sending it to its last body byte.
+const DEFAULT_OBJECT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_OBJECT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Tries per object-store operation, the first one included.
+const DEFAULT_OBJECT_RETRY_ATTEMPTS: u32 = 4;
+const DEFAULT_OBJECT_RETRY_BASE: Duration = Duration::from_millis(200);
+const DEFAULT_OBJECT_RETRY_CAP: Duration = Duration::from_secs(5);
+/// Largest single object (state, lock, record or model file) a read accepts: they are small JSON.
+const DEFAULT_OBJECT_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// A fetch over a slow link may take a while, but one that takes this long is stuck.
 const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Short enough that a write shows on the page well within a second, long enough that stat-ing a
@@ -253,6 +262,58 @@ impl ModelLimits {
     }
 }
 
+/// Tunables of the object-store backend. `Default` holds the production values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjectStoreConfig {
+    /// Deadline set on the HTTP client for each request.
+    pub request_timeout: Duration,
+    /// Deadline for opening a connection.
+    pub connect_timeout: Duration,
+    /// Tries per operation, the first included; only 5xx answers, timeouts and connection failures
+    /// are tried again.
+    pub retry_attempts: u32,
+    /// The pause before the second try; each later pause doubles, up to `retry_cap`.
+    pub retry_base: Duration,
+    /// The longest pause between two tries. Each pause is drawn uniformly from half of its length to
+    /// all of it.
+    pub retry_cap: Duration,
+    /// Largest object a read accepts; a bigger one is refused before its body is read.
+    pub max_object_bytes: u64,
+}
+
+impl Default for ObjectStoreConfig {
+    fn default() -> Self {
+        Self {
+            request_timeout: DEFAULT_OBJECT_REQUEST_TIMEOUT,
+            connect_timeout: DEFAULT_OBJECT_CONNECT_TIMEOUT,
+            retry_attempts: DEFAULT_OBJECT_RETRY_ATTEMPTS,
+            retry_base: DEFAULT_OBJECT_RETRY_BASE,
+            retry_cap: DEFAULT_OBJECT_RETRY_CAP,
+            max_object_bytes: DEFAULT_OBJECT_MAX_BYTES,
+        }
+    }
+}
+
+impl ObjectStoreConfig {
+    /// Fails when a zero deadline, attempt count or size would make every operation fail, or the
+    /// cap lies below the base pause.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.request_timeout.is_zero() || self.connect_timeout.is_zero() {
+            return Err(Error::InvalidConfig("object store timeouts must be greater than zero"));
+        }
+        if self.retry_attempts == 0 {
+            return Err(Error::InvalidConfig("retry_attempts must be greater than zero"));
+        }
+        if self.retry_base.is_zero() || self.retry_cap < self.retry_base {
+            return Err(Error::InvalidConfig("retry_base must be greater than zero and at most retry_cap"));
+        }
+        if self.max_object_bytes == 0 {
+            return Err(Error::InvalidConfig("max_object_bytes must be greater than zero"));
+        }
+        Ok(())
+    }
+}
+
 /// Tunables of the model stores. `Default` holds the production values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreConfig {
@@ -268,6 +329,8 @@ pub struct StoreConfig {
     pub lock_attempts: u32,
     /// What a read of a stored model accepts, whichever backend holds it.
     pub model_limits: ModelLimits,
+    /// The object-store backend's deadlines, retries and size limit.
+    pub object_store: ObjectStoreConfig,
 }
 
 impl Default for StoreConfig {
@@ -278,6 +341,7 @@ impl Default for StoreConfig {
             read_attempts: DEFAULT_READ_ATTEMPTS,
             lock_attempts: DEFAULT_LOCK_ATTEMPTS,
             model_limits: ModelLimits::default(),
+            object_store: ObjectStoreConfig::default(),
         }
     }
 }
@@ -294,7 +358,8 @@ impl StoreConfig {
         if self.read_attempts == 0 || self.lock_attempts == 0 {
             return Err(Error::InvalidConfig("read_attempts and lock_attempts must be greater than zero"));
         }
-        self.model_limits.validate()
+        self.model_limits.validate()?;
+        self.object_store.validate()
     }
 }
 
@@ -520,6 +585,24 @@ mod tests {
             ..StoreConfig::default()
         };
         assert!(matches!(no_files.validate(), Err(Error::InvalidConfig(_))));
+    }
+
+    #[test]
+    fn test_object_store_config_rejects_each_unusable_value() {
+        let good = ObjectStoreConfig::default();
+        let table = [
+            ObjectStoreConfig { request_timeout: Duration::ZERO, ..good },
+            ObjectStoreConfig { connect_timeout: Duration::ZERO, ..good },
+            ObjectStoreConfig { retry_attempts: 0, ..good },
+            ObjectStoreConfig { retry_base: Duration::ZERO, ..good },
+            ObjectStoreConfig { retry_cap: good.retry_base / 2, ..good },
+            ObjectStoreConfig { max_object_bytes: 0, ..good },
+        ];
+        assert!(good.validate().is_ok());
+        for config in table {
+            let store = StoreConfig { object_store: config, ..StoreConfig::default() };
+            assert!(matches!(store.validate(), Err(Error::InvalidConfig(_))), "{config:?}");
+        }
     }
 
     #[test]

@@ -185,7 +185,13 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::UnsupportedModelAt { .. }
         | AppError::InvalidTrailer { .. }
         | AppError::NoUserConfigDir
-        | AppError::InvalidWorkingState { .. } => CODE_INTERNAL,
+        | AppError::InvalidWorkingState { .. }
+        | AppError::MissingCredentials { .. }
+        | AppError::StoreAuth { .. }
+        | AppError::StoreUnavailable { .. }
+        | AppError::StoreRefused { .. }
+        | AppError::CorruptStore { .. }
+        | AppError::ConditionsIgnored { .. } => CODE_INTERNAL,
     }
 }
 
@@ -274,6 +280,12 @@ mod tests {
             ("unknown_anchor", AppError::UnknownAnchor { layer: "x".into(), anchor: cel_app::Anchor::Node(id("n")) }),
             ("internal", AppError::ModelTooLarge { what: "files", limit: 1 }),
             ("internal", AppError::Store("disk".into())),
+            ("internal", AppError::MissingCredentials { store: "s3://b".into() }),
+            ("internal", AppError::StoreAuth { store: "s3://b".into(), status: 403 }),
+            ("internal", AppError::StoreUnavailable { store: "s3://b".into(), operation: "get" }),
+            ("internal", AppError::StoreRefused { store: "s3://b".into(), status: 400 }),
+            ("internal", AppError::CorruptStore { store: "s3://b".into(), key: "k".into(), reason: "r" }),
+            ("internal", AppError::ConditionsIgnored { store: "s3://b".into() }),
             ("internal", AppError::InvalidPath { path: "../x".into(), reason: "r" }),
         ];
         for (code, error) in cases {

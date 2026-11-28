@@ -30,7 +30,8 @@ mod worktree;
 pub use app::{App, Applied, LayerInfo, RuleReport};
 pub use cel_extract::CancelFlag;
 pub use config::{
-    AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, RepoConfig, StoreConfig, WorktreeWatch,
+    AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, ObjectStoreConfig, RepoConfig,
+    StoreConfig, WorktreeWatch,
 };
 pub use diagram::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, RuleMark, area_of};
 pub use error::Error;
