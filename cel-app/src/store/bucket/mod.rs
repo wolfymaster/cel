@@ -3,6 +3,7 @@
 mod cache;
 mod client;
 mod credentials;
+mod records;
 mod spec;
 mod store;
 mod wire;

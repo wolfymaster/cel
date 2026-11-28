@@ -7,16 +7,18 @@
 //!
 //! ```text
 //! <working copy>/local/    the local models and layer records (a `LocalDirStore`)
-//! <working copy>/fetched/  the cache of the bucket as last seen
+//! <working copy>/fetched/  the cache of the bucket as last seen, layer records included
 //! <working copy>/work/     the working state of each branch
+//! <working copy>/records/  what each layer record last matched in the bucket
 //! ```
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use super::cache::{Cache, CachedPointer};
 use super::client::{Bucket, BucketCreate, BucketReplace, ETag};
+use super::records::BucketLayerStore;
 use super::spec::S3Location;
 use super::wire::{
     Deletion, Digest, LockBody, Pointer, StoreState, WireError, lock_version_of, revision_of, serial_of_revision,
@@ -53,7 +55,7 @@ fn lock_key(branch: &BranchName) -> String {
     format!("{LOCKS_DIR}{}{JSON_SUFFIX}", encode_branch(branch))
 }
 
-fn object_key(digest: &Digest) -> String {
+pub(super) fn object_key(digest: &Digest) -> String {
     format!("{OBJECTS_DIR}{}", digest.as_str())
 }
 
@@ -90,9 +92,10 @@ pub struct BucketStore {
     location: String,
     label: String,
     parsed: S3Location,
+    working_copy: PathBuf,
     client: OnceLock<Bucket>,
-    local: LocalDirStore,
-    cache: Cache,
+    pub(super) local: LocalDirStore,
+    pub(super) cache: Cache,
     config: StoreConfig,
     services: Services,
 }
@@ -125,6 +128,7 @@ impl BucketStore {
             location: location.to_owned(),
             label,
             parsed,
+            working_copy: working_copy.to_path_buf(),
             client: OnceLock::new(),
             local,
             cache,
@@ -136,7 +140,7 @@ impl BucketStore {
     /// The client of the bucket, built on first use. Fails with `MissingCredentials` when no
     /// credential source is complete, and with the other errors of `Bucket::open`; a failure is
     /// not remembered, so each call that needs the bucket reports it again.
-    fn bucket(&self) -> Result<&Bucket, Error> {
+    pub(super) fn bucket(&self) -> Result<&Bucket, Error> {
         if let Some(bucket) = self.client.get() {
             return Ok(bucket);
         }
@@ -144,7 +148,7 @@ impl BucketStore {
         Ok(self.client.get_or_init(|| opened))
     }
 
-    fn corrupt(&self, key: &str, reason: &'static str) -> Error {
+    pub(super) fn corrupt(&self, key: &str, reason: &'static str) -> Error {
         Error::CorruptStore { store: self.label.clone(), key: key.to_owned(), reason }
     }
 
@@ -158,13 +162,13 @@ impl BucketStore {
     }
 
     /// The text this client wrote for `key`; failing to produce it is a bug here, not damage in the bucket.
-    fn encoded<T>(&self, key: &str, encoded: Result<T, WireError>) -> Result<T, Error> {
+    pub(super) fn encoded<T>(&self, key: &str, encoded: Result<T, WireError>) -> Result<T, Error> {
         encoded.map_err(|e| Error::StoreEncoding { store: self.label.clone(), key: key.to_owned(), reason: e.reason() })
     }
 
     /// Makes sure the cache has the object `digest`, fetching it from the bucket if it lacks it or
     /// holds a damaged copy. A state naming an object the bucket lacks is a damaged store.
-    fn ensure_object(&self, digest: &Digest) -> Result<(), Error> {
+    pub(super) fn ensure_object(&self, digest: &Digest) -> Result<(), Error> {
         match self.cache.object(digest) {
             Ok(Some(_)) => return Ok(()),
             Ok(None) | Err(Error::CorruptStore { .. }) => {}
@@ -360,7 +364,8 @@ impl ModelStore for BucketStore {
     }
 
     fn layer_store(&self) -> Result<Arc<dyn LayerStore>, Error> {
-        self.local.layer_store()
+        let cache = Cache::new(&self.working_copy, &self.label, &self.config, self.services.clone());
+        Ok(Arc::new(BucketLayerStore::new(self.local.layer_store()?, cache)))
     }
 
     fn remote(&self) -> Option<&dyn RemoteState> {
@@ -401,7 +406,8 @@ impl RemoteState for BucketStore {
                 self.cache.drop_pointer(&branch)?;
             }
         }
-        Ok(Fetched { branches_failed, ..Fetched::default() })
+        let records_moved = self.fetch_records()?;
+        Ok(Fetched { records_moved, branches_failed })
     }
 
     fn read_remote(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error> {
@@ -546,22 +552,29 @@ impl RemoteState for BucketStore {
             warnings.push(format!("the push landed but the local copy of the remote could not be updated: {e}"));
         }
         warnings.extend(self.record_history(branch, &state, &text));
-        Ok(PushReceipt { revision, records_pushed: Vec::new(), warnings })
+        let records = self.send_records();
+        warnings.extend(records.warnings);
+        Ok(PushReceipt { revision, records_pushed: records.pushed, warnings })
     }
 
-    /// Records are not part of the object-store backend yet, so there is none to send.
+    /// Sends the records that are ahead of what the last fetch saw, without a model. Each is one
+    /// conditional create of the next version above the one fetched; a record another writer got
+    /// to first is skipped, with a warning, and merged after the next fetch. A record that cannot
+    /// be sent is a warning too, and the others still go. Makes no request when none is ahead.
     fn push_records(&self) -> Result<RecordsReceipt, Error> {
-        Ok(RecordsReceipt::default())
+        Ok(self.send_records())
     }
 
-    /// Records are not part of the object-store backend yet, so none arrives and none is merged.
-    fn advance_records(&self, _limits: &NarrationLimits) -> Result<RecordsAdvance, Error> {
-        Ok(RecordsAdvance::default())
+    /// Brings each local record level with the version the last fetch saw, offline: records behind
+    /// are fast-forwarded, those both sides changed are merged from the version they last matched,
+    /// and a draft only the bucket has is written locally. A merged record is local and ahead; the
+    /// next push sends it as the version above both.
+    fn advance_records(&self, limits: &NarrationLimits) -> Result<RecordsAdvance, Error> {
+        self.advance_all_records(limits)
     }
 
-    /// Records are not part of the object-store backend yet, so none is ahead, behind or diverged.
     fn record_standing(&self) -> Result<RecordStanding, Error> {
-        Ok(RecordStanding::default())
+        self.records_standing()
     }
 
     /// Replaces the pointer with a deletion marker (the lineage, one serial up) under `If-Match`:

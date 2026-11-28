@@ -5,7 +5,11 @@
 //! <root>/fetched/objects/<sha256>          a model file, verified against its name on write and on read
 //! <root>/fetched/pointers/<branch>.json    the pointer a branch had when last seen: its bytes and real ETag
 //! <root>/work/<branch>/<generation>.json   the working state of a branch, one file per change
+//! <root>/fetched/records/<kind>/<layer>/v<n>   the newest version of a layer record the bucket had, as received
+//! <root>/records/<kind>/<layer>.json        what a layer record last matched in the bucket
 //! ```
+//!
+//! `<kind>` is `layers` or `drafts`, `<layer>` the layer name with `/` as `%2F`.
 //!
 //! `<branch>` is the encoded branch name, as in the bucket's keys. A pointer is written after the
 //! objects it names, so a cache that has a pointer has its model, and a crash in between leaves the
@@ -24,11 +28,12 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::client::ETag;
-use super::wire::{Digest, Pointer, revision_of};
+use super::wire::{Digest, Pointer, RecordKind, revision_of};
 use crate::config::{ModelLimits, StoreConfig};
 use crate::error::Error;
 use crate::fsutil::{CreateOutcome, io_error, layout_error, link_new, read_capped, write_atomic};
 use crate::store::branch_key::{decode_branch, encode_branch};
+use crate::store::file_layers::{decode_name, encode_name};
 use crate::store::working_state::{working_state_from_text, working_state_to_text};
 use crate::store::{BranchName, CelFiles, Revision, Services, StateMeta, WorkingState};
 
@@ -36,6 +41,13 @@ const FETCHED_DIR: &str = "fetched";
 const OBJECTS_DIR: &str = "objects";
 const POINTERS_DIR: &str = "pointers";
 const WORK_DIR: &str = "work";
+const RECORDS_DIR: &str = "records";
+const VERSION_PREFIX: &str = "v";
+const MARK_FILE_VERSION: u32 = 1;
+const MARK_SCHEMA: &str = "cel.record-mark";
+/// A mark holds one record version as an escaped JSON string, which can take several times the
+/// bytes of the version itself.
+const MARK_SIZE_FACTOR: u64 = 8;
 const JSON_SUFFIX: &str = ".json";
 const POINTER_FILE_VERSION: u32 = 1;
 /// The cache holds every branch's model: only the user may enter it.
@@ -55,6 +67,38 @@ struct PointerFileWire {
     etag: String,
     state: String,
     version: u32,
+}
+
+/// What a layer record last matched in the bucket: the version of the bucket's record the local
+/// record was last level with, and the local record's version then. A local version other than
+/// `matched_local` means the record changed here since; a bucket version above `matched_remote`
+/// means it changed there. The counters are independent: the bucket numbers record versions
+/// itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Mark {
+    /// The text of the bucket's version `matched_remote`, which is the common ancestor of a merge;
+    /// `None` when that version removed the record.
+    pub(super) base: Option<String>,
+    pub(super) matched_local: u64,
+    pub(super) matched_remote: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarkWire {
+    base: Option<String>,
+    matched_local: u64,
+    matched_remote: u64,
+    schema: String,
+    version: u32,
+}
+
+/// The newest version of a record that a fetch brought in, as the bucket sent it. It is untrusted
+/// text: the reader decides whether it is a record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FetchedRecord {
+    pub(super) version: u64,
+    pub(super) text: String,
 }
 
 /// What a branch's pointer was when the cache last saw it.
@@ -120,6 +164,14 @@ impl Cache {
 
     fn pointer_path(&self, branch: &BranchName) -> PathBuf {
         self.pointers_dir().join(format!("{}{JSON_SUFFIX}", encode_branch(branch)))
+    }
+
+    fn fetched_record_dir(&self, kind: RecordKind, layer: &str) -> PathBuf {
+        self.root.join(FETCHED_DIR).join(RECORDS_DIR).join(kind.dir()).join(encode_name(layer))
+    }
+
+    fn mark_path(&self, kind: RecordKind, layer: &str) -> PathBuf {
+        self.root.join(RECORDS_DIR).join(kind.dir()).join(format!("{}{JSON_SUFFIX}", encode_name(layer)))
     }
 
     fn work_dir(&self, branch: &BranchName) -> PathBuf {
@@ -241,6 +293,140 @@ impl Cache {
             files.insert(path.clone(), text);
         }
         Ok(Some(files))
+    }
+
+    /// Keeps `text` as version `version` of the fetched record, and forgets the versions below it.
+    pub(super) fn put_fetched_record(
+        &self,
+        kind: RecordKind,
+        layer: &str,
+        version: u64,
+        text: &str,
+    ) -> Result<(), Error> {
+        let dir = self.fetched_record_dir(kind, layer);
+        Self::ensure_dir(&dir)?;
+        write_atomic(&dir.join(format!("{VERSION_PREFIX}{version}")), text.as_bytes())?;
+        for (older, path) in Self::record_versions(&dir)? {
+            if older < version {
+                // Best effort: a version that stays is never read, since readers take the highest.
+                let _ = fs::remove_file(path);
+            }
+        }
+        Ok(())
+    }
+
+    /// The newest fetched version of a record; `None` when none was fetched.
+    pub(super) fn fetched_record(&self, kind: RecordKind, layer: &str) -> Result<Option<FetchedRecord>, Error> {
+        let dir = self.fetched_record_dir(kind, layer);
+        let Some((version, path)) = Self::record_versions(&dir)?.into_iter().max_by_key(|(version, _)| *version) else {
+            return Ok(None);
+        };
+        Ok(read_capped(&path, self.max_object_bytes)?.map(|text| FetchedRecord { version, text }))
+    }
+
+    /// Forgets every fetched version of a record.
+    pub(super) fn drop_fetched_record(&self, kind: RecordKind, layer: &str) -> Result<(), Error> {
+        let dir = self.fetched_record_dir(kind, layer);
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_error(&dir)(e)),
+        }
+    }
+
+    /// Every record with a fetched version, and the version, sorted.
+    pub(super) fn fetched_records(&self) -> Result<Vec<(RecordKind, String, u64)>, Error> {
+        let mut found = Vec::new();
+        for kind in RecordKind::ALL {
+            let dir = self.root.join(FETCHED_DIR).join(RECORDS_DIR).join(kind.dir());
+            for encoded in Self::entry_names(&dir)? {
+                // A directory that is not how a layer is spelled is not ours.
+                let Ok(layer) = decode_name(&encoded) else {
+                    continue;
+                };
+                let newest = Self::record_versions(&dir.join(&encoded))?.into_iter().map(|(version, _)| version).max();
+                found.extend(newest.map(|version| (kind, layer, version)));
+            }
+        }
+        Ok(found)
+    }
+
+    fn record_versions(dir: &Path) -> Result<Vec<(u64, PathBuf)>, Error> {
+        let mut found = Vec::new();
+        for name in Self::entry_names(dir)? {
+            let version = name.strip_prefix(VERSION_PREFIX).and_then(|number| number.parse::<u64>().ok());
+            found.extend(version.map(|version| (version, dir.join(&name))));
+        }
+        Ok(found)
+    }
+
+    /// The names inside `dir`; none when it does not exist.
+    fn entry_names(dir: &Path) -> Result<Vec<String>, Error> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io_error(dir)(e)),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(io_error(dir))?;
+            names.extend(entry.file_name().to_str().map(str::to_owned));
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// What the record last matched; `None` when it never matched the bucket. A file that is not
+    /// a mark is refused.
+    pub(super) fn mark(&self, kind: RecordKind, layer: &str) -> Result<Option<Mark>, Error> {
+        let path = self.mark_path(kind, layer);
+        let Some(text) = read_capped(&path, self.max_object_bytes.saturating_mul(MARK_SIZE_FACTOR))? else {
+            return Ok(None);
+        };
+        let wire: MarkWire = serde_json::from_str(&text).map_err(|e| layout_error(&path, e.to_string()))?;
+        if wire.schema != MARK_SCHEMA || wire.version != MARK_FILE_VERSION {
+            return Err(layout_error(&path, "not a version 1 record mark"));
+        }
+        Ok(Some(Mark { base: wire.base, matched_local: wire.matched_local, matched_remote: wire.matched_remote }))
+    }
+
+    pub(super) fn put_mark(&self, kind: RecordKind, layer: &str, mark: &Mark) -> Result<(), Error> {
+        let path = self.mark_path(kind, layer);
+        if let Some(dir) = path.parent() {
+            Self::ensure_dir(dir)?;
+        }
+        let wire = MarkWire {
+            base: mark.base.clone(),
+            matched_local: mark.matched_local,
+            matched_remote: mark.matched_remote,
+            schema: MARK_SCHEMA.to_owned(),
+            version: MARK_FILE_VERSION,
+        };
+        let text = serde_json::to_string_pretty(&wire).map_err(|e| layout_error(&path, e.to_string()))? + "\n";
+        write_atomic(&path, text.as_bytes())
+    }
+
+    /// Forgets what the record matched; one that never matched is already forgotten.
+    pub(super) fn drop_mark(&self, kind: RecordKind, layer: &str) -> Result<(), Error> {
+        let path = self.mark_path(kind, layer);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_error(&path)(e)),
+        }
+    }
+
+    /// Every record that has a mark.
+    pub(super) fn marks(&self) -> Result<Vec<(RecordKind, String)>, Error> {
+        let mut found = Vec::new();
+        for kind in RecordKind::ALL {
+            let dir = self.root.join(RECORDS_DIR).join(kind.dir());
+            for name in Self::entry_names(&dir)? {
+                let layer = name.strip_suffix(JSON_SUFFIX).and_then(|encoded| decode_name(encoded).ok());
+                found.extend(layer.map(|layer| (kind, layer)));
+            }
+        }
+        Ok(found)
     }
 
     /// The highest generation of `branch`'s working state and the state it holds; generation 0 and

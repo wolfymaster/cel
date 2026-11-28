@@ -1,7 +1,8 @@
 //! What the object-store backend writes into the bucket: the state of a branch's model, the
-//! marker that replaces it when the model is deleted, and the lock on a branch.
+//! marker that replaces it when the model is deleted, the lock on a branch and one version of a
+//! layer record.
 //!
-//! All three are canonical JSON: keys sorted at every level (the wire structs declare their fields
+//! All four are canonical JSON: keys sorted at every level (the wire structs declare their fields
 //! alphabetically), two-space indent, one trailing newline. Everything read is untrusted: a reader
 //! refuses unknown keys, an unknown schema or version, a path that is not a plain `.cel/` path and
 //! anything that is not what the protocol says it is, before a byte of it is used.
@@ -20,11 +21,14 @@ use crate::error::Error;
 use crate::repo::check_repo_path;
 use crate::store::model_store::CEL_PREFIX;
 use crate::store::{
-    CelFiles, Describes, Lineage, LockId, LockOperation, LockVersion, ProjectIdentity, Revision, Serial, StateMeta,
+    CelFiles, Describes, LayerOrigin, Lineage, LockId, LockOperation, LockVersion, ProjectIdentity, Revision, Serial,
+    StateMeta,
 };
 
 const STATE_SCHEMA: &str = "cel.store-state";
 const STATE_VERSION: u32 = 1;
+const RECORD_SCHEMA: &str = "cel.store-record";
+const RECORD_VERSION: u32 = 1;
 const DIGEST_HEX_LEN: usize = 64;
 /// The longest owner text a lock may carry; the owner is whatever the holder's login said.
 const MAX_OWNER_BYTES: usize = 256;
@@ -46,6 +50,7 @@ pub(super) enum WireError {
     TooDeep,
     BadLock,
     BadMarker,
+    BadRecord,
 }
 
 impl WireError {
@@ -63,6 +68,7 @@ impl WireError {
             Self::TooDeep => "names a file nested deeper than a model may be",
             Self::BadLock => "holds a lock with an invalid id, operation, owner or expiry",
             Self::BadMarker => "is a deletion marker that does not say deleted: true",
+            Self::BadRecord => "is a record version that is neither a record nor a removal",
         }
     }
 }
@@ -171,6 +177,72 @@ struct LockWire {
     operation: String,
     owner: String,
     released: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordWire {
+    record: Option<serde_json::Value>,
+    removed: bool,
+    schema: String,
+    spec: Option<String>,
+    version: u32,
+}
+
+/// The namespace of a record in the bucket: a branch layer's record or a draft's. It is the
+/// record's origin, which is why a record's name is `layers/<name>` or `drafts/<name>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum RecordKind {
+    Layer,
+    Draft,
+}
+
+impl RecordKind {
+    pub(super) const ALL: [RecordKind; 2] = [RecordKind::Layer, RecordKind::Draft];
+
+    /// The directory name, which is also the first half of a record's name.
+    pub(super) fn dir(self) -> &'static str {
+        match self {
+            Self::Layer => "layers",
+            Self::Draft => "drafts",
+        }
+    }
+
+    pub(super) fn from_dir(dir: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.dir() == dir)
+    }
+
+    pub(super) fn of(origin: LayerOrigin) -> Self {
+        match origin {
+            LayerOrigin::Branch => Self::Layer,
+            LayerOrigin::Draft => Self::Draft,
+        }
+    }
+
+    pub(super) fn origin(self) -> LayerOrigin {
+        match self {
+            Self::Layer => LayerOrigin::Branch,
+            Self::Draft => LayerOrigin::Draft,
+        }
+    }
+
+    /// `layers/<layer>` or `drafts/<layer>`, as reports name a record.
+    pub(super) fn record_name(self, layer: &str) -> String {
+        format!("{}/{layer}", self.dir())
+    }
+}
+
+/// One version of a layer record as `records/<kind>/<layer>/v<n>/record.json` holds it: the
+/// record, or the removal that ended it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RecordBody {
+    Live {
+        /// The record's own JSON (`cel.layer-record`), checked by the record reader, not here.
+        json: String,
+        /// The object that holds the record's spec text, when it has one.
+        spec: Option<Digest>,
+    },
+    Removed,
 }
 
 fn encode<T: Serialize>(wire: &T) -> Result<String, WireError> {
@@ -301,6 +373,50 @@ impl LockBody {
             owner: wire.owner,
             released: wire.released,
         })
+    }
+}
+
+impl RecordBody {
+    /// The text of a version holding the record `json` (the text of `record_to_json`) whose spec
+    /// is the object `spec`.
+    pub(super) fn encode_live(json: &str, spec: Option<&Digest>) -> Result<String, WireError> {
+        let record = serde_json::from_str(json).map_err(|_| WireError::Malformed)?;
+        encode(&RecordWire {
+            record: Some(record),
+            removed: false,
+            schema: RECORD_SCHEMA.to_owned(),
+            spec: spec.map(|digest| digest.0.clone()),
+            version: RECORD_VERSION,
+        })
+    }
+
+    /// The text of the version that removes a record.
+    pub(super) fn encode_removed() -> Result<String, WireError> {
+        encode(&RecordWire {
+            record: None,
+            removed: true,
+            schema: RECORD_SCHEMA.to_owned(),
+            spec: None,
+            version: RECORD_VERSION,
+        })
+    }
+
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self, WireError> {
+        let wire: RecordWire = serde_json::from_slice(bytes).map_err(|_| WireError::Malformed)?;
+        if wire.schema != RECORD_SCHEMA {
+            return Err(WireError::WrongSchema);
+        }
+        if wire.version != RECORD_VERSION {
+            return Err(WireError::UnsupportedVersion);
+        }
+        match (wire.removed, wire.record, wire.spec) {
+            (true, None, None) => Ok(Self::Removed),
+            (false, Some(record), spec) => Ok(Self::Live {
+                json: serde_json::to_string(&record).map_err(|_| WireError::Malformed)?,
+                spec: spec.map(|digest| digest.parse()).transpose()?,
+            }),
+            _ => Err(WireError::BadRecord),
+        }
     }
 }
 
@@ -515,6 +631,52 @@ mod tests {
         assert!(GUIDE.parse::<Digest>().is_ok());
         for bad in ["", "abc", &GUIDE.to_uppercase(), &format!("{GUIDE}0")] {
             assert_eq!(bad.parse::<Digest>(), Err(WireError::BadDigest), "{bad}");
+        }
+    }
+
+    #[test]
+    fn test_wire_record_encodes_canonically_and_round_trips() {
+        let json = "{\"name\":\"plan\"}";
+        let spec = Digest::of(b"spec");
+        let live = RecordBody::encode_live(json, Some(&spec)).unwrap();
+        let want = format!(
+            "{{\n  \"record\": {{\n    \"name\": \"plan\"\n  }},\n  \"removed\": false,\n  \
+             \"schema\": \"cel.store-record\",\n  \"spec\": \"{}\",\n  \"version\": 1\n}}\n",
+            spec.as_str()
+        );
+        assert_eq!(live, want);
+        assert_eq!(
+            RecordBody::parse(live.as_bytes()).unwrap(),
+            RecordBody::Live { json: json.to_owned(), spec: Some(spec) }
+        );
+        let removed = RecordBody::encode_removed().unwrap();
+        assert_eq!(RecordBody::parse(removed.as_bytes()).unwrap(), RecordBody::Removed);
+    }
+
+    #[test]
+    fn test_wire_record_refuses_what_is_not_a_record_version() {
+        let live = RecordBody::encode_live("{}", None).unwrap();
+        let removed = RecordBody::encode_removed().unwrap();
+        let table = [
+            ("unknown key", live.replace("\"removed\"", "\"extra\": 1,\n  \"removed\""), WireError::Malformed),
+            ("not json", "nope".to_owned(), WireError::Malformed),
+            ("wrong schema", live.replace("cel.store-record", "other"), WireError::WrongSchema),
+            ("other version", live.replace("\"version\": 1", "\"version\": 2"), WireError::UnsupportedVersion),
+            ("removed with a record", live.replace("\"removed\": false", "\"removed\": true"), WireError::BadRecord),
+            ("live without a record", removed.replace("\"removed\": true", "\"removed\": false"), WireError::BadRecord),
+            (
+                "removed with a spec",
+                removed.replace("\"spec\": null", &format!("\"spec\": \"{}\"", Digest::of(b"x").as_str())),
+                WireError::BadRecord,
+            ),
+            (
+                "short spec digest",
+                RecordBody::encode_live("{}", None).unwrap().replace("\"spec\": null", "\"spec\": \"abc\""),
+                WireError::BadDigest,
+            ),
+        ];
+        for (what, text, want) in table {
+            assert_eq!(RecordBody::parse(text.as_bytes()), Err(want), "{what}");
         }
     }
 }

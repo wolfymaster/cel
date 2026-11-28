@@ -57,8 +57,10 @@ impl fmt::Display for DivergedReason {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fetched {
     /// Records (`layers/<name>` or `drafts/<name>`) held only as fetched copies, such as a
-    /// teammate's draft, whose fetched version is new or moved in this fetch. `advance_records`
-    /// never touches them, but a reader of the store sees them change.
+    /// teammate's draft, whose fetched version is new or moved in this fetch. A store that reads
+    /// fetched copies in place (git) leaves them to `advance_records`; one that keeps its reads
+    /// local (the object store) writes a draft it holds only as a fetched copy into its local
+    /// records when it advances them, and lists that record in `RecordsAdvance::advanced`.
     pub records_moved: Vec<String>,
     /// Branches whose remote state could not be brought in because the store refused it (a damaged
     /// pointer, a missing or oversize object), each with why. Their previously fetched copy, if
