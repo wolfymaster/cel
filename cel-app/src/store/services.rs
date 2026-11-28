@@ -1,31 +1,68 @@
 //! The wall clock and randomness a store or command may use. They arrive from the entrypoint, so
 //! tests run on a fixed clock and seeded entropy.
 
+use std::ffi::OsString;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cel_core::{Clock, Entropy};
 
+use super::bucket::{Pause, ThreadPause};
 use super::types::Lineage;
 use crate::error::Error;
 use crate::system::{OsEntropy, SystemClock};
 
 const TOKEN_BYTES: usize = 16;
 
+type EnvFn = dyn Fn(&str) -> Option<OsString> + Send + Sync;
+
 #[derive(Clone)]
 pub struct Services {
     clock: Arc<dyn Clock + Send + Sync>,
     entropy: Arc<Mutex<dyn Entropy + Send>>,
+    env: Arc<EnvFn>,
+    pause: Arc<dyn Pause>,
 }
 
 impl Services {
+    /// The given clock and entropy, an environment with no variables in it and a pause that
+    /// sleeps the thread. A caller that wants the process environment uses `system`; a test sets
+    /// what it needs with `with_env` and `with_pause`.
     pub fn new(clock: impl Clock + Send + Sync + 'static, entropy: impl Entropy + Send + 'static) -> Self {
-        Self { clock: Arc::new(clock), entropy: Arc::new(Mutex::new(entropy)) }
+        Self {
+            clock: Arc::new(clock),
+            entropy: Arc::new(Mutex::new(entropy)),
+            env: Arc::new(|_| None),
+            pause: Arc::new(ThreadPause),
+        }
     }
 
-    /// The host's clock and the operating system's randomness. Fails like `SystemClock::new` and
-    /// `OsEntropy::new`, so a host without either stops at startup.
+    /// The host's clock, the operating system's randomness and the process environment. Fails
+    /// like `SystemClock::new` and `OsEntropy::new`, so a host without either stops at startup.
     pub fn system() -> Result<Self, Error> {
-        Ok(Self::new(SystemClock::new()?, OsEntropy::new()?))
+        Ok(Self::new(SystemClock::new()?, OsEntropy::new()?).with_env(|name| std::env::var_os(name)))
+    }
+
+    /// Replaces the environment lookup, which is where a store reads its credentials from.
+    #[must_use]
+    pub fn with_env(mut self, env: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static) -> Self {
+        self.env = Arc::new(env);
+        self
+    }
+
+    /// Replaces how a store waits between two tries of a failed request.
+    #[must_use]
+    pub fn with_pause(mut self, pause: Arc<dyn Pause>) -> Self {
+        self.pause = pause;
+        self
+    }
+
+    /// The value of the environment variable `name`; `None` when it is unset.
+    pub(crate) fn env(&self) -> &(dyn Fn(&str) -> Option<OsString> + Send + Sync) {
+        &*self.env
+    }
+
+    pub(crate) fn pause(&self) -> Arc<dyn Pause> {
+        Arc::clone(&self.pause)
     }
 
     /// Milliseconds since the Unix epoch.
