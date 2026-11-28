@@ -45,13 +45,13 @@ const CREATE_ATTEMPTS: u32 = 3;
 /// directory just before a write still finds the version it chose.
 const KEPT_VERSIONS: u64 = 2;
 
-fn encode_name(name: &str) -> String {
+pub(super) fn encode_name(name: &str) -> String {
     name.replace('/', "%2F")
 }
 
 /// The layer name a directory called `encoded` holds; anything `encode_name` would not produce is
 /// refused.
-fn decode_name(encoded: &str) -> Result<String, Error> {
+pub(super) fn decode_name(encoded: &str) -> Result<String, Error> {
     let name = encoded.replace("%2F", "/");
     validate_layer_name(&name)?;
     if encode_name(&name) != encoded {
