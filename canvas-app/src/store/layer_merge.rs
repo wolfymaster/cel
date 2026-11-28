@@ -80,10 +80,11 @@ fn newer_side<'a>(ours: &'a LayerRecord, theirs: &'a LayerRecord) -> &'a LayerRe
 /// `None` when unknown, which makes every difference in state, changes and spec a change on both
 /// sides, and reads the narration as having had none).
 ///
-/// The merge is commutative. When one side already holds the whole result (compared without
-/// `version`) the answer is that side, `TakeTheirs` before `KeepOurs`, and the larger `version`
-/// wins between two sides that only differ in it; any other merge is a new write and gets `version`
-/// one past the larger input, so the result is accepted on top of either side. `created_at` is the earlier, `updated_at` the later.
+/// The merge is commutative and never lowers a version. A side is taken as it is only when it holds
+/// the whole result (compared without `version`) and its `version` is strictly above the other's, or
+/// when both records are identical; any other merge is a new write and gets `version` one past the
+/// larger input, so the result is accepted on top of either side and a writer holding either older
+/// version is refused. `created_at` is the earlier, `updated_at` the later.
 ///
 /// Lifecycle `state` and a draft's `changes` are three-way and refuse when both sides changed them
 /// differently. A branch layer's `changes` and the `spec` with its `spec_base` are derived data the
@@ -145,10 +146,9 @@ pub(super) fn merge_records(
     };
     let holds = |side: &LayerRecord| LayerRecord { version: side.version, ..merged.clone() } == *side;
     match (holds(ours), holds(theirs)) {
-        (true, true) if ours.version > theirs.version => RecordMerge::KeepOurs { notes },
-        (_, true) => RecordMerge::TakeTheirs { notes },
-        (true, false) => RecordMerge::KeepOurs { notes },
-        (false, false) => {
+        (true, _) if ours.version > theirs.version => RecordMerge::KeepOurs { notes },
+        (_, true) if theirs.version > ours.version || ours == theirs => RecordMerge::TakeTheirs { notes },
+        _ => {
             let version = merged.version + 1;
             RecordMerge::Merged { record: Box::new(LayerRecord { version, ..merged }), notes }
         }
@@ -270,6 +270,33 @@ mod tests {
         assert_eq!(merge_records(Some(&base), &ours, &first, &limits()), RecordMerge::TakeTheirs { notes: Vec::new() });
         let (again, _) = merged(Some(&base), &first, &ours);
         assert_eq!(again, first, "no version bump");
+    }
+
+    #[test]
+    fn test_merge_records_never_lowers_the_version() {
+        let base = LayerRecord { version: 2, ..record(LayerOrigin::Branch) };
+        let mine = |version, updated_at| LayerRecord { changes: removing("e1"), version, updated_at, ..base.clone() };
+        let theirs_changes =
+            |version, updated_at| LayerRecord { changes: removing("e2"), version, updated_at, ..base.clone() };
+        // The newer side's recomputed changes win, so the result equals ours when ours is newer
+        // and theirs when theirs is.
+        for (name, ours, theirs) in [
+            ("ours holds, lower", mine(3, 50), theirs_changes(6, 30)),
+            ("ours holds, equal", mine(4, 50), theirs_changes(4, 30)),
+            ("ours holds, higher", mine(6, 50), theirs_changes(3, 30)),
+            ("theirs holds, lower", mine(3, 30), theirs_changes(6, 50)),
+            ("theirs holds, equal", mine(4, 30), theirs_changes(4, 50)),
+            ("theirs holds, higher", mine(6, 30), theirs_changes(3, 50)),
+        ] {
+            let (result, _) = merged(Some(&base), &ours, &theirs);
+            let highest = ours.version.max(theirs.version);
+            assert!(result.version >= highest, "{name}: lowered to {}", result.version);
+            if result != ours && result != theirs {
+                assert!(result.version > highest, "{name}: new content without a bump");
+            }
+        }
+        let (lowered, _) = merged(Some(&base), &mine(3, 50), &theirs_changes(6, 30));
+        assert_eq!(lowered.version, 7, "equal content at a lower version must not win");
     }
 
     #[test]
@@ -458,6 +485,11 @@ mod tests {
             let Ok(result) = forward else {
                 continue;
             };
+            let highest = a.version.max(b.version);
+            assert!(result.version >= highest, "round {round}: version lowered");
+            if result != a && result != b {
+                assert!(result.version > highest, "round {round}: new content without a bump");
+            }
             for other in [&a, &b] {
                 let ours_again = merge_records(Some(&base), &result, other, &limits());
                 assert!(!matches!(ours_again, RecordMerge::Merged { .. }), "round {round}: bumped again");
