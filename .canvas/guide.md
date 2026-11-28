@@ -16,8 +16,8 @@ anything in the model.
 
 Each crate of the workspace is one component at level 1, tagged with its own area. Its
 children are modules: one source file, or a few files that share one concern. A crate shows
-at most four modules, because the plan gives each crate a budget of five nodes. The spikes sit
-under one archive group, one node per spike.
+at most eight modules, the `max_children` of the manifest; more means the crate is split along
+a concern. The spikes sit under one archive group, one node per spike.
 
 ## What to leave out
 
