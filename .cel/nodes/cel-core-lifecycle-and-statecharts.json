@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-core/src/lifecycle.rs",
+      "symbol": "LifecycleState"
+    },
+    {
+      "path": "cel-core/src/statechart.rs",
+      "symbol": "Statechart"
+    }
+  ],
+  "contract": "The layer lifecycle state machine with its guards, and statechart validation.",
+  "id": "cel-core-lifecycle-and-statecharts",
+  "kind": "module",
+  "name": "Lifecycle and statecharts",
+  "parent_id": "cel-core-core-model",
+  "tags": [
+    "area:core",
+    "level:2"
+  ]
+}

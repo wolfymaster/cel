@@ -1,4 +1,4 @@
-//! usage: rules-compare <predicates|datalog> <path/to/.canvas>
+//! usage: rules-compare <predicates|datalog> <path/to/.cel>
 //! Prints the violation list as JSON; exits 1 when there are violations, 2 on failure.
 
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ use rules_compare::{datalog, load, predicates, report};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let [_, engine, dir] = args.as_slice() else {
-        eprintln!("usage: rules-compare <predicates|datalog> <path/to/.canvas>");
+        eprintln!("usage: rules-compare <predicates|datalog> <path/to/.cel>");
         return ExitCode::from(2);
     };
     let checker = match engine.as_str() {

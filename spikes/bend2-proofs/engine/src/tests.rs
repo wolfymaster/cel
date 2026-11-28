@@ -1,5 +1,5 @@
 use super::*;
-use canvas_core::{ChangeKind, Edge, Element, Id, Layer, Ref, diff, merge};
+use cel_core::{ChangeKind, Edge, Element, Id, Layer, Ref, diff, merge};
 use proptest::prelude::*;
 use serde_json::json;
 
@@ -104,7 +104,7 @@ fn test_check_planted_bug_changes_owner_of_nested_service() {
 }
 
 /// Refutation 1: an edge layer and a node layer, disjoint, each clean alone, merge into a violation
-/// that canvas-core's merge does not report.
+/// that cel-core's merge does not report.
 #[test]
 fn test_merge_edge_and_node_layers_break_db_only() {
     let b = base();
@@ -182,7 +182,7 @@ fn bend_merge(base: &Model, layers: &[Layer]) -> BTreeMap<String, Edge> {
 }
 
 proptest! {
-    /// The encoding in layers.bend computes the same edges as canvas-core's compose + materialize.
+    /// The encoding in layers.bend computes the same edges as cel-core's compose + materialize.
     #[test]
     fn test_bend_merge_matches_canvas_merge(
         base_edits in proptest::collection::vec(edit_strategy(), 0..6),
@@ -197,7 +197,7 @@ proptest! {
         prop_assert_eq!(merged.model.nodes, b.nodes);
     }
 
-    /// The Bend law merge_keeps_db_only, sampled through the real canvas-core merge.
+    /// The Bend law merge_keeps_db_only, sampled through the real cel-core merge.
     #[test]
     fn test_edge_only_layers_keep_db_only(
         base_edits in proptest::collection::vec(edit_strategy(), 0..6),

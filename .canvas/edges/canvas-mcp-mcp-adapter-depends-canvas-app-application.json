@@ -1,7 +1,0 @@
-{
-  "from": "canvas-mcp-mcp-adapter",
-  "id": "canvas-mcp-mcp-adapter-depends-canvas-app-application",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-app-application"
-}

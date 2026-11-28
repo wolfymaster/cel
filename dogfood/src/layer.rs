@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use canvas_core::{ChangeKind, Element, Model, Ref, diff};
+use cel_core::{ChangeKind, Element, Model, Ref, diff};
 
 use crate::error::Error;
 use crate::store;

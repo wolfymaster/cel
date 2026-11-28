@@ -1,0 +1,7 @@
+{
+  "from": "cel-e2e-end-to-end-tests",
+  "id": "cel-e2e-end-to-end-tests-depends-cel-server-server-and",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-server-server-and-page"
+}

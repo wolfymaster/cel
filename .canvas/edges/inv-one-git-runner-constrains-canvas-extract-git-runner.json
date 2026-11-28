@@ -1,7 +1,0 @@
-{
-  "from": "inv-one-git-runner",
-  "id": "inv-one-git-runner-constrains-canvas-extract-git-runner",
-  "kind": "constrains",
-  "label": "",
-  "to": "canvas-extract-git-runner"
-}

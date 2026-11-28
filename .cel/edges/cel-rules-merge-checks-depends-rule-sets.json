@@ -1,0 +1,7 @@
+{
+  "from": "cel-rules-merge-checks",
+  "id": "cel-rules-merge-checks-depends-rule-sets",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-rules-rule-sets"
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Throwaway prototype for option D: the .canvas model lives under refs/canvas/*, never in a
+# Throwaway prototype for option D: the .cel model lives under refs/canvas/*, never in a
 # working tree. Builds model commits with plumbing only, pushes and fetches them through a bare
-# "remote", reads them back with the existing `canvas diff`, and checks rebase, deleted branch,
+# "remote", reads them back with the existing `cel diff`, and checks rebase, deleted branch,
 # concurrent writers, a 3-way merge by element file, gc and pruning.
 #
 # Usage: hidden-ref-proto.sh <work-dir> [canvas-binary] [node-count]
@@ -25,20 +25,20 @@ step() { printf '\n== %s\n' "$*"; }
 t0() { T0=$(date +%s%N); }
 t1() { printf '   [%s: %d ms]\n' "$1" $(( ($(date +%s%N) - T0) / 1000000 )); }
 
-# Writes a canonical-looking model of $2 nodes into directory $1 (as $1/.canvas/...).
+# Writes a canonical-looking model of $2 nodes into directory $1 (as $1/.cel/...).
 gen_model() {
   local dir=$1 n=$2 i
-  mkdir -p "$dir/.canvas/nodes"
-  printf '{\n  "format_version": 1,\n  "project": {\n    "name": "demo"\n  }\n}\n' > "$dir/.canvas/canvas.json"
-  printf '# Guide\n' > "$dir/.canvas/guide.md"
+  mkdir -p "$dir/.cel/nodes"
+  printf '{\n  "format_version": 1,\n  "project": {\n    "name": "demo"\n  }\n}\n' > "$dir/.cel/cel.json"
+  printf '# Guide\n' > "$dir/.cel/guide.md"
   for i in $(seq -f %04g 1 "$n"); do
     printf '{\n  "code_refs": [],\n  "contract": "",\n  "id": "n%s",\n  "kind": "module",\n  "name": "Node %s",\n  "parent_id": null,\n  "tags": []\n}\n' "$i" "$i" \
-      > "$dir/.canvas/nodes/n$i.json"
+      > "$dir/.cel/nodes/n$i.json"
   done
 }
 
 # canvas_commit <repo> <branch> <model-dir> <code-sha> <message>
-# Writes the files under <model-dir>/.canvas as a commit on refs/canvas/heads/<branch>, parented on
+# Writes the files under <model-dir>/.cel as a commit on refs/canvas/heads/<branch>, parented on
 # the ref's current value, with a compare-and-swap update so a concurrent writer is detected.
 # No working tree or real index is touched: a throwaway index file is used.
 canvas_commit() {
@@ -46,7 +46,7 @@ canvas_commit() {
   local ref=refs/canvas/heads/$branch idx prev tree commit parent=()
   idx=$(mktemp "$WORK/idx.XXXXXX"); rm -f "$idx"
   prev=$(git -C "$repo" rev-parse --verify --quiet "$ref" || true)
-  (cd "$model" && find .canvas -type f | LC_ALL=C sort) > "$WORK/paths"
+  (cd "$model" && find .cel -type f | LC_ALL=C sort) > "$WORK/paths"
   sed "s|^|$model/|" "$WORK/paths" | git -C "$repo" hash-object -w --stdin-paths > "$WORK/oids"
   paste -d'\t' <(sed 's/^/100644 /' "$WORK/oids") "$WORK/paths" \
     | GIT_INDEX_FILE=$idx git -C "$repo" update-index --add --index-info
@@ -80,15 +80,15 @@ MAIN_CODE=$(git -C dev-a rev-parse main)
 t0; C_MAIN=$(canvas_commit dev-a main "$WORK/m-main" "$MAIN_CODE" "canvas: base model"); t1 "build model commit"
 git -C dev-a status --porcelain | sed 's/^/   worktree: /'; echo "   worktree clean: $( [ -z "$(git -C dev-a status --porcelain)" ] && echo yes || echo no)"
 echo "   ls-tree:"; git -C dev-a ls-tree refs/canvas/heads/main | sed 's/^/     /'
-echo "   cat-file n0001:"; git -C dev-a cat-file -p refs/canvas/heads/main:.canvas/nodes/n0001.json | head -3 | sed 's/^/     /'
+echo "   cat-file n0001:"; git -C dev-a cat-file -p refs/canvas/heads/main:.cel/nodes/n0001.json | head -3 | sed 's/^/     /'
 
 step "2. a feature branch with code and a model layer"
 git -C dev-a switch -qc feat/x
 echo 'export const b = 2;' > dev-a/src/b.ts && git -C dev-a add src && git -C dev-a commit -qm "code: b"
 cp -r "$WORK/m-main" "$WORK/m-feat"
-sed -i 's/"Node 0002"/"Node 0002 renamed"/' "$WORK/m-feat/.canvas/nodes/n0002.json"
-rm "$WORK/m-feat/.canvas/nodes/n0003.json"
-printf '{\n  "code_refs": [],\n  "contract": "",\n  "id": "nnew",\n  "kind": "module",\n  "name": "New",\n  "parent_id": null,\n  "tags": []\n}\n' > "$WORK/m-feat/.canvas/nodes/nnew.json"
+sed -i 's/"Node 0002"/"Node 0002 renamed"/' "$WORK/m-feat/.cel/nodes/n0002.json"
+rm "$WORK/m-feat/.cel/nodes/n0003.json"
+printf '{\n  "code_refs": [],\n  "contract": "",\n  "id": "nnew",\n  "kind": "module",\n  "name": "New",\n  "parent_id": null,\n  "tags": []\n}\n' > "$WORK/m-feat/.cel/nodes/nnew.json"
 t0; C_FEAT=$(canvas_commit dev-a feat/x "$WORK/m-feat" "$(git -C dev-a rev-parse HEAD)" "canvas: feat/x layer"); t1 "build layer commit"
 
 step "3. push code and models; what a plain clone/fetch gets"
@@ -137,8 +137,8 @@ step "7. concurrent writers on refs/canvas/heads/main"
 git -C dev-b fetch -q origin
 B_BASE=$(git -C dev-b rev-parse refs/canvas/remotes/origin/main)
 git -C dev-b update-ref refs/canvas/heads/main "$B_BASE"
-cp -r "$WORK/m-main" "$WORK/m-a"; sed -i 's/"Node 0010"/"Node 0010 by A"/' "$WORK/m-a/.canvas/nodes/n0010.json"
-cp -r "$WORK/m-main" "$WORK/m-b"; sed -i 's/"Node 0020"/"Node 0020 by B"/' "$WORK/m-b/.canvas/nodes/n0020.json"
+cp -r "$WORK/m-main" "$WORK/m-a"; sed -i 's/"Node 0010"/"Node 0010 by A"/' "$WORK/m-a/.cel/nodes/n0010.json"
+cp -r "$WORK/m-main" "$WORK/m-b"; sed -i 's/"Node 0020"/"Node 0020 by B"/' "$WORK/m-b/.cel/nodes/n0020.json"
 canvas_commit dev-a main "$WORK/m-a" "$(git -C dev-a rev-parse main)" "canvas: A edits n010" >/dev/null
 canvas_commit dev-b main "$WORK/m-b" "$(git -C dev-b rev-parse origin/main)" "canvas: B edits n020" >/dev/null
 git -C dev-a push -q origin refs/canvas/heads/main:refs/canvas/heads/main && echo "   A push: accepted"
@@ -146,15 +146,15 @@ git -C dev-b push -q origin refs/canvas/heads/main:refs/canvas/heads/main 2>&1 |
 git -C dev-b fetch -q origin
 echo "   B merges by element file with merge-tree (no worktree):"
 t0; MERGED_TREE=$(git -C dev-b merge-tree --write-tree refs/canvas/heads/main refs/canvas/remotes/origin/main | head -1); t1 "merge-tree"
-grep -h '"name"' <(git -C dev-b cat-file -p "$MERGED_TREE:.canvas/nodes/n0010.json") <(git -C dev-b cat-file -p "$MERGED_TREE:.canvas/nodes/n0020.json") | sed 's/^/     /'
+grep -h '"name"' <(git -C dev-b cat-file -p "$MERGED_TREE:.cel/nodes/n0010.json") <(git -C dev-b cat-file -p "$MERGED_TREE:.cel/nodes/n0020.json") | sed 's/^/     /'
 MC=$(printf 'canvas: merge\n\nCanvas-Branch: main\n' | git -C dev-b commit-tree "$MERGED_TREE" -p refs/canvas/heads/main -p refs/canvas/remotes/origin/main)
 git -C dev-b update-ref refs/canvas/heads/main "$MC"
 git -C dev-b push -q origin refs/canvas/heads/main:refs/canvas/heads/main && echo "   B push after merge: accepted"
 echo "   same element, both sides:"
-cp -r "$WORK/m-main" "$WORK/m-c"; sed -i 's/"Node 0030"/"Node 0030 by A"/' "$WORK/m-c/.canvas/nodes/n0030.json"
+cp -r "$WORK/m-main" "$WORK/m-c"; sed -i 's/"Node 0030"/"Node 0030 by A"/' "$WORK/m-c/.cel/nodes/n0030.json"
 git -C dev-a fetch -q origin; git -C dev-a update-ref refs/canvas/heads/main refs/canvas/remotes/origin/main
 X=$(canvas_commit dev-a main "$WORK/m-c" x "A edits n030")
-sed -i 's/"Node 0030 by A"/"Node 0030 by B"/' "$WORK/m-c/.canvas/nodes/n0030.json"
+sed -i 's/"Node 0030 by A"/"Node 0030 by B"/' "$WORK/m-c/.cel/nodes/n0030.json"
 git -C dev-a update-ref refs/canvas/heads/side refs/canvas/remotes/origin/main
 Y=$(canvas_commit dev-a side "$WORK/m-c" x "B edits n030")
 git -C dev-a merge-tree --write-tree --name-only "$X" "$Y" | sed 's/^/     /' || echo "     -> conflict reported on that element file (exit $?)"

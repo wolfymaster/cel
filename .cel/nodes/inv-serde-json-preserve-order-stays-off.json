@@ -1,0 +1,14 @@
+{
+  "code_refs": [],
+  "contract": "No crate turns on the preserve_order feature of serde_json, so maps stay sorted and canonical JSON stays canonical.",
+  "id": "inv-serde-json-preserve-order-stays-off",
+  "kind": "invariant",
+  "name": "serde_json preserve_order stays off",
+  "parent_id": null,
+  "props": {
+    "check": "cargo tree -e normal,dev,features -i serde_json shows no preserve_order",
+    "severity": "must",
+    "source": ".cel/guide.md#serde_json keeps sorted maps"
+  },
+  "tags": []
+}

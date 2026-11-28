@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-core/Cargo.toml",
+      "symbol": ""
+    },
+    {
+      "path": "cel-core/src/lib.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "The pure model of a cel and its on-disk format. No I/O, clock or randomness; callers own all three.",
+  "id": "cel-core-core-model",
+  "kind": "library",
+  "name": "Core model",
+  "parent_id": null,
+  "tags": [
+    "area:core",
+    "level:1"
+  ]
+}

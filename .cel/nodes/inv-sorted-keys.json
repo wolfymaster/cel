@@ -1,0 +1,14 @@
+{
+  "code_refs": [],
+  "contract": "Every .cel/ file and every JSON reply is canonical: keys sorted, two-space indent, one trailing newline.",
+  "id": "inv-sorted-keys",
+  "kind": "invariant",
+  "name": "Sorted keys",
+  "parent_id": null,
+  "props": {
+    "check": "cel check --ci",
+    "severity": "must",
+    "source": "docs/cel-format.md#Canonical JSON"
+  },
+  "tags": []
+}

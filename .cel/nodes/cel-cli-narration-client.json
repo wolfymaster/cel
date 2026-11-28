@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-cli/src/narrate.rs",
+      "symbol": "Connection"
+    }
+  ],
+  "contract": "describe, annotate, annotations and annotation resolve, dismiss or reopen: clients of a running server's narration tools over MCP, with exit codes 0, 1 (refused) and 2 (unreachable, no answer in time or bad usage). The HTTP client and every call carry deadlines; a call that gets no answer says the change may already be applied.",
+  "id": "cel-cli-narration-client",
+  "kind": "module",
+  "name": "Narration client",
+  "parent_id": "cel-cli-cli",
+  "tags": [
+    "area:cli",
+    "level:2"
+  ]
+}

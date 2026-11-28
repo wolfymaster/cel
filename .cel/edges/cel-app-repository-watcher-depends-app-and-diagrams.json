@@ -1,0 +1,7 @@
+{
+  "from": "cel-app-repository-watcher",
+  "id": "cel-app-repository-watcher-depends-app-and-diagrams",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-app-app-and-diagrams"
+}

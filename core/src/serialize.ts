@@ -11,7 +11,7 @@ const sortKeys = (v: unknown): unknown =>
 // Sorted keys, 2-space indent, trailing newline: stable, line-diffable text.
 export const canonical = (v: unknown): string => JSON.stringify(sortKeys(v), null, 2) + "\n";
 
-const ROOT = ".canvas";
+const ROOT = ".cel";
 const PATH = new RegExp(`^${ROOT}/(nodes|edges)/([A-Za-z0-9][A-Za-z0-9_-]*)\\.json$`);
 
 export function serialize(m: Model): Map<string, string> {

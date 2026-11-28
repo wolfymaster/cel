@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/store/layers.rs",
+      "symbol": "LayerStore"
+    },
+    {
+      "path": "cel-app/src/store/file_layers.rs",
+      "symbol": "FileLayerStore"
+    },
+    {
+      "path": "cel-app/src/namespace.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Layer records and their state, narration included (a record with narration is version 2), in memory, in files or under hidden git refs, kept in the place the model store names.",
+  "id": "cel-app-layer-store",
+  "kind": "store",
+  "name": "Layer store",
+  "parent_id": "cel-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}

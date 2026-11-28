@@ -1,7 +1,0 @@
-{
-  "from": "inv-one-git-runner",
-  "id": "inv-one-git-runner-constrains-canvas-cli-cli",
-  "kind": "constrains",
-  "label": "",
-  "to": "canvas-cli-cli"
-}

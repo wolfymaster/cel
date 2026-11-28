@@ -1,0 +1,7 @@
+{
+  "from": "cel-cli-agent-curation",
+  "id": "cel-cli-agent-curation-depends-adoption-commands",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-cli-adoption-commands"
+}

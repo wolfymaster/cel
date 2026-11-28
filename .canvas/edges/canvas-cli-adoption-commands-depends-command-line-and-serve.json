@@ -1,7 +1,0 @@
-{
-  "from": "canvas-cli-adoption-commands",
-  "id": "canvas-cli-adoption-commands-depends-command-line-and-serve",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-cli-command-line-and-serve"
-}

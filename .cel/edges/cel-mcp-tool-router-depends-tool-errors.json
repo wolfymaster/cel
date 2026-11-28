@@ -1,0 +1,7 @@
+{
+  "from": "cel-mcp-tool-router",
+  "id": "cel-mcp-tool-router-depends-tool-errors",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-mcp-tool-errors"
+}

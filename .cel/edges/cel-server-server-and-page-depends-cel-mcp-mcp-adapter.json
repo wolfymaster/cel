@@ -1,0 +1,7 @@
+{
+  "from": "cel-server-server-and-page",
+  "id": "cel-server-server-and-page-depends-cel-mcp-mcp-adapter",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-mcp-mcp-adapter"
+}

@@ -1,7 +1,0 @@
-{
-  "from": "canvas-app-application",
-  "id": "canvas-app-application-depends-canvas-rules-rule-engine",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-rules-rule-engine"
-}

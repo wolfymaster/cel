@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-server/src/layout.rs",
+      "symbol": "LayoutEngine"
+    },
+    {
+      "path": "cel-server/src/scene.rs",
+      "symbol": "scene"
+    },
+    {
+      "path": "cel-server/src/render.rs",
+      "symbol": "render"
+    }
+  ],
+  "contract": "Scenes per level, the layout engine and the SVG fragments.",
+  "id": "cel-server-layout-and-rendering",
+  "kind": "module",
+  "name": "Layout and rendering",
+  "parent_id": "cel-server-server-and-page",
+  "tags": [
+    "area:server",
+    "level:2"
+  ]
+}

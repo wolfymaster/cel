@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-server/src/page.rs",
+      "symbol": "page"
+    },
+    {
+      "path": "cel-server/src/sidebar.rs",
+      "symbol": "RulesState"
+    }
+  ],
+  "contract": "The page shell, the layers panel, and the changes sidebar with each layer's annotations block and its client-side open, resolved and all filter.",
+  "id": "cel-server-page-and-sidebar",
+  "kind": "module",
+  "name": "Page and sidebar",
+  "parent_id": "cel-server-server-and-page",
+  "tags": [
+    "area:server",
+    "level:2"
+  ]
+}

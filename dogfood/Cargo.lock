@@ -15,7 +15,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
-name = "canvas-core"
+name = "cel-core"
 version = "0.0.0"
 dependencies = [
  "serde",
@@ -34,7 +34,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "dogfood"
 version = "0.0.0"
 dependencies = [
- "canvas-core",
+ "cel-core",
  "serde_json",
  "tempfile",
  "thiserror",

@@ -55,7 +55,7 @@ fn test_apply_rejections_leave_dir_untouched() {
         let repo = repo_with_file();
         let file = write_ops(repo.path(), "ops.json", ops);
         assert!(apply(repo.path(), &file).is_err(), "{name}");
-        assert!(!repo.path().join(".canvas").exists(), "{name}");
+        assert!(!repo.path().join(".cel").exists(), "{name}");
     }
 }
 
@@ -64,20 +64,20 @@ fn test_apply_removal_deletes_files() {
     let repo = repo_with_file();
     let first = write_ops(repo.path(), "1.json", json!([add_node("a", None, "real.txt"), add_node("b", Some("a"), "real.txt")]));
     apply(repo.path(), &first).unwrap();
-    assert!(repo.path().join(".canvas/nodes/b.json").exists());
+    assert!(repo.path().join(".cel/nodes/b.json").exists());
     let second = write_ops(repo.path(), "2.json", json!([{"op": "remove_node", "id": "b"}]));
     apply(repo.path(), &second).unwrap();
-    assert!(!repo.path().join(".canvas/nodes/b.json").exists());
-    assert!(repo.path().join(".canvas/nodes/a.json").exists());
+    assert!(!repo.path().join(".cel/nodes/b.json").exists());
+    assert!(repo.path().join(".cel/nodes/a.json").exists());
 }
 
 #[test]
 fn test_check_rejects_corrupt_model() {
     let repo = repo_with_file();
-    let nodes = repo.path().join(".canvas/nodes");
+    let nodes = repo.path().join(".cel/nodes");
     fs::create_dir_all(&nodes).unwrap();
     fs::write(nodes.join("a.json"), "{not json").unwrap();
-    assert!(matches!(check(repo.path()), Err(Error::Canvas(_))));
+    assert!(matches!(check(repo.path()), Err(Error::Cel(_))));
 }
 
 #[test]

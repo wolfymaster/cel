@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-server/Cargo.toml",
+      "symbol": ""
+    },
+    {
+      "path": "cel-server/src/lib.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "The axum server: the Datastar page over server-rendered SVG, kept live by SSE, with MCP mounted at /mcp. The binary owns logging, signals and exit codes.",
+  "id": "cel-server-server-and-page",
+  "kind": "service",
+  "name": "Server and page",
+  "parent_id": null,
+  "tags": [
+    "area:server",
+    "level:1"
+  ]
+}

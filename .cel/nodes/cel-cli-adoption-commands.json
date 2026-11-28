@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-cli/src/init.rs",
+      "symbol": "init"
+    },
+    {
+      "path": "cel-cli/src/scan.rs",
+      "symbol": "scan"
+    },
+    {
+      "path": "cel-cli/src/plan.rs",
+      "symbol": "compute_plan"
+    }
+  ],
+  "contract": "init, scan and plan: repository facts, the manifest from them and curation units.",
+  "id": "cel-cli-adoption-commands",
+  "kind": "module",
+  "name": "Adoption commands",
+  "parent_id": "cel-cli-cli",
+  "tags": [
+    "area:cli",
+    "level:2"
+  ]
+}

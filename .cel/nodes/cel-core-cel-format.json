@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-core/src/manifest.rs",
+      "symbol": "Manifest"
+    },
+    {
+      "path": "cel-core/src/serialize.rs",
+      "symbol": "serialize_cel"
+    },
+    {
+      "path": "cel-core/src/schemas.rs",
+      "symbol": "format_schemas"
+    },
+    {
+      "path": "cel-core/src/manifest.rs",
+      "symbol": "slug_id"
+    }
+  ],
+  "contract": "The manifest, canonical serialization of .cel/, JSON Schemas and deterministic ids.",
+  "id": "cel-core-cel-format",
+  "kind": "module",
+  "name": "cel format",
+  "parent_id": "cel-core-core-model",
+  "tags": [
+    "area:core",
+    "level:2"
+  ]
+}

@@ -2,7 +2,7 @@
 
 ## Verdict
 
-**Do not adopt Bend 2 as the rule engine for `canvas check`.** It works end to end on the
+**Do not adopt Bend 2 as the rule engine for `cel check`.** It works end to end on the
 woofx3 model, and it can prove something no test can (that a rule is sound for every
 graph). But it is about 2,000 times slower than plain Rust on the same rules (5 s against
 3 ms). It is two months old. It needs AVX2 or a Bun checkout. It reports one error at a
@@ -12,7 +12,7 @@ architecture.
 Write the rules as Rust predicates in canvas behind a small `RuleEngine` trait. Keep
 Datalog (`crepe` or `ascent`) as the next variant to add if rules multiply or users start
 authoring them. A good later role for Bend is offline: proving the rule library itself
-sound. It should not be the checker that runs on every `canvas check`.
+sound. It should not be the checker that runs on every `cel check`.
 
 Recommendation: **adopt behind a trait later, if at all; do not adopt now.**
 
@@ -59,7 +59,7 @@ Environment: Linux x64 on an Intel Xeon E5-2680 (Sandy Bridge: AVX, **no AVX2**)
    needs AVX2. The workaround is the documented `bun bend2/main.ts` from a checkout. I
    took a sparse checkout of tag v2.0.40 (`bend2/`, `guide/`, `demos/`; 3.5 MB) and ran it
    with the local Bun. Every result below is from v2.0.40 run that way.
-2. **Pipeline**: `export.py` turns `.canvas/` into `model.bend` (U32 indices) and
+2. **Pipeline**: `export.py` turns `.cel/` into `model.bend` (U32 indices) and
    `model.index.json`. `rules.bend` holds the rule pack. `run.py` invokes Bend, parses
    its framed stdout and prints
    `[{invariant_id, rule, severity, element_refs, message}]`.
@@ -82,7 +82,7 @@ Environment: Linux x64 on an Intel Xeon E5-2680 (Sandy Bridge: AVX, **no AVX2**)
 
    Output: `results/woofx3-injected.json`.
 6. **Cross-check**: `rust-compare` implements the same eight rules as plain Rust
-   predicates and as Datalog (crepe), loading the model through `canvas-core`. All three
+   predicates and as Datalog (crepe), loading the model through `cel-core`. All three
    implementations report identical violation sets on both models (12 and 20). The crate
    has 6 unit tests on a hand-built fixture, and they pass. `cargo clippy` is clean.
 7. **Proofs** (`proofs.bend`, both check):
@@ -132,7 +132,7 @@ Brief (a), "kind X in area A must not depend on area B", has the same shape as r
 `depends`, not `depends_on`.
 
 "Owner" means the topmost node of kind `service` that contains an element. Rule 7 cannot
-fire on a model that loads, because `canvas-core` already rejects containment cycles.
+fire on a model that loads, because `cel-core` already rejects containment cycles.
 
 ## Comparison
 
@@ -158,35 +158,35 @@ simple specification, or for proving that a set of rules cannot contradict each 
 
 ## Integration sketch (design only; no crate was edited)
 
-- **Where rules live.** `.canvas/rules/<name>.<engine>`. The first engine would be
+- **Where rules live.** `.cel/rules/<name>.<engine>`. The first engine would be
   `builtin`: the rule is named only, and Rust implements it. A later one might be `.dl`
   for Datalog. The loader treats `rules/` as a known directory, next to `nodes/`, `edges/`
   and `machines/`.
 - **Linking an invariant to a rule.** Today an invariant's `check` prop is free text
-  (`docs/canvas-format.md`: "manual, or a short description ... not checked"). Extend it
+  (`docs/cel-format.md`: "manual, or a short description ... not checked"). Extend it
   with one machine form, `rule:<name>` (for example `rule:db-only`), parsed with `FromStr`
   at the edge into `Check::Manual | Check::Described(String) | Check::Rule(RuleName)`.
-  `canvas check` reports `invariant-unknown-rule` when the name has no implementation.
+  `cel check` reports `invariant-unknown-rule` when the name has no implementation.
   Severity comes from the invariant node; rules without an invariant node (such as
   single-writer) carry their own.
 - **Scope from the model.** A rule reads its scope from the invariant's `constrains`
   edges where it can, instead of hard-coding `svc-db`. For db-only, the governed services
   are the `constrains` targets, and the one allowed owner could be a prop
   (`props.owner = svc-db`). That keeps the rule generic and the model the single source.
-- **Engine seam.** In `canvas-core` (or a new `canvas-rules` crate):
+- **Engine seam.** In `cel-core` (or a new `cel-rules` crate):
   `trait RuleEngine { fn id(&self) -> EngineId; fn run(&self, m: &Model, c: &Conventions, rules: &[RuleRef]) -> Result<Vec<Finding>, RuleError>; }`,
   with a registry keyed by `EngineId`. Results reuse the existing `Finding`
   (`rule`, `severity`, `subject: Option<Ref>`, `message`), so a violation serialises as
-  `node:<id>` or `edge:<id>` exactly as `canvas check` findings do now. Add
+  `node:<id>` or `edge:<id>` exactly as `cel check` findings do now. Add
   `invariant: Option<Id>` and allow several subjects, because a cycle or a
   single-writer clash names more than one element.
-- **CLI.** `canvas check --rules` runs the rule pack after the structural checks.
+- **CLI.** `cel check --rules` runs the rule pack after the structural checks.
   `--rules=db-only,single-writer` selects rules. `--json` prints the findings array. Exit
-  codes follow `canvas check` (findings with severity `must` fail).
+  codes follow `cel check` (findings with severity `must` fail).
 - **UI overlay.** Treat a rule run like a layer that touches nothing, only marks. The
   server computes findings for the composed model it already draws and attaches
   `violations: Vec<RuleMark>` (rule, severity) to `DiagramNode` and `DiagramEdge` in
-  `canvas-app/src/diagram.rs`, next to `conflicted`. Then `render.rs` adds classes the way
+  `cel-app/src/diagram.rs`, next to `conflicted`. Then `render.rs` adds classes the way
   it adds `conflict`:
   - `.node.violation-must .body { stroke: #ff4fd8; stroke-width: 4; }`, reusing the
     `.conflict` magenta for `must`. Conflict and violation both mean "needs a human".
@@ -230,7 +230,7 @@ CARGO_TARGET_DIR=/tmp/rc-target cargo run --release -- datalog $M
 
 ## Files
 
-- `export.py`: `.canvas/` to `model.bend` + `model.index.json`
+- `export.py`: `.cel/` to `model.bend` + `model.index.json`
 - `graph.bend`: the Bend types (Node, Edge, Hop, Viol)
 - `rules.bend`: the eight rules and a `main` that prints `BEGIN`, `code index` lines, `END`
 - `rules.json`: rule code to name, invariant, subject kind and message

@@ -1,0 +1,7 @@
+{
+  "from": "cel-cli-cli",
+  "id": "cel-cli-cli-depends-cel-server-server-and-page",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-server-server-and-page"
+}

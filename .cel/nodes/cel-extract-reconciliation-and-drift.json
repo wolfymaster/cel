@@ -1,0 +1,33 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-extract/src/reconcile.rs",
+      "symbol": "reconcile"
+    },
+    {
+      "path": "cel-extract/src/renames.rs",
+      "symbol": "GitRenames"
+    },
+    {
+      "path": "cel-extract/src/drift.rs",
+      "symbol": "check_drift"
+    },
+    {
+      "path": "cel-extract/src/review.rs",
+      "symbol": "ReviewQueue"
+    },
+    {
+      "path": "cel-extract/src/snapshot.rs",
+      "symbol": "read_snapshot"
+    }
+  ],
+  "contract": "Reconciles extracted facts with git renames, keeps ids stable, detects drift and builds the review queue.",
+  "id": "cel-extract-reconciliation-and-drift",
+  "kind": "module",
+  "name": "Reconciliation and drift",
+  "parent_id": "cel-extract-extraction",
+  "tags": [
+    "area:extraction",
+    "level:2"
+  ]
+}

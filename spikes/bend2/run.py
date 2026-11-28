@@ -1,6 +1,6 @@
-"""Export a .canvas/ model, run rules.bend with Bend, print violations as JSON.
+"""Export a .cel/ model, run rules.bend with Bend, print violations as JSON.
 
-usage: python3 run.py <path/to/.canvas> <work-dir> [rule,rule,...]
+usage: python3 run.py <path/to/.cel> <work-dir> [rule,rule,...]
 
 The optional list keeps only those rules (by name) in the report.
 
@@ -21,7 +21,7 @@ from pathlib import Path
 import export
 
 HERE = Path(__file__).resolve().parent
-# A rule pack that loops must not hang `canvas check`.
+# A rule pack that loops must not hang `cel check`.
 BEND_TIMEOUT_S = 120
 
 

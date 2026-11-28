@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-cli/src/curation.rs",
+      "symbol": "run_task"
+    },
+    {
+      "path": "cel-cli/src/curate.rs",
+      "symbol": "curate"
+    },
+    {
+      "path": "cel-cli/src/invariants.rs",
+      "symbol": ""
+    },
+    {
+      "path": "cel-cli/src/agent.rs",
+      "symbol": "AgentRunner"
+    }
+  ],
+  "contract": "The validate-and-retry loop that turns agent answers into model changes, for curate and invariants import.",
+  "id": "cel-cli-agent-curation",
+  "kind": "module",
+  "name": "Agent curation",
+  "parent_id": "cel-cli-cli",
+  "tags": [
+    "area:cli",
+    "level:2"
+  ]
+}

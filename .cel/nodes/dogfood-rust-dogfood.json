@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "dogfood/Cargo.toml",
+      "symbol": ""
+    },
+    {
+      "path": "dogfood/src",
+      "symbol": ""
+    }
+  ],
+  "contract": "The first Rust dogfood of cel-core, a standalone crate outside the workspace.",
+  "id": "dogfood-rust-dogfood",
+  "kind": "spike",
+  "name": "Rust dogfood",
+  "parent_id": "spikes-archive",
+  "tags": [
+    "area:archive",
+    "level:2"
+  ]
+}

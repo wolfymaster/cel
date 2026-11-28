@@ -1,0 +1,7 @@
+{
+  "from": "cel-app-app-and-diagrams",
+  "id": "cel-app-app-and-diagrams-writes-layer-store",
+  "kind": "writes",
+  "label": "",
+  "to": "cel-app-layer-store"
+}

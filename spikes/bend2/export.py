@@ -1,9 +1,9 @@
-"""Turn a .canvas/ directory into Bend data: model.bend plus model.index.json.
+"""Turn a .cel/ directory into Bend data: model.bend plus model.index.json.
 
 Bend strings are linked lists of characters, so every id, kind and area is
 replaced by a U32 index here and mapped back by run.py through the index file.
 
-usage: python3 export.py <path/to/.canvas> <out-dir>
+usage: python3 export.py <path/to/.cel> <out-dir>
 """
 
 import json
@@ -27,7 +27,7 @@ def bend_name(raw: str) -> str:
 
 
 def load(canvas: Path) -> tuple[dict, list[dict], list[dict]]:
-    manifest_path = canvas / "canvas.json"
+    manifest_path = canvas / "cel.json"
     if not manifest_path.is_file():
         raise ExportError(f"{manifest_path} is missing")
     manifest = json.loads(manifest_path.read_text())

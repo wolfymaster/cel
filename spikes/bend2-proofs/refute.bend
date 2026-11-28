@@ -7,7 +7,7 @@
 #                    edge into a store in the base, so this is allowed too.
 #
 # Merged, the new edge starts in svc-api and db-only flags it. The two layers
-# touch different elements, so canvas-core's merge reports no conflict, and
+# touch different elements, so cel-core's merge reports no conflict, and
 # Model::validate finds nothing wrong either. Each law is a concrete fact
 # proved by `{==}`, that is, by the checker evaluating the rule.
 import Base

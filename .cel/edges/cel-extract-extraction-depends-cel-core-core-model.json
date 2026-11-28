@@ -1,0 +1,7 @@
+{
+  "from": "cel-extract-extraction",
+  "id": "cel-extract-extraction-depends-cel-core-core-model",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-core-core-model"
+}

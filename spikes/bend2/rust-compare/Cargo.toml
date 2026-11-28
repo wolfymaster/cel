@@ -4,11 +4,11 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
-# Standalone: not a member of the canvas workspace.
+# Standalone: not a member of the cel workspace.
 [workspace]
 
 [dependencies]
-canvas-core = { path = "../../../canvas-core" }
+cel-core = { path = "../../../cel-core" }
 crepe = "0.1.8"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

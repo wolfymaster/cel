@@ -1,7 +1,0 @@
-{
-  "from": "canvas-extract-reconciliation-and-drift",
-  "id": "canvas-extract-reconciliation-and-drift-depends-language",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-extract-language-extractors"
-}

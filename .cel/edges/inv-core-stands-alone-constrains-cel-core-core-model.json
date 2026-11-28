@@ -1,0 +1,7 @@
+{
+  "from": "inv-core-stands-alone",
+  "id": "inv-core-stands-alone-constrains-cel-core-core-model",
+  "kind": "constrains",
+  "label": "",
+  "to": "cel-core-core-model"
+}

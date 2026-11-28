@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-rules/Cargo.toml",
+      "symbol": ""
+    },
+    {
+      "path": "cel-rules/src/lib.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Runs the architecture rules of a cel over a model through pluggable engines and reports violations, including those a layer merge introduces.",
+  "id": "cel-rules-rule-engine",
+  "kind": "library",
+  "name": "Rule engine",
+  "parent_id": null,
+  "tags": [
+    "area:rules",
+    "level:1"
+  ]
+}

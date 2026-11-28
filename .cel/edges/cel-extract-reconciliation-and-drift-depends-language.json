@@ -1,0 +1,7 @@
+{
+  "from": "cel-extract-reconciliation-and-drift",
+  "id": "cel-extract-reconciliation-and-drift-depends-language",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-extract-language-extractors"
+}

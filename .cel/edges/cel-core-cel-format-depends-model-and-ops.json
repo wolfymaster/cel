@@ -1,0 +1,7 @@
+{
+  "from": "cel-core-cel-format",
+  "id": "cel-core-cel-format-depends-model-and-ops",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-core-model-and-ops"
+}

@@ -1,7 +1,0 @@
-{
-  "from": "canvas-rules-merge-checks",
-  "id": "canvas-rules-merge-checks-depends-rule-sets",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-rules-rule-sets"
-}

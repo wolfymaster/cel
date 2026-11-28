@@ -1,0 +1,7 @@
+{
+  "from": "inv-libraries-below-shells",
+  "id": "inv-libraries-below-shells-constrains-cel-rules-rule-engine",
+  "kind": "constrains",
+  "label": "",
+  "to": "cel-rules-rule-engine"
+}

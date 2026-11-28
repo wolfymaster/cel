@@ -1,0 +1,7 @@
+{
+  "from": "cel-mcp-result-rendering",
+  "id": "cel-mcp-result-rendering-depends-narration-wire",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-mcp-narration-wire"
+}

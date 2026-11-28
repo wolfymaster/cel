@@ -1,0 +1,21 @@
+{
+  "engine": "predicate",
+  "format": 1,
+  "message": "git is run from outside the git runner of cel-extract",
+  "name": "git-runner-once",
+  "severity": "must",
+  "spec": {
+    "kind": "edge-filter",
+    "unless": [
+      {
+        "src_under": "cel-extract-git-runner"
+      }
+    ],
+    "when": [
+      {
+        "dst_under": "cel-extract-git",
+        "edge_kind": "calls"
+      }
+    ]
+  }
+}

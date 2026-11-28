@@ -1,7 +1,0 @@
-{
-  "from": "canvas-server-page-and-sidebar",
-  "id": "canvas-server-page-and-sidebar-depends-layout-and-rendering",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-server-layout-and-rendering"
-}

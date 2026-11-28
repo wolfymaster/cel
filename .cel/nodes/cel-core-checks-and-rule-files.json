@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-core/src/check.rs",
+      "symbol": "check"
+    },
+    {
+      "path": "cel-core/src/rules.rs",
+      "symbol": "RuleDef"
+    }
+  ],
+  "contract": "Advisory model checks against the manifest, and the rule file format.",
+  "id": "cel-core-checks-and-rule-files",
+  "kind": "module",
+  "name": "Checks and rule files",
+  "parent_id": "cel-core-core-model",
+  "tags": [
+    "area:core",
+    "level:2"
+  ]
+}

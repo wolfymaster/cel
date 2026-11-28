@@ -1,0 +1,73 @@
+{
+  "engine": "predicate",
+  "format": 1,
+  "message": "a library crate depends on a delivery shell (server, MCP or CLI)",
+  "name": "delivery-layering",
+  "severity": "must",
+  "spec": {
+    "kind": "edge-filter",
+    "unless": [],
+    "when": [
+      {
+        "dst_under": "cel-server-server-and-page",
+        "edge_kind": "depends",
+        "src_under": "cel-core-core-model"
+      },
+      {
+        "dst_under": "cel-mcp-mcp-adapter",
+        "edge_kind": "depends",
+        "src_under": "cel-core-core-model"
+      },
+      {
+        "dst_under": "cel-cli-cli",
+        "edge_kind": "depends",
+        "src_under": "cel-core-core-model"
+      },
+      {
+        "dst_under": "cel-server-server-and-page",
+        "edge_kind": "depends",
+        "src_under": "cel-extract-extraction"
+      },
+      {
+        "dst_under": "cel-mcp-mcp-adapter",
+        "edge_kind": "depends",
+        "src_under": "cel-extract-extraction"
+      },
+      {
+        "dst_under": "cel-cli-cli",
+        "edge_kind": "depends",
+        "src_under": "cel-extract-extraction"
+      },
+      {
+        "dst_under": "cel-server-server-and-page",
+        "edge_kind": "depends",
+        "src_under": "cel-rules-rule-engine"
+      },
+      {
+        "dst_under": "cel-mcp-mcp-adapter",
+        "edge_kind": "depends",
+        "src_under": "cel-rules-rule-engine"
+      },
+      {
+        "dst_under": "cel-cli-cli",
+        "edge_kind": "depends",
+        "src_under": "cel-rules-rule-engine"
+      },
+      {
+        "dst_under": "cel-server-server-and-page",
+        "edge_kind": "depends",
+        "src_under": "cel-app-application"
+      },
+      {
+        "dst_under": "cel-mcp-mcp-adapter",
+        "edge_kind": "depends",
+        "src_under": "cel-app-application"
+      },
+      {
+        "dst_under": "cel-cli-cli",
+        "edge_kind": "depends",
+        "src_under": "cel-app-application"
+      }
+    ]
+  }
+}

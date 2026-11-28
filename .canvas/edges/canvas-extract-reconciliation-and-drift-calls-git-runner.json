@@ -1,7 +1,0 @@
-{
-  "from": "canvas-extract-reconciliation-and-drift",
-  "id": "canvas-extract-reconciliation-and-drift-calls-git-runner",
-  "kind": "calls",
-  "label": "",
-  "to": "canvas-extract-git-runner"
-}

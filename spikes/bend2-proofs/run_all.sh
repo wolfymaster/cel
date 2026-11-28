@@ -2,12 +2,12 @@
 # Builds the Rust engine, makes the model copies, runs the differential test three ways
 # (no bug, a planted Rust bug, a planted Bend generator bug) and checks the proofs.
 #
-# usage: WORK=/scratch/dir BEND="bun /path/to/bend2/main.ts" BENDTT=/path/to/bendtt ./run_all.sh <path/to/.canvas>
+# usage: WORK=/scratch/dir BEND="bun /path/to/bend2/main.ts" BENDTT=/path/to/bendtt ./run_all.sh <path/to/.cel>
 # WORK must be outside the source model; everything this writes goes under it.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-MODEL="${1:?usage: run_all.sh <path/to/.canvas>}"
+MODEL="${1:?usage: run_all.sh <path/to/.cel>}"
 : "${WORK:?set WORK to a scratch directory}"
 : "${BEND:?set BEND to the Bend command}"
 export BEND BEND_NO_TELEMETRY=1

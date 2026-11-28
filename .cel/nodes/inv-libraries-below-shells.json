@@ -1,0 +1,14 @@
+{
+  "code_refs": [],
+  "contract": "Dependencies point downward: cel-core, cel-extract, cel-rules and cel-app never depend on cel-server, cel-mcp or cel-cli.",
+  "id": "inv-libraries-below-shells",
+  "kind": "invariant",
+  "name": "Libraries below shells",
+  "parent_id": null,
+  "props": {
+    "check": "rule:delivery-layering",
+    "severity": "must",
+    "source": "README.md#Crates"
+  },
+  "tags": []
+}

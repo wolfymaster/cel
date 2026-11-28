@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/source.rs",
+      "symbol": "ModelSource"
+    },
+    {
+      "path": "cel-app/src/facts.rs",
+      "symbol": "GitFacts"
+    }
+  ],
+  "contract": "Where a model comes from: a directory, a git revision, and the git facts lifecycle guards use.",
+  "id": "cel-app-model-sources",
+  "kind": "module",
+  "name": "Model sources",
+  "parent_id": "cel-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}

@@ -1,7 +1,0 @@
-{
-  "from": "canvas-mcp-mcp-adapter",
-  "id": "canvas-mcp-mcp-adapter-depends-canvas-rules-rule-engine",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-rules-rule-engine"
-}

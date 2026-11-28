@@ -1,0 +1,7 @@
+{
+  "from": "cel-core-checks-and-rule-files",
+  "id": "cel-core-checks-and-rule-files-depends-model-and-ops",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-core-model-and-ops"
+}

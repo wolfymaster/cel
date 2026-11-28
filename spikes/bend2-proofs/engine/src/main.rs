@@ -1,4 +1,4 @@
-//! usage: rule-spec <rules.json> <path/to/.canvas> [--plant-bug]
+//! usage: rule-spec <rules.json> <path/to/.cel> [--plant-bug]
 //! Prints the violations as JSON; exits 1 when there are any, 2 on failure.
 
 use std::path::PathBuf;
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
         [spec, dir] => (spec, dir, Plant::None),
         [spec, dir, flag] if flag == "--plant-bug" => (spec, dir, Plant::NearestOwner),
         _ => {
-            eprintln!("usage: rule-spec <rules.json> <path/to/.canvas> [--plant-bug]");
+            eprintln!("usage: rule-spec <rules.json> <path/to/.cel> [--plant-bug]");
             return ExitCode::from(2);
         }
     };

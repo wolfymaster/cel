@@ -1,7 +1,0 @@
-{
-  "from": "inv-libraries-below-shells",
-  "id": "inv-libraries-below-shells-constrains-canvas-rules-rule-engine",
-  "kind": "constrains",
-  "label": "",
-  "to": "canvas-rules-rule-engine"
-}

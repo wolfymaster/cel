@@ -1,0 +1,60 @@
+{
+  "schema": "cel.layer-record",
+  "version": 1,
+  "name": "feat/x",
+  "origin": "branch",
+  "state": "proposed",
+  "spec_base": "xxh3:0123456789abcdef",
+  "created_at": 1700000000000,
+  "updated_at": 1700000005000,
+  "record_version": 3,
+  "changes": [
+    {
+      "ref": {
+        "type": "edge",
+        "id": "e1"
+      },
+      "kind": "removed",
+      "after": null
+    },
+    {
+      "ref": {
+        "type": "edge",
+        "id": "e2"
+      },
+      "kind": "modified",
+      "after": {
+        "type": "edge",
+        "value": {
+          "id": "e2",
+          "from": "api",
+          "to": "db",
+          "kind": "calls",
+          "label": ""
+        }
+      }
+    },
+    {
+      "ref": {
+        "type": "node",
+        "id": "cache"
+      },
+      "kind": "added",
+      "after": {
+        "type": "node",
+        "value": {
+          "id": "cache",
+          "kind": "service",
+          "name": "cache name",
+          "parent_id": null,
+          "tags": [
+            "area:core"
+          ],
+          "contract": "",
+          "code_refs": [],
+          "notes": "n"
+        }
+      }
+    }
+  ]
+}

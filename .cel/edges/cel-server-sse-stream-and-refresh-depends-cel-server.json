@@ -1,0 +1,7 @@
+{
+  "from": "cel-server-sse-stream-and-refresh",
+  "id": "cel-server-sse-stream-and-refresh-depends-cel-server",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-server-narration-banner-and-badges"
+}

@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/repo.rs",
+      "symbol": "GitRepo"
+    },
+    {
+      "path": "cel-app/src/watcher.rs",
+      "symbol": "RepoWatcher"
+    },
+    {
+      "path": "cel-app/src/worktree.rs",
+      "symbol": "Worktree"
+    },
+    {
+      "path": "cel-app/src/system.rs",
+      "symbol": "live_repo_app"
+    }
+  ],
+  "contract": "Repo mode: the default branch as base and other branches as live read-only layers, polled and fetched; a branch checked out in a linked worktree is read from that worktree's uncommitted .cel/, watched by a cheap stamp and debounced. Each fetch tick brings in the store's layer records and announces the layers whose record arrived, so the page re-renders their narration.",
+  "id": "cel-app-repository-watcher",
+  "kind": "module",
+  "name": "Repository watcher",
+  "parent_id": "cel-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}

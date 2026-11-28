@@ -229,12 +229,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
-name = "canvas-app"
+name = "cc"
+version = "1.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
+dependencies = [
+ "find-msvc-tools",
+ "shlex",
+]
+
+[[package]]
+name = "cel-app"
 version = "0.0.0"
 dependencies = [
- "canvas-core",
- "canvas-extract",
- "canvas-rules",
+ "cel-core",
+ "cel-extract",
+ "cel-rules",
  "getrandom",
  "serde",
  "serde_json",
@@ -247,15 +257,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "canvas-cli"
+name = "cel-cli"
 version = "0.0.0"
 dependencies = [
- "canvas-app",
- "canvas-core",
- "canvas-extract",
- "canvas-mcp",
- "canvas-rules",
- "canvas-server",
+ "cel-app",
+ "cel-core",
+ "cel-extract",
+ "cel-mcp",
+ "cel-rules",
+ "cel-server",
  "clap",
  "globset",
  "reqwest 0.13.5",
@@ -269,7 +279,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "canvas-core"
+name = "cel-core"
 version = "0.0.0"
 dependencies = [
  "proptest",
@@ -282,12 +292,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "canvas-e2e"
+name = "cel-e2e"
 version = "0.0.0"
 dependencies = [
- "canvas-app",
- "canvas-core",
- "canvas-server",
+ "cel-app",
+ "cel-core",
+ "cel-server",
  "clap",
  "reqwest 0.12.28",
  "rmcp",
@@ -298,10 +308,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "canvas-extract"
+name = "cel-extract"
 version = "0.0.0"
 dependencies = [
- "canvas-core",
+ "cel-core",
  "globset",
  "rustix",
  "serde",
@@ -317,12 +327,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "canvas-mcp"
+name = "cel-mcp"
 version = "0.0.0"
 dependencies = [
- "canvas-app",
- "canvas-core",
- "canvas-rules",
+ "cel-app",
+ "cel-core",
+ "cel-rules",
  "clap",
  "rmcp",
  "schemars",
@@ -336,24 +346,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "canvas-rules"
+name = "cel-rules"
 version = "0.0.0"
 dependencies = [
- "canvas-core",
+ "cel-core",
  "serde",
  "serde_json",
  "thiserror",
 ]
 
 [[package]]
-name = "canvas-server"
+name = "cel-server"
 version = "0.0.0"
 dependencies = [
  "axum",
- "canvas-app",
- "canvas-core",
- "canvas-mcp",
- "canvas-rules",
+ "cel-app",
+ "cel-core",
+ "cel-mcp",
+ "cel-rules",
  "clap",
  "datastar",
  "graphlay",
@@ -370,16 +380,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "xxhash-rust",
-]
-
-[[package]]
-name = "cc"
-version = "1.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
-dependencies = [
- "find-msvc-tools",
- "shlex",
 ]
 
 [[package]]

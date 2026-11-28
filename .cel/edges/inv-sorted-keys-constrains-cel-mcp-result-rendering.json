@@ -1,0 +1,7 @@
+{
+  "from": "inv-sorted-keys",
+  "id": "inv-sorted-keys-constrains-cel-mcp-result-rendering",
+  "kind": "constrains",
+  "label": "",
+  "to": "cel-mcp-result-rendering"
+}

@@ -14,8 +14,8 @@ engine.**
   merged edges pass. Both bend2 and the Lean-proven kernel accept it.
 - Refuted: **db-only does not survive merging once a layer touches nodes.** Two layers
   that touch different elements can each be clean on their own and still merge into a
-  violation. canvas-core's `merge` reports no conflict and no issue in that case. This is
-  shown on the woofx3 model in Bend, and on a fixture through the real `canvas_core::merge`.
+  violation. cel-core's `merge` reports no conflict and no issue in that case. This is
+  shown on the woofx3 model in Bend, and on a fixture through the real `cel_core::merge`.
   So `merge` needs one more step: run the rules on the merged model.
 - Rust and Bend agree on the real, clean and injected woofx3 models. The differential test
   caught a planted bug in each engine.
@@ -32,7 +32,7 @@ Run (every result below comes from a command I ran):
 - Four hand-tampered kernel inputs, all rejected (Part 1).
 - The release binary's SIGILL, again, and the timings for the source run (Part 2).
 - `compose.bend` and `refute.bend` in bend2, and `compose.bend` under `--verdict` (Part 3).
-- 11 Rust tests, including two proptest properties over the real `canvas_core::merge`.
+- 11 Rust tests, including two proptest properties over the real `cel_core::merge`.
 - `run_all.sh` end to end: 3 models times 3 differential modes (Part 4).
 
 Read only:
@@ -136,10 +136,10 @@ Simplifications, all of them:
    every other edge comes from the clean base. **I argued this on paper and did not prove
    it in Bend.** A proof needs list membership and `U32.is_eq` reasoning, and I stopped
    there because of the time box. The proptest `test_edge_only_layers_keep_db_only` samples
-   the stated form ("each layer alone clean" through the real `canvas_core::merge`).
-5. **The edge-list merge is faithful to canvas-core.** This is not proved. It is
+   the stated form ("each layer alone clean" through the real `cel_core::merge`).
+5. **The edge-list merge is faithful to cel-core.** This is not proved. It is
    property-tested: `test_bend_merge_matches_canvas_merge` compares a line-for-line Rust
-   port of `layers.bend` with `canvas_core::merge` on random bases and layers (256 cases),
+   port of `layers.bend` with `cel_core::merge` on random bases and layers (256 cases),
    including node equality.
 6. **The proof is about the rule as generated, with one fixed vocabulary.** It uses the
    kind, area and id indices of the woofx3 export (`M.kind.store`, `M.id.svc_db`), so it
@@ -157,7 +157,7 @@ Simplifications, all of them:
   svc-api and db-only flags it. Bend proves all four facts by `{==}` on the woofx3 model
   (base clean, A alone clean, B alone clean, merged = `[V{1, new}]`). The Rust test
   `test_merge_edge_and_node_layers_break_db_only` shows the same on a fixture through
-  `canvas_core::merge`, with `conflicts == []` and `issues == []`.
+  `cel_core::merge`, with `conflicts == []` and `issues == []`.
 - **Two node-only layers.** Layer B moves db-repo under db-pool, still inside svc-db.
   Layer C lifts db-pool to the top level. The violation lands on a *base* edge that
   neither layer touched (`test_merge_two_node_layers_break_untouched_edge`).
@@ -174,7 +174,7 @@ the gap:
 - (b) Mark as a "semantic conflict" any edge whose read set was touched by two or more
   layers. This is sound by the argument above and it names the layers to blame.
 
-Neither (a) nor (b) was proved in Bend or built in canvas-core.
+Neither (a) nor (b) was proved in Bend or built in cel-core.
 
 ### Cost of LLM-authored proofs
 
@@ -204,10 +204,10 @@ Neither (a) nor (b) was proved in Bend or built in canvas-core.
   `dst_kind`, `dst_area`, `src_under`, `dst_under` and `cross_service`, and must set at
   least one. It covers db-only, modules-request and bus-cloudevents from the previous
   spike.
-- `engine/` (crate `rule-spec`, canvas-core as a path dependency, its own `[workspace]`)
+- `engine/` (crate `rule-spec`, cel-core as a path dependency, its own `[workspace]`)
   is the Rust predicate runner. It validates the spec (format, duplicate names and codes,
   empty clauses, unknown fields) and loads the model through
-  `canvas_core::deserialize_canvas`.
+  `cel_core::deserialize_cel`.
 - `gen_bend.py` generates `rules.bend` from the same spec, with the same validation.
   `run_bend.py` exports the model, generates, runs and parses.
 - `differential.py` runs both on each model and exits 1 on any disagreement.
@@ -298,7 +298,7 @@ python3 verdict/tamper.py sound.bendtt . && for f in wrong-*.bendtt; do $BENDTT 
   rests on bend2's unproven checker. The Rust test shows the same counterexample on a
   fixture.
 - The bridge in simplification 4 (it is sampled by proptest, not proved).
-- That the edge-list merge equals canvas-core's merge beyond 256 random cases.
+- That the edge-list merge equals cel-core's merge beyond 256 random cases.
 - The read-set conflict check (b): an argument only.
 - The release binary on an AVX2 machine, and which Bun version introduced the unified x64
   binary.
@@ -313,7 +313,7 @@ python3 verdict/tamper.py sound.bendtt . && for f in wrong-*.bendtt; do $BENDTT 
   or add the read-set conflict.
 - Running Bend on every check adds 0.8 s, Bun or an AVX2 requirement, and text-only
   first-error output, and it finds nothing the 13 ms Rust engine does not.
-- Keep Bend offline, as a place to prove properties of canvas-core operations when one
+- Keep Bend offline, as a place to prove properties of cel-core operations when one
   is in doubt. Keep the differential test as the guard that the two encodings agree.
 
 **(b) Bend as the primary engine later: no, until all of these change.**
@@ -327,7 +327,7 @@ python3 verdict/tamper.py sound.bendtt . && for f in wrong-*.bendtt; do $BENDTT 
   "proved" clean here without any warning.
 
 **(c) Next smallest experiment:**
-- Add check (a) to a copy of `canvas_core::merge`: rules on the merged model, with new
+- Add check (a) to a copy of `cel_core::merge`: rules on the merged model, with new
   violations reported as issues. Turn the two counterexample tests into its regression
   tests.
 - Optionally, prove the read-set lemma for db-only in Bend, starting with the bridge from

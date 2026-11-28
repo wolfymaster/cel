@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-cli/src/check.rs",
+      "symbol": "check"
+    },
+    {
+      "path": "cel-cli/src/diff.rs",
+      "symbol": "diff_revisions"
+    },
+    {
+      "path": "cel-cli/src/sync.rs",
+      "symbol": "sync"
+    }
+  ],
+  "contract": "check and check --rules, diff between revisions and sync of code refs.",
+  "id": "cel-cli-checks-diff-and-sync",
+  "kind": "module",
+  "name": "Checks, diff and sync",
+  "parent_id": "cel-cli-cli",
+  "tags": [
+    "area:cli",
+    "level:2"
+  ]
+}

@@ -1,7 +1,0 @@
-{
-  "from": "canvas-cli-agent-curation",
-  "id": "canvas-cli-agent-curation-depends-command-line-and-serve",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-cli-command-line-and-serve"
-}

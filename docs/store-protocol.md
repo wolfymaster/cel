@@ -4,11 +4,11 @@ Status: designed, not built. No backend speaks this protocol yet. It is written 
 backend over an HTTP object store (S3-compatible storage, a plain HTTP service) can be added by
 implementing the store interfaces and passing the conformance suite below, without touching the CLI
 or the sync logic. Everything here is the contract such a backend implements; the behaviour the
-rest of canvas expects from any remote is in [stores.md](stores.md).
+rest of cel expects from any remote is in [stores.md](stores.md).
 
 The protocol needs only four things from the server: put and get an object by key, create an object
 only if the key is free, replace an object only if it still has the version the caller saw, and list
-keys under a prefix. It needs no server code of canvas's own.
+keys under a prefix. It needs no server code of cel's own.
 
 ## Object layout
 
@@ -26,7 +26,7 @@ layers/<layer>/v<n>/record.json           one immutable version of a layer recor
 
 ### Objects
 
-An object is the exact bytes of one file of the model (`.canvas/nodes/api.json`, `.canvas/guide.md`,
+An object is the exact bytes of one file of the model (`.cel/nodes/api.json`, `.cel/guide.md`,
 and so on), keyed by its SHA-256. Objects are immutable and content-addressed, so:
 
 - A writer uploads every object a state names before it writes the state, and uploading an object
@@ -49,12 +49,12 @@ newline.
     "project": "<project identity>"
   },
   "files": {
-    ".canvas/canvas.json": "<sha256>",
-    ".canvas/guide.md": "<sha256>",
-    ".canvas/nodes/api.json": "<sha256>"
+    ".cel/cel.json": "<sha256>",
+    ".cel/guide.md": "<sha256>",
+    ".cel/nodes/api.json": "<sha256>"
   },
   "lineage": "<32 lowercase hex digits>",
-  "schema": "canvas.store-state",
+  "schema": "cel.store-state",
   "serial": 7,
   "version": 1
 }
@@ -62,15 +62,15 @@ newline.
 
 | Field | Rule |
 | --- | --- |
-| `schema` | exactly `canvas.store-state` |
+| `schema` | exactly `cel.store-state` |
 | `version` | exactly `1`; a client refuses a state with another version |
 | `lineage` | 32 lowercase hex digits, the same for every version of a branch's model |
 | `serial` | an integer from 1, one above the previous state's serial for an ordinary save, and above both sides' for a merge |
 | `describes` | `{commit, project}` or `null`: the project commit the model describes and the project's identity |
-| `files` | path to SHA-256 of the file's bytes. Every key is a safe `.canvas/...` path with `/` separators, and the set must load as a model |
+| `files` | path to SHA-256 of the file's bytes. Every key is a safe `.cel/...` path with `/` separators, and the set must load as a model |
 
 Clients treat the state as untrusted, like any stored model: they refuse unknown keys, a model over
-the file, size or depth limits, a path that is not a plain `.canvas/` path, and an object that does
+the file, size or depth limits, a path that is not a plain `.cel/` path, and an object that does
 not hash to its name, before anything is written locally.
 
 ### State history
@@ -97,7 +97,7 @@ The sync logic never interprets a revision; `read_remote_at` splits it to find t
 ## Compare-and-swap
 
 Writes to `states/<branch>.json` are conditional, which is what makes a push safe without a server
-that understands canvas:
+that understands cel:
 
 - **Create** (the branch has no state): `PUT` with `If-None-Match: *`.
 - **Replace**: `PUT` with `If-Match: <ETag>` where the ETag is the one the client's last read (the
@@ -127,7 +127,7 @@ this backend uses explicit locks (`LockMode::Explicit`), one per branch.
 
 | Field | Meaning |
 | --- | --- |
-| `id` | drawn by the holder when it takes the lock; what `canvas status` prints and `canvas force-unlock` takes |
+| `id` | drawn by the holder when it takes the lock; what `cel status` prints and `cel force-unlock` takes |
 | `owner` | the login name of the holder; untrusted text on a shared store, escaped before it is shown |
 | `operation` | `pull` or `push` |
 | `created_ms`, `expires_ms` | milliseconds since the Unix epoch on the holder's clock; the lifetime defaults to five minutes |
@@ -183,7 +183,7 @@ arrive with a pull, and a record that both sides advanced is merged by the clien
 
 ## Mapping to the remote-state interface
 
-What a client does for each operation of `RemoteState` (see `canvas-app/src/store/remote.rs`):
+What a client does for each operation of `RemoteState` (see `cel-app/src/store/remote.rs`):
 
 | Operation | On the wire |
 | --- | --- |
@@ -236,11 +236,11 @@ same command can be run again.
 ## Credentials
 
 - Credentials come from the environment of the process, from a credential helper, or from the OS
-  keychain: never from the store spec, `canvas.toml` or `stores.toml`. A spec with a password in the
+  keychain: never from the store spec, `cel.toml` or `stores.toml`. A spec with a password in the
   URL is refused, as for every backend.
 - A credential is sent only in a request header over `https`. A plain `http` store is refused except
   for a loopback address used for tests.
-- A credential is never written to disk by canvas, to a log, to an error message or to a lock or
+- A credential is never written to disk by cel, to a log, to an error message or to a lock or
   state object. Errors that carry a URL carry it without userinfo and without a query string.
 - A settings screen that lets a user supply a credential can write it to the keychain but never reads
   it back; it shows only that one is set.
@@ -248,7 +248,7 @@ same command can be run again.
 ## Conformance
 
 A backend is correct when it passes the same suites as the shipped ones. They live in
-`canvas-app/tests` and each runs over a table of backends, so adding a backend is adding a row, not
+`cel-app/tests` and each runs over a table of backends, so adding a backend is adding a row, not
 writing tests around it: a row in `backends()` of `store_conformance.rs`, and a `WorldKind` variant
 in `common/remote_rig.rs` (with its arm in `World::peer`, its entry in `WorldKind::ALL` and its
 answers for `explicit_locks` and `is_git`) for the remote suites.

@@ -12,9 +12,9 @@ pub enum Error {
     #[error("{path}: expected a JSON array of ops")]
     OpsNotArray { path: PathBuf },
     #[error(transparent)]
-    Canvas(#[from] canvas_core::Error),
+    Cel(#[from] cel_core::Error),
     #[error(transparent)]
-    Apply(#[from] canvas_core::ApplyError),
+    Apply(#[from] cel_core::ApplyError),
     #[error("{0}")]
     Usage(String),
 }

@@ -1,0 +1,7 @@
+{
+  "from": "cel-cli-narration-client",
+  "id": "cel-cli-narration-client-calls-cel-mcp-tool-router",
+  "kind": "calls",
+  "label": "",
+  "to": "cel-mcp-tool-router"
+}

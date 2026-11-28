@@ -1,7 +1,7 @@
-# Layered architecture canvas
+# Layered architecture cel
 
 A codebase described as a hierarchy of diagrams. Each git branch is a toggleable layer: a
-structural diff against main, stored under `.canvas/`. Agents drive the canvas through MCP; the UI
+structural diff against main, stored under `.cel/`. Agents drive the cel through MCP; the UI
 is a Datastar page over server-rendered SVG, kept live by SSE.
 
 ## Build, test, lint
@@ -13,22 +13,22 @@ cargo clippy --workspace --all-targets
 cargo fmt --check
 ```
 
-`cargo test -p canvas-e2e` runs only the end-to-end tests: the real server, an rmcp HTTP client
+`cargo test -p cel-e2e` runs only the end-to-end tests: the real server, an rmcp HTTP client
 on `/mcp`, the SSE stream and the lifecycle, plus a temporary git repository served through
 `--base <repo>@<rev>`. Those tests spawn `git`, so it must be on the `PATH`.
 
 ## Run
 
 The server takes the model of main as `--base` and any number of layers as `--layer NAME=SOURCE`.
-A source is a directory holding `.canvas/`, or `<repo-dir>@<rev>` for `.canvas/` as committed at a
+A source is a directory holding `.cel/`, or `<repo-dir>@<rev>` for `.cel/` as committed at a
 revision.
 
 ```sh
 # two working-tree directories
-cargo run -p canvas-server -- --base /path/to/main --layer feat=/path/to/feature
+cargo run -p cel-server -- --base /path/to/main --layer feat=/path/to/feature
 
 # git revisions of one repository (branch, tag, sha, HEAD~1)
-cargo run -p canvas-server -- --base /path/to/repo@main --layer feat/x=/path/to/repo@feat/x
+cargo run -p cel-server -- --base /path/to/repo@main --layer feat/x=/path/to/repo@feat/x
 ```
 
 Open `http://127.0.0.1:7878/`. Other flags: `--bind ADDR` (default `127.0.0.1:7878`),
@@ -39,22 +39,22 @@ Log level comes from `RUST_LOG`.
 ### Repo mode
 
 ```sh
-cargo run -p canvas-server -- --repo /path/to/repo [--default-branch NAME] [--include-remote] \
+cargo run -p cel-server -- --repo /path/to/repo [--default-branch NAME] [--include-remote] \
   [--include-working-tree] [--include-worktrees] [--poll-interval SECS] [--fetch-interval SECS] \
   [--layer-store memory|store]
-cargo run -p canvas-server -- --project /path/to/repo [--store SPEC] [--branch NAME] ...   # model kept in a store
+cargo run -p cel-server -- --project /path/to/repo [--store SPEC] [--branch NAME] ...   # model kept in a store
 ```
 
-Serves a repository's default branch as the base and every other branch whose `.canvas/` differs
+Serves a repository's default branch as the base and every other branch whose `.cel/` differs
 from it (and is not merged into it) as a live, read-only layer. The default branch is
 `--default-branch`, else the manifest's `project.default_branch`, else git's `origin/HEAD`, else
 `main` or `master`. The repository is polled every `--poll-interval` seconds (1 to 3600, default
 2); layers appear, update and retire as branches are created, changed, merged or deleted, and open
 pages update without a reload. Areas declared in the base manifest use their manifest colours.
 `--include-remote` adds remote-tracking branches (`origin/x`); `--include-working-tree` adds the
-uncommitted `.canvas/` as a layer named `HEAD`. `--include-worktrees` reads every other worktree
+uncommitted `.cel/` as a layer named `HEAD`. `--include-worktrees` reads every other worktree
 (`git worktree add`) that has a branch checked out: that branch's layer is the worktree's
-`.canvas/`, uncommitted edits included, so a write there reaches open pages within about a second.
+`.cel/`, uncommitted edits included, so a write there reaches open pages within about a second.
 The layer button and its sidebar heading say `uncommitted` while the files differ from the branch
 tip, the heading names the worktree folder and when its model last changed, and the button pulses
 for a few seconds after each change. A model caught halfway through a write is read again a moment
@@ -63,10 +63,10 @@ the reason. Detached and missing worktrees are left out. `--repo` excludes `--ba
 `--project` serves the same way over the model of the store the project uses (see
 [Where the model lives](#where-the-model-lives)); it takes `--store` to name one and `--branch` to
 choose the branch whose standing the header shows. `--include-working-tree` and
-`--include-worktrees` need the project's own `.canvas/` (the in-repo store) and refuse to start
+`--include-worktrees` need the project's own `.cel/` (the in-repo store) and refuse to start
 with another store. Edits
 to repo layers arrive by committing to the branch; MCP `apply_ops` refuses them with
-`layer_not_editable`. `canvas serve` runs the same server for the `--repo` of the CLI.
+`layer_not_editable`. `cel serve` runs the same server for the `--repo` of the CLI.
 
 Seeing teammates' work: `--fetch-interval SECS` makes the server fetch from `origin` that often
 (0 to 86400; the default, 0, never fetches), so branches others have pushed show up as layers with
@@ -94,10 +94,10 @@ app are never deleted automatically, even when a branch of the same name exists 
 then skipped, with a warning, until you rename one of them). A generated spec stays valid for as
 long as the main branch's model is unchanged, restarts included, and shows as out of date once it
 changes. Nothing is pushed for you: to share saved layers with your team, push them yourself
-(`git push origin 'refs/canvas/layers/*' 'refs/canvas/drafts/*'`); teammates then receive them
-with a normal fetch (after `canvas init` has been run once in their clone), and a
+(`git push origin 'refs/cel/layers/*' 'refs/cel/drafts/*'`); teammates then receive them
+with a normal fetch (after `cel init` has been run once in their clone), and a
 teammate's branch layer starts from the state you saved for that branch. With a hidden-refs or
-sidecar store, `canvas push` sends them with the model. `--layer-store store` needs `--repo` or
+sidecar store, `cel push` sends them with the model. `--layer-store store` needs `--repo` or
 `--project`.
 
 ### MCP
@@ -110,14 +110,14 @@ sidecar store, `canvas push` sends them with the model. `--layer-store store` ne
   stderr):
 
   ```sh
-  cargo run -p canvas-mcp -- --base /path/to/main --layer feat=/path/to/feature
+  cargo run -p cel-mcp -- --base /path/to/main --layer feat=/path/to/feature
   ```
 
 Each MCP session has an active layer, set by `create_layer` or `select_layer`. The tool list
 follows the active layer's lifecycle state and the server sends `tools/list_changed` when it
 changes. Tool refusals are results with `is_error` and the body
 `{"error": {"code": "...", "message": "..."}}` (for example `guard_failed`, `invalid_transition`,
-`unknown_layer`, `layer_not_editable`, `invalid_op`; the full list is in `canvas-mcp/src/error.rs`); unknown tools and malformed arguments are protocol errors.
+`unknown_layer`, `layer_not_editable`, `invalid_op`; the full list is in `cel-mcp/src/error.rs`); unknown tools and malformed arguments are protocol errors.
 
 #### Narration tools
 
@@ -159,23 +159,23 @@ from branches, and every one takes an optional `layer` (default: the session's a
   layer, author 64 characters. Text may span lines; control characters other than newline and tab
   are refused, and an author is one line.
 
-## The `canvas` CLI
+## The `cel` CLI
 
-`canvas [--project PATH] [--store SPEC] [--branch NAME] <command>` works on one project (default: the
+`cel [--project PATH] [--store SPEC] [--branch NAME] <command>` works on one project (default: the
 current directory). The code is read from the project; the model is read from its store, the
-project's own `.canvas/` unless a store is chosen (see [Where the model lives](#where-the-model-lives)).
-`--repo PATH` keeps the model in that repository's own `.canvas/` whatever store is configured. Exit
+project's own `.cel/` unless a store is chosen (see [Where the model lives](#where-the-model-lives)).
+`--repo PATH` keeps the model in that repository's own `.cel/` whatever store is configured. Exit
 codes: 0 ok, 1 findings or validation failure, 2 usage or environment error.
 
-- `init`: writes `.canvas/canvas.json` and `.canvas/guide.md` from detected facts; never overwrites. When the
-  repository has a remote called `origin`, it also teaches git to fetch the hidden canvas branches
+- `init`: writes `.cel/cel.json` and `.cel/guide.md` from detected facts; never overwrites. When the
+  repository has a remote called `origin`, it also teaches git to fetch the hidden cel branches
   (layers and drafts that teammates pushed) on a normal `git fetch`. They arrive in their own
   place, so a layer you have not pushed yet is never overwritten. It adds each setting once, so
   running it again changes nothing; without an `origin` it says so and skips this. It never pushes
   or contacts the remote.
 - `scan`: repository facts as JSON (directories, languages, build manifests, entrypoints, schema
   files, and the module graph of every language the extractor reads).
-- `plan`: splits the repository into curation units; stored under `<git-dir>/canvas/plan.json`.
+- `plan`: splits the repository into curation units; stored under `<git-dir>/cel/plan.json`.
 - `curate [UNIT | --all] [--update] [--dry-run]`: asks the configured agent for ops per unit,
   assigns ids, validates against the manifest and conventions, feeds errors back for a bounded
   number of retries and writes only validated results.
@@ -183,15 +183,15 @@ codes: 0 ok, 1 findings or validation failure, 2 usage or environment error.
 - `check [--json]`: format, vocabulary, container bounds, invariant rules and code references at
   `HEAD`; CI friendly.
 - `check --ci [--rules ...] [--json]`: the check to run in CI. On top of the normal check, every
-  file in `.canvas/` must be exactly what canvas itself would write (sorted keys, two-space
+  file in `.cel/` must be exactly what cel itself would write (sorted keys, two-space
   indent, a final newline), so a hand edit or a stray reformat fails the build and names the
   file. It works from the checked-out files only and never touches the network; with a store that
-  keeps the model outside the checkout (hidden-refs, sidecar), run `canvas pull --branch NAME`
+  keeps the model outside the checkout (hidden-refs, sidecar), run `cel pull --branch NAME`
   first, because a fresh CI checkout has no model and its `HEAD` is detached. In the JSON these
   show up as ordinary issues with the rule `not-canonical`; the shape is the same as without
   `--ci`.
 - `check --rules[=NAME,NAME] [--rules-dir DIR] [--json]`: also runs the architecture rules kept in
-  `.canvas/rules/`, all of them or only the ones you name. A rule you break is listed with the
+  `.cel/rules/`, all of them or only the ones you name. A rule you break is listed with the
   elements it flags; breaking a `must` rule makes the command fail, breaking a `should` rule only
   prints it. A name that matches no rule is a usage error. `--rules-dir` tries rule files from
   another folder on top of the repository's own (handy on a repository you may not edit); a rule
@@ -226,12 +226,12 @@ codes: 0 ok, 1 findings or validation failure, 2 usage or environment error.
   server's JSON with `--json`. Exit codes: 0 done; 1 the server refused (its error code and message
   are printed); 2 the server could not be reached or the arguments are wrong. The connection and
   every call have deadlines. A call that gets no answer in time exits 2 saying the change may
-  already be applied: check with `canvas annotations LAYER` before repeating it. Text that came
+  already be applied: check with `cel annotations LAYER` before repeating it. Text that came
   from an agent is printed with control characters replaced.
 - `schema [--kind ...]`: JSON Schema of the format for editors.
 - `serve`: the repo-mode server, over the model of the store in use.
 
-The agent is a command from `$XDG_CONFIG_HOME/canvas/config.toml` (or `--agent-config PATH`); it
+The agent is a command from `$XDG_CONFIG_HOME/cel/config.toml` (or `--agent-config PATH`); it
 gets the prompt on stdin and answers on stdout, and the CLI handles no credentials:
 
 ```toml
@@ -240,19 +240,19 @@ command = ["claude", "-p", "--tools", ""]
 timeout_secs = 600
 ```
 
-## Working on canvas with canvas
+## Working on cel with cel
 
-canvas describes itself in `.canvas/`, and every task branch is a layer of that model.
+cel describes itself in `.cel/`, and every task branch is a layer of that model.
 
 1. Start a task: `scripts/new-task feat/my-change` makes the branch from `main` and a worktree
-   in `../wt/canvas-spike/feat-my-change`. Build there with `CARGO_TARGET_DIR` set to the main
+   in `../wt/cel-spike/feat-my-change`. Build there with `CARGO_TARGET_DIR` set to the main
    checkout's `target/` (the script prints the line to export), so all worktrees share one
    build cache.
 2. Update the model in the worktree after each completed task, not only at the end:
-   `canvas sync --apply` for moved code refs, `canvas curate <unit> --update` for changed
+   `cel sync --apply` for moved code refs, `cel curate <unit> --update` for changed
    structure. Leaving it uncommitted is fine; commit it with the code.
-3. `canvas check --ci --rules` must pass on the branch.
-4. While it is open, `canvas-server --repo . --default-branch main --include-worktrees` shows
+3. `cel check --ci --rules` must pass on the branch.
+4. While it is open, `cel-server --repo . --default-branch main --include-worktrees` shows
    the branch as a layer, read from its worktree: each model update reaches the page within
    about a second, marked `uncommitted` until it is committed. Merging it into `main` retires
    the layer on its own.
@@ -262,47 +262,47 @@ canvas describes itself in `.canvas/`, and every task branch is a layer of that 
 Dependencies point downward:
 
 ```
-canvas-cli -----> canvas-server   canvas-mcp
+cel-cli -----> cel-server   cel-mcp
     |                  \         /
-    +--------------->  canvas-app  ---->  canvas-extract
+    +--------------->  cel-app  ---->  cel-extract
                             |
-                       canvas-core
+                       cel-core
 ```
 
-- `canvas-core`: pure model, ops, diff, compose, serialization, statecharts, lifecycle and ids.
+- `cel-core`: pure model, ops, diff, compose, serialization, statecharts, lifecycle and ids.
   No I/O, clock or randomness.
-- `canvas-extract`: per-language extraction (tree-sitter) through a registry of languages (TypeScript, Go and Rust; the
-  rules of each are in `docs/canvas-format.md`); import resolution, reconciliation with git
+- `cel-extract`: per-language extraction (tree-sitter) through a registry of languages (TypeScript, Go and Rust; the
+  rules of each are in `docs/cel-format.md`); import resolution, reconciliation with git
   renames, drift detection, the review queue logic and the shared git runner.
-- `canvas-app`: the use-case layer (`App`, layer store, model sources, diagrams, search, spec
+- `cel-app`: the use-case layer (`App`, layer store, model sources, diagrams, search, spec
   generation, change events, and storage and exposure of the review queue). Synchronous; clock and entropy are injected.
-- `canvas-server`: axum server with the Datastar page, the SSE stream, the `/mcp` mount and the
-  `canvas-server` binary.
-- `canvas-mcp`: the rmcp adapter and the stdio `canvas-mcp` binary.
-- `canvas-cli`: the `canvas` binary (adoption, curation with an agent, checks, sync, serve).
-- `canvas-e2e`: tests only.
+- `cel-server`: axum server with the Datastar page, the SSE stream, the `/mcp` mount and the
+  `cel-server` binary.
+- `cel-mcp`: the rmcp adapter and the stdio `cel-mcp` binary.
+- `cel-cli`: the `cel` binary (adoption, curation with an agent, checks, sync, serve).
+- `cel-e2e`: tests only.
 
-## The `.canvas/` format
+## The `.cel/` format
 
-A `.canvas/` directory holds a manifest (`canvas.json`), a curation guide (`guide.md`) and one
+A `.cel/` directory holds a manifest (`cel.json`), a curation guide (`guide.md`) and one
 JSON file per node, edge and statechart. Files are canonical JSON, reading is strict, and a
 directory without a manifest still loads as legacy v0. The full description (layout, manifest
 fields, node `notes` and `props`, invariants, check rules, id rules) is in
-[docs/canvas-format.md](docs/canvas-format.md). `canvas_core::serialize_canvas` and
-`canvas_core::deserialize_canvas` write and read it; `serialize` and `deserialize` handle the model alone.
+[docs/cel-format.md](docs/cel-format.md). `cel_core::serialize_cel` and
+`cel_core::deserialize_cel` write and read it; `serialize` and `deserialize` handle the model alone.
 
 ## Where the model lives
 
-By default the model is the `.canvas/` directory of the project, committed with the code. A project
-that cannot or does not want to carry canvas files can keep its model somewhere else, in a **store**,
+By default the model is the `.cel/` directory of the project, committed with the code. A project
+that cannot or does not want to carry cel files can keep its model somewhere else, in a **store**,
 and a team can share the model through a remote the way it shares code. There are four: the project's
-own `.canvas/` (`in-repo`), hidden refs in the project's repository (`hidden-refs`), a separate git
+own `.cel/` (`in-repo`), hidden refs in the project's repository (`hidden-refs`), a separate git
 repository (`sidecar`) and a plain directory (`local-dir`). The model is the same files whichever
-store holds it, and `canvas export` and `canvas import` move it between them.
+store holds it, and `cel export` and `cel import` move it between them.
 
-The store is chosen with `--store`, else by a `[store]` table in a committed `canvas.toml`, else by
-your own `~/.config/canvas/stores.toml`. `canvas backend show` says which is in use and why. Models in
-a store that has a remote are edited locally and shared with `canvas pull` and `canvas push`; two
+The store is chosen with `--store`, else by a `[store]` table in a committed `cel.toml`, else by
+your own `~/.config/cel/stores.toml`. `cel backend show` says which is in use and why. Models in
+a store that has a remote are edited locally and shared with `cel pull` and `cel push`; two
 people who change different parts of the model merge, and a part both changed is reported as a
 conflict and never overwritten silently. The full description, including safety, CI use and the
 limits, is in [docs/stores.md](docs/stores.md).
@@ -312,24 +312,24 @@ the project:
 
 ```sh
 cd ~/code/someone-elses-app
-canvas backend set sidecar:git@host:me/models.git   # remembered for this project on this machine
-canvas init                                         # writes the model into the sidecar, not the tree
-canvas curate --all
-canvas push                                         # publish it to the sidecar's remote
+cel backend set sidecar:git@host:me/models.git   # remembered for this project on this machine
+cel init                                         # writes the model into the sidecar, not the tree
+cel curate --all
+cel push                                         # publish it to the sidecar's remote
 ```
 
-A shared remote, two developers. The project's `canvas.toml` says `[store]` with
+A shared remote, two developers. The project's `cel.toml` says `[store]` with
 `spec = "hidden-refs:origin"`, so both use the project's own remote:
 
 ```sh
 # Ana
-canvas push                      # first publish of the model of her branch
+cel push                      # first publish of the model of her branch
 
 # Ben, in his own clone
-canvas pull                      # brings Ana's model in
-canvas curate api --update       # edits his local copy; no network
-canvas push                      # refused if Ana pushed meanwhile: pull first, then push
-canvas status                    # in-sync, ahead, behind, diverged, local-only, remote-only or not-stored
+cel pull                      # brings Ana's model in
+cel curate api --update       # edits his local copy; no network
+cel push                      # refused if Ana pushed meanwhile: pull first, then push
+cel status                    # in-sync, ahead, behind, diverged, local-only, remote-only or not-stored
 ```
 
 To change one element by hand instead of curating it, export the model, edit its JSON and import it
@@ -356,7 +356,7 @@ on, so you can see a breakage that only appears once two layers are combined. Th
 lists the same marks under `violations`, and `check_rules` runs the rules over the base or over
 chosen layers and, for layers, also reports which violations are new compared with the base.
 Rules always come from the base: a rule a branch adds or edits shows up once that branch is merged
-(`canvas diff` is the exception, and judges with the head's rules).
+(`cel diff` is the exception, and judges with the head's rules).
 
 ### The changes sidebar
 
@@ -368,8 +368,8 @@ added, modified or removed, so you never have to rely on colour. A modified row 
 changed.
 
 Click a row and the drawing jumps to that element, opens the level it lives on, centres it and
-pulses a blue ring around it. Click an empty spot on the canvas to clear the ring; dragging the
-canvas to move around leaves the ring alone. A row that is greyed out cannot be shown in the
+pulses a blue ring around it. Click an empty spot on the cel to clear the ring; dragging the
+cel to move around leaves the ring alone. A row that is greyed out cannot be shown in the
 drawing, for example because a later layer removed again what an earlier one added; the row says
 why. Rows that break a rule are marked "breaks a rule", and the rules a layer breaks are listed at
 the top of its section with the boxes and lines involved, each one a button that takes you there.
@@ -397,7 +397,7 @@ per layer, most urgent first.
 Narration lives in the layer's record. With the default `--layer-store memory` it is gone after a
 restart; with `--layer-store store` it survives. A branch layer's narration is local, like its
 lifecycle state: it is saved in the record of that branch and travels with a push or fetch of layer
-records. When you and a teammate both narrated the same layer, `canvas pull` (or the server's fetch)
+records. When you and a teammate both narrated the same layer, `cel pull` (or the server's fetch)
 combines the two: every annotation is kept, the newer status and the newer description win, and the
 output says what was decided (see [docs/stores.md](docs/stores.md#layer-records-on-pull-and-push)).
 

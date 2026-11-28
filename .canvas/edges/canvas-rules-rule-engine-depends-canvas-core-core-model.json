@@ -1,7 +1,0 @@
-{
-  "from": "canvas-rules-rule-engine",
-  "id": "canvas-rules-rule-engine-depends-canvas-core-core-model",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-core-core-model"
-}

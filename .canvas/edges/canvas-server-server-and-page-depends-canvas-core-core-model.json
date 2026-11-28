@@ -1,7 +1,0 @@
-{
-  "from": "canvas-server-server-and-page",
-  "id": "canvas-server-server-and-page-depends-canvas-core-core-model",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-core-core-model"
-}

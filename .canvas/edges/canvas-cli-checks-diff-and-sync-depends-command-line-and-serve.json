@@ -1,7 +1,0 @@
-{
-  "from": "canvas-cli-checks-diff-and-sync",
-  "id": "canvas-cli-checks-diff-and-sync-depends-command-line-and-serve",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-cli-command-line-and-serve"
-}

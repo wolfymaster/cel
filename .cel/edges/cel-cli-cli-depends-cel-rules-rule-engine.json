@@ -1,0 +1,7 @@
+{
+  "from": "cel-cli-cli",
+  "id": "cel-cli-cli-depends-cel-rules-rule-engine",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-rules-rule-engine"
+}
