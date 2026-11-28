@@ -1026,10 +1026,10 @@ fn test_remote_a_pull_and_a_status_report_a_branch_the_bucket_refused() {
     let before = b.model().expect("model").content;
 
     let pull = b.sync().pull(&b.main, false).expect("a refused branch does not fail the pull");
-    assert!(matches!(pull.branches_failed.as_slice(), [(failed, _)] if *failed == b.main), "{pull:?}");
+    assert!(matches!(pull.branches_unfetched.as_slice(), [(failed, _)] if *failed == b.main), "{pull:?}");
     assert_eq!(pull.outcome, PullOutcome::UpToDate, "the last fetched copy is what the pull compares with");
     let status = b.sync().status(&b.main, true, None).expect("status");
-    assert!(matches!(status.branches_failed.as_slice(), [(failed, _)] if *failed == b.main), "{status:?}");
+    assert!(matches!(status.branches_unfetched.as_slice(), [(failed, _)] if *failed == b.main), "{status:?}");
     assert_eq!(b.model().expect("model").content, before);
 }
 

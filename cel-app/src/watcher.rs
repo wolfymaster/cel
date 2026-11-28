@@ -1288,7 +1288,7 @@ impl<C: Clock> RepoWatcher<C> {
                 let mut failures: Vec<String> =
                     done.failed.iter().map(|(branch, e)| format!("{branch}: {}", redact(&e.to_string()))).collect();
                 failures.extend(
-                    done.branches_failed.iter().map(|(branch, why)| format!("fetch {branch}: {}", redact(why))),
+                    done.branches_unfetched.iter().map(|(branch, why)| format!("fetch {branch}: {}", redact(why))),
                 );
                 failures.extend(
                     done.records_unfetched.iter().map(|(record, why)| format!("fetch {record}: {}", redact(why))),

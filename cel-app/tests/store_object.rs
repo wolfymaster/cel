@@ -306,7 +306,7 @@ fn tamper_and_fetch(damage: impl FnOnce(&S3Server, &str)) -> Vec<(BranchName, St
     let other_one = save_on(&a, &other, "healthy one", &meta(OTHER_LINEAGE, 1));
     let other_pushed = remote(&a).push(&other, &other_one, None).expect("push");
     let b = bucket_peer(&server, 11);
-    assert!(remote(&b).fetch().expect("fetch").branches_failed.is_empty());
+    assert!(remote(&b).fetch().expect("fetch").branches_unfetched.is_empty());
 
     let main_two = save(&a, "two", &meta(LINEAGE, 2));
     remote(&a).push(&main_branch(), &main_two, Some(&main_pushed.revision)).expect("push");
@@ -324,7 +324,7 @@ fn tamper_and_fetch(damage: impl FnOnce(&S3Server, &str)) -> Vec<(BranchName, St
     assert_eq!((kept.files, kept.revision), (main_one.files, main_pushed.revision), "the old copy is still served");
     let healthy = remote(&b).read_remote(&other).expect("read").expect("model");
     assert_eq!(healthy.files, other_two.files, "the healthy branch was fetched");
-    fetched.branches_failed
+    fetched.branches_unfetched
 }
 
 fn assert_main_failed_with(failed: &[(BranchName, String)], key_start: &str, reason: &str) {
@@ -372,7 +372,7 @@ fn test_object_store_a_state_that_is_not_a_state_is_refused() {
         server.put_object(pointer_key(), text.as_bytes());
         let b = bucket_peer(&server, 11);
         let fetched = remote(&b).fetch().expect("a refused state does not fail the fetch");
-        assert_main_failed_with(&fetched.branches_failed, "states/main.json", "");
+        assert_main_failed_with(&fetched.branches_unfetched, "states/main.json", "");
         assert!(remote(&b).read_remote(&main_branch()).expect("read").is_none(), "{what}");
     }
 }

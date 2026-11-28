@@ -379,12 +379,12 @@ impl RemoteState for BucketStore {
     /// and fetches the objects of each changed model the cache lacks or holds damaged. A pointer
     /// that is gone from the bucket leaves the cache. A branch whose state or objects are refused
     /// (`CorruptStore`, `ObjectTooLarge`) keeps what the cache had for it and is reported in
-    /// `Fetched::branches_failed`; the other branches are still fetched. Any other failure,
+    /// `Fetched::branches_unfetched`; the other branches are still fetched. Any other failure,
     /// including the listing, fails the fetch, and nothing local changes when the listing fails.
     fn fetch(&self) -> Result<Fetched, Error> {
         let listing = self.bucket()?.list_dir(STATES_DIR)?;
         let mut listed = BTreeSet::new();
-        let mut branches_failed = Vec::new();
+        let mut branches_unfetched = Vec::new();
         for entry in &listing.objects {
             let Some(branch) = branch_of_key(&entry.key, STATES_DIR) else {
                 continue;
@@ -392,7 +392,7 @@ impl RemoteState for BucketStore {
             match self.fetch_listed(&branch, &entry.etag) {
                 Ok(()) => {}
                 Err(e @ (Error::CorruptStore { .. } | Error::ObjectTooLarge { .. })) => {
-                    branches_failed.push((branch.clone(), e.to_string()));
+                    branches_unfetched.push((branch.clone(), e.to_string()));
                 }
                 Err(e) => return Err(e),
             }
@@ -404,7 +404,7 @@ impl RemoteState for BucketStore {
             }
         }
         let records = self.fetch_records()?;
-        Ok(Fetched { records_moved: records.moved, branches_failed, records_failed: records.failed })
+        Ok(Fetched { records_moved: records.moved, branches_unfetched, records_unfetched: records.unfetched })
     }
 
     fn read_remote(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error> {

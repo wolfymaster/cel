@@ -177,7 +177,7 @@ fn record_lines(records: &RecordsAdvance) -> String {
 }
 
 /// One line per branch the fetch could not bring in.
-fn branches_failed_lines(failed: &[(BranchName, String)]) -> String {
+fn branches_unfetched_lines(failed: &[(BranchName, String)]) -> String {
     failed
         .iter()
         .map(|(branch, why)| {
@@ -233,7 +233,7 @@ fn render_pull(branch: &BranchName, report: &PullReport) -> String {
     if let Some(failed) = &report.records_failed {
         text.push_str(&format!("layer records could not be brought in: {}\n", tame(failed)));
     }
-    text.push_str(&branches_failed_lines(&report.branches_failed));
+    text.push_str(&branches_unfetched_lines(&report.branches_unfetched));
     text.push_str(&records_unfetched_lines(&report.records_unfetched));
     if !report.conflicts.is_empty() {
         text.push_str(&format!(
@@ -277,7 +277,7 @@ pub fn push(repo: &Repo, owner: &str, out: &mut dyn Write) -> Result<u8, Error> 
         for warning in &report.warnings {
             text.push_str(&format!("warning: {}\n", tame(warning)));
         }
-        text.push_str(&branches_failed_lines(&report.branches_failed));
+        text.push_str(&branches_unfetched_lines(&report.branches_unfetched));
         text.push_str(&records_unfetched_lines(&report.records_unfetched));
         print_text(out, &text)?;
         Ok(EXIT_OK)
@@ -368,7 +368,7 @@ fn status_json(branch: &BranchName, status: &Status) -> Value {
             "ours": c.ours.to_string(),
             "theirs": c.theirs.to_string(),
         })).collect::<Vec<_>>(),
-        "branches_failed": status.branches_failed.iter().map(|(branch, why)| json!({
+        "branches_unfetched": status.branches_unfetched.iter().map(|(branch, why)| json!({
             "branch": branch.as_str(),
             "reason": why,
         })).collect::<Vec<_>>(),
@@ -405,7 +405,7 @@ fn render_status(branch: &BranchName, status: &Status, now_ms: u64) -> String {
         text.push_str(&format!("conflicts: {}\n{}", status.conflicts.len(), conflict_lines(&status.conflicts)));
     }
     text.push_str(&records_line(&status.records));
-    text.push_str(&branches_failed_lines(&status.branches_failed));
+    text.push_str(&branches_unfetched_lines(&status.branches_unfetched));
     text.push_str(&records_unfetched_lines(&status.records_unfetched));
     text
 }

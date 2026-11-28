@@ -309,7 +309,7 @@ Semantics worth knowing:
   developer's housekeeping and not a decision about the teammates' copies, and the bucket's copy
   seeds any branch layer later started from it. This differs from the git stores, which send both.
 - **Isolation.** One record that cannot be fetched, decoded or sent never stops the others: a fetch
-  keeps the copy it held and reports the record (`records_failed`, shown as records unfetched), a
+  keeps the copy it held and reports the record (`records_unfetched`), a
   version that is not a record or is too large is kept as a refusal that reads as unreadable, and a
   send failure is a warning.
 - **No deletion.** Versions and the objects they reference are never deleted by a client.
@@ -336,8 +336,8 @@ What the backend does for each operation of `RemoteState` (see `cel-app/src/stor
 ### Fetch isolation and cost
 
 A branch whose pointer, history or objects are refused (`CorruptStore`, `ObjectTooLarge`) keeps what
-the cache had for it and is reported in `Fetched::branches_failed`; the other branches are still
-fetched. A record that cannot be fetched is reported the same way in `records_failed`. Any other
+the cache had for it and is reported in `Fetched::branches_unfetched`; the other branches are still
+fetched. A record that cannot be fetched is reported the same way in `records_unfetched`. Any other
 failure, authentication, an unavailable server or a failed listing, fails the whole fetch, and
 nothing local changes when a listing fails. The CLI shows both as branches the fetch could not bring
 in and records unfetched, and what was fetched earlier is still served.

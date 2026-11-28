@@ -69,10 +69,10 @@ pub struct Fetched {
     /// Branches whose remote state could not be brought in because the store refused it (a damaged
     /// pointer, a missing or oversize object), each with why. Their previously fetched copy, if
     /// any, is still served; the other branches were fetched.
-    pub branches_failed: Vec<(BranchName, String)>,
+    pub branches_unfetched: Vec<(BranchName, String)>,
     /// Records (`layers/<name>` or `drafts/<name>`) whose newest version could not be fetched,
     /// each with why. The copy fetched before is still served; the other records were fetched.
-    pub records_failed: Vec<(String, String)>,
+    pub records_unfetched: Vec<(String, String)>,
 }
 
 /// Something a merge of record `record` decided that a person may want to know.

@@ -250,7 +250,7 @@ pub(super) struct RecordsFetch {
     pub(super) moved: Vec<String>,
     /// Records whose newest version could not be fetched, each with why; the copy held before is
     /// still the one served.
-    pub(super) failed: Vec<(String, String)>,
+    pub(super) unfetched: Vec<(String, String)>,
 }
 
 /// Removes the local record if it still is the one `seen`. `false` when it moved.
@@ -302,7 +302,7 @@ impl BucketStore {
     /// the bucket dropped that this side did not change since is removed here too. A version that
     /// is not a record, or is too large, is kept as a refusal that reads as unreadable, so one bad
     /// record never stops the others. A record whose version cannot be fetched keeps the copy held
-    /// and is reported in `RecordsFetch::failed`; only the listing fails the whole fetch.
+    /// and is reported in `RecordsFetch::unfetched`; only the listing fails the whole fetch.
     pub(super) fn fetch_records(&self) -> Result<RecordsFetch, Error> {
         let mut newest: BTreeMap<(RecordKind, String), u64> = BTreeMap::new();
         for entry in self.bucket()?.list(RECORDS_DIR)? {
@@ -314,7 +314,7 @@ impl BucketStore {
         let held: BTreeMap<(RecordKind, String), u64> =
             self.cache.fetched_records()?.into_iter().map(|(kind, layer, version)| ((kind, layer), version)).collect();
         let mut changed = Vec::new();
-        let mut failed = Vec::new();
+        let mut unfetched = Vec::new();
         for ((kind, layer), version) in &newest {
             if held.get(&(*kind, layer.clone())) == Some(version) {
                 continue;
@@ -325,7 +325,7 @@ impl BucketStore {
                     changed.push((*kind, layer.clone()));
                 }
                 Ok(None) => {}
-                Err(e) => failed.push((kind.record_name(layer), e.to_string())),
+                Err(e) => unfetched.push((kind.record_name(layer), e.to_string())),
             }
         }
         let layers = self.local.layer_store()?;
@@ -341,8 +341,8 @@ impl BucketStore {
             .map(|(kind, layer)| kind.record_name(&layer))
             .collect();
         moved.sort();
-        failed.sort();
-        Ok(RecordsFetch { moved, failed })
+        unfetched.sort();
+        Ok(RecordsFetch { moved, unfetched })
     }
 
     /// What the bucket holds as version `version` of a record, with the spec it names fetched
