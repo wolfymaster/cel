@@ -83,7 +83,7 @@ fn test_stdio_stdout_carries_only_mcp_frames() {
     let reply = server.frame();
     assert_eq!(reply["jsonrpc"], "2.0");
     assert_eq!(reply["id"], 2);
-    assert_eq!(reply["result"]["tools"].as_array().expect("tools").len(), 8);
+    assert_eq!(reply["result"]["tools"].as_array().expect("tools").len(), 12);
     drop(server.child.stdin.take());
     assert!(server.exit_status().success(), "EOF is a clean exit");
 }

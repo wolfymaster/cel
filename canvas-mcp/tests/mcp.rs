@@ -10,8 +10,20 @@ use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
-const ALWAYS: [&str; 8] =
-    ["list_layers", "create_layer", "select_layer", "diagram", "check_rules", "search", "diff", "new_id"];
+const ALWAYS: [&str; 12] = [
+    "list_layers",
+    "create_layer",
+    "select_layer",
+    "diagram",
+    "check_rules",
+    "search",
+    "diff",
+    "new_id",
+    "set_layer_description",
+    "annotate",
+    "list_annotations",
+    "resolve_annotation",
+];
 const LAYER: &str = "feat/x";
 const NOTIFICATION_WAIT: Duration = Duration::from_secs(2);
 
@@ -521,5 +533,140 @@ async fn test_diagram_output_carries_violations() {
     assert_eq!(svc["violations"][0]["invariant_id"], Value::Null);
     assert_eq!(svc["violation_below"], false);
     assert_eq!(diagram["rule_problems"], json!([]));
+    s.finish().await;
+}
+
+fn json_of(text: &str) -> Value {
+    serde_json::from_str(text).expect("tool result is JSON")
+}
+
+async fn session_with_node() -> Session {
+    let s = session().await;
+    s.ok("create_layer", json!({ "name": LAYER })).await;
+    s.ok("apply_ops", json!({"ops": [add_node_op("api", None, &[])]})).await;
+    s
+}
+
+#[tokio::test]
+async fn test_narration_tools_round_trip() {
+    let s = session_with_node().await;
+    let described = json_of(&s.ok("set_layer_description", json!({"text": "adds the api", "author": "ann"})).await);
+    assert_eq!(described["layer"], LAYER);
+    assert_eq!(described["description"]["text"], "adds the api");
+    assert_eq!(described["description"]["author"], "ann");
+    assert_eq!(described["description"]["stale"], false);
+
+    let note = json_of(
+        &s.ok(
+            "annotate",
+            json!({"anchor": {"type": "node", "id": "api"}, "kind": "risk", "severity": "must", "text": "no auth"}),
+        )
+        .await,
+    );
+    assert_eq!(note["anchor"], json!({"type": "node", "id": "api"}));
+    assert_eq!(note["status"], "open");
+    let id = note["id"].as_str().expect("id").to_owned();
+    s.ok("annotate", json!({"anchor": {"type": "layer"}, "kind": "note", "severity": "info", "text": "fyi"})).await;
+
+    let listed = json_of(&s.ok("list_annotations", json!({})).await);
+    assert_eq!(listed["annotations"].as_array().expect("list").len(), 2);
+    assert_eq!(listed["annotations"][0]["orphaned"], false);
+    assert_eq!(listed["description"]["stale"], false);
+
+    let layer = json_of(&s.ok("select_layer", json!({"name": LAYER})).await);
+    assert_eq!(layer["open_annotations"], 2);
+    assert_eq!(layer["description"], json!({"text": "adds the api", "stale": false}));
+
+    let resolved = json_of(&s.ok("resolve_annotation", json!({"id": id, "status": "resolved"})).await);
+    assert_eq!(resolved["status"], "resolved");
+    let open = json_of(&s.ok("list_annotations", json!({"status": "open"})).await);
+    assert_eq!(open["annotations"].as_array().expect("list").len(), 1);
+    let closed = json_of(&s.ok("list_annotations", json!({"status": "resolved"})).await);
+    assert_eq!(closed["annotations"][0]["id"], id);
+    let reopened = json_of(&s.ok("resolve_annotation", json!({"id": id, "status": "open"})).await);
+    assert_eq!(reopened["status"], "open");
+
+    s.ok("apply_ops", json!({"ops": [add_node_op("db", None, &[])]})).await;
+    let stale = json_of(&s.ok("list_annotations", json!({})).await);
+    assert_eq!(stale["description"]["stale"], true);
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_narration_author_defaults_to_the_client_name() {
+    let s = session_with_node().await;
+    let note = json_of(
+        &s.ok("annotate", json!({"anchor": {"type": "layer"}, "kind": "gap", "severity": "should", "text": "t"})).await,
+    );
+    assert_eq!(note["author"], "rmcp");
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_narration_refusals() {
+    let s = session_with_node().await;
+    let layer = json!({"type": "layer"});
+    let cases: [(&'static str, Value, &str); 9] = [
+        ("set_layer_description", json!({"layer": "ghost", "text": "x"}), "unknown_layer"),
+        ("set_layer_description", json!({"text": "   "}), "invalid_value"),
+        ("set_layer_description", json!({"text": "x", "author": ""}), "invalid_value"),
+        (
+            "annotate",
+            json!({"layer": "ghost", "anchor": layer, "kind": "gap", "severity": "must", "text": "x"}),
+            "unknown_layer",
+        ),
+        (
+            "annotate",
+            json!({"anchor": {"type": "node", "id": "nope"}, "kind": "gap", "severity": "must", "text": "x"}),
+            "unknown_anchor",
+        ),
+        ("annotate", json!({"anchor": layer, "kind": "bug", "severity": "must", "text": "x"}), "invalid_value"),
+        (
+            "annotate",
+            json!({"anchor": layer, "kind": "gap", "severity": "must", "text": "x".repeat(100_000)}),
+            "invalid_value",
+        ),
+        ("list_annotations", json!({"status": "done"}), "invalid_value"),
+        (
+            "resolve_annotation",
+            json!({"id": "0123456789abcdef0123456789abcdef", "status": "resolved"}),
+            "unknown_annotation",
+        ),
+    ];
+    for (tool, args, code) in cases {
+        assert_eq!(s.error_code(tool, args.clone()).await, code, "{tool} {args}");
+    }
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_narration_bad_arguments_are_protocol_errors() {
+    let s = session_with_node().await;
+    let cases: [(&'static str, Value); 3] = [
+        ("annotate", json!({"anchor": {"type": "planet"}, "kind": "gap", "severity": "must", "text": "x"})),
+        (
+            "annotate",
+            json!({"anchor": {"type": "node", "id": "bad id!"}, "kind": "gap", "severity": "must", "text": "x"}),
+        ),
+        ("set_layer_description", json!({"text": "x", "extra": 1})),
+    ];
+    for (tool, args) in cases {
+        let params = CallToolRequestParams::new(tool).with_arguments(object(args.clone()));
+        let error = s.client.call_tool(params).await.expect_err(&format!("{tool} {args}"));
+        assert!(error.to_string().contains("-32602"), "{tool} {args}: {error}");
+    }
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_narration_is_allowed_when_the_layer_is_not_editable_or_terminal() {
+    let s = session_with_node().await;
+    s.ok("propose", json!({})).await;
+    s.ok("set_layer_description", json!({"text": "proposed"})).await;
+    s.ok("abandon", json!({})).await;
+    s.ok("annotate", json!({"anchor": {"type": "layer"}, "kind": "decision", "severity": "info", "text": "dropped"}))
+        .await;
+    let listed = json_of(&s.ok("list_annotations", json!({})).await);
+    assert_eq!(listed["annotations"].as_array().expect("list").len(), 1);
     s.finish().await;
 }

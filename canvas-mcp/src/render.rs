@@ -1,7 +1,10 @@
 //! Maps app results to the JSON the tools return. The wire shape is decided here, once, and named
 //! after what an agent reads; only the rule types, which exist for the wire, serialize themselves.
 
-use canvas_app::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, LayerInfo, RuleReport, SearchField, SearchHit};
+use canvas_app::{
+    Anchor, Annotation, AnnotationStatus, ChangeStatus, Diagram, DiagramEdge, DiagramNode, LayerInfo, NarrationView,
+    RuleReport, SearchField, SearchHit,
+};
 use canvas_core::{Change, ChangeKind, Diff, Element};
 use serde_json::{Value, json};
 
@@ -49,6 +52,59 @@ pub fn layer_json(info: &LayerInfo) -> Value {
         "updated_at": info.updated_at,
         "version": info.version,
     })
+}
+
+fn anchor_json(anchor: &Anchor) -> Value {
+    match anchor {
+        Anchor::Layer => json!({ "type": "layer" }),
+        Anchor::Node(id) => json!({ "type": "node", "id": id }),
+        Anchor::Edge(id) => json!({ "type": "edge", "id": id }),
+    }
+}
+
+/// An annotation as the tools show it; `orphaned` is added by `narration_json` only.
+pub fn annotation_json(annotation: &Annotation) -> Value {
+    json!({
+        "id": annotation.id,
+        "anchor": anchor_json(&annotation.anchor),
+        "kind": annotation.kind.to_string(),
+        "severity": annotation.severity.to_string(),
+        "status": annotation.status.to_string(),
+        "text": annotation.text,
+        "author": annotation.author,
+        "created_at": annotation.created_at,
+        "updated_at": annotation.updated_at,
+    })
+}
+
+/// `{"description": {text, author, updated_at, stale} | null, "annotations": [...]}`.
+pub fn narration_json(view: &NarrationView) -> Value {
+    let description = view.description.as_ref().map(|d| {
+        json!({
+            "text": d.description.text,
+            "author": d.description.author,
+            "updated_at": d.description.updated_at,
+            "stale": d.stale,
+        })
+    });
+    let annotations: Vec<Value> = view
+        .annotations
+        .iter()
+        .map(|entry| {
+            let mut value = annotation_json(&entry.annotation);
+            value["orphaned"] = json!(entry.orphaned);
+            value
+        })
+        .collect();
+    json!({ "description": description, "annotations": annotations })
+}
+
+/// The narration fields of a layer's JSON: the description's text and staleness, and how many
+/// annotations are still open.
+pub fn narration_summary_json(view: &NarrationView) -> Value {
+    let description = view.description.as_ref().map(|d| json!({ "text": d.description.text, "stale": d.stale }));
+    let open = view.annotations.iter().filter(|a| a.annotation.status == AnnotationStatus::Open).count();
+    json!({ "description": description, "open_annotations": open })
 }
 
 fn change_json(reference: &canvas_core::Ref, change: &Change) -> Value {

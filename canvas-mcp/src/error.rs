@@ -137,10 +137,10 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::NarrationTextTooLong { .. }
         | AppError::NarrationControlChar { .. }
         | AppError::InvalidAuthor { .. }
-        | AppError::UnknownNarrationWord { .. }
-        | AppError::TooManyAnnotations { .. }
-        | AppError::UnknownAnnotation { .. }
-        | AppError::UnknownAnchor { .. } => "invalid_value",
+        | AppError::UnknownNarrationWord { .. } => "invalid_value",
+        AppError::TooManyAnnotations { .. } => "too_many_annotations",
+        AppError::UnknownAnnotation { .. } => "unknown_annotation",
+        AppError::UnknownAnchor { .. } => "unknown_anchor",
         AppError::Rules(rules) => rules_code(rules),
         AppError::InvalidConfig(_)
         | AppError::InvalidSource { .. }
@@ -263,6 +263,15 @@ mod tests {
             ("invalid_value", AppError::NoRemote { backend: "local-dir".into() }),
             ("invalid_value", AppError::LocksAtomic { backend: "sidecar".into() }),
             ("invalid_value", AppError::UnknownLock("0123456789abcdef0123456789abcdef".into())),
+            ("invalid_value", AppError::EmptyNarrationText { what: "annotation" }),
+            ("invalid_value", AppError::InvalidAuthor { author: String::new(), reason: "r" }),
+            ("invalid_value", AppError::UnknownNarrationWord { kind: "annotation kind", value: "x".into() }),
+            ("too_many_annotations", AppError::TooManyAnnotations { layer: "x".into(), limit: 1 }),
+            ("unknown_annotation", AppError::UnknownAnnotation { layer: "x".into(), id: id("a") }),
+            (
+                "unknown_anchor",
+                AppError::UnknownAnchor { layer: "x".into(), anchor: canvas_app::Anchor::Node(id("n")) },
+            ),
             ("internal", AppError::ModelTooLarge { what: "files", limit: 1 }),
             ("internal", AppError::Store("disk".into())),
             ("internal", AppError::InvalidPath { path: "../x".into(), reason: "r" }),

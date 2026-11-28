@@ -24,8 +24,9 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 pub use tools::{
-    TOOL_APPLY_OPS, TOOL_CREATE_LAYER, TOOL_DIAGRAM, TOOL_DIFF, TOOL_GENERATE_SPEC, TOOL_LIST_LAYERS, TOOL_NEW_ID,
-    TOOL_SEARCH, TOOL_SELECT_LAYER,
+    DEFAULT_AUTHOR, TOOL_ANNOTATE, TOOL_APPLY_OPS, TOOL_CREATE_LAYER, TOOL_DIAGRAM, TOOL_DIFF, TOOL_GENERATE_SPEC,
+    TOOL_LIST_ANNOTATIONS, TOOL_LIST_LAYERS, TOOL_NEW_ID, TOOL_RESOLVE_ANNOTATION, TOOL_SEARCH, TOOL_SELECT_LAYER,
+    TOOL_SET_LAYER_DESCRIPTION,
 };
 
 use tools::{Ctx, Failure, Reply, Toolbox};
@@ -86,7 +87,7 @@ where
     E: Entropy + Send + 'static,
 {
     fn ctx(&self) -> Ctx<'_, C, E> {
-        Ctx { app: &self.app, active: &self.active }
+        Ctx { app: &self.app, active: &self.active, client_name: None }
     }
 
     /// Recomputes the offered tools and reports whether they differ from what the client last
@@ -107,8 +108,9 @@ where
         }
     }
 
-    fn run(&self, name: &str, args: JsonObject) -> (Result<Reply, Failure>, bool) {
-        let outcome = self.toolbox.dispatch(&self.ctx(), name, args);
+    fn run(&self, name: &str, args: JsonObject, client_name: Option<&str>) -> (Result<Reply, Failure>, bool) {
+        let ctx = Ctx { client_name, ..self.ctx() };
+        let outcome = self.toolbox.dispatch(&ctx, name, args);
         (outcome, self.refresh_offered())
     }
 
@@ -218,10 +220,12 @@ where
         let peer = context.peer.clone();
         let name = request.name.into_owned();
         let args = request.arguments.unwrap_or_default();
+        let client_name = context.peer.peer_info().map(|info| info.client_info.name.clone());
         // The mutation and its notification run in a detached task: if the client abandons the
         // request and this future is dropped, the change still commits and the peer is still told.
         let call = tokio::spawn(async move {
-            let (outcome, changed) = tokio::task::spawn_blocking(move || inner.run(&name, args)).await?;
+            let (outcome, changed) =
+                tokio::task::spawn_blocking(move || inner.run(&name, args, client_name.as_deref())).await?;
             if changed {
                 notify(&peer).await;
             }

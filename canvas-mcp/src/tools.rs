@@ -5,7 +5,9 @@
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use canvas_app::{App, Error as AppError};
+use canvas_app::{
+    Anchor, AnnotationKind, AnnotationSeverity, AnnotationStatus, App, Error as AppError, LayerInfo, NewAnnotation,
+};
 use canvas_core::{Clock, Entropy, Id, LifecycleEvent, RuleName};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
@@ -15,7 +17,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::error::ToolError;
-use crate::render::{diagram_json, diff_json, hits_json, layer_json, rule_report_json};
+use crate::render::{
+    annotation_json, diagram_json, diff_json, hits_json, layer_json, narration_json, narration_summary_json,
+    rule_report_json,
+};
 
 pub const TOOL_LIST_LAYERS: &str = "list_layers";
 pub const TOOL_CREATE_LAYER: &str = "create_layer";
@@ -27,6 +32,14 @@ pub const TOOL_DIFF: &str = "diff";
 pub const TOOL_NEW_ID: &str = "new_id";
 pub const TOOL_APPLY_OPS: &str = "apply_ops";
 pub const TOOL_GENERATE_SPEC: &str = "generate_spec";
+pub const TOOL_SET_LAYER_DESCRIPTION: &str = "set_layer_description";
+pub const TOOL_ANNOTATE: &str = "annotate";
+pub const TOOL_LIST_ANNOTATIONS: &str = "list_annotations";
+pub const TOOL_RESOLVE_ANNOTATION: &str = "resolve_annotation";
+
+/// Author recorded for narration when the client's `initialize` carried no usable name and the
+/// call names no author.
+pub const DEFAULT_AUTHOR: &str = "agent";
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +97,72 @@ struct ApplyOpsArgs {
     ops: Vec<Value>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetLayerDescriptionArgs {
+    /// Layer to describe; defaults to the active layer.
+    layer: Option<String>,
+    /// Plain text saying what the layer is doing; replaces the previous description.
+    text: String,
+    /// Who is writing; defaults to the MCP client's name.
+    author: Option<String>,
+}
+
+/// What an annotation is about.
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+enum AnchorArg {
+    /// The layer as a whole.
+    Layer,
+    /// One node of the base or of the layer's branch.
+    Node {
+        /// Id of the node.
+        id: String,
+    },
+    /// One edge of the base or of the layer's branch.
+    Edge {
+        /// Id of the edge.
+        id: String,
+    },
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AnnotateArgs {
+    /// Layer to annotate; defaults to the active layer.
+    layer: Option<String>,
+    /// What the annotation is about.
+    anchor: AnchorArg,
+    /// One of `gap`, `risk`, `question`, `decision`, `note`.
+    kind: String,
+    /// One of `must`, `should`, `info`.
+    severity: String,
+    /// Plain text of the remark.
+    text: String,
+    /// Who is writing; defaults to the MCP client's name.
+    author: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListAnnotationsArgs {
+    /// Layer to read; defaults to the active layer.
+    layer: Option<String>,
+    /// Only annotations in this status: `open`, `resolved` or `dismissed`; omit for all.
+    status: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ResolveAnnotationArgs {
+    /// Layer holding the annotation; defaults to the active layer.
+    layer: Option<String>,
+    /// Id of the annotation, as returned by `annotate` or `list_annotations`.
+    id: String,
+    /// New status: `resolved`, `dismissed`, or `open` to reopen.
+    status: String,
+}
+
 /// What a handler returns on success.
 pub enum Reply {
     Json(Value),
@@ -121,6 +200,8 @@ impl From<AppError> for Failure {
 pub struct Ctx<'a, C: Clock + Clone, E: Entropy> {
     pub app: &'a App<C, E>,
     pub active: &'a Mutex<Option<String>>,
+    /// Name the MCP client gave in `initialize`; the author of narration that names none.
+    pub client_name: Option<&'a str>,
 }
 
 impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
@@ -131,6 +212,30 @@ impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
 
     fn require_active(&self) -> Result<String, ToolError> {
         self.active_name().ok_or_else(ToolError::no_active_layer)
+    }
+
+    fn layer_or_active(&self, layer: Option<String>) -> Result<String, ToolError> {
+        match layer {
+            Some(layer) => Ok(layer),
+            None => self.require_active(),
+        }
+    }
+
+    fn author_or_default(&self, author: Option<String>) -> String {
+        author.unwrap_or_else(|| match self.client_name {
+            Some(name) if !name.trim().is_empty() => name.to_owned(),
+            _ => DEFAULT_AUTHOR.to_owned(),
+        })
+    }
+
+    /// `layer_json` plus the layer's description and open-annotation count.
+    fn layer_value(&self, info: &LayerInfo) -> Result<Value, AppError> {
+        let mut value = layer_json(info);
+        let summary = narration_summary_json(&self.app.narration(&info.name)?);
+        if let (Value::Object(layer), Value::Object(summary)) = (&mut value, summary) {
+            layer.extend(summary);
+        }
+        Ok(value)
     }
 
     fn set_active(&self, name: &str) {
@@ -223,6 +328,34 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             shows: Shows::Always,
         },
         ToolSpec {
+            name: TOOL_SET_LAYER_DESCRIPTION,
+            description: "Write or replace a layer's description: what the layer is doing. Allowed on any layer in any state.",
+            schema: schema::<SetLayerDescriptionArgs>,
+            handler: set_layer_description,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_ANNOTATE,
+            description: "Add an open annotation (gap, risk, question, decision or note) anchored on a node, an edge or the layer. Returns the annotation with its id. Allowed on any layer in any state.",
+            schema: schema::<AnnotateArgs>,
+            handler: annotate,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_LIST_ANNOTATIONS,
+            description: "A layer's description (with `stale` once the layer's changes moved on) and its annotations (with `orphaned` once the anchor left the model), optionally only those in one status.",
+            schema: schema::<ListAnnotationsArgs>,
+            handler: list_annotations,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_RESOLVE_ANNOTATION,
+            description: "Set an annotation's status: resolved, dismissed, or open to reopen it. Returns the annotation.",
+            schema: schema::<ResolveAnnotationArgs>,
+            handler: resolve_annotation,
+            shows: Shows::Always,
+        },
+        ToolSpec {
             name: TOOL_APPLY_OPS,
             description: "Apply a batch of ops to the active layer, all or nothing.",
             schema: schema::<ApplyOpsArgs>,
@@ -301,7 +434,7 @@ impl<C: Clock + Clone, E: Entropy> Toolbox<C, E> {
 
 fn list_layers<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     parse_args::<NoArgs>(args)?;
-    let layers: Vec<Value> = ctx.app.layers()?.iter().map(layer_json).collect();
+    let layers = ctx.app.layers()?.iter().map(|info| ctx.layer_value(info)).collect::<Result<Vec<_>, _>>()?;
     Ok(Reply::Json(json!({ "active_layer": ctx.active_name(), "layers": layers })))
 }
 
@@ -309,14 +442,14 @@ fn create_layer<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObj
     let LayerNameArgs { name } = parse_args(args)?;
     let info = ctx.app.create_layer(&name)?;
     ctx.set_active(&info.name);
-    Ok(Reply::Json(layer_json(&info)))
+    Ok(Reply::Json(ctx.layer_value(&info)?))
 }
 
 fn select_layer<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     let LayerNameArgs { name } = parse_args(args)?;
     let info = ctx.app.layer(&name)?;
     ctx.set_active(&info.name);
-    Ok(Reply::Json(layer_json(&info)))
+    Ok(Reply::Json(ctx.layer_value(&info)?))
 }
 
 fn diagram<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
@@ -339,10 +472,7 @@ fn search<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -
 
 fn diff<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     let DiffArgs { layer } = parse_args(args)?;
-    let layer = match layer {
-        Some(layer) => layer,
-        None => ctx.require_active()?,
-    };
+    let layer = ctx.layer_or_active(layer)?;
     let info = ctx.app.layer(&layer)?;
     Ok(Reply::Json(diff_json(&info, &ctx.app.diff(&layer)?)))
 }
@@ -357,13 +487,76 @@ fn apply_ops<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject
     let layer = ctx.require_active()?;
     let applied = ctx.app.apply_raw_ops(&layer, &ops)?;
     let touched: Vec<String> = applied.touched.iter().map(ToString::to_string).collect();
-    Ok(Reply::Json(json!({ "layer": layer_json(&applied.layer), "touched": touched })))
+    Ok(Reply::Json(json!({ "layer": ctx.layer_value(&applied.layer)?, "touched": touched })))
 }
 
 fn generate_spec<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     parse_args::<NoArgs>(args)?;
     let layer = ctx.require_active()?;
     Ok(Reply::Text(ctx.app.generate_spec(&layer)?))
+}
+
+fn parse_word<T: FromStr<Err = AppError>>(word: &str) -> Result<T, Failure> {
+    Ok(word.parse()?)
+}
+
+fn parse_id(field: &str, raw: &str) -> Result<Id, Failure> {
+    Id::from_str(raw).map_err(|e| Failure::BadArgs(format!("{field}: {e}")))
+}
+
+impl AnchorArg {
+    fn into_anchor(self) -> Result<Anchor, Failure> {
+        Ok(match self {
+            Self::Layer => Anchor::Layer,
+            Self::Node { id } => Anchor::Node(parse_id("anchor.id", &id)?),
+            Self::Edge { id } => Anchor::Edge(parse_id("anchor.id", &id)?),
+        })
+    }
+}
+
+fn set_layer_description<C: Clock + Clone, E: Entropy>(
+    ctx: &Ctx<'_, C, E>,
+    args: JsonObject,
+) -> Result<Reply, Failure> {
+    let SetLayerDescriptionArgs { layer, text, author } = parse_args(args)?;
+    let layer = ctx.layer_or_active(layer)?;
+    let view = ctx.app.set_layer_description(&layer, &text, &ctx.author_or_default(author))?;
+    Ok(Reply::Json(json!({ "layer": layer, "description": narration_json(&view)["description"] })))
+}
+
+fn annotate<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let AnnotateArgs { layer, anchor, kind, severity, text, author } = parse_args(args)?;
+    let layer = ctx.layer_or_active(layer)?;
+    let new = NewAnnotation {
+        anchor: anchor.into_anchor()?,
+        kind: parse_word::<AnnotationKind>(&kind)?,
+        severity: parse_word::<AnnotationSeverity>(&severity)?,
+        text,
+        author: ctx.author_or_default(author),
+    };
+    Ok(Reply::Json(annotation_json(&ctx.app.annotate(&layer, new)?)))
+}
+
+fn list_annotations<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let ListAnnotationsArgs { layer, status } = parse_args(args)?;
+    let layer = ctx.layer_or_active(layer)?;
+    let status = status.as_deref().map(parse_word::<AnnotationStatus>).transpose()?;
+    let mut view = ctx.app.narration(&layer)?;
+    if let Some(status) = status {
+        view.annotations.retain(|entry| entry.annotation.status == status);
+    }
+    let mut body = narration_json(&view);
+    body["layer"] = json!(layer);
+    Ok(Reply::Json(body))
+}
+
+fn resolve_annotation<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let ResolveAnnotationArgs { layer, id, status } = parse_args(args)?;
+    let layer = ctx.layer_or_active(layer)?;
+    let id = parse_id("id", &id)?;
+    let status = parse_word::<AnnotationStatus>(&status)?;
+    let annotation = ctx.app.set_annotation_status(&layer, &id, status, &ctx.author_or_default(None))?;
+    Ok(Reply::Json(annotation_json(&annotation)))
 }
 
 fn take_step<C: Clock + Clone, E: Entropy>(
@@ -376,7 +569,7 @@ fn take_step<C: Clock + Clone, E: Entropy>(
     ctx.app.transition(&layer, event)?;
     let info = ctx.app.layer(&layer)?;
     let next: Vec<&str> = ctx.app.valid_events(&layer)?.into_iter().map(LifecycleEvent::as_str).collect();
-    Ok(Reply::Json(json!({ "layer": layer_json(&info), "valid_events": next })))
+    Ok(Reply::Json(json!({ "layer": ctx.layer_value(&info)?, "valid_events": next })))
 }
 
 #[cfg(test)]
