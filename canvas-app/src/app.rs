@@ -18,8 +18,8 @@ use crate::error::Error;
 use crate::event::{AppChange, AppEvent};
 use crate::facts::FactSource;
 use crate::narration::{
-    Anchor, Annotation, AnnotationStatus, AnnotationView, Description, DescriptionView, Narration, NarrationView,
-    NewAnnotation,
+    Anchor, Annotation, AnnotationSeverity, AnnotationStatus, AnnotationView, Description, DescriptionView, Narration,
+    NarrationView, NewAnnotation,
 };
 use crate::search::{SearchHit, search_nodes};
 use crate::source::ModelSource;
@@ -40,6 +40,13 @@ pub struct LayerInfo {
     pub terminal: bool,
     /// Elements the layer adds, modifies or removes against the base.
     pub change_count: usize,
+    /// Annotations in status `Open`.
+    pub open_annotations: usize,
+    /// The most urgent severity among the open annotations; `None` without any.
+    pub highest_open_severity: Option<AnnotationSeverity>,
+    /// Whether the description was written against other changes than the layer has now; `None`
+    /// without a description.
+    pub description_stale: Option<bool>,
     pub created_at: u64,
     pub updated_at: u64,
     pub version: u64,
@@ -219,6 +226,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     }
 
     fn info(&self, record: &LayerRecord, identity: &str) -> LayerInfo {
+        let open = record.narration.annotations.iter().filter(|annotation| annotation.status == AnnotationStatus::Open);
         LayerInfo {
             name: record.name.clone(),
             state: record.state,
@@ -226,6 +234,12 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             editable: self.accepts_edits(record),
             terminal: record.state.is_terminal(),
             change_count: record.changes.len(),
+            open_annotations: open.clone().count(),
+            highest_open_severity: open.map(|annotation| annotation.severity).max(),
+            description_stale: record.narration.description.as_ref().map(|description| {
+                // Changes that cannot be encoded match no description, so they count as moved on.
+                changes_digest(&record.changes).map_or(true, |digest| digest != description.changes_digest)
+            }),
             created_at: record.created_at,
             updated_at: record.updated_at,
             version: record.version,

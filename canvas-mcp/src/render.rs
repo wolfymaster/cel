@@ -2,8 +2,8 @@
 //! after what an agent reads; only the rule types, which exist for the wire, serialize themselves.
 
 use canvas_app::{
-    Anchor, Annotation, AnnotationStatus, ChangeStatus, Diagram, DiagramEdge, DiagramNode, LayerInfo, NarrationView,
-    RuleReport, SearchField, SearchHit,
+    Anchor, Annotation, ChangeStatus, Diagram, DiagramEdge, DiagramNode, LayerInfo, NarrationView, RuleReport,
+    SearchField, SearchHit,
 };
 use canvas_core::{Change, ChangeKind, Diff, Element};
 use serde_json::{Value, json};
@@ -42,12 +42,17 @@ fn element_json(element: &Element) -> Value {
     }
 }
 
+/// A layer's summary; `highest_open_severity` is null without open annotations and
+/// `description_stale` is null without a description.
 pub fn layer_json(info: &LayerInfo) -> Value {
     json!({
         "name": info.name,
         "state": info.state.as_str(),
         "has_spec": info.has_spec,
         "change_count": info.change_count,
+        "open_annotations": info.open_annotations,
+        "highest_open_severity": info.highest_open_severity.map(|severity| severity.to_string()),
+        "description_stale": info.description_stale,
         "created_at": info.created_at,
         "updated_at": info.updated_at,
         "version": info.version,
@@ -98,14 +103,6 @@ pub fn narration_json(view: &NarrationView) -> Value {
         })
         .collect();
     json!({ "description": description, "annotations": annotations })
-}
-
-/// The narration fields of a layer's JSON: the description's text and staleness, and how many
-/// annotations are still open.
-pub fn narration_summary_json(view: &NarrationView) -> Value {
-    let description = view.description.as_ref().map(|d| json!({ "text": d.description.text, "stale": d.stale }));
-    let open = view.annotations.iter().filter(|a| a.annotation.status == AnnotationStatus::Open).count();
-    json!({ "description": description, "open_annotations": open })
 }
 
 fn change_json(reference: &canvas_core::Ref, change: &Change) -> Value {

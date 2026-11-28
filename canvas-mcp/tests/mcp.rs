@@ -588,7 +588,8 @@ async fn test_narration_tools_round_trip() {
 
     let layer = json_of(&s.ok("select_layer", json!({"name": LAYER})).await);
     assert_eq!(layer["open_annotations"], 2);
-    assert_eq!(layer["description"], json!({"text": "adds the api", "stale": false}));
+    assert_eq!(layer["description_stale"], false);
+    assert_eq!(layer["highest_open_severity"], "must");
 
     let resolved = json_of(&s.ok("resolve_annotation", json!({"id": id, "status": "resolved"})).await);
     assert_eq!(resolved["status"], "resolved");

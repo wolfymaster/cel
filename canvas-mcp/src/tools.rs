@@ -5,9 +5,7 @@
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use canvas_app::{
-    Anchor, AnnotationKind, AnnotationSeverity, AnnotationStatus, App, Error as AppError, LayerInfo, NewAnnotation,
-};
+use canvas_app::{Anchor, AnnotationKind, AnnotationSeverity, AnnotationStatus, App, Error as AppError, NewAnnotation};
 use canvas_core::{Clock, Entropy, Id, LifecycleEvent, RuleName};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
@@ -18,8 +16,7 @@ use serde_json::{Value, json};
 
 use crate::error::ToolError;
 use crate::render::{
-    annotation_json, diagram_json, diff_json, hits_json, layer_json, narration_json, narration_summary_json,
-    rule_report_json,
+    annotation_json, diagram_json, diff_json, hits_json, layer_json, narration_json, rule_report_json,
 };
 
 pub const TOOL_LIST_LAYERS: &str = "list_layers";
@@ -232,16 +229,6 @@ impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
         })
     }
 
-    /// `layer_json` plus the layer's description and open-annotation count.
-    fn layer_value(&self, info: &LayerInfo) -> Result<Value, AppError> {
-        let mut value = layer_json(info);
-        let summary = narration_summary_json(&self.app.narration(&info.name)?);
-        if let (Value::Object(layer), Value::Object(summary)) = (&mut value, summary) {
-            layer.extend(summary);
-        }
-        Ok(value)
-    }
-
     fn set_active(&self, name: &str) {
         *self.active.lock().unwrap_or_else(PoisonError::into_inner) = Some(name.to_owned());
     }
@@ -438,7 +425,7 @@ impl<C: Clock + Clone, E: Entropy> Toolbox<C, E> {
 
 fn list_layers<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     parse_args::<NoArgs>(args)?;
-    let layers = ctx.app.layers()?.iter().map(|info| ctx.layer_value(info)).collect::<Result<Vec<_>, _>>()?;
+    let layers: Vec<Value> = ctx.app.layers()?.iter().map(layer_json).collect();
     Ok(Reply::Json(json!({ "active_layer": ctx.active_name(), "layers": layers })))
 }
 
@@ -446,14 +433,14 @@ fn create_layer<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObj
     let LayerNameArgs { name } = parse_args(args)?;
     let info = ctx.app.create_layer(&name)?;
     ctx.set_active(&info.name);
-    Ok(Reply::Json(ctx.layer_value(&info)?))
+    Ok(Reply::Json(layer_json(&info)))
 }
 
 fn select_layer<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     let LayerNameArgs { name } = parse_args(args)?;
     let info = ctx.app.layer(&name)?;
     ctx.set_active(&info.name);
-    Ok(Reply::Json(ctx.layer_value(&info)?))
+    Ok(Reply::Json(layer_json(&info)))
 }
 
 fn diagram<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
@@ -491,7 +478,7 @@ fn apply_ops<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject
     let layer = ctx.require_active()?;
     let applied = ctx.app.apply_raw_ops(&layer, &ops)?;
     let touched: Vec<String> = applied.touched.iter().map(ToString::to_string).collect();
-    Ok(Reply::Json(json!({ "layer": ctx.layer_value(&applied.layer)?, "touched": touched })))
+    Ok(Reply::Json(json!({ "layer": layer_json(&applied.layer), "touched": touched })))
 }
 
 fn generate_spec<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
@@ -573,7 +560,7 @@ fn take_step<C: Clock + Clone, E: Entropy>(
     ctx.app.transition(&layer, event)?;
     let info = ctx.app.layer(&layer)?;
     let next: Vec<&str> = ctx.app.valid_events(&layer)?.into_iter().map(LifecycleEvent::as_str).collect();
-    Ok(Reply::Json(json!({ "layer": ctx.layer_value(&info)?, "valid_events": next })))
+    Ok(Reply::Json(json!({ "layer": layer_json(&info), "valid_events": next })))
 }
 
 #[cfg(test)]

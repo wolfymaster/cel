@@ -1183,3 +1183,29 @@ fn test_annotate_validates_before_reading_the_store_or_drawing_an_id() {
     assert!(matches!(err, Error::EmptyNarrationText { .. }), "{err:?}");
     assert_eq!(h.app.next_id().expect("id"), first_id(), "a refused annotation draws no id");
 }
+
+#[test]
+fn test_layer_info_summarizes_narration_without_reading_it() {
+    let h = harness();
+    let bare = h.app.create_layer("l").expect("create");
+    assert_eq!((bare.open_annotations, bare.highest_open_severity, bare.description_stale), (0, None, None));
+
+    let with_severity = |severity, text: &str| NewAnnotation { severity, ..note(Anchor::Layer, text) };
+    h.app.set_layer_description("l", "d", "a").expect("describe");
+    h.app.annotate("l", with_severity(AnnotationSeverity::Info, "i")).expect("annotate");
+    let must = h.app.annotate("l", with_severity(AnnotationSeverity::Must, "m")).expect("annotate");
+    h.app.annotate("l", with_severity(AnnotationSeverity::Should, "s")).expect("annotate");
+    let info = h.app.layer("l").expect("layer");
+    assert_eq!(
+        (info.open_annotations, info.highest_open_severity, info.description_stale),
+        (3, Some(AnnotationSeverity::Must), Some(false))
+    );
+
+    h.app.set_annotation_status("l", &must.id, AnnotationStatus::Resolved, "a").expect("resolve");
+    h.app.apply_ops("l", &[add_node_op("n1")]).expect("edit");
+    let info = h.app.layers().expect("layers").remove(0);
+    assert_eq!(
+        (info.open_annotations, info.highest_open_severity, info.description_stale),
+        (2, Some(AnnotationSeverity::Should), Some(true))
+    );
+}
