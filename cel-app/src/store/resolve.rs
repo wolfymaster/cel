@@ -256,11 +256,15 @@ pub fn resolve_store(
 /// The directory under the data directory that holds `backend`'s working copies; `None` for a
 /// backend that keeps none.
 fn data_subdir(backend: &str) -> Option<&'static str> {
-    match backend {
-        b if b == BackendId::SIDECAR.as_str() => Some(SIDECAR_DATA_DIR),
-        b if b == BackendId::OBJECT_STORE.as_str() => Some(OBJECT_STORE_DATA_DIR),
-        _ => None,
-    }
+    working_copy_backend(backend).map(|(_, subdir)| subdir)
+}
+
+/// The backend with the id `backend` and its data subdirectory, when it keeps a working copy: the
+/// one list of such backends.
+fn working_copy_backend(backend: &str) -> Option<(BackendId, &'static str)> {
+    [(BackendId::SIDECAR, SIDECAR_DATA_DIR), (BackendId::OBJECT_STORE, OBJECT_STORE_DATA_DIR)]
+        .into_iter()
+        .find(|(id, _)| id.as_str() == backend)
 }
 
 /// The working copy of a store that has no configured `clone`: one directory per project and
@@ -328,9 +332,7 @@ pub fn load_store_choice(flag: Option<&StoreSpec>, project: &GitRepo, env: &Stor
             }
         }
     };
-    if let Some(backend) = [BackendId::SIDECAR, BackendId::OBJECT_STORE]
-        .into_iter()
-        .find(|backend| backend.as_str() == resolved.spec.backend())
+    if let Some((backend, _)) = working_copy_backend(resolved.spec.backend())
         && resolved.working_copy.is_none()
     {
         resolved.working_copy = Some(working_copy_dir(env, backend, &identity()?, resolved.spec.location())?);
