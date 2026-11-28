@@ -1,0 +1,7 @@
+{
+  "from": "canvas-cli-narration-client",
+  "id": "canvas-cli-narration-client-depends-canvas-cli-command-line-and",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-cli-command-line-and-serve"
+}

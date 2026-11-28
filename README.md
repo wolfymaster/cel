@@ -119,6 +119,46 @@ changes. Tool refusals are results with `is_error` and the body
 `{"error": {"code": "...", "message": "..."}}` (for example `guard_failed`, `invalid_transition`,
 `unknown_layer`, `layer_not_editable`, `invalid_op`; the full list is in `canvas-mcp/src/error.rs`); unknown tools and malformed arguments are protocol errors.
 
+#### Narration tools
+
+Narration is what agents say about a layer: a description of what it is doing and annotations
+anchored on the graph. These tools work on any layer in any lifecycle state, including layers read
+from branches, and every one takes an optional `layer` (default: the session's active layer).
+`author` defaults to the name the MCP client gave in `initialize`, else `agent`.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `set_layer_description` | `text`, `layer?`, `author?` | `{layer, description}`; replaces the previous description |
+| `annotate` | `anchor`, `kind`, `severity`, `text`, `layer?`, `author?` | the new annotation, open, with its id |
+| `list_annotations` | `layer?`, `status?` | `{layer, description, annotations}`, optionally only one status |
+| `resolve_annotation` | `id`, `status`, `layer?`, `author?` | the annotation with its new status |
+
+- `anchor` is `{"type": "layer"}`, `{"type": "node", "id": ...}` or `{"type": "edge", "id": ...}`.
+- `kind` is one of `gap`, `risk`, `question`, `decision`, `note`; `severity` is one of `must`,
+  `should`, `info`; `status` is one of `open`, `resolved`, `dismissed`. They are `enum`s in the
+  tools' input schemas, so any other word is rejected as a malformed argument before the tool runs.
+  `resolve_annotation` also reopens (`open`) and records who changed the status in `status_by`:
+  its `author`, else the MCP client's name, else `agent`.
+- An annotation is `{id, anchor, kind, severity, status, status_by, text, author, created_at,
+  updated_at}` (times are milliseconds since the Unix epoch; `status_by` is `null` until the
+  status changes). `list_annotations` adds `orphaned` to each: the anchor names an element that is
+  in neither the base nor the layer's branch model. Annotations come in the order they were added.
+- A description is `{text, author, updated_at, stale}`, or `null`. It is `stale` once the layer's
+  changes differ from the ones it was written against.
+- `anchor` must name an element of the base or of the layer's branch model when it is written; a
+  later removal only makes the annotation `orphaned`.
+- Every layer summary (`list_layers` and the tools that return a layer) carries `open_annotations`,
+  `highest_open_severity` (`null` without open annotations) and `description_stale` (`null` without
+  a description).
+- Refusals use the usual envelope. New codes: `unknown_annotation` (no such id on the layer),
+  `unknown_anchor` (the anchor names no element), `too_many_annotations` (the layer holds its
+  maximum), and `invalid_value` for a blank or control-character text, a text or author over its
+  limit, or a malformed id. A write that loses a race with a
+  structural write is retried a few times before it fails with `stale_version`.
+- Limits (`NarrationLimits`, defaults): description 16 KiB, annotation 4 KiB, 500 annotations per
+  layer, author 64 characters. Text may span lines; control characters other than newline and tab
+  are refused, and an author is one line.
+
 ## The `canvas` CLI
 
 `canvas [--project PATH] [--store SPEC] [--branch NAME] <command>` works on one project (default: the
@@ -174,6 +214,20 @@ codes: 0 ok, 1 findings or validation failure, 2 usage or environment error.
   `--format markdown` prints the same report as a pull request comment: new rule violations first
   (`must` before `should`), then what was added, changed and removed. Post it from CI with your
   usual comment tool. `--format text|json|markdown` picks the output; `--json` still works.
+- `describe LAYER [--text T | --file PATH] [--author NAME]`, `annotate LAYER --kind K --severity S
+  [--node ID | --edge ID] [--text T | --file PATH] [--author NAME]`, `annotations LAYER [--status
+  open|resolved|dismissed|all] [--json]` and `annotation resolve|dismiss|reopen LAYER ID [--author NAME]`: write and
+  read layer narration. They are clients of a **running** server's MCP tools, not of the project
+  files, so the tools stay the one implementation and open pages follow every change. `--server URL`
+  names the MCP endpoint (default `http://127.0.0.1:7878/mcp`). The text comes from `--text`, from
+  `--file` (`-` is standard input), or from standard input when neither is given (a terminal is
+  not read: pass `--text`, `--file` or pipe the text); it must not be blank. `annotate` anchors on the layer unless `--node` or `--edge` is given and prints the new
+  annotation's id. `annotations` lists open annotations by default and prints a table, or the
+  server's JSON with `--json`. Exit codes: 0 done; 1 the server refused (its error code and message
+  are printed); 2 the server could not be reached or the arguments are wrong. The connection and
+  every call have deadlines. A call that gets no answer in time exits 2 saying the change may
+  already be applied: check with `canvas annotations LAYER` before repeating it. Text that came
+  from an agent is printed with control characters replaced.
 - `schema [--kind ...]`: JSON Schema of the format for editors.
 - `serve`: the repo-mode server, over the model of the store in use.
 
@@ -324,6 +378,27 @@ Elements that more than one layer touches are marked "conflict" and listed toget
 A long list shows the first rows and a **Show more** button for the rest; long lists of rules and
 conflicts are cut the same way and end in a "+N more" line. The **Changes** button at the top of
 the sidebar collapses it to give the drawing the full width; the browser remembers your choice.
+
+### Layer narration on the page
+
+When a toggled layer has a description or open layer-level annotations, a banner above the drawing
+shows them per layer, with a marker when the description is stale. The banner's toggle hides it and
+the browser remembers the choice. A drawn node or edge with open annotations carries a count badge
+coloured by the most urgent severity (`must`, `should`, `info`), and hovering it lists the first
+lines. A node the current depth does not draw counts toward its nearest drawn ancestor; an edge
+counts only where it is drawn. In the changes sidebar each layer section has an **Annotations**
+block: one row per annotation, clicking a node or edge row navigates to the element, while
+layer-anchored and orphaned rows do not navigate. The **Open / Resolved / All** buttons filter the
+rows in the browser (dismissed annotations count as resolved); the choice applies to every layer's
+block. Open annotations are listed first, most urgent first, and the open and the closed ones are
+capped separately, each with its own "+N more". The banner lists at most eight layer-level notes
+per layer, most urgent first.
+
+Narration lives in the layer's record. With the default `--layer-store memory` it is gone after a
+restart; with `--layer-store store` it survives. A branch layer's narration is local, like its
+lifecycle state: it is saved in the record of that branch, travels whole with a push or fetch of
+layer records, and is never merged with a teammate's record of the same layer (a record both sides
+changed is kept as each side has it, see [docs/stores.md](docs/stores.md#layer-records)).
 
 ## Lifecycle
 

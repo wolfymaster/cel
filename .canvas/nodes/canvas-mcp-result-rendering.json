@@ -5,7 +5,7 @@
       "symbol": "diagram_json"
     }
   ],
-  "contract": "Layer, diff, diagram, search and rule reports as tool result JSON.",
+  "contract": "Layer, diff, diagram, search, rule and narration reports as tool result JSON.",
   "id": "canvas-mcp-result-rendering",
   "kind": "module",
   "name": "Result rendering",

@@ -128,6 +128,39 @@ const STYLE: &str = r#"
   #selection.pulse { animation: pulse var(--pulse-duration) ease-out 1; }
   @keyframes pulse { from { stroke-width: 14; stroke-opacity: .25; } to { stroke-width: 3; stroke-opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { #selection.pulse { animation: none; } }
+  #banner-slot { flex: none; display: flex; flex-direction: column; background: #11161d; }
+  #banner-slot:has(#narration-banner:empty) .banner-toggle { display: none; }
+  .banner { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 6px 12px; border-bottom: 1px solid #30363d; background: #11161d; }
+  .banner-toggle { align-self: flex-start; background: none; color: #8b949e; border: 0; padding: 6px 12px 0; font: inherit; cursor: pointer; text-decoration: underline; }
+  #banner-body { max-height: 30vh; overflow-y: auto; align-self: stretch; }
+  .banner-layer { margin-bottom: 8px; }
+  .banner-name { margin: 0; font-size: 13px; }
+  .banner-text { margin: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .banner-meta { margin: 0; color: #8b949e; font-size: 11px; }
+  .stale { color: #d29922; border: 1px solid #d29922; border-radius: 4px; padding: 0 4px; cursor: help; }
+  .banner-notes { list-style: none; margin: 4px 0 0; padding: 0; }
+  .note { padding: 2px 8px; border-left: 3px solid #6e7681; }
+  .note-must { border-color: #ff4fd8; }
+  .note-should { border-color: #e3b341; border-left-style: dashed; }
+  .note .severity, .note .kind { margin-right: 6px; font-size: 11px; text-transform: uppercase; color: #8b949e; }
+  .note-must .severity { color: #ff4fd8; }
+  .note-should .severity { color: #e3b341; }
+  .note .note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .note .note-author { margin-left: 6px; color: #8b949e; font-size: 11px; }
+  .badge circle { stroke: #0d1117; stroke-width: 1.5; }
+  .badge text { fill: #0d1117; font-family: system-ui, sans-serif; font-size: 10px; font-weight: 700; text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+  .badge-must circle { fill: #ff4fd8; }
+  .badge-should circle { fill: #e3b341; }
+  .badge-info circle { fill: #8b949e; }
+  .swatch.sev-must { border-color: #ff4fd8; border-width: 3px; border-radius: 6px; }
+  .swatch.sev-should { border-color: #e3b341; border-width: 3px; border-style: dashed; border-radius: 6px; }
+  .swatch.sev-info { border-color: #8b949e; border-radius: 6px; }
+  .filter { display: flex; gap: 4px; margin-bottom: 4px; }
+  .filter-btn { background: #161b22; color: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 1px 8px; font: inherit; cursor: pointer; }
+  .filter-btn.active { border-color: #58a6ff; background: #1f2d3d; }
+  .row.annotation .sev-label { font-size: 11px; text-transform: uppercase; color: #8b949e; }
+  .row.ann-resolved, .row.ann-dismissed { opacity: .6; }
+  div.row.annotation { cursor: default; }
   .worktree-mark { color: #d29922; }
   .model-invalid { color: #f85149; }
   .worktree-place { color: #8b949e; }
@@ -177,6 +210,21 @@ fn sidebar_restore_handler() -> String {
 fn sidebar_toggle_handler() -> String {
     format!(
         "$_sidebarCollapsed = !$_sidebarCollapsed; try {{ localStorage.setItem('{SIDEBAR_STORAGE_KEY}', String($_sidebarCollapsed)) }} catch (_) {{ }}"
+    )
+}
+/// DOM id of the part of the banner the toggle hides, which the toggle's `aria-controls` names.
+pub(crate) const BANNER_BODY_ID: &str = "banner-body";
+/// Where the banner's hidden state is remembered in the browser.
+const BANNER_STORAGE_KEY: &str = "canvas.bannerHidden";
+/// Same failure policy as the sidebar's: without storage the banner starts shown on every visit.
+fn banner_restore_handler() -> String {
+    format!("try {{ $_bannerHidden = localStorage.getItem('{BANNER_STORAGE_KEY}') === 'true' }} catch (_) {{ }}")
+}
+/// Toggles the banner and remembers the choice. Saving here rather than in an effect keeps the
+/// default value from overwriting the stored one before it is restored.
+fn banner_toggle_handler() -> String {
+    format!(
+        "$_bannerHidden = !$_bannerHidden; try {{ localStorage.setItem('{BANNER_STORAGE_KEY}', String($_bannerHidden)) }} catch (_) {{ }}"
     )
 }
 const RULES_HANDLER: &str = "$rules = !$rules";
@@ -353,6 +401,8 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
         "_trail": [],
         "_sidebarLayer": "",
         "_sidebarCollapsed": false,
+        "_bannerHidden": false,
+        "annotationFilter": "open",
     });
     format!(
         r##"<!doctype html>
@@ -368,6 +418,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
 <span data-text="'/ ' + [...$_trail, $focus].filter(x => x).join(' / ')"></span></nav>
 <div class="legend"><span><i class="swatch added"></i>added</span><span><i class="swatch modified"></i>modified</span><span><i class="swatch removed"></i>removed</span><span><i class="swatch conflict"></i>conflict</span><span data-show="$rules"><i class="swatch violation-must"></i>must</span><span data-show="$rules"><i class="swatch violation-should"></i>should</span><span data-show="$rules"><i class="swatch violation-glow"></i>glow: violation inside</span><span>glow: changes inside</span></div>
 </header>
+<div id="banner-slot" data-init="{banner_restore}"><button type="button" class="banner-toggle" aria-controls="{banner_body}" data-attr="{{'aria-expanded': $_bannerHidden ? 'false' : 'true'}}" data-on:click="{banner_toggle}" data-text="$_bannerHidden ? 'Show description' : 'Hide description'">Hide description</button><div id="narration-banner"></div></div>
 <main id="workspace">
 <svg id="canvas" data-on:click="{drill}">
 {defs}
@@ -388,6 +439,9 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
         back = esc(BACK_HANDLER),
         rules_toggle = esc(RULES_HANDLER),
         drill = esc(DRILL_HANDLER),
+        banner_restore = esc(&banner_restore_handler()),
+        banner_toggle = esc(&banner_toggle_handler()),
+        banner_body = BANNER_BODY_ID,
         sidebar_restore = esc(&sidebar_restore_handler()),
         sidebar_toggle = esc(&sidebar_toggle_handler()),
         style_id = AREA_STYLE_ID,
@@ -503,13 +557,28 @@ mod tests {
     #[test]
     fn test_page_guards_every_local_storage_access_with_try() {
         let html = page(&[], &BTreeMap::new(), None);
-        assert_eq!(html.matches("localStorage").count(), 2, "{html}");
-        for handler in [sidebar_restore_handler(), sidebar_toggle_handler()] {
-            assert!(handler.starts_with("$_sidebarCollapsed = ") || handler.starts_with("try {"), "{handler}");
+        assert_eq!(html.matches("localStorage").count(), 4, "{html}");
+        let handlers =
+            [sidebar_restore_handler(), sidebar_toggle_handler(), banner_restore_handler(), banner_toggle_handler()];
+        for handler in handlers {
+            assert!(handler.starts_with("$_") || handler.starts_with("try {"), "{handler}");
             let at = handler.find("localStorage").expect("storage use");
             assert!(handler[..at].contains("try {") && handler[at..].contains("catch"), "{handler}");
         }
-        assert!(html.contains(SIDEBAR_STORAGE_KEY));
+        assert!(html.contains(SIDEBAR_STORAGE_KEY) && html.contains(BANNER_STORAGE_KEY));
+        assert_ne!(SIDEBAR_STORAGE_KEY, BANNER_STORAGE_KEY);
+    }
+
+    #[test]
+    fn test_page_banner_toggle_is_static_and_hides_with_an_empty_banner() {
+        let html = page(&[], &BTreeMap::new(), None);
+        let slot = html.split(r#"<div id="banner-slot""#).nth(1).expect("slot").split("</div>").next().unwrap();
+        assert!(
+            slot.contains(r#"class="banner-toggle""#) && slot.contains("$_bannerHidden = !$_bannerHidden"),
+            "{slot}"
+        );
+        assert!(slot.contains(r#"aria-controls="banner-body""#), "{slot}");
+        assert!(html.contains("#banner-slot:has(#narration-banner:empty) .banner-toggle { display: none; }"), "{html}");
     }
 
     #[test]

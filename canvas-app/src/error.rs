@@ -4,6 +4,8 @@ use std::time::Duration;
 use canvas_core::{ApplyError, LifecycleState};
 use thiserror::Error;
 
+use crate::narration::NarrationField;
+
 /// Every way the app layer can refuse a request. One enum for the crate, so adapters map it to
 /// transport errors in one place. Core refusals arrive wrapped in `Core` and `Apply`.
 #[derive(Debug, Error)]
@@ -162,6 +164,20 @@ pub enum Error {
     WorkingStateChanged { branch: String },
     #[error("commit {commit} carries unusable model metadata: {reason}")]
     InvalidTrailer { commit: String, reason: String },
+    #[error("{field} must not be blank")]
+    EmptyNarrationText { field: NarrationField },
+    #[error("{field} is {size} {unit}, over the limit of {limit}", unit = field.unit())]
+    NarrationTextTooLong { field: NarrationField, size: usize, limit: usize },
+    #[error("{field} holds the control character {character:?}")]
+    NarrationControlChar { field: NarrationField, character: char },
+    #[error("unknown {field} {value:?}")]
+    UnknownNarrationWord { field: NarrationField, value: String },
+    #[error("layer {layer} already has {limit} annotations")]
+    TooManyAnnotations { layer: String, limit: usize },
+    #[error("layer {layer} has no annotation {id}")]
+    UnknownAnnotation { layer: String, id: canvas_core::Id },
+    #[error("annotation anchor {anchor} is in neither the base nor the branch of layer {layer}")]
+    UnknownAnchor { layer: String, anchor: crate::narration::Anchor },
     #[error("layer store failed")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("fact source failed")]

@@ -33,7 +33,7 @@ use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
-use canvas_app::{Error as AppError, LayerInfo, LiveApp, WorktreeMark};
+use canvas_app::{Error as AppError, LayerInfo, LiveApp, NarrationView, WorktreeMark};
 use canvas_core::{Error as CoreError, Id, Layer, Ref};
 use serde::Deserialize;
 use serde_json::json;
@@ -48,8 +48,9 @@ use crate::badge::StoreBadge;
 use crate::config::StreamConfig;
 use crate::layered::LayeredEngine;
 use crate::layout::{Drawing, Layout, LayoutConfig, LayoutEngine, LayoutError, LayoutTree};
+use crate::narration::{LayerNarration, badge_notes, banner_html};
 use crate::page;
-use crate::render::{Fragments, RenderError, render};
+use crate::render::{Fragments, Overlays, RenderError, render};
 use crate::runtime::ServerError;
 use crate::scene::{Role, World, scene};
 use crate::sidebar::{
@@ -333,6 +334,14 @@ impl ServerState {
             return Err(CoreError::UnknownNode(focus.clone()).into());
         }
         let view_scene = scene(&view_world, focus, config.max_depth);
+        let narrations: Vec<NarrationView> =
+            view.layers.iter().map(|name| self.app.narration(name)).collect::<Result<_, AppError>>()?;
+        let narrated: Vec<LayerNarration> = view
+            .layers
+            .iter()
+            .zip(&narrations)
+            .map(|(name, narration)| LayerNarration { name, view: narration })
+            .collect();
         let mut tree = LayoutTree::default();
         // The sidebar reads each layer in a world of its own; these are those worlds.
         let mut layer_worlds: BTreeMap<String, World> = BTreeMap::new();
@@ -360,7 +369,10 @@ impl ServerState {
         shown.extend(levels);
         let shown: Vec<Option<&Id>> = shown.iter().map(Option::as_ref).collect();
         let diagrams = self.app.diagrams(&shown, &view.layers, view.rules)?;
-        let mut fragments = render(&view_scene, &drawing, &diagrams, focus, view.selected.as_ref(), config, &colours)?;
+        let badges = badge_notes(&view_scene, &view_world, &narrated);
+        let banner = banner_html(&narrated);
+        let overlays = Overlays { selected: view.selected.as_ref(), badges: &badges };
+        let mut fragments = render(&view_scene, &drawing, &diagrams, focus, overlays, config, &colours)?;
         let rules = if !view.rules {
             RulesState::Off
         } else if !self.app.rules_loaded() {
@@ -377,8 +389,8 @@ impl ServerState {
         let active: Vec<LayerInput> = view
             .layers
             .iter()
-            .zip(introduced)
-            .map(|(name, violations)| {
+            .zip(introduced.into_iter().zip(narrations))
+            .map(|(name, (violations, narration))| {
                 let unknown = || AppError::UnknownLayer(name.clone());
                 Ok(LayerInput {
                     info: infos.get(name).ok_or_else(unknown)?.clone(),
@@ -387,6 +399,7 @@ impl ServerState {
                     rules,
                     violations,
                     mark: marks.get(name).cloned(),
+                    narration,
                 })
             })
             .collect::<Result<_, ViewError>>()?;
@@ -398,6 +411,7 @@ impl ServerState {
             row_limit: view.sidebar_limit,
         };
         fragments.sidebar = sidebar_html(&sidebar_view(&inputs));
+        fragments.banner = banner;
         Ok((fragments, drawing))
     }
 

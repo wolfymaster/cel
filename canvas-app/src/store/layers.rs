@@ -4,7 +4,13 @@ use std::sync::{Mutex, PoisonError, RwLock};
 use canvas_core::{Change, ChangeKind, Diff, Edge, Element, Id, LifecycleState, Node, Ref, Statechart};
 use serde::{Deserialize, Serialize};
 
+use xxhash_rust::xxh3::xxh3_64;
+
 use crate::error::Error;
+use crate::narration::{
+    Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, Description, Narration, NarrationField,
+    check_content,
+};
 use crate::repo::{CanvasRef, CanvasRefKind, GitRepo, RefEdit, RefSwap, TreeKind};
 
 /// Longest layer name accepted; names may become file or branch names.
@@ -66,6 +72,9 @@ pub struct LayerRecord {
     pub created_at: u64,
     /// Milliseconds since the Unix epoch.
     pub updated_at: u64,
+    /// What agents said about the layer. Commentary, not structure: it is writable in every
+    /// lifecycle state, and a change to it neither stales the spec nor moves `updated_at`.
+    pub narration: Narration,
     /// Optimistic-lock counter: 0 for a record that has never been stored, and one more after
     /// every successful `LayerStore::put`.
     pub version: u64,
@@ -212,8 +221,12 @@ impl LayerStore for InMemoryLayerStore {
 
 /// `schema` tag of a stored record.
 const RECORD_SCHEMA: &str = "canvas.layer-record";
-/// The only `version` of `RECORD_SCHEMA` this build reads and writes.
-const RECORD_VERSION: u64 = 1;
+/// `version` of a record without narration. Such a record is written exactly as it always was, so
+/// a build that predates narration still reads every layer nobody narrated.
+const RECORD_VERSION_PLAIN: u64 = 1;
+/// `version` of a record with a description or annotations, which an older build refuses as
+/// unsupported rather than reading it as a record whose extra fields are corrupt.
+const RECORD_VERSION_NARRATED: u64 = 2;
 pub(super) const RECORD_FILE: &str = "record.json";
 pub(super) const SPEC_FILE: &str = "spec.md";
 /// The only file of the commit that marks a layer as removed; see `GitLayerStore::remove`.
@@ -257,6 +270,11 @@ struct RecordV1 {
     /// `LayerRecord::version`, the optimistic-lock counter.
     record_version: u64,
     changes: Vec<ChangeV1>,
+    /// Only in version 2 records, which are the ones with narration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<DescriptionV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    annotations: Vec<AnnotationV1>,
 }
 
 /// The two fields every stored record starts with, read first so a record of another schema or
@@ -307,6 +325,242 @@ enum ElementV1 {
     Machine(Statechart),
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DescriptionV1 {
+    text: String,
+    author: String,
+    updated_at: u64,
+    changes_digest: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnnotationV1 {
+    id: Id,
+    anchor: AnchorV1,
+    kind: KindV1,
+    severity: SeverityV1,
+    status: StatusV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status_by: Option<String>,
+    text: String,
+    author: String,
+    created_at: u64,
+    updated_at: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum KindV1 {
+    Gap,
+    Risk,
+    Question,
+    Decision,
+    Note,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SeverityV1 {
+    Info,
+    Should,
+    Must,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum StatusV1 {
+    Open,
+    Resolved,
+    Dismissed,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum AnchorV1 {
+    Layer,
+    Node { id: Id },
+    Edge { id: Id },
+}
+
+fn anchor_to_wire(anchor: &Anchor) -> AnchorV1 {
+    match anchor {
+        Anchor::Layer => AnchorV1::Layer,
+        Anchor::Node(id) => AnchorV1::Node { id: id.clone() },
+        Anchor::Edge(id) => AnchorV1::Edge { id: id.clone() },
+    }
+}
+
+fn anchor_from_wire(anchor: AnchorV1) -> Anchor {
+    match anchor {
+        AnchorV1::Layer => Anchor::Layer,
+        AnchorV1::Node { id } => Anchor::Node(id),
+        AnchorV1::Edge { id } => Anchor::Edge(id),
+    }
+}
+
+fn kind_to_wire(kind: AnnotationKind) -> KindV1 {
+    match kind {
+        AnnotationKind::Gap => KindV1::Gap,
+        AnnotationKind::Risk => KindV1::Risk,
+        AnnotationKind::Question => KindV1::Question,
+        AnnotationKind::Decision => KindV1::Decision,
+        AnnotationKind::Note => KindV1::Note,
+    }
+}
+
+fn kind_from_wire(kind: KindV1) -> AnnotationKind {
+    match kind {
+        KindV1::Gap => AnnotationKind::Gap,
+        KindV1::Risk => AnnotationKind::Risk,
+        KindV1::Question => AnnotationKind::Question,
+        KindV1::Decision => AnnotationKind::Decision,
+        KindV1::Note => AnnotationKind::Note,
+    }
+}
+
+fn severity_to_wire(severity: AnnotationSeverity) -> SeverityV1 {
+    match severity {
+        AnnotationSeverity::Info => SeverityV1::Info,
+        AnnotationSeverity::Should => SeverityV1::Should,
+        AnnotationSeverity::Must => SeverityV1::Must,
+    }
+}
+
+fn severity_from_wire(severity: SeverityV1) -> AnnotationSeverity {
+    match severity {
+        SeverityV1::Info => AnnotationSeverity::Info,
+        SeverityV1::Should => AnnotationSeverity::Should,
+        SeverityV1::Must => AnnotationSeverity::Must,
+    }
+}
+
+fn status_to_wire(status: AnnotationStatus) -> StatusV1 {
+    match status {
+        AnnotationStatus::Open => StatusV1::Open,
+        AnnotationStatus::Resolved => StatusV1::Resolved,
+        AnnotationStatus::Dismissed => StatusV1::Dismissed,
+    }
+}
+
+fn status_from_wire(status: StatusV1) -> AnnotationStatus {
+    match status {
+        StatusV1::Open => AnnotationStatus::Open,
+        StatusV1::Resolved => AnnotationStatus::Resolved,
+        StatusV1::Dismissed => AnnotationStatus::Dismissed,
+    }
+}
+
+fn narration_to_wire(narration: &Narration) -> (Option<DescriptionV1>, Vec<AnnotationV1>) {
+    let description = narration.description.as_ref().map(|d| DescriptionV1 {
+        text: d.text.clone(),
+        author: d.author.clone(),
+        updated_at: d.updated_at,
+        changes_digest: d.changes_digest.clone(),
+    });
+    let annotations = narration
+        .annotations
+        .iter()
+        .map(|a| AnnotationV1 {
+            id: a.id.clone(),
+            anchor: anchor_to_wire(&a.anchor),
+            kind: kind_to_wire(a.kind),
+            severity: severity_to_wire(a.severity),
+            status: status_to_wire(a.status),
+            status_by: a.status_by.clone(),
+            text: a.text.clone(),
+            author: a.author.clone(),
+            created_at: a.created_at,
+            updated_at: a.updated_at,
+        })
+        .collect();
+    (description, annotations)
+}
+
+/// Largest description or annotation text a stored record may hold, in bytes. A record is read
+/// from a store anyone may have pushed to, so reading holds it to caps well above what
+/// `NarrationLimits` lets an agent write: a layer saved under looser limits still loads, a hostile
+/// record cannot make a reader allocate without bound.
+const STORED_TEXT_MAX_BYTES: usize = 1 << 20;
+/// Most annotations a stored record may hold; see `STORED_TEXT_MAX_BYTES`.
+const STORED_ANNOTATIONS_MAX: usize = 10_000;
+/// Longest author a stored record may name, in characters; see `STORED_TEXT_MAX_BYTES`.
+const STORED_AUTHOR_MAX_CHARS: usize = 256;
+
+fn check_stored(field: NarrationField, text: &str, size: usize, limit: usize) -> Result<(), Error> {
+    check_content(field, text)?;
+    if size > limit {
+        return Err(Error::NarrationTextTooLong { field, size, limit });
+    }
+    Ok(())
+}
+
+fn check_stored_text(field: NarrationField, text: &str, author: &str) -> Result<(), Error> {
+    check_stored(field, text, text.len(), STORED_TEXT_MAX_BYTES)?;
+    check_stored(NarrationField::Author, author, author.chars().count(), STORED_AUTHOR_MAX_CHARS)
+}
+
+/// Fails with `CorruptRecord` when the narration breaks the content rules of an agent's own writes
+/// (at the stored caps instead of the configured limits), or when two annotations share an id: a
+/// later write would not know which one a status change meant.
+fn narration_from_wire(
+    layer: &str,
+    description: Option<DescriptionV1>,
+    annotations: Vec<AnnotationV1>,
+) -> Result<Narration, Error> {
+    let corrupt = |reason: String| Error::CorruptRecord { layer: layer.to_owned(), reason };
+    if annotations.len() > STORED_ANNOTATIONS_MAX {
+        return Err(corrupt(format!("{} annotations, over the limit of {STORED_ANNOTATIONS_MAX}", annotations.len())));
+    }
+    if let Some(d) = &description {
+        check_stored_text(NarrationField::Description, &d.text, &d.author)
+            .map_err(|e| corrupt(format!("description: {e}")))?;
+    }
+    let mut seen = BTreeSet::new();
+    let mut converted = Vec::with_capacity(annotations.len());
+    for a in annotations {
+        if !seen.insert(a.id.clone()) {
+            return Err(corrupt(format!("annotation {} appears more than once", a.id.as_str())));
+        }
+        check_stored_text(NarrationField::Annotation, &a.text, &a.author)
+            .map_err(|e| corrupt(format!("annotation {}: {e}", a.id.as_str())))?;
+        if let Some(by) = &a.status_by {
+            check_stored(NarrationField::Author, by, by.chars().count(), STORED_AUTHOR_MAX_CHARS)
+                .map_err(|e| corrupt(format!("annotation {} status_by: {e}", a.id.as_str())))?;
+        }
+        converted.push(Annotation {
+            id: a.id,
+            anchor: anchor_from_wire(a.anchor),
+            kind: kind_from_wire(a.kind),
+            severity: severity_from_wire(a.severity),
+            status: status_from_wire(a.status),
+            status_by: a.status_by,
+            text: a.text,
+            author: a.author,
+            created_at: a.created_at,
+            updated_at: a.updated_at,
+        });
+    }
+    let description = description.map(|d| Description {
+        text: d.text,
+        author: d.author,
+        updated_at: d.updated_at,
+        changes_digest: d.changes_digest,
+    });
+    Ok(Narration { description, annotations: converted })
+}
+
+/// Identifies `changes` by hashing their canonical wire JSON (XXH3-64, fixed by its specification).
+/// The digest is the same in every process and build for a given record schema version; a schema
+/// change restales descriptions, which is acceptable. A description is stale once the layer's
+/// changes digest differently from when it was written. Not a security boundary.
+pub(crate) fn changes_digest(changes: &Diff) -> Result<String, Error> {
+    let wire: Vec<ChangeV1> = changes.iter().map(|(reference, change)| change_to_wire(reference, change)).collect();
+    let bytes = serde_json::to_vec(&wire).map_err(|e| canvas_core::Error::Encode(e.to_string()))?;
+    Ok(format!("xxh3:{:016x}", xxh3_64(&bytes)))
+}
+
 fn ref_to_wire(reference: &Ref) -> RefV1 {
     match reference {
         Ref::Edge(id) => RefV1::Edge(id.clone()),
@@ -353,9 +607,10 @@ fn change_from_wire(change: ChangeV1) -> (Ref, Change) {
 
 /// The `record.json` text of `record`, without its spec.
 pub(super) fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
+    let (description, annotations) = narration_to_wire(&record.narration);
     let wire = RecordV1 {
         schema: RECORD_SCHEMA.to_owned(),
-        version: RECORD_VERSION,
+        version: if record.narration.is_empty() { RECORD_VERSION_PLAIN } else { RECORD_VERSION_NARRATED },
         name: record.name.clone(),
         origin: match record.origin {
             LayerOrigin::Branch => OriginV1::Branch,
@@ -367,6 +622,8 @@ pub(super) fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
         updated_at: record.updated_at,
         record_version: record.version,
         changes: record.changes.iter().map(|(reference, change)| change_to_wire(reference, change)).collect(),
+        description,
+        annotations,
     };
     let mut text = serde_json::to_string_pretty(&wire)
         .map_err(|e| Error::CorruptRecord { layer: record.name.clone(), reason: e.to_string() })?;
@@ -375,12 +632,12 @@ pub(super) fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
 }
 
 /// The record layer `layer` stored as `json` and `spec`. Fails with `UnsupportedRecord` for another
-/// schema or version, and with `CorruptRecord` for anything else that does not parse or names a
-/// different layer.
+/// schema or version, and with `CorruptRecord` for anything else that does not parse, names a
+/// different layer, or carries narration in a version 1 record.
 pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>) -> Result<LayerRecord, Error> {
     let corrupt = |reason: String| Error::CorruptRecord { layer: layer.to_owned(), reason };
     let header: RecordHeader = serde_json::from_slice(json).map_err(|e| corrupt(format!("{RECORD_FILE}: {e}")))?;
-    if header.schema != RECORD_SCHEMA || header.version != RECORD_VERSION {
+    if header.schema != RECORD_SCHEMA || !matches!(header.version, RECORD_VERSION_PLAIN | RECORD_VERSION_NARRATED) {
         return Err(Error::UnsupportedRecord {
             layer: layer.to_owned(),
             schema: header.schema,
@@ -392,6 +649,10 @@ pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>)
         return Err(corrupt(format!("{RECORD_FILE} names layer {:?}", wire.name)));
     }
     let spec = spec.map(String::from_utf8).transpose().map_err(|_| corrupt(format!("{SPEC_FILE} is not UTF-8")))?;
+    if wire.version == RECORD_VERSION_PLAIN && (wire.description.is_some() || !wire.annotations.is_empty()) {
+        return Err(corrupt(format!("{RECORD_FILE} is version {RECORD_VERSION_PLAIN} but carries narration")));
+    }
+    let narration = narration_from_wire(layer, wire.description, wire.annotations)?;
     Ok(LayerRecord {
         name: wire.name,
         origin: match wire.origin {
@@ -404,6 +665,7 @@ pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>)
         spec_base: wire.spec_base,
         created_at: wire.created_at,
         updated_at: wire.updated_at,
+        narration,
         version: wire.record_version,
     })
 }
@@ -416,7 +678,7 @@ pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>)
 /// exists is irrelevant, so a draft that shares a name with a branch stays a draft, and only
 /// branch records are ever pruned (see `prune_orphans`). A name never has live records in both
 /// namespaces: creating one checks the other namespace in the same ref transaction. The commit's
-/// tree holds `record.json` (schema `canvas.layer-record`, version 1) and, when the layer has one,
+/// tree holds `record.json` (schema `canvas.layer-record`, version 1, or 2 when the layer has narration) and, when the layer has one,
 /// `spec.md`. Every `put` is a new commit whose parent is the previous one, so the history of a
 /// layer is its audit trail and nothing is ever rewritten; commits carry a fixed identity and the
 /// record's `updated_at` as their date.
@@ -456,7 +718,7 @@ pub struct GitLayerStore {
 /// What the commit at the tip of a layer's ref holds.
 #[derive(Clone, Debug)]
 enum Stored {
-    Live(LayerRecord),
+    Live(Box<LayerRecord>),
     /// The layer was removed; `version` is the version its record had.
     Removed {
         version: u64,
@@ -466,7 +728,7 @@ enum Stored {
 impl Stored {
     fn record(&self) -> Option<&LayerRecord> {
         match self {
-            Self::Live(record) => Some(record),
+            Self::Live(record) => Some(record.as_ref()),
             Self::Removed { .. } => None,
         }
     }
@@ -562,7 +824,7 @@ impl GitLayerStore {
         } else {
             let json =
                 blobs.remove(RECORD_FILE).flatten().ok_or_else(|| corrupt(format!("{RECORD_FILE} is missing")))?;
-            Stored::Live(record_from_files(name, &json, blobs.remove(SPEC_FILE).flatten())?)
+            Stored::Live(Box::new(record_from_files(name, &json, blobs.remove(SPEC_FILE).flatten())?))
         };
         self.cache().insert(commit.to_owned(), stored.clone());
         Ok(stored)
@@ -643,7 +905,7 @@ impl GitLayerStore {
         match self.repo.transact(&[RefEdit::Set { refname: &target, new: &commit, expected }])? {
             RefSwap::Done => {
                 self.cache().insert(commit, Stored::Removed { version: record.version });
-                Ok(record.clone())
+                Ok((**record).clone())
             }
             RefSwap::Conflict => match self.tip(name)?.and_then(|t| t.stored.record().cloned()) {
                 None => Err(Error::UnknownLayer(name.to_owned())),
@@ -695,7 +957,7 @@ impl LayerStore for GitLayerStore {
                     if resurfaced {
                         listing.resurfaced.push(name);
                     }
-                    listing.records.push(record);
+                    listing.records.push(*record);
                 }
                 Ok(_) => {}
                 Err(e) => listing.unreadable.push((name, e)),
@@ -736,7 +998,7 @@ impl LayerStore for GitLayerStore {
         }
         match self.repo.transact(&edits)? {
             RefSwap::Done => {
-                self.cache().insert(commit, Stored::Live(stored.clone()));
+                self.cache().insert(commit, Stored::Live(Box::new(stored.clone())));
                 Ok(stored)
             }
             RefSwap::Conflict => {
@@ -856,7 +1118,64 @@ mod tests {
             spec_base: Some("xxh3:0123456789abcdef".to_owned()),
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_005_000,
+            narration: Narration::default(),
             version: 3,
+        }
+    }
+
+    fn narrated_record() -> LayerRecord {
+        let annotation = |raw: &str, anchor, kind, severity, status, created_at| Annotation {
+            id: id(raw),
+            anchor,
+            kind,
+            severity,
+            status,
+            status_by: match status {
+                AnnotationStatus::Open => None,
+                AnnotationStatus::Resolved => Some("triager".to_owned()),
+                AnnotationStatus::Dismissed => Some("agent-1".to_owned()),
+            },
+            text: format!("text of {raw}\nsecond line"),
+            author: "reviewer".to_owned(),
+            created_at,
+            updated_at: created_at + 1,
+        };
+        LayerRecord {
+            narration: Narration {
+                description: Some(Description {
+                    text: "Adds a cache in front of the database.".to_owned(),
+                    author: "agent-1".to_owned(),
+                    updated_at: 1_700_000_004_000,
+                    changes_digest: "xxh3:00000000000000ff".to_owned(),
+                }),
+                annotations: vec![
+                    annotation(
+                        "a1",
+                        Anchor::Layer,
+                        AnnotationKind::Question,
+                        AnnotationSeverity::Info,
+                        AnnotationStatus::Open,
+                        1_700_000_001_000,
+                    ),
+                    annotation(
+                        "a2",
+                        Anchor::Node(id("cache")),
+                        AnnotationKind::Gap,
+                        AnnotationSeverity::Must,
+                        AnnotationStatus::Resolved,
+                        1_700_000_002_000,
+                    ),
+                    annotation(
+                        "a3",
+                        Anchor::Edge(id("e2")),
+                        AnnotationKind::Risk,
+                        AnnotationSeverity::Should,
+                        AnnotationStatus::Dismissed,
+                        1_700_000_003_000,
+                    ),
+                ],
+            },
+            ..golden_record()
         }
     }
 
@@ -871,6 +1190,125 @@ mod tests {
         let golden = include_str!("../../tests/golden/record-v1.json");
         let read = record_from_files("feat/x", golden.as_bytes(), Some(b"# Spec\n".to_vec())).expect("decode");
         assert_eq!(read, golden_record());
+    }
+
+    #[test]
+    fn test_record_to_json_matches_the_golden_v2_file() {
+        let json = record_to_json(&narrated_record()).expect("encode");
+        assert_eq!(json, include_str!("../../tests/golden/record-v2.json"), "the record.json of version 2 changed");
+    }
+
+    #[test]
+    fn test_record_from_files_reads_the_golden_v2_file() {
+        let golden = include_str!("../../tests/golden/record-v2.json");
+        let read = record_from_files("feat/x", golden.as_bytes(), Some(b"# Spec\n".to_vec())).expect("decode");
+        assert_eq!(read, narrated_record());
+    }
+
+    #[test]
+    fn test_record_to_json_omits_empty_narration_and_stays_version_1() {
+        let json = record_to_json(&golden_record()).expect("encode");
+        assert!(!json.contains("description") && !json.contains("annotations"), "{json}");
+        assert!(json.contains("\"version\": 1,"), "{json}");
+        let only_description = LayerRecord {
+            narration: Narration { annotations: Vec::new(), ..narrated_record().narration },
+            ..golden_record()
+        };
+        assert!(record_to_json(&only_description).expect("encode").contains("\"version\": 2,"));
+    }
+
+    #[test]
+    fn test_record_from_files_version_contract_table() {
+        let golden: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/golden/record-v2.json")).expect("json");
+        let plain: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/golden/record-v1.json")).expect("json");
+        let versioned = |base: &serde_json::Value, version: u64| {
+            let mut value = base.clone();
+            value["version"] = version.into();
+            serde_json::to_vec(&value).expect("json")
+        };
+        assert!(record_from_files("feat/x", &versioned(&plain, 1), None).is_ok());
+        assert!(record_from_files("feat/x", &versioned(&plain, 2), None).is_ok(), "version 2 may be empty");
+        assert!(record_from_files("feat/x", &versioned(&golden, 2), None).is_ok());
+        let v1_with_narration = record_from_files("feat/x", &versioned(&golden, 1), None);
+        assert!(matches!(v1_with_narration, Err(Error::CorruptRecord { .. })), "{v1_with_narration:?}");
+        for version in [0, 3] {
+            let result = record_from_files("feat/x", &versioned(&golden, version), None);
+            assert!(matches!(result, Err(Error::UnsupportedRecord { version: v, .. }) if v == version), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn test_record_from_files_refuses_bad_narration() {
+        let golden: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/golden/record-v2.json")).expect("json");
+        let annotation = |index: usize| golden["annotations"][index].clone();
+        let with = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut value = golden.clone();
+            edit(&mut value);
+            serde_json::to_vec(&value).expect("json")
+        };
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("unknown record field", with(&|v| v["extra"] = true.into())),
+            ("unknown description field", with(&|v| v["description"]["extra"] = 1.into())),
+            ("unknown annotation field", with(&|v| v["annotations"][0]["extra"] = 1.into())),
+            ("unknown anchor field", with(&|v| v["annotations"][1]["anchor"]["extra"] = 1.into())),
+            ("duplicate id", with(&|v| v["annotations"][1] = annotation(0))),
+            ("invalid id", with(&|v| v["annotations"][0]["id"] = "../x".into())),
+            ("bad kind", with(&|v| v["annotations"][0]["kind"] = "idea".into())),
+            ("bad severity", with(&|v| v["annotations"][0]["severity"] = "Must".into())),
+            ("bad status", with(&|v| v["annotations"][0]["status"] = "done".into())),
+            ("bad anchor type", with(&|v| v["annotations"][0]["anchor"] = serde_json::json!({"type": "machine"}))),
+            ("node anchor without id", with(&|v| v["annotations"][0]["anchor"] = serde_json::json!({"type": "node"}))),
+            ("annotations not a list", with(&|v| v["annotations"] = "none".into())),
+            ("blank annotation text", with(&|v| v["annotations"][0]["text"] = " \n".into())),
+            ("control character in annotation text", with(&|v| v["annotations"][0]["text"] = "a\u{1b}[2J".into())),
+            (
+                "oversize annotation text",
+                with(&|v| v["annotations"][0]["text"] = "x".repeat(STORED_TEXT_MAX_BYTES + 1).into()),
+            ),
+            ("blank description", with(&|v| v["description"]["text"] = "".into())),
+            ("control character in description", with(&|v| v["description"]["text"] = "a\u{7}".into())),
+            (
+                "oversize description",
+                with(&|v| v["description"]["text"] = "x".repeat(STORED_TEXT_MAX_BYTES + 1).into()),
+            ),
+            ("blank status_by", with(&|v| v["annotations"][1]["status_by"] = " ".into())),
+            ("multi-line status_by", with(&|v| v["annotations"][1]["status_by"] = "a\nb".into())),
+            ("blank author", with(&|v| v["annotations"][0]["author"] = " ".into())),
+            ("multi-line author", with(&|v| v["annotations"][0]["author"] = "a\nb".into())),
+            ("oversize author", with(&|v| v["description"]["author"] = "a".repeat(STORED_AUTHOR_MAX_CHARS + 1).into())),
+            (
+                "too many annotations",
+                with(&|v| {
+                    v["annotations"] = (0..=STORED_ANNOTATIONS_MAX)
+                        .map(|n| {
+                            let mut annotation = annotation(0);
+                            annotation["id"] = format!("a{n}").into();
+                            annotation
+                        })
+                        .collect::<Vec<_>>()
+                        .into();
+                }),
+            ),
+        ];
+        for (why, json) in cases {
+            let result = record_from_files("feat/x", &json, None);
+            assert!(matches!(result, Err(Error::CorruptRecord { .. })), "{why}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn test_changes_digest_follows_the_changes() {
+        let digest = changes_digest(&golden_record().changes).expect("digest");
+        assert_eq!(digest, "xxh3:d3ffdb46ba6dcc72", "the wire form of the golden record's changes moved");
+        assert_eq!(digest, changes_digest(&golden_record().changes).expect("digest"));
+        assert!(digest.starts_with("xxh3:") && digest.len() == 5 + 16, "{digest}");
+        let mut other = golden_record().changes;
+        other.remove(&Ref::Edge(id("e1")));
+        assert_ne!(digest, changes_digest(&other).expect("digest"));
+        assert_ne!(digest, changes_digest(&Diff::new()).expect("digest"));
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {

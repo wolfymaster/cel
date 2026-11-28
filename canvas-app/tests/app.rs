@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use canvas_app::{
-    App, AppChange, AppConfig, ChangeStatus, Error, FactSource, InMemoryLayerStore, LayerListing, LayerOrigin,
-    LayerRecord, LayerSeed, LayerStore, ModelSource, NeverMerged, Pruned, SearchField,
+    Anchor, AnnotationKind, AnnotationSeverity, AnnotationStatus, App, AppChange, AppConfig, ChangeStatus, Error,
+    FactSource, InMemoryLayerStore, LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, ModelSource,
+    NarrationField, NeverMerged, NewAnnotation, Pruned, SearchField,
 };
 use canvas_core::{LifecycleEvent as E, LifecycleState as S, Op, Ref};
 use common::*;
@@ -115,6 +116,7 @@ fn test_store_put_version_rules() {
         origin: LayerOrigin::Draft,
         created_at: 0,
         updated_at: 0,
+        narration: Default::default(),
         version,
     };
     store.put(record("a", 0)).expect("new");
@@ -163,12 +165,22 @@ fn test_create_layer_duplicate_and_bad_name() {
     assert!(matches!(h.app.create_layer("../x"), Err(Error::InvalidLayerName { .. })));
 }
 
+fn narration_config(change: impl FnOnce(&mut canvas_app::NarrationLimits)) -> AppConfig {
+    let mut config = AppConfig::default();
+    change(&mut config.narration);
+    config
+}
+
 #[test]
 fn test_new_rejects_invalid_config() {
     let cases = [
         AppConfig { event_capacity: 0, ..AppConfig::default() },
         AppConfig { search_limit: 0, ..AppConfig::default() },
         AppConfig { git_timeout: std::time::Duration::ZERO, ..AppConfig::default() },
+        narration_config(|l| l.max_description_bytes = 0),
+        narration_config(|l| l.max_annotation_bytes = 0),
+        narration_config(|l| l.max_annotations_per_layer = 0),
+        narration_config(|l| l.max_author_chars = 0),
     ];
     for config in cases {
         let result = App::new(
@@ -764,4 +776,496 @@ fn test_load_read_only_layer_makes_a_branch_layer_that_refuses_edits_whatever_it
     h.app.load_read_only_layer("feat", &branch, &LayerSeed::default()).expect("branch layer");
     assert!(!h.app.is_editable("feat").expect("editable"));
     assert_eq!(h.store.get("feat").expect("get").expect("some").origin, LayerOrigin::Branch);
+}
+
+fn note(anchor: Anchor, text: &str) -> NewAnnotation {
+    NewAnnotation {
+        anchor,
+        kind: AnnotationKind::Gap,
+        severity: AnnotationSeverity::Should,
+        text: text.to_owned(),
+        author: "reviewer".to_owned(),
+    }
+}
+
+#[test]
+fn test_set_layer_description_stores_and_reads_it_back() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    h.clock.set(5_000);
+    let view = h.app.set_layer_description("l", "Adds a cache.\nSecond line.", "agent-1").expect("set");
+    let shown = view.description.expect("description");
+    assert!(!shown.stale);
+    assert_eq!(
+        (shown.description.text.as_str(), shown.description.author.as_str(), shown.description.updated_at),
+        ("Adds a cache.\nSecond line.", "agent-1", 5_000)
+    );
+    assert_eq!(h.app.narration("l").expect("read").description, Some(shown));
+    assert!(h.app.narration("l").expect("read").annotations.is_empty());
+}
+
+#[test]
+fn test_set_layer_description_refuses_bad_input_and_unknown_layers() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    let long = "x".repeat(AppConfig::default().narration.max_description_bytes + 1);
+    for (text, author) in [("", "a"), ("  ", "a"), ("ok\u{7}", "a"), (long.as_str(), "a"), ("ok", ""), ("ok", "a\nb")] {
+        let err = h.app.set_layer_description("l", text, author).expect_err("refused");
+        assert!(
+            matches!(
+                err,
+                Error::EmptyNarrationText { .. }
+                    | Error::NarrationControlChar { .. }
+                    | Error::NarrationTextTooLong { .. }
+            ),
+            "{err:?}"
+        );
+    }
+    assert_eq!(h.app.narration("l").expect("read").description, None);
+    assert!(matches!(h.app.set_layer_description("nope", "t", "a"), Err(Error::UnknownLayer(n)) if n == "nope"));
+    assert!(matches!(h.app.narration("nope"), Err(Error::UnknownLayer(_))));
+}
+
+#[test]
+fn test_description_goes_stale_only_when_the_branch_changes() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    h.app.set_layer_description("l", "Adds n1.", "agent").expect("set");
+    let stale = || h.app.narration("l").expect("read").description.expect("description").stale;
+    assert!(!stale());
+
+    h.app.apply_ops("l", &[add_node_op("n1")]).expect("edit");
+    assert!(stale(), "the layer changed after the description was written");
+
+    h.app.set_layer_description("l", "Adds n1.", "agent").expect("rewrite");
+    assert!(!stale());
+    h.app.generate_spec("l").expect("spec");
+    assert!(!stale(), "a spec is not a change to the branch");
+
+    let mut branch = h.app.base();
+    branch.nodes.insert(id("n2"), node("n2", "service", None, &[]));
+    h.app.replace_layer_model("l", &branch).expect("replace");
+    assert!(stale(), "replace_layer_model changed the branch");
+    h.app.set_layer_description("l", "Adds n2.", "agent").expect("rewrite");
+    h.app.replace_layer_model("l", &branch).expect("same model again");
+    assert!(!stale(), "replacing with the same model is not a change");
+}
+
+#[test]
+fn test_annotate_adds_open_annotations_in_creation_order() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    h.clock.set(3_000);
+    let first = h.app.annotate("l", note(Anchor::Layer, "second by time")).expect("annotate");
+    h.clock.set(2_000);
+    let second = h.app.annotate("l", note(Anchor::Node(id("api")), "first by time")).expect("annotate");
+    assert_eq!((first.status, first.created_at, first.updated_at), (AnnotationStatus::Open, 3_000, 3_000));
+    assert_ne!(first.id, second.id);
+    let texts: Vec<_> =
+        h.app.narration("l").expect("read").annotations.into_iter().map(|a| a.annotation.text).collect();
+    assert_eq!(texts, ["first by time", "second by time"]);
+}
+
+#[test]
+fn test_annotate_works_on_branch_layers_in_every_state() {
+    let h = harness();
+    let mut branch = h.app.base();
+    branch.nodes.insert(id("n1"), node("n1", "service", None, &[]));
+    h.app.load_read_only_layer("b", &branch, &LayerSeed::default()).expect("branch layer");
+    assert!(!h.app.is_editable("b").expect("editable"));
+    for state in [S::Drafting, S::Proposed, S::Approved, S::Implementing, S::InReview, S::Merged, S::Abandoned] {
+        set_state(&h, "b", state);
+        h.app
+            .annotate("b", note(Anchor::Node(id("n1")), "still commentary"))
+            .unwrap_or_else(|e| panic!("{state}: {e}"));
+        h.app.set_layer_description("b", "text", "a").unwrap_or_else(|e| panic!("{state}: {e}"));
+    }
+    assert_eq!(h.app.narration("b").expect("read").annotations.len(), 7);
+}
+
+#[test]
+fn test_annotate_validates_the_anchor_against_base_and_branch() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    h.app.apply_ops("l", &[add_node_op("n1")]).expect("edit");
+    let accepted = [Anchor::Layer, Anchor::Node(id("api")), Anchor::Edge(id("e1")), Anchor::Node(id("n1"))];
+    for anchor in accepted {
+        h.app.annotate("l", note(anchor.clone(), "ok")).unwrap_or_else(|e| panic!("{anchor}: {e}"));
+    }
+    for anchor in
+        [Anchor::Node(id("ghost")), Anchor::Edge(id("ghost")), Anchor::Edge(id("api")), Anchor::Node(id("e1"))]
+    {
+        let err = h.app.annotate("l", note(anchor.clone(), "no")).expect_err("refused");
+        assert!(matches!(err, Error::UnknownAnchor { anchor: ref got, .. } if *got == anchor), "{err:?}");
+    }
+    assert_eq!(h.app.narration("l").expect("read").annotations.len(), 4, "refusals store nothing");
+}
+
+#[test]
+fn test_annotate_refuses_past_the_count_limit() {
+    let narration = canvas_app::NarrationLimits { max_annotations_per_layer: 2, ..Default::default() };
+    let store = Arc::new(InMemoryLayerStore::new());
+    let app = App::new(
+        store,
+        Arc::new(NeverMerged),
+        FakeClock::default(),
+        CountingEntropy(0),
+        AppConfig { narration, ..AppConfig::default() },
+    )
+    .expect("app");
+    app.create_layer("l").expect("create");
+    for _ in 0..2 {
+        app.annotate("l", note(Anchor::Layer, "t")).expect("within the limit");
+    }
+    let err = app.annotate("l", note(Anchor::Layer, "t")).expect_err("over");
+    assert!(matches!(err, Error::TooManyAnnotations { limit: 2, .. }), "{err:?}");
+    assert_eq!(app.narration("l").expect("read").annotations.len(), 2);
+}
+
+#[test]
+fn test_annotate_refuses_bad_text_and_authors() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    let bad_author = NewAnnotation { author: " ".to_owned(), ..note(Anchor::Layer, "t") };
+    assert!(matches!(
+        h.app.annotate("l", bad_author),
+        Err(Error::EmptyNarrationText { field: NarrationField::Author })
+    ));
+    assert!(matches!(h.app.annotate("l", note(Anchor::Layer, " ")), Err(Error::EmptyNarrationText { .. })));
+    let long = "x".repeat(AppConfig::default().narration.max_annotation_bytes + 1);
+    assert!(matches!(h.app.annotate("l", note(Anchor::Layer, &long)), Err(Error::NarrationTextTooLong { .. })));
+    assert!(matches!(h.app.annotate("nope", note(Anchor::Layer, "t")), Err(Error::UnknownLayer(_))));
+}
+
+#[test]
+fn test_set_annotation_status_resolves_dismisses_and_reopens() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    h.clock.set(2_000);
+    let created = h.app.annotate("l", note(Anchor::Layer, "t")).expect("annotate");
+    assert_eq!(created.status_by, None, "nobody changed it yet");
+    h.clock.set(9_000);
+    for (status, by) in [
+        (AnnotationStatus::Resolved, "reviewer"),
+        (AnnotationStatus::Dismissed, "lead"),
+        (AnnotationStatus::Open, "reviewer"),
+    ] {
+        let changed = h.app.set_annotation_status("l", &created.id, status, by).expect("status");
+        assert_eq!((changed.status, changed.created_at, changed.updated_at), (status, 2_000, 9_000));
+        assert_eq!(changed.status_by.as_deref(), Some(by));
+        assert_eq!(h.app.narration("l").expect("read").annotations[0].annotation, changed);
+    }
+    let ghost = id("ghost");
+    let err = h.app.set_annotation_status("l", &ghost, AnnotationStatus::Resolved, "a").expect_err("unknown");
+    assert!(matches!(err, Error::UnknownAnnotation { id: ref got, .. } if *got == ghost), "{err:?}");
+    let err = h.app.set_annotation_status("l", &created.id, AnnotationStatus::Resolved, "").expect_err("author");
+    assert!(
+        matches!(
+            err,
+            Error::NarrationTextTooLong { .. } | Error::EmptyNarrationText { .. } | Error::NarrationControlChar { .. }
+        ),
+        "{err:?}"
+    );
+    assert!(matches!(
+        h.app.set_annotation_status("nope", &created.id, AnnotationStatus::Open, "a"),
+        Err(Error::UnknownLayer(_))
+    ));
+}
+
+#[test]
+fn test_annotation_is_orphaned_after_its_element_leaves_the_layer() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    h.app.apply_ops("l", &[add_node_op("n1")]).expect("edit");
+    h.app.annotate("l", note(Anchor::Node(id("n1")), "added")).expect("annotate");
+    h.app.annotate("l", note(Anchor::Node(id("db")), "base node")).expect("annotate");
+    let orphaned =
+        || -> Vec<bool> { h.app.narration("l").expect("read").annotations.iter().map(|a| a.orphaned).collect() };
+    assert_eq!(orphaned(), [false, false]);
+
+    h.app.apply_ops("l", &[Op::RemoveNode { id: id("n1") }]).expect("remove the added node");
+    assert_eq!(orphaned(), [true, false], "n1 is in neither the base nor the branch now");
+
+    h.app.apply_ops("l", &[Op::RemoveEdge { id: id("e1") }, Op::RemoveEdge { id: id("e2") }]).expect("edit");
+    h.app.apply_ops("l", &[Op::RemoveNode { id: id("db") }]).expect("a layer removes a base node");
+    assert_eq!(orphaned(), [true, false], "a node the layer removes is still in the base");
+}
+
+#[test]
+fn test_narration_survives_replace_layer_model_and_a_seeded_branch_layer() {
+    let h = harness();
+    let mut branch = h.app.base();
+    branch.nodes.insert(id("n1"), node("n1", "service", None, &[]));
+    h.app.load_read_only_layer("origin/feat", &branch, &LayerSeed::default()).expect("load");
+    h.app.set_layer_description("origin/feat", "From a teammate.", "mate").expect("describe");
+    let note_id = h.app.annotate("origin/feat", note(Anchor::Node(id("n1")), "t")).expect("annotate").id;
+
+    branch.nodes.insert(id("n2"), node("n2", "service", None, &[]));
+    h.app.replace_layer_model("origin/feat", &branch).expect("replace");
+    let kept = h.app.narration("origin/feat").expect("read");
+    assert_eq!(kept.annotations.len(), 1);
+    assert!(kept.description.expect("description").stale);
+
+    let siblings = ["origin/feat".to_owned()];
+    h.app
+        .load_read_only_layer("feat", &branch, &LayerSeed { siblings: &siblings, fetched_branch: None })
+        .expect("seed");
+    let seeded = h.app.narration("feat").expect("read");
+    assert_eq!(seeded.annotations[0].annotation.id, note_id);
+    assert_eq!(seeded.description.expect("description").description.text, "From a teammate.");
+}
+
+#[test]
+fn test_narration_survives_a_restart_with_a_persistent_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let open = || {
+        let store = canvas_app::FileLayerStore::new(
+            dir.path().join("layers"),
+            &canvas_app::StoreConfig::default(),
+            canvas_app::Services::system().expect("services"),
+        );
+        let app = App::new(
+            Arc::new(store),
+            Arc::new(NeverMerged),
+            FakeClock::default(),
+            CountingEntropy(0),
+            AppConfig::default(),
+        )
+        .expect("app");
+        app.set_base(base_model()).expect("base");
+        app
+    };
+    let before = {
+        let app = open();
+        app.create_layer("l").expect("create");
+        app.set_layer_description("l", "Persistent.", "agent").expect("describe");
+        app.annotate("l", note(Anchor::Edge(id("e1")), "kept")).expect("annotate");
+        app.narration("l").expect("read")
+    };
+    assert_eq!(open().narration("l").expect("read after restart"), before);
+}
+
+#[test]
+fn test_narration_writes_emit_one_event_and_leave_the_spec_fresh() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    h.app.generate_spec("l").expect("spec");
+    let mut events = h.app.subscribe();
+    let before = h.app.layer("l").expect("layer");
+
+    h.app.set_layer_description("l", "t", "a").expect("describe");
+    let annotation = h.app.annotate("l", note(Anchor::Layer, "t")).expect("annotate");
+    h.app.set_annotation_status("l", &annotation.id, AnnotationStatus::Resolved, "a").expect("status");
+
+    for expected_version in [before.version + 1, before.version + 2, before.version + 3] {
+        let event = events.try_recv().expect("an event per write");
+        assert_eq!(
+            (event.layer.as_deref(), event.version, event.change),
+            (Some("l"), Some(expected_version), AppChange::NarrationChanged)
+        );
+    }
+    assert!(events.try_recv().is_err(), "no event for the reads");
+    let after = h.app.layer("l").expect("layer");
+    assert!(after.has_spec, "narration does not stale the spec");
+    assert_eq!((after.updated_at, after.change_count), (before.updated_at, before.change_count));
+}
+
+fn racing_app(
+    conflicts: usize,
+    rival: impl Fn(&mut LayerRecord) + Send + Sync + 'static,
+) -> (TestApp, Arc<racing_layers::RacingLayers>) {
+    let store: Arc<dyn LayerStore> = Arc::new(InMemoryLayerStore::new());
+    let racing = Arc::new(racing_layers::RacingLayers::new(store, conflicts, rival));
+    let clock = FakeClock::default();
+    clock.set(1_000);
+    let shared: Arc<dyn LayerStore> = racing.clone();
+    let app = App::new(shared, Arc::new(NeverMerged), clock, CountingEntropy(0), AppConfig::default()).expect("app");
+    app.set_base(base_model()).expect("base");
+    app.create_layer("l").expect("create");
+    (app, racing)
+}
+
+fn bump(record: &mut LayerRecord) {
+    record.updated_at += 1;
+}
+
+#[test]
+fn test_narration_write_retries_a_lost_race() {
+    let (app, racing) = racing_app(1, bump);
+    let mut events = app.subscribe();
+    let before = app.layer("l").expect("layer");
+    let annotation = app.annotate("l", note(Anchor::Layer, "t")).expect("lands after one retry");
+    let after = app.layer("l").expect("layer");
+    assert_eq!(after.version, before.version + 2, "the rival's write and ours");
+    assert_eq!(racing.puts_seen(), 2);
+    assert_eq!(app.narration("l").expect("read").annotations[0].annotation, annotation);
+    assert_eq!(events.try_recv().expect("one event").version, Some(after.version));
+    assert!(events.try_recv().is_err(), "the lost attempt announced nothing");
+}
+
+#[test]
+fn test_narration_write_gives_up_with_stale_version_after_its_attempts() {
+    let attempts = AppConfig::default().narration.write_attempts;
+    let (app, racing) = racing_app(attempts, bump);
+    let mut events = app.subscribe();
+    let err = app.annotate("l", note(Anchor::Layer, "t")).expect_err("every attempt lost");
+    assert!(matches!(err, Error::StaleVersion { .. }), "{err:?}");
+    assert_eq!(racing.puts_seen(), attempts);
+    assert!(app.narration("l").expect("read").annotations.is_empty(), "nothing half-written");
+    assert!(events.try_recv().is_err());
+
+    let (app, _) = racing_app(attempts - 1, bump);
+    app.annotate("l", note(Anchor::Layer, "t")).expect("the last attempt wins");
+}
+
+#[test]
+fn test_narration_retry_recomputes_the_edit_from_the_fresh_record() {
+    let (app, racing) = racing_app(0, |record| record.changes = canvas_core::Diff::new());
+    app.apply_ops("l", &[add_node_op("n1")]).expect("edit");
+    racing.arm(1);
+    app.set_layer_description("l", "adds n1", "agent").expect("describe");
+    let view = app.narration("l").expect("read");
+    assert!(!view.description.expect("description").stale, "digest taken from the record the write landed on");
+    assert_eq!(app.layer("l").expect("layer").change_count, 0, "the rival's change survived");
+}
+
+#[test]
+fn test_set_layer_description_with_the_same_text_is_a_no_op_until_it_goes_stale() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    h.app.set_layer_description("l", "same", "agent").expect("describe");
+    let mut events = h.app.subscribe();
+    let version = h.app.layer("l").expect("layer").version;
+    h.clock.set(5_000);
+
+    let again = h.app.set_layer_description("l", "same", "agent").expect("describe again");
+    assert_eq!(h.app.layer("l").expect("layer").version, version, "nothing written");
+    assert_eq!(again.description.expect("description").description.updated_at, 1_000);
+    assert!(events.try_recv().is_err(), "nothing announced");
+
+    h.app.set_layer_description("l", "same", "someone else").expect("another author");
+    h.app.set_layer_description("l", "other", "someone else").expect("another text");
+    assert_eq!(h.app.layer("l").expect("layer").version, version + 2);
+
+    h.app.apply_ops("l", &[add_node_op("n1")]).expect("edit makes it stale");
+    let version = h.app.layer("l").expect("layer").version;
+    let fresh = h.app.set_layer_description("l", "other", "someone else").expect("restate");
+    assert_eq!(h.app.layer("l").expect("layer").version, version + 1, "a stale description is rewritten");
+    assert!(!fresh.description.expect("description").stale);
+}
+
+#[test]
+fn test_set_annotation_status_to_the_same_status_is_a_no_op() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    let created = h.app.annotate("l", note(Anchor::Layer, "t")).expect("annotate");
+    let first = h.app.set_annotation_status("l", &created.id, AnnotationStatus::Resolved, "ann").expect("resolve");
+    let mut events = h.app.subscribe();
+    let version = h.app.layer("l").expect("layer").version;
+    h.clock.set(9_000);
+
+    let again = h.app.set_annotation_status("l", &created.id, AnnotationStatus::Resolved, "bob").expect("again");
+    assert_eq!(again, first, "who and when stay as they were");
+    assert_eq!(h.app.layer("l").expect("layer").version, version);
+    assert!(events.try_recv().is_err());
+    let open = h.app.set_annotation_status("l", &created.id, AnnotationStatus::Open, "bob").expect("not a no-op");
+    assert_eq!((open.status_by.as_deref(), open.updated_at), (Some("bob"), 9_000));
+}
+
+#[test]
+fn test_annotate_validates_before_reading_the_store_or_drawing_an_id() {
+    let h = harness();
+    let first_id = || harness().app.next_id().expect("id");
+    let blank = NewAnnotation { text: " ".to_owned(), ..note(Anchor::Layer, "t") };
+    let err = h.app.annotate("no-such-layer", blank).expect_err("refused");
+    assert!(matches!(err, Error::EmptyNarrationText { field: NarrationField::Annotation }), "{err:?}");
+    let err = h.app.set_layer_description("no-such-layer", "", "a").expect_err("refused");
+    assert!(matches!(err, Error::EmptyNarrationText { .. }), "{err:?}");
+    assert_eq!(h.app.next_id().expect("id"), first_id(), "a refused annotation draws no id");
+}
+
+#[test]
+fn test_layer_info_summarizes_narration_without_reading_it() {
+    let h = harness();
+    let bare = h.app.create_layer("l").expect("create");
+    assert_eq!((bare.open_annotations, bare.highest_open_severity, bare.description_stale), (0, None, None));
+
+    let with_severity = |severity, text: &str| NewAnnotation { severity, ..note(Anchor::Layer, text) };
+    h.app.set_layer_description("l", "d", "a").expect("describe");
+    h.app.annotate("l", with_severity(AnnotationSeverity::Info, "i")).expect("annotate");
+    let must = h.app.annotate("l", with_severity(AnnotationSeverity::Must, "m")).expect("annotate");
+    h.app.annotate("l", with_severity(AnnotationSeverity::Should, "s")).expect("annotate");
+    let info = h.app.layer("l").expect("layer");
+    assert_eq!(
+        (info.open_annotations, info.highest_open_severity, info.description_stale),
+        (3, Some(AnnotationSeverity::Must), Some(false))
+    );
+
+    h.app.set_annotation_status("l", &must.id, AnnotationStatus::Resolved, "a").expect("resolve");
+    h.app.apply_ops("l", &[add_node_op("n1")]).expect("edit");
+    let info = h.app.layers().expect("layers").remove(0);
+    assert_eq!(
+        (info.open_annotations, info.highest_open_severity, info.description_stale),
+        (2, Some(AnnotationSeverity::Should), Some(true))
+    );
+}
+
+#[test]
+fn test_load_read_only_layer_over_a_moved_branch_keeps_narration_and_stales_the_description() {
+    let h = harness();
+    let mut branch = h.app.base();
+    branch.nodes.insert(id("n1"), node("n1", "service", None, &[]));
+    h.app.load_read_only_layer("origin/feat", &branch, &LayerSeed::default()).expect("load");
+    h.app.set_layer_description("origin/feat", "Adds n1.", "mate").expect("describe");
+    let annotation = h.app.annotate("origin/feat", note(Anchor::Node(id("n1")), "t")).expect("annotate");
+    assert_eq!(h.app.layer("origin/feat").expect("layer").description_stale, Some(false));
+
+    branch.nodes.insert(id("n2"), node("n2", "service", None, &[]));
+    let info = h.app.load_read_only_layer("origin/feat", &branch, &LayerSeed::default()).expect("branch moved");
+    assert_eq!((info.change_count, info.description_stale, info.open_annotations), (2, Some(true), 1));
+    let view = h.app.narration("origin/feat").expect("read");
+    assert_eq!(view.annotations[0].annotation, annotation);
+    assert!(view.description.expect("description").stale);
+}
+
+#[test]
+fn test_two_apps_over_one_file_store_both_land_their_annotations() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let open = |seed: u8| {
+        let store = canvas_app::FileLayerStore::new(
+            dir.path().join("layers"),
+            &canvas_app::StoreConfig::default(),
+            canvas_app::Services::system().expect("services"),
+        );
+        let app = App::new(
+            Arc::new(store),
+            Arc::new(NeverMerged),
+            FakeClock::default(),
+            CountingEntropy(seed),
+            AppConfig::default(),
+        )
+        .expect("app");
+        app.set_base(base_model()).expect("base");
+        app
+    };
+    // Entropy is random in production; counting generators need distinct seeds to not collide.
+    let (first, second) = (open(0), open(100));
+    first.create_layer("l").expect("create");
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for (app, text) in [(&first, "from first"), (&second, "from second")] {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                app.annotate("l", note(Anchor::Layer, text)).expect("lands, retrying a lost race");
+            });
+        }
+    });
+    first.annotate("l", note(Anchor::Layer, "again from first")).expect("annotate");
+    second.annotate("l", note(Anchor::Layer, "again from second")).expect("annotate");
+    let texts: BTreeSet<String> =
+        open(200).narration("l").expect("read").annotations.into_iter().map(|a| a.annotation.text).collect();
+    let want: BTreeSet<String> =
+        ["from first", "from second", "again from first", "again from second"].into_iter().map(str::to_owned).collect();
+    assert_eq!(texts, want, "nothing lost");
 }

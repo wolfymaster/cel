@@ -123,6 +123,7 @@ fn fresh(name: &str) -> LayerRecord {
         spec_base: None,
         created_at: 1_700_000_000_000,
         updated_at: 1_700_000_000_000,
+        narration: Default::default(),
         version: 0,
     }
 }
@@ -352,7 +353,7 @@ fn test_get_records_of_an_unknown_schema_or_version_are_refused_and_not_guessed(
     let store = repo.store();
     let cases = [
         ("other-schema", r#"{"schema": "something.else", "version": 1}"#),
-        ("future", r#"{"schema": "canvas.layer-record", "version": 2, "anything": true}"#),
+        ("future", r#"{"schema": "canvas.layer-record", "version": 3, "anything": true}"#),
     ];
     for (name, json) in cases {
         repo.plant(&format!("refs/canvas/drafts/{name}"), json);
@@ -376,7 +377,7 @@ fn test_list_reports_unreadable_records_next_to_the_good_ones() {
     let repo = Repo::new();
     let store = repo.store();
     store.put(fresh("good")).expect("put");
-    repo.plant("refs/canvas/drafts/future", r#"{"schema": "canvas.layer-record", "version": 2}"#);
+    repo.plant("refs/canvas/drafts/future", r#"{"schema": "canvas.layer-record", "version": 3}"#);
     repo.plant("refs/canvas/drafts/garbage", "not json");
     repo.git(&["update-ref", "refs/canvas/remotes/origin/drafts/caf\u{e9}", "main"]);
 
@@ -759,11 +760,11 @@ fn test_live_repo_app_warns_once_about_an_unreadable_layer_record() {
     let repo = Repo::new();
     let (app, mut watcher) = start(&repo, git_config());
     app.create_layer("good").expect("draft");
-    repo.plant("refs/canvas/drafts/future", r#"{"schema": "canvas.layer-record", "version": 2}"#);
+    repo.plant("refs/canvas/drafts/future", r#"{"schema": "canvas.layer-record", "version": 3}"#);
 
     let report = watcher.refresh(&app).expect("refresh");
     assert_eq!(report.warnings.len(), 1, "{report:?}");
-    assert!(report.warnings[0].contains("future") && report.warnings[0].contains("version 2"), "{report:?}");
+    assert!(report.warnings[0].contains("future") && report.warnings[0].contains("version 3"), "{report:?}");
     assert!(watcher.refresh(&app).expect("refresh").warnings.is_empty());
     assert_eq!(app.layers().expect("layers").len(), 1, "the good layer is still served");
     assert_eq!(app.unreadable_layers().expect("unreadable")[0].0, "future");
@@ -894,4 +895,47 @@ fn test_remove_branch_does_not_tombstone_a_draft_created_after_the_branch_layer_
 
     assert!(matches!(store.remove_branch("x"), Err(Error::LayerExists(_))));
     assert_eq!(store.get("x").expect("get"), Some(draft));
+}
+
+#[test]
+fn test_two_apps_over_one_git_store_both_land_their_annotations() {
+    use canvas_app::{Anchor, AnnotationKind, AnnotationSeverity, App, NeverMerged, NewAnnotation};
+
+    let repo = Repo::new();
+    // Entropy is random in production; counting generators need distinct seeds to not collide.
+    let open = |seed: u8| {
+        let app = App::new(
+            Arc::new(repo.store()),
+            Arc::new(NeverMerged),
+            FakeClock::default(),
+            CountingEntropy(seed),
+            AppConfig::default(),
+        )
+        .expect("app");
+        app.set_base(base_model()).expect("base");
+        app
+    };
+    let (first, second) = (open(0), open(100));
+    first.create_layer("l").expect("create");
+    let barrier = Barrier::new(2);
+    std::thread::scope(|scope| {
+        for (app, text) in [(&first, "from first"), (&second, "from second")] {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                let note = NewAnnotation {
+                    anchor: Anchor::Layer,
+                    kind: AnnotationKind::Note,
+                    severity: AnnotationSeverity::Info,
+                    text: text.to_owned(),
+                    author: "agent".to_owned(),
+                };
+                barrier.wait();
+                app.annotate("l", note).expect("lands, retrying a lost race");
+            });
+        }
+    });
+    let mut texts: Vec<String> =
+        open(200).narration("l").expect("read").annotations.into_iter().map(|a| a.annotation.text).collect();
+    texts.sort();
+    assert_eq!(texts, ["from first", "from second"]);
 }

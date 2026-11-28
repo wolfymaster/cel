@@ -65,12 +65,23 @@ pub enum Error {
     Usage(String),
     #[error("{0}")]
     Refused(String),
+    #[error("canvas server refused it: {}: {}", crate::narrate::sanitize(.code), crate::narrate::sanitize(.message))]
+    ServerRefused { code: String, message: String },
     #[error(transparent)]
     ServerConfig(#[from] canvas_server::ConfigError),
     #[error(transparent)]
     Logging(#[from] canvas_server::LoggingError),
     #[error(transparent)]
     Server(#[from] canvas_server::ServerError),
+    #[error("cannot reach the canvas server at {url}: {reason}")]
+    ServerUnreachable { url: String, reason: String },
+    #[error("canvas server: {0}")]
+    ServerProtocol(String),
+    #[error(
+        "canvas server did not answer {tool} in time; the change may already be applied, \
+         so check with `canvas annotations <layer>` before trying again"
+    )]
+    ServerTimeout { tool: &'static str },
     #[error("cannot start the async runtime: {0}")]
     Runtime(#[source] io::Error),
 }
@@ -82,7 +93,7 @@ impl Error {
     pub fn exit_code(&self) -> u8 {
         use canvas_app::Error as App;
         match self {
-            Error::AlreadyExists(_) | Error::Refused(_) => EXIT_FINDINGS,
+            Error::AlreadyExists(_) | Error::Refused(_) | Error::ServerRefused { .. } => EXIT_FINDINGS,
             Error::App(
                 App::StalePush { .. }
                 | App::UnresolvedConflicts { .. }

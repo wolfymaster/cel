@@ -9,7 +9,7 @@
       "symbol": "RulesState"
     }
   ],
-  "contract": "The page shell, the layers panel and the changes sidebar.",
+  "contract": "The page shell, the layers panel, and the changes sidebar with each layer's annotations block and its client-side open, resolved and all filter.",
   "id": "canvas-server-page-and-sidebar",
   "kind": "module",
   "name": "Page and sidebar",

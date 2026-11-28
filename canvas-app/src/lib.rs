@@ -17,6 +17,7 @@ mod event;
 mod facts;
 mod fsutil;
 mod namespace;
+mod narration;
 mod repo;
 mod search;
 mod source;
@@ -28,7 +29,9 @@ mod worktree;
 
 pub use app::{App, Applied, LayerInfo, RuleReport};
 pub use canvas_extract::CancelFlag;
-pub use config::{AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, RepoConfig, StoreConfig, WorktreeWatch};
+pub use config::{
+    AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, RepoConfig, StoreConfig, WorktreeWatch,
+};
 pub use diagram::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, RuleMark, area_of};
 pub use error::Error;
 pub use event::{AppChange, AppEvent};
@@ -38,6 +41,10 @@ pub use namespace::{
     CANVAS_DRAFTS_PREFIX, CANVAS_FETCH_REFSPECS, CANVAS_LAYERS_PREFIX, CANVAS_MODELS_PREFIX,
     CANVAS_REMOTE_DRAFTS_PREFIX, CANVAS_REMOTE_LAYERS_PREFIX, CANVAS_STATE_PREFIX, remote_drafts_prefix,
     remote_layers_prefix, remote_models_prefix,
+};
+pub use narration::{
+    Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, AnnotationView, Description,
+    DescriptionView, Narration, NarrationField, NarrationView, NewAnnotation,
 };
 pub use repo::{Branch, BranchListing, CanvasRef, CanvasRefKind, GitRepo, TreeEntry, TreeHash, TreeListing};
 pub use search::{SearchField, SearchHit};

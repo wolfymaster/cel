@@ -10,6 +10,7 @@ mod config;
 mod layered;
 mod layout;
 mod logging;
+mod narration;
 mod page;
 mod refresh;
 mod render;

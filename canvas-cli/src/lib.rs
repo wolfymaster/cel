@@ -14,6 +14,7 @@ pub mod facts;
 pub mod filter;
 pub mod init;
 pub mod invariants;
+pub mod narrate;
 pub mod plan;
 pub mod prompt;
 pub mod remote;
@@ -24,7 +25,7 @@ pub mod scan;
 pub mod serve;
 pub mod sync;
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 
 use canvas_app::{BranchName, Services, StoreEnv, StoreSpec};
@@ -66,6 +67,11 @@ pub fn run(
 ) -> Result<u8, Error> {
     if let Command::Schema(args) = &cli.command {
         return schema(args.kind, out);
+    }
+    if let Some(command) = cli.command.narration() {
+        let stdin = std::io::stdin();
+        let is_terminal = stdin.is_terminal();
+        return narrate::run(command, out, &mut stdin.lock(), is_terminal);
     }
     let store: Option<StoreSpec> = cli.store.as_deref().map(str::parse).transpose()?;
     if let Command::Backend { command } = &cli.command {
@@ -192,6 +198,9 @@ pub fn run(
         Command::Export(args) => remote::export(&repo, &args.dir, out, reporter),
         Command::Import(args) => remote::import(&repo, &owner, &args.dir, args.replace, out, reporter),
         Command::Schema(_) => Err(Error::InvalidConfig("schema is answered before the repository is opened".into())),
+        Command::Describe(_) | Command::Annotate(_) | Command::Annotations(_) | Command::Annotation { .. } => {
+            Err(Error::InvalidConfig("narration commands are answered before the repository is opened".into()))
+        }
     }
 }
 

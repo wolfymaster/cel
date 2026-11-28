@@ -16,6 +16,7 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::layout::{
     Bounds, Drawing, LayoutConfig, NodeBox, NodeKey, Point, Route, kind_label, label_text, name_lines,
 };
+use crate::narration::{Note, badge_markup};
 use crate::scene::{Drawn, Member, Role, Scene};
 
 pub const NODE_ID_PREFIX: &str = "n-";
@@ -103,6 +104,9 @@ pub struct Fragments {
     pub selection: String,
     /// The whole `<div id="sidebar-body">`, an HTML element: the changes of every active layer.
     pub sidebar: String,
+    /// The whole `<div id="narration-banner">` or `<section id="narration-banner">`, an HTML
+    /// element: what the active layers' descriptions and layer-level annotations say.
+    pub banner: String,
     /// The whole header badge `<span id="rule-problems">`, an HTML element rather than SVG: how
     /// many rule violations flag no element, empty when none do.
     pub problems: String,
@@ -127,6 +131,19 @@ impl Fragments {
 
 fn group(id: &str, members: &BTreeMap<String, String>) -> String {
     format!(r#"<g id="{id}">{}</g>"#, members.values().map(String::as_str).collect::<String>())
+}
+
+/// Longest first line of an annotation shown in a tooltip or a row before it is cut.
+pub(crate) const FIRST_LINE_MAX_CHARS: usize = 120;
+
+/// The first non-blank line of `text`, cut to `FIRST_LINE_MAX_CHARS` with an ellipsis.
+pub(crate) fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    if line.chars().count() <= FIRST_LINE_MAX_CHARS {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(FIRST_LINE_MAX_CHARS).collect();
+    format!("{cut}\u{2026}")
 }
 
 pub fn esc(text: &str) -> String {
@@ -372,6 +389,10 @@ fn violation_lines(marks: &[RuleMark], prefix: &str) -> String {
         .collect()
 }
 
+/// How far along its route an edge's annotation badge sits: off the middle, where the label and
+/// the fold count are.
+const EDGE_BADGE_SHARE: f64 = 0.25;
+
 /// How far a node's rule ring stands off its box.
 const RING_OUTSET: f64 = 4.0;
 /// How far the selection ring stands off the box or route it marks: beyond the rule ring, so
@@ -391,7 +412,14 @@ fn ring_markup(b: &NodeBox, violation: &str) -> String {
     )
 }
 
-fn node_fragment(key: &NodeKey, member: &Member, status: &DiagramNode, b: &NodeBox, config: &LayoutConfig) -> String {
+fn node_fragment(
+    key: &NodeKey,
+    member: &Member,
+    status: &DiagramNode,
+    b: &NodeBox,
+    notes: &[Note],
+    config: &LayoutConfig,
+) -> String {
     let id = key.id.as_str();
     let kind = member.kind.as_str();
     let mut class =
@@ -431,11 +459,12 @@ fn node_fragment(key: &NodeKey, member: &Member, status: &DiagramNode, b: &NodeB
         format!("{}{label}", shape_markup(shape_of(kind), b))
     };
     format!(
-        r#"<g id="{NODE_ID_PREFIX}{id}" class="{class}"{drill}><title>{id} ({layers}){rules}</title>{body}{ring}</g>"#,
+        r#"<g id="{NODE_ID_PREFIX}{id}" class="{class}"{drill}><title>{id} ({layers}){rules}</title>{body}{ring}{badge}</g>"#,
         id = esc(id),
         class = esc(&class),
         layers = esc(&status.layers.join(", ")),
         rules = esc(&violation_lines(marks, "")),
+        badge = badge_markup(b.right(), b.top(), notes),
     )
 }
 
@@ -478,10 +507,10 @@ fn towards(from: Point, to: Point, by: f64) -> Point {
     Point { x: from.x + (to.x - from.x) * by / length, y: from.y + (to.y - from.y) * by / length }
 }
 
-/// The point halfway along a polyline.
-fn midpoint(points: &[Point]) -> Option<Point> {
+/// The point `share` (0 to 1) of the way along a polyline.
+fn point_along(points: &[Point], share: f64) -> Option<Point> {
     let total: f64 = points.windows(2).map(|w| distance(w[0], w[1])).sum();
-    let mut left = total / 2.0;
+    let mut left = total * share;
     for w in points.windows(2) {
         let length = distance(w[0], w[1]);
         if left <= length {
@@ -490,6 +519,10 @@ fn midpoint(points: &[Point]) -> Option<Point> {
         left -= length;
     }
     points.first().copied()
+}
+
+fn midpoint(points: &[Point]) -> Option<Point> {
+    point_along(points, 0.5)
 }
 
 /// One status for several edges: theirs when they agree, modified otherwise.
@@ -505,6 +538,7 @@ fn edge_fragment(
     edges: &[&DiagramEdge],
     route: &Route,
     context: bool,
+    notes: &[Note],
     config: &LayoutConfig,
 ) -> Option<(String, String)> {
     let first = edges.iter().min_by(|a, b| a.edge.id.cmp(&b.edge.id))?;
@@ -567,7 +601,9 @@ fn edge_fragment(
         _ => String::new(),
     };
     let markup = format!(
-        r#"<g id="{id}" class="{class}"><title>{title}</title>{halo}<path class="route" d="{d}" marker-end="url(#arrow)"/>{extra}</g>"#,
+        r#"<g id="{id}" class="{class}"><title>{title}</title>{halo}<path class="route" d="{d}" marker-end="url(#arrow)"/>{extra}{badge}</g>"#,
+        badge =
+            point_along(&route.points, EDGE_BADGE_SHARE).map(|at| badge_markup(at.x, at.y, notes)).unwrap_or_default(),
         id = esc(&id),
         class = esc(&class),
         title = esc(&title),
@@ -588,18 +624,32 @@ fn problems_badge(problems: &[RuleMark]) -> String {
     )
 }
 
+/// What is drawn over the scene's elements beyond their model status.
+#[derive(Clone, Copy, Debug)]
+pub struct Overlays<'a> {
+    /// The element ringed when the scene draws it.
+    pub selected: Option<&'a Ref>,
+    /// Open annotations by the DOM id of the element that carries their badge; see `badge_notes`.
+    pub badges: &'a BTreeMap<String, Vec<Note>>,
+}
+
+impl Overlays<'_> {
+    fn notes_of(&self, dom: Option<&str>) -> &[Note] {
+        dom.and_then(|dom| self.badges.get(dom)).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// Draws `scene` at the places `drawing` gives. `diagrams` are the app's views of every level
 /// the scene draws from (the focus, its ancestors and each expanded container), which supply
 /// each node's and edge's status. Fails when the drawing or the diagrams lack an element of the
-/// scene, which would mean they were built for another view. `selected` is ringed when the scene
-/// draws it. `area_colours` maps area slugs to
+/// scene, which would mean they were built for another view. `area_colours` maps area slugs to
 /// the colours the base manifest declares; other areas get a generated colour.
 pub fn render(
     scene: &Scene,
     drawing: &Drawing,
     diagrams: &[Diagram],
     focus: Option<&Id>,
-    selected: Option<&Ref>,
+    overlays: Overlays,
     config: &LayoutConfig,
     area_colours: &BTreeMap<String, String>,
 ) -> Result<Fragments, RenderError> {
@@ -609,7 +659,7 @@ pub fn render(
         diagrams.iter().flat_map(|d| &d.edges).map(|e| (&e.edge.id, e)).collect();
     let mut fragments = Fragments {
         extent: extent(focus, &drawing.bounds),
-        selection: selection(scene, drawing, selected, focus),
+        selection: selection(scene, drawing, overlays.selected, focus),
         ..Fragments::default()
     };
     let mut slugs = BTreeSet::new();
@@ -620,7 +670,7 @@ pub fn render(
         let at = drawing.nodes.get(key).ok_or_else(|| RenderError::MissingPosition(key.clone()))?;
         let status = node_status.get(&key.id).ok_or_else(|| RenderError::MissingNodeStatus(key.id.clone()))?;
         let dom = format!("{NODE_ID_PREFIX}{}", key.id);
-        let markup = node_fragment(key, member, status, at, config);
+        let markup = node_fragment(key, member, status, at, overlays.notes_of(Some(&dom)), config);
         if at.header > 0.0 {
             fragments.containers.insert(dom, markup);
         } else {
@@ -637,7 +687,8 @@ pub fn render(
             .map(|id| edge_status.get(id).copied().ok_or_else(|| RenderError::MissingEdgeStatus(id.clone())))
             .collect::<Result<_, _>>()?;
         let context = [from, to].iter().any(|k| scene.members.get(*k).is_some_and(|m| m.role == Role::Context));
-        if let Some((dom, markup)) = edge_fragment(&edges, route, context, config) {
+        let notes = overlays.notes_of(scene.dom_id(&Drawn::Link(from.clone(), to.clone())).as_deref());
+        if let Some((dom, markup)) = edge_fragment(&edges, route, context, notes, config) {
             fragments.edges.insert(dom, markup);
         }
     }
@@ -649,6 +700,20 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_first_line_cases() {
+        let long = "x".repeat(FIRST_LINE_MAX_CHARS + 5);
+        let cases = [
+            ("one line", "one line".to_owned()),
+            ("\n  \n  padded  \nsecond", "padded".to_owned()),
+            ("", String::new()),
+            (long.as_str(), format!("{}\u{2026}", "x".repeat(FIRST_LINE_MAX_CHARS))),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(first_line(input), expected);
+        }
+    }
 
     #[test]
     fn test_area_slug_is_class_safe() {

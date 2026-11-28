@@ -13,7 +13,7 @@
       "symbol": ""
     }
   ],
-  "contract": "Layer records and their state, in memory, in files or under hidden git refs, kept in the place the model store names.",
+  "contract": "Layer records and their state, narration included (a record with narration is version 2), in memory, in files or under hidden git refs, kept in the place the model store names.",
   "id": "canvas-app-layer-store",
   "kind": "store",
   "name": "Layer store",

@@ -130,7 +130,16 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::WorkingStateChanged { .. }
         | AppError::LineageMismatch { .. }
         | AppError::BranchNameClash { .. } => "model_conflict",
-        AppError::NoRemote { .. } | AppError::LocksAtomic { .. } | AppError::UnknownLock(_) => "invalid_value",
+        AppError::NoRemote { .. }
+        | AppError::LocksAtomic { .. }
+        | AppError::UnknownLock(_)
+        | AppError::EmptyNarrationText { .. }
+        | AppError::NarrationTextTooLong { .. }
+        | AppError::NarrationControlChar { .. }
+        | AppError::UnknownNarrationWord { .. } => "invalid_value",
+        AppError::TooManyAnnotations { .. } => "too_many_annotations",
+        AppError::UnknownAnnotation { .. } => "unknown_annotation",
+        AppError::UnknownAnchor { .. } => "unknown_anchor",
         AppError::Rules(rules) => rules_code(rules),
         AppError::InvalidConfig(_)
         | AppError::InvalidSource { .. }
@@ -194,7 +203,7 @@ impl From<AppError> for ToolError {
 
 #[cfg(test)]
 mod tests {
-    use canvas_app::Error as AppError;
+    use canvas_app::{Error as AppError, NarrationField};
     use canvas_core::{ApplyError, Guard, Id, LifecycleEvent, LifecycleState};
 
     use super::*;
@@ -253,6 +262,19 @@ mod tests {
             ("invalid_value", AppError::NoRemote { backend: "local-dir".into() }),
             ("invalid_value", AppError::LocksAtomic { backend: "sidecar".into() }),
             ("invalid_value", AppError::UnknownLock("0123456789abcdef0123456789abcdef".into())),
+            ("invalid_value", AppError::EmptyNarrationText { field: NarrationField::Annotation }),
+            ("invalid_value", AppError::NarrationTextTooLong { field: NarrationField::Author, size: 2, limit: 1 }),
+            (
+                "invalid_value",
+                AppError::NarrationControlChar { field: NarrationField::Description, character: '\u{7}' },
+            ),
+            ("invalid_value", AppError::UnknownNarrationWord { field: NarrationField::Kind, value: "x".into() }),
+            ("too_many_annotations", AppError::TooManyAnnotations { layer: "x".into(), limit: 1 }),
+            ("unknown_annotation", AppError::UnknownAnnotation { layer: "x".into(), id: id("a") }),
+            (
+                "unknown_anchor",
+                AppError::UnknownAnchor { layer: "x".into(), anchor: canvas_app::Anchor::Node(id("n")) },
+            ),
             ("internal", AppError::ModelTooLarge { what: "files", limit: 1 }),
             ("internal", AppError::Store("disk".into())),
             ("internal", AppError::InvalidPath { path: "../x".into(), reason: "r" }),

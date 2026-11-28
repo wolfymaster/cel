@@ -1,0 +1,7 @@
+{
+  "from": "canvas-server-narration-banner-and-badges",
+  "id": "canvas-server-narration-banner-and-badges-depends-canvas-server",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-server-page-and-sidebar"
+}

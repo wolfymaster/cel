@@ -35,6 +35,8 @@ pub enum AppChange {
         to: LifecycleState,
     },
     SpecGenerated,
+    /// The layer's description or annotations changed; its structure did not.
+    NarrationChanged,
     /// The review queue or the code-element id map changed.
     ReviewChanged,
 }

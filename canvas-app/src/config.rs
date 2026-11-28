@@ -4,6 +4,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use crate::error::Error;
+use crate::narration::{NarrationField, check_content};
 
 const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_EVENT_CAPACITY: usize = 256;
@@ -37,6 +38,18 @@ const DEFAULT_WORKTREE_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 /// ends the burst.
 const DEFAULT_WORKTREE_DEBOUNCE: Duration = Duration::from_millis(150);
 const DEFAULT_TORN_READ_RETRY: Duration = Duration::from_millis(100);
+/// A description is a paragraph or two; this leaves room for a page of detail.
+const DEFAULT_MAX_DESCRIPTION_BYTES: usize = 16 * 1024;
+/// An annotation is one finding, a few sentences.
+const DEFAULT_MAX_ANNOTATION_BYTES: usize = 4 * 1024;
+/// Every annotation is stored in the layer's record, so the count bounds the record's size.
+const DEFAULT_MAX_ANNOTATIONS_PER_LAYER: usize = 500;
+/// A name or an agent id, not a sentence.
+const DEFAULT_MAX_AUTHOR_CHARS: usize = 64;
+/// Narration is orthogonal to structural writes (the watcher refreshes a layer's changes while an
+/// agent annotates it), so a lost race is retried rather than reported; a handful of attempts
+/// outlasts a burst of refreshes without hiding a writer that never lets go.
+const DEFAULT_NARRATION_WRITE_ATTEMPTS: usize = 3;
 const DEFAULT_ACTIVITY_WINDOW: Duration = Duration::from_secs(4);
 
 /// Tunables of the app layer. `Default` holds the production values; `App::new` rejects a config
@@ -50,6 +63,8 @@ pub struct AppConfig {
     pub event_capacity: usize,
     /// Most hits `App::search` returns.
     pub search_limit: usize,
+    /// What a description or an annotation may hold.
+    pub narration: NarrationLimits,
 }
 
 impl Default for AppConfig {
@@ -58,6 +73,7 @@ impl Default for AppConfig {
             git_timeout: DEFAULT_GIT_TIMEOUT,
             event_capacity: DEFAULT_EVENT_CAPACITY,
             search_limit: DEFAULT_SEARCH_LIMIT,
+            narration: NarrationLimits::default(),
         }
     }
 }
@@ -79,8 +95,77 @@ impl AppConfig {
         if self.search_limit == 0 {
             return Err(Error::InvalidConfig("search_limit must be greater than zero"));
         }
+        self.narration.validate()
+    }
+}
+
+/// What narration written by agents may hold, so a layer's record stays small enough to read and
+/// to push however much an agent writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NarrationLimits {
+    /// Longest description, in bytes of UTF-8.
+    pub max_description_bytes: usize,
+    /// Longest annotation text, in bytes of UTF-8.
+    pub max_annotation_bytes: usize,
+    /// Most annotations one layer holds, whatever their status.
+    pub max_annotations_per_layer: usize,
+    /// Longest author, in characters.
+    pub max_author_chars: usize,
+    /// Times a narration write reads, edits and stores the layer before it gives up with
+    /// `StaleVersion`.
+    pub write_attempts: usize,
+}
+
+impl Default for NarrationLimits {
+    fn default() -> Self {
+        Self {
+            max_description_bytes: DEFAULT_MAX_DESCRIPTION_BYTES,
+            max_annotation_bytes: DEFAULT_MAX_ANNOTATION_BYTES,
+            max_annotations_per_layer: DEFAULT_MAX_ANNOTATIONS_PER_LAYER,
+            max_author_chars: DEFAULT_MAX_AUTHOR_CHARS,
+            write_attempts: DEFAULT_NARRATION_WRITE_ATTEMPTS,
+        }
+    }
+}
+
+impl NarrationLimits {
+    /// Fails when a zero limit would refuse all narration.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.max_description_bytes == 0
+            || self.max_annotation_bytes == 0
+            || self.max_annotations_per_layer == 0
+            || self.max_author_chars == 0
+            || self.write_attempts == 0
+        {
+            return Err(Error::InvalidConfig("narration limits must be greater than zero"));
+        }
         Ok(())
     }
+
+    /// Fails unless `text` is a usable description: not blank, within `max_description_bytes`,
+    /// with no control characters besides newline and tab.
+    pub fn check_description(&self, text: &str) -> Result<(), Error> {
+        check_sized(NarrationField::Description, text, text.len(), self.max_description_bytes)
+    }
+
+    /// `check_description` for an annotation, within `max_annotation_bytes`.
+    pub fn check_annotation(&self, text: &str) -> Result<(), Error> {
+        check_sized(NarrationField::Annotation, text, text.len(), self.max_annotation_bytes)
+    }
+
+    /// Fails unless `author` is one line of 1 to `max_author_chars` characters that is not blank
+    /// and holds no control characters.
+    pub fn check_author(&self, author: &str) -> Result<(), Error> {
+        check_sized(NarrationField::Author, author, author.chars().count(), self.max_author_chars)
+    }
+}
+
+fn check_sized(field: NarrationField, text: &str, size: usize, limit: usize) -> Result<(), Error> {
+    check_content(field, text)?;
+    if size > limit {
+        return Err(Error::NarrationTextTooLong { field, size, limit });
+    }
+    Ok(())
 }
 
 /// Where repo mode keeps the layers' lifecycle state, specs and drafted changes.
@@ -330,6 +415,82 @@ impl RepoConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_check_text_table() {
+        let limits = NarrationLimits { max_description_bytes: 8, max_annotation_bytes: 4, ..Default::default() };
+        let long = "x".repeat(9);
+        let cases: [(&str, bool, &str); 9] = [
+            ("fine", true, "annotation at the limit"),
+            ("a\nb\tc", false, "over the annotation limit by bytes"),
+            ("", false, "empty"),
+            (" \n\t ", false, "blank"),
+            ("a\u{7}b", false, "bell"),
+            ("a\rb", false, "carriage return"),
+            ("a\u{0}", false, "nul"),
+            ("\u{e9}\u{e9}\u{e9}", false, "six bytes of three characters"),
+            (&long, false, "nine bytes"),
+        ];
+        for (text, annotation_ok, why) in cases {
+            assert_eq!(limits.check_annotation(text).is_ok(), annotation_ok, "annotation: {why}");
+        }
+        assert!(limits.check_description("a\nb\tc").is_ok());
+        assert!(limits.check_description("\u{e9}\u{e9}\u{e9}").is_ok());
+        assert!(matches!(
+            limits.check_description(&long),
+            Err(Error::NarrationTextTooLong { field: NarrationField::Description, size: 9, limit: 8 })
+        ));
+        assert!(matches!(
+            limits.check_description(" "),
+            Err(Error::EmptyNarrationText { field: NarrationField::Description })
+        ));
+        assert!(matches!(
+            limits.check_description("a\u{7}"),
+            Err(Error::NarrationControlChar { character: '\u{7}', .. })
+        ));
+    }
+
+    #[test]
+    fn test_check_author_table() {
+        let limits = NarrationLimits { max_author_chars: 4, ..Default::default() };
+        let cases = [
+            ("bot", true),
+            ("\u{e9}\u{e9}\u{e9}\u{e9}", true),
+            ("", false),
+            ("   ", false),
+            ("a\nb", false),
+            ("a\tb", false),
+            ("a\u{0}", false),
+            ("abcde", false),
+        ];
+        for (author, ok) in cases {
+            assert_eq!(limits.check_author(author).is_ok(), ok, "{author:?}");
+        }
+        assert!(matches!(
+            limits.check_author("abcde"),
+            Err(Error::NarrationTextTooLong { field: NarrationField::Author, size: 5, limit: 4 })
+        ));
+        assert!(matches!(limits.check_author(""), Err(Error::EmptyNarrationText { field: NarrationField::Author })));
+        assert!(matches!(
+            limits.check_author("a\nb"),
+            Err(Error::NarrationControlChar { field: NarrationField::Author, .. })
+        ));
+    }
+
+    #[test]
+    fn test_narration_limits_validate_refuses_a_zero_tunable() {
+        assert!(NarrationLimits::default().validate().is_ok());
+        let zeroed = [
+            NarrationLimits { max_description_bytes: 0, ..Default::default() },
+            NarrationLimits { max_annotation_bytes: 0, ..Default::default() },
+            NarrationLimits { max_annotations_per_layer: 0, ..Default::default() },
+            NarrationLimits { max_author_chars: 0, ..Default::default() },
+            NarrationLimits { write_attempts: 0, ..Default::default() },
+        ];
+        for limits in zeroed {
+            assert!(matches!(limits.validate(), Err(Error::InvalidConfig(_))), "{limits:?}");
+        }
+    }
 
     #[test]
     fn test_layer_store_kind_parses_store_and_its_git_alias() {

@@ -12,15 +12,21 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, NarrationLimits};
 use crate::diagram::{Diagram, build_diagram};
 use crate::error::Error;
 use crate::event::{AppChange, AppEvent};
 use crate::facts::FactSource;
+use crate::narration::{
+    Anchor, Annotation, AnnotationSeverity, AnnotationStatus, AnnotationView, Description, DescriptionView, Narration,
+    NarrationView, NewAnnotation,
+};
 use crate::search::{SearchHit, search_nodes};
 use crate::source::ModelSource;
 use crate::spec::build_spec;
-use crate::store::{LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Pruned, validate_layer_name};
+use crate::store::{
+    LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Pruned, changes_digest, validate_layer_name,
+};
 
 /// A layer as adapters show it, without the diff or spec text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +40,13 @@ pub struct LayerInfo {
     pub terminal: bool,
     /// Elements the layer adds, modifies or removes against the base.
     pub change_count: usize,
+    /// Annotations in status `Open`.
+    pub open_annotations: usize,
+    /// The most urgent severity among the open annotations; `None` without any.
+    pub highest_open_severity: Option<AnnotationSeverity>,
+    /// Whether the description was written against other changes than the layer has now; `None`
+    /// without a description.
+    pub description_stale: Option<bool>,
     pub created_at: u64,
     pub updated_at: u64,
     pub version: u64,
@@ -213,6 +226,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     }
 
     fn info(&self, record: &LayerRecord, identity: &str) -> LayerInfo {
+        let open = record.narration.annotations.iter().filter(|annotation| annotation.status == AnnotationStatus::Open);
         LayerInfo {
             name: record.name.clone(),
             state: record.state,
@@ -220,6 +234,13 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             editable: self.accepts_edits(record),
             terminal: record.state.is_terminal(),
             change_count: record.changes.len(),
+            open_annotations: open.clone().count(),
+            highest_open_severity: open.map(|annotation| annotation.severity).max(),
+            description_stale: record.narration.description.as_ref().map(|description| {
+                // `info` is infallible and the app has no logger: changes that cannot be encoded match no
+                // description, so stale is the safe answer (it asks the author to describe again).
+                changes_digest(&record.changes).map_or(true, |digest| digest != description.changes_digest)
+            }),
             created_at: record.created_at,
             updated_at: record.updated_at,
             version: record.version,
@@ -279,6 +300,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             spec_base: None,
             created_at: now,
             updated_at: now,
+            narration: Narration::default(),
             version: 0,
         })
     }
@@ -337,7 +359,8 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
                 let same = seed.changes == fresh.changes;
                 let (spec, spec_base) = if same { (seed.spec, seed.spec_base) } else { (None, None) };
                 let updated_at = if same { seed.updated_at } else { fresh.updated_at };
-                let started = LayerRecord { state: seed.state, created_at: seed.created_at, ..fresh };
+                let started =
+                    LayerRecord { state: seed.state, created_at: seed.created_at, narration: seed.narration, ..fresh };
                 return self.store.put(LayerRecord { spec, spec_base, updated_at, ..started });
             }
         };
@@ -651,6 +674,161 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         Ok(spec)
     }
 
+    /// Reads, edits and stores the narration of `layer` as one compare-and-swap write, and
+    /// announces it, unless `edit` left the narration as it was: then nothing is written or
+    /// announced. Commentary, not structure: allowed in every lifecycle state and on read-only
+    /// layers, and it leaves the spec and `updated_at` of the layer alone.
+    ///
+    /// Narration is orthogonal to the structural writes that move a layer's version (the watcher
+    /// refreshing its changes), so a write that lost such a race reads again and runs `edit`
+    /// again on the fresh record, up to `NarrationLimits::write_attempts` times. Fails with
+    /// `UnknownLayer`, with whatever `edit` refuses, and with `StaleVersion` once every attempt
+    /// lost.
+    fn write_narration<T>(
+        &self,
+        layer: &str,
+        edit: impl Fn(&LayerRecord, &mut Narration) -> Result<T, Error>,
+    ) -> Result<(T, LayerRecord), Error> {
+        let mut attempt = 1;
+        loop {
+            let record = self.record(layer)?;
+            let mut narration = record.narration.clone();
+            let out = edit(&record, &mut narration)?;
+            if narration == record.narration {
+                return Ok((out, record));
+            }
+            match self.store.put(LayerRecord { narration, ..record }) {
+                Ok(stored) => {
+                    self.emit(Some(&stored), AppChange::NarrationChanged);
+                    return Ok((out, stored));
+                }
+                Err(Error::StaleVersion { .. } | Error::RefMovedUnderVersion { .. })
+                    if attempt < self.config.narration.write_attempts =>
+                {
+                    attempt += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn narration_view(&self, record: &LayerRecord) -> Result<NarrationView, Error> {
+        let base = self.base();
+        let anchored_on_elements =
+            record.narration.annotations.iter().any(|annotation| annotation.anchor != Anchor::Layer);
+        // Materializing the branch costs a compose over every change; layer-level notes need none.
+        let branch = anchored_on_elements.then(|| Self::branch_model(&base, record));
+        let current = changes_digest(&record.changes)?;
+        let description = record
+            .narration
+            .description
+            .clone()
+            .map(|description| DescriptionView { stale: description.changes_digest != current, description });
+        let mut annotations: Vec<AnnotationView> = record
+            .narration
+            .annotations
+            .iter()
+            .map(|annotation| AnnotationView {
+                orphaned: !anchor_resolves(&annotation.anchor, &base, branch.as_ref()),
+                annotation: annotation.clone(),
+            })
+            .collect();
+        annotations.sort_by(|a, b| {
+            (a.annotation.created_at, &a.annotation.id).cmp(&(b.annotation.created_at, &b.annotation.id))
+        });
+        Ok(NarrationView { description, annotations })
+    }
+
+    /// The layer's description and annotations, with each description's staleness and each
+    /// annotation's orphaning worked out against the current base. Fails with `UnknownLayer`.
+    pub fn narration(&self, layer: &str) -> Result<NarrationView, Error> {
+        self.narration_view(&self.record(layer)?)
+    }
+
+    /// Sets the layer's description, replacing the last one, and remembers the layer's changes of
+    /// this moment so `narration` can tell when the description no longer matches them. The same
+    /// text by the same author on a description that is not stale changes nothing. Fails with
+    /// `UnknownLayer`, with the text and author refusals of `NarrationLimits`, and with
+    /// `StaleVersion` when the layer was written meanwhile and stayed so through every retry.
+    pub fn set_layer_description(&self, layer: &str, text: &str, author: &str) -> Result<NarrationView, Error> {
+        let limits = &self.config.narration;
+        limits.check_description(text)?;
+        limits.check_author(author)?;
+        let (_, stored) = self.write_narration(layer, |record, narration| {
+            let digest = changes_digest(&record.changes)?;
+            let unchanged = narration
+                .description
+                .as_ref()
+                .is_some_and(|d| d.text == text && d.author == author && d.changes_digest == digest);
+            if !unchanged {
+                narration.description = Some(Description::new(text, author, self.clock.now_millis(), digest, limits)?);
+            }
+            Ok(())
+        })?;
+        self.narration_view(&stored)
+    }
+
+    /// Adds an open annotation. Fails with the text and author refusals of `NarrationLimits`,
+    /// `UnknownLayer`, `TooManyAnnotations` at `max_annotations_per_layer`, `UnknownAnchor` when a
+    /// node or edge anchor names an element of neither the base nor the layer's branch (an anchor
+    /// can only become orphaned later, when the model moves), and `StaleVersion` when the layer
+    /// was written meanwhile and stayed so through every retry.
+    pub fn annotate(&self, layer: &str, new: NewAnnotation) -> Result<Annotation, Error> {
+        let limits = &self.config.narration;
+        limits.check_annotation(&new.text)?;
+        limits.check_author(&new.author)?;
+        let id = self.next_id()?;
+        let (annotation, _) = self.write_narration(layer, |record, narration| {
+            if narration.annotations.len() >= limits.max_annotations_per_layer {
+                return Err(Error::TooManyAnnotations {
+                    layer: record.name.clone(),
+                    limit: limits.max_annotations_per_layer,
+                });
+            }
+            let base = self.base();
+            if !anchor_resolves(&new.anchor, &base, Some(&Self::branch_model(&base, record))) {
+                return Err(Error::UnknownAnchor { layer: record.name.clone(), anchor: new.anchor.clone() });
+            }
+            let annotation = Annotation::new(id.clone(), new.clone(), self.clock.now_millis(), limits)?;
+            narration.annotations.push(annotation.clone());
+            Ok(annotation)
+        })?;
+        Ok(annotation)
+    }
+
+    /// Resolves, dismisses or reopens an annotation and returns it as changed, recording `author`
+    /// as who changed its status. Setting the status it already has changes nothing. Fails with
+    /// `UnknownLayer`, `UnknownAnnotation`, the author refusals of `NarrationLimits` and
+    /// `StaleVersion` when the layer was written meanwhile and stayed so through every retry.
+    pub fn set_annotation_status(
+        &self,
+        layer: &str,
+        id: &Id,
+        status: AnnotationStatus,
+        author: &str,
+    ) -> Result<Annotation, Error> {
+        self.config.narration.check_author(author)?;
+        let (annotation, _) = self.write_narration(layer, |record, narration| {
+            let annotation = narration
+                .annotations
+                .iter_mut()
+                .find(|annotation| annotation.id == *id)
+                .ok_or_else(|| Error::UnknownAnnotation { layer: record.name.clone(), id: id.clone() })?;
+            if annotation.status != status {
+                annotation.status = status;
+                annotation.status_by = Some(author.to_owned());
+                annotation.updated_at = self.clock.now_millis();
+            }
+            Ok(annotation.clone())
+        })?;
+        Ok(annotation)
+    }
+
+    /// The limits narration written through this app is held to.
+    pub fn narration_limits(&self) -> NarrationLimits {
+        self.config.narration
+    }
+
     /// A copy of the code-element id map.
     pub fn id_map(&self) -> IdMap {
         self.extraction.read().unwrap_or_else(PoisonError::into_inner).ids.clone()
@@ -691,6 +869,17 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         drop(state);
         self.emit(None, AppChange::ReviewChanged);
         Ok(decided)
+    }
+}
+
+/// Whether `anchor` names something drawn for the layer: the layer itself, or an element of the
+/// base or of the layer's branch. An element the layer removes is still in the base.
+/// `branch` is the layer's own model; it is `None` only when no annotation is anchored on an element.
+fn anchor_resolves(anchor: &Anchor, base: &Model, branch: Option<&Model>) -> bool {
+    match anchor {
+        Anchor::Layer => true,
+        Anchor::Node(id) => base.nodes.contains_key(id) || branch.is_some_and(|b| b.nodes.contains_key(id)),
+        Anchor::Edge(id) => base.edges.contains_key(id) || branch.is_some_and(|b| b.edges.contains_key(id)),
     }
 }
 
