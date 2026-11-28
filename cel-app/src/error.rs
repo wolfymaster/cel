@@ -32,6 +32,8 @@ pub enum Error {
     StaleVersion { name: String, expected: u64, actual: u64 },
     #[error("layer {layer} is {state}: edits are only accepted while drafting or implementing")]
     LayerNotEditable { layer: String, state: LifecycleState },
+    #[error("layer {layer} is read from a branch: edits arrive by committing to the branch")]
+    BranchLayerNotEditable { layer: String },
     #[error("layer {layer} is {state}, which is terminal")]
     LayerTerminal { layer: String, state: LifecycleState },
     #[error("search query must not be empty")]

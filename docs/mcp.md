@@ -97,7 +97,7 @@ Markdown.
 A refusal is a tool result with `isError: true` whose text is the error envelope:
 
 ```json
-{"error": {"code": "layer_not_editable", "message": "layer feat/x is drafting: edits are only accepted while drafting or implementing"}}
+{"error": {"code": "layer_not_editable", "message": "layer feat/x is read from a branch: edits arrive by committing to the branch"}}
 ```
 
 An unknown tool name or arguments that do not match the tool's input schema (an unknown field, a
@@ -110,7 +110,7 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 | `invalid_layer_name` | the name is not a valid layer name |
 | `layer_exists` | `create_layer` with a name already in use |
 | `duplicate_layer` | the same layer named twice in `layers` |
-| `layer_not_editable` | `apply_ops` on a layer that does not accept edits: a read-only branch layer, or a drafted layer outside `drafting` and `implementing` |
+| `layer_not_editable` | `apply_ops` on a layer that does not accept edits: a branch layer (edits arrive by committing to the branch), or a drafted layer outside `drafting` and `implementing` |
 | `layer_terminal` | `generate_spec` on a `merged` or `abandoned` layer |
 | `invalid_transition` | the lifecycle step is not allowed from the current state |
 | `guard_failed` | the step is allowed but its guard does not hold (`approve` without a current spec, `merge` before the branch is in main, or on a drafted layer, which has no branch) |

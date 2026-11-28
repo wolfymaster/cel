@@ -663,7 +663,8 @@ fn test_repo_layers_refuse_edits_in_every_editable_state() {
     assert!(!rig.app.layer("feat").expect("layer").editable);
     let op = Op::AddNode { node: node("extra", "service", None, &[]) };
     let err = rig.app.apply_ops("feat", &[op]).expect_err("read-only");
-    assert!(matches!(err, Error::LayerNotEditable { .. }), "{err:?}");
+    assert!(matches!(err, Error::BranchLayerNotEditable { .. }), "{err:?}");
+    assert_eq!(err.to_string(), "layer feat is read from a branch: edits arrive by committing to the branch");
 
     rig.app.create_layer("mine").expect("create");
     assert!(rig.app.is_editable("mine").expect("known"), "app-made layers stay editable");

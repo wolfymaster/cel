@@ -335,7 +335,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     }
 
     /// Installs a layer whose branch is `branch`, stored as its diff against the current base,
-    /// with `Branch` origin: `apply_ops` and `apply_raw_ops` refuse it with `LayerNotEditable`
+    /// with `Branch` origin: `apply_ops` and `apply_raw_ops` refuse it with `BranchLayerNotEditable`
     /// whatever its state. For layers whose truth lives elsewhere, such as a git branch.
     ///
     /// A `Branch` record already stored under `name` is adopted rather than refused: with a
@@ -493,6 +493,9 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
 
     fn edit(&self, name: &str, run: impl FnOnce(&Model) -> Result<Model, ApplyError>) -> Result<Applied, Error> {
         let record = self.record(name)?;
+        if record.origin == LayerOrigin::Branch {
+            return Err(Error::BranchLayerNotEditable { layer: name.to_owned() });
+        }
         if !self.accepts_edits(&record) {
             return Err(Error::LayerNotEditable { layer: name.to_owned(), state: record.state });
         }
@@ -517,8 +520,8 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     }
 
     /// Applies `ops` to the layer's branch atomically: all of them or none. Fails with
-    /// `LayerNotEditable` outside `Drafting` and `Implementing` and for read-only layers, and with
-    /// `Apply` naming the first op the core rejected.
+    /// `BranchLayerNotEditable` for a layer read from a branch, with `LayerNotEditable` for a draft
+    /// outside `Drafting` and `Implementing`, and with `Apply` naming the first op the core rejected.
     pub fn apply_ops(&self, name: &str, ops: &[Op]) -> Result<Applied, Error> {
         self.edit(name, |model| apply_ops(model, ops))
     }
