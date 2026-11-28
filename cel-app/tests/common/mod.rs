@@ -5,6 +5,7 @@
 pub mod fake_store;
 pub mod racing_layers;
 pub mod remote_rig;
+pub mod s3_server;
 pub mod spy_store;
 pub mod store_support;
 
