@@ -68,11 +68,7 @@ pub enum Error {
     #[error("cel server refused it: {}: {}", crate::narrate::sanitize(.code), crate::narrate::sanitize(.message))]
     ServerRefused { code: String, message: String },
     #[error(transparent)]
-    ServerConfig(#[from] cel_server::ConfigError),
-    #[error(transparent)]
-    Logging(#[from] cel_server::LoggingError),
-    #[error(transparent)]
-    Server(#[from] cel_server::ServerError),
+    Server(#[from] cel_server::Error),
     #[error("cannot reach the cel server at {url}: {reason}")]
     ServerUnreachable { url: String, reason: String },
     #[error("cel server: {0}")]

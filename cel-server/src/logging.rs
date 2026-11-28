@@ -1,47 +1,36 @@
 use std::env::{self, VarError};
 
-use thiserror::Error;
+use crate::error::Error;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::EnvFilter;
-use tracing_subscriber::filter::ParseError;
 
 /// Environment variable holding the log filter, in `tracing_subscriber::EnvFilter` syntax.
 pub const LOG_ENV: &str = "RUST_LOG";
 
-#[derive(Debug, Error)]
-pub enum LoggingError {
-    #[error("invalid {LOG_ENV}: {0}")]
-    InvalidFilter(#[source] ParseError),
-    #[error("invalid {LOG_ENV}: not valid unicode")]
-    NotUnicode,
-    #[error("logging is already initialised: {0}")]
-    AlreadyInitialised(#[source] Box<dyn std::error::Error + Send + Sync>),
-}
-
 /// Starts logging to stderr, filtered by `RUST_LOG` (default: info). Call once per process; a
 /// second call, or any other global subscriber already installed, fails with `AlreadyInitialised`.
-pub fn init_tracing() -> Result<(), LoggingError> {
+pub fn init_tracing() -> Result<(), Error> {
     let directives = match env::var(LOG_ENV) {
         Ok(directives) => directives,
         Err(VarError::NotPresent) => String::new(),
-        Err(VarError::NotUnicode(_)) => return Err(LoggingError::NotUnicode),
+        Err(VarError::NotUnicode(_)) => return Err(Error::LogEnvNotUnicode),
     };
     install(parse_filter(&directives)?)
 }
 
-fn parse_filter(directives: &str) -> Result<EnvFilter, LoggingError> {
+fn parse_filter(directives: &str) -> Result<EnvFilter, Error> {
     EnvFilter::builder()
         .with_default_directive(LevelFilter::INFO.into())
         .parse(directives)
-        .map_err(LoggingError::InvalidFilter)
+        .map_err(Error::InvalidLogFilter)
 }
 
-fn install(filter: EnvFilter) -> Result<(), LoggingError> {
+fn install(filter: EnvFilter) -> Result<(), Error> {
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .try_init()
-        .map_err(LoggingError::AlreadyInitialised)
+        .map_err(Error::LoggingAlreadyInitialised)
 }
 
 #[cfg(test)]
@@ -61,7 +50,7 @@ mod tests {
             let parsed = parse_filter(directives);
             assert_eq!(parsed.is_ok(), valid, "{name}: {parsed:?}");
             if !valid {
-                assert!(matches!(parsed, Err(LoggingError::InvalidFilter(_))), "{name}");
+                assert!(matches!(parsed, Err(Error::InvalidLogFilter(_))), "{name}");
             }
         }
     }
@@ -70,7 +59,7 @@ mod tests {
     fn test_install_twice_is_an_error_not_a_panic() {
         let filter = || parse_filter("").expect("default filter");
         let first = install(filter());
-        assert!(first.is_ok() || matches!(first, Err(LoggingError::AlreadyInitialised(_))));
-        assert!(matches!(install(filter()), Err(LoggingError::AlreadyInitialised(_))));
+        assert!(first.is_ok() || matches!(first, Err(Error::LoggingAlreadyInitialised(_))));
+        assert!(matches!(install(filter()), Err(Error::LoggingAlreadyInitialised(_))));
     }
 }

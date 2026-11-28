@@ -37,21 +37,19 @@ use cel_app::{Error as AppError, LayerInfo, LiveApp, NarrationView, WorktreeMark
 use cel_core::{Error as CoreError, Id, Layer, Ref};
 use serde::Deserialize;
 use serde_json::json;
-use thiserror::Error;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinError;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::badge::StoreBadge;
 use crate::config::StreamConfig;
+use crate::error::Error;
 use crate::layered::LayeredEngine;
-use crate::layout::{Drawing, Layout, LayoutConfig, LayoutEngine, LayoutError, LayoutTree};
+use crate::layout::{Drawing, Layout, LayoutConfig, LayoutEngine, LayoutTree};
 use crate::narration::{LayerNarration, badge_notes, banner_html};
 use crate::page;
-use crate::render::{Fragments, Overlays, RenderError, render};
-use crate::runtime::ServerError;
+use crate::render::{Fragments, Overlays, render};
 use crate::scene::{Role, World, scene};
 use crate::sidebar::{
     LayerInput, RulesState, SIDEBAR_ROW_CAP, SidebarInputs, clamp_row_limit, sidebar_html, sidebar_view,
@@ -116,9 +114,9 @@ impl View {
 }
 
 impl TryFrom<StreamSignals> for View {
-    type Error = ViewError;
+    type Error = Error;
 
-    fn try_from(signals: StreamSignals) -> Result<Self, ViewError> {
+    fn try_from(signals: StreamSignals) -> Result<Self, Error> {
         let focus = if signals.focus.is_empty() { None } else { Some(Id::new(signals.focus)?) };
         let selected = if signals.selected.is_empty() { None } else { Some(signals.selected.parse::<Ref>()?) };
         Ok(Self {
@@ -131,23 +129,7 @@ impl TryFrom<StreamSignals> for View {
     }
 }
 
-#[derive(Debug, Error)]
-pub enum ViewError {
-    #[error("signals are not valid: {0}")]
-    BadSignals(String),
-    #[error(transparent)]
-    Core(#[from] CoreError),
-    #[error(transparent)]
-    App(#[from] AppError),
-    #[error(transparent)]
-    Render(#[from] RenderError),
-    #[error(transparent)]
-    Layout(#[from] LayoutError),
-    #[error("render task failed: {0}")]
-    Task(#[from] JoinError),
-}
-
-impl ViewError {
+impl Error {
     /// The request named a view that does not exist (a layer, a focus), as opposed to the server failing.
     pub fn is_bad_view(&self) -> bool {
         matches!(
@@ -173,7 +155,7 @@ fn envelope(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({"error": {"code": code, "message": message}}))).into_response()
 }
 
-impl IntoResponse for ViewError {
+impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let (status, code) = self.status_and_code();
         if status.is_server_error() {
@@ -204,7 +186,7 @@ pub struct ServerState {
 
 impl ServerState {
     /// A server that lays diagrams out with the `LayeredEngine`.
-    pub fn new(app: Arc<LiveApp>, layout: LayoutConfig, stream: StreamConfig) -> Result<Self, ServerError> {
+    pub fn new(app: Arc<LiveApp>, layout: LayoutConfig, stream: StreamConfig) -> Result<Self, Error> {
         let engine = Arc::new(LayeredEngine::new(&layout));
         Self::with_engine(app, layout, engine, stream)
     }
@@ -214,8 +196,8 @@ impl ServerState {
         layout: LayoutConfig,
         engine: Arc<dyn LayoutEngine>,
         stream: StreamConfig,
-    ) -> Result<Self, ServerError> {
-        stream.validate().map_err(ServerError::StreamConfig)?;
+    ) -> Result<Self, Error> {
+        stream.validate().map_err(Error::StreamConfig)?;
         let cache = Layout::new(layout.clone(), engine)?;
         Ok(Self {
             app,
@@ -298,17 +280,17 @@ impl ServerState {
 
     /// Draws `view`. Statuses come from the app's diagrams of every level the view shows; the
     /// geometry from the shared layout of the view's focus.
-    pub fn render_view(&self, view: &View) -> Result<Fragments, ViewError> {
+    pub fn render_view(&self, view: &View) -> Result<Fragments, Error> {
         Ok(self.draw_view(view)?.0)
     }
 
     /// `view` as a standalone SVG document with the page stylesheet.
-    pub fn render_document(&self, view: &View) -> Result<String, ViewError> {
+    pub fn render_document(&self, view: &View) -> Result<String, Error> {
         let (fragments, drawing) = self.draw_view(view)?;
         Ok(page::svg_document(&fragments, &drawing.bounds))
     }
 
-    fn draw_view(&self, view: &View) -> Result<(Fragments, Arc<Drawing>), ViewError> {
+    fn draw_view(&self, view: &View) -> Result<(Fragments, Arc<Drawing>), Error> {
         let focus = view.focus.as_ref();
         let config = &self.layout_config;
         let base = self.app.base();
@@ -402,7 +384,7 @@ impl ServerState {
                     narration,
                 })
             })
-            .collect::<Result<_, ViewError>>()?;
+            .collect::<Result<_, Error>>()?;
         let inputs = SidebarInputs {
             base: &base,
             view_world: &view_world,
@@ -416,9 +398,9 @@ impl ServerState {
     }
 
     /// `render_view` on a blocking thread: the app is synchronous and diagrams scale with the model.
-    pub(crate) async fn render_view_blocking(&self, view: &View) -> Result<Fragments, ViewError> {
+    pub(crate) async fn render_view_blocking(&self, view: &View) -> Result<Fragments, Error> {
         let (state, view) = (self.clone(), view.clone());
-        tokio::task::spawn_blocking(move || state.render_view(&view)).await?
+        tokio::task::spawn_blocking(move || state.render_view(&view)).await.map_err(Error::RenderTask)?
     }
 
     pub(crate) fn layers_panel(&self) -> Result<String, AppError> {
@@ -451,7 +433,7 @@ async fn method_not_allowed() -> Response {
     envelope(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "method not allowed for this route")
 }
 
-async fn index(State(state): State<ServerState>) -> Result<Html<String>, ViewError> {
+async fn index(State(state): State<ServerState>) -> Result<Html<String>, Error> {
     let marks = state.worktree_marks.borrow().clone();
     Ok(Html(page::page(&state.app.layers()?, &marks, state.store_badge().as_ref())))
 }
@@ -463,17 +445,17 @@ async fn datastar_js() -> impl IntoResponse {
     )
 }
 
-fn parse_signals(query: Result<Query<DatastarParam>, QueryRejection>) -> Result<StreamSignals, ViewError> {
-    let Query(param) = query.map_err(|e| ViewError::BadSignals(e.to_string()))?;
+fn parse_signals(query: Result<Query<DatastarParam>, QueryRejection>) -> Result<StreamSignals, Error> {
+    let Query(param) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
     let Some(raw) = param.datastar else {
         return Ok(StreamSignals::default());
     };
-    let parsed: Option<StreamSignals> = serde_json::from_str(&raw).map_err(|e| ViewError::BadSignals(e.to_string()))?;
+    let parsed: Option<StreamSignals> = serde_json::from_str(&raw).map_err(|e| Error::BadSignals(e.to_string()))?;
     Ok(parsed.unwrap_or_default())
 }
 
 /// A one-event stream that resets the page's view to something that renders.
-fn reset_response(state: &ServerState, requested_layers: &[String]) -> Result<Response, ViewError> {
+fn reset_response(state: &ServerState, requested_layers: &[String]) -> Result<Response, Error> {
     let event = stream::view_reset_event(state, requested_layers)?;
     Ok(Sse::new(tokio_stream::once(Ok::<_, Infallible>(event))).into_response())
 }
@@ -481,7 +463,7 @@ fn reset_response(state: &ServerState, requested_layers: &[String]) -> Result<Re
 async fn stream_handler(
     State(state): State<ServerState>,
     query: Result<Query<DatastarParam>, QueryRejection>,
-) -> Result<Response, ViewError> {
+) -> Result<Response, Error> {
     let signals = parse_signals(query)?;
     let requested_layers = signals.layers.clone();
     let view = match View::try_from(signals) {

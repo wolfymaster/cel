@@ -7,6 +7,7 @@
 
 mod badge;
 mod config;
+mod error;
 mod layered;
 mod layout;
 mod logging;
@@ -22,23 +23,22 @@ mod stream;
 
 pub use badge::StoreBadge;
 pub use config::{
-    Cli, ConfigError, DEFAULT_BIND, DEFAULT_SHUTDOWN_TIMEOUT_SECS, MAX_POLL_INTERVAL_SECS, MAX_SHUTDOWN_TIMEOUT_SECS,
-    ModelSource, ServerConfig, StoreChoice, StreamConfig,
+    Cli, DEFAULT_BIND, DEFAULT_SHUTDOWN_TIMEOUT_SECS, MAX_POLL_INTERVAL_SECS, MAX_SHUTDOWN_TIMEOUT_SECS, ModelSource,
+    ServerConfig, StoreChoice, StreamConfig,
 };
+pub use error::Error;
 pub use layered::LayeredEngine;
 pub use layout::{
-    EngineEdge, EngineInput, EngineNode, EngineOutput, Flow, LabelSize, LayoutConfig, LayoutEngine, LayoutError, Point,
-    Route,
+    EngineEdge, EngineInput, EngineNode, EngineOutput, Flow, LabelSize, LayoutConfig, LayoutEngine, Point, Route,
 };
-pub use logging::{LOG_ENV, LoggingError, init_tracing};
+pub use logging::{LOG_ENV, init_tracing};
 pub use refresh::area_colours;
-pub use render::{AREA_PALETTE, Fragments, RenderError, area_colour, area_slug};
+pub use render::{AREA_PALETTE, Fragments, area_colour, area_slug};
 pub use runtime::{
-    MCP_PATH, McpService, PreparedServer, ServerError, bind, mcp_allowed_hosts, mcp_service, prepare, run, serve,
-    with_mcp,
+    MCP_PATH, McpService, PreparedServer, bind, mcp_allowed_hosts, mcp_service, prepare, run, serve, with_mcp,
 };
 pub use scene::{Drawn, Member, NavResolver, NavTarget, Role, Scene, Unreachable, World, scene};
-pub use server::{ServerState, StreamSignals, View, ViewError, router};
+pub use server::{ServerState, StreamSignals, View, router};
 pub use sidebar::{
     LayerInput, RulesState, SIDEBAR_ROW_CAP, SIDEBAR_ROW_HARD_MAX, SidebarInputs, SidebarView, sidebar_html,
     sidebar_view,

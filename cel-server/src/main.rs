@@ -2,7 +2,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use cel_app::StoreEnv;
-use cel_server::{Cli, ServerConfig, ServerError};
+use cel_server::{Cli, Error, ServerConfig};
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -45,9 +45,9 @@ fn main() -> ExitCode {
     }
 }
 
-async fn serve(config: ServerConfig) -> Result<(), ServerError> {
-    let mut sigint = signal(SignalKind::interrupt()).map_err(ServerError::Serve)?;
-    let mut sigterm = signal(SignalKind::terminate()).map_err(ServerError::Serve)?;
+async fn serve(config: ServerConfig) -> Result<(), Error> {
+    let mut sigint = signal(SignalKind::interrupt()).map_err(Error::Serve)?;
+    let mut sigterm = signal(SignalKind::terminate()).map_err(Error::Serve)?;
     let stop = async move {
         tokio::select! {
             _ = sigint.recv() => {}

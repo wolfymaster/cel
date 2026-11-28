@@ -10,7 +10,7 @@ use cel_app::{
 };
 use cel_core::AreaDef;
 use cel_core::{Cel, Conventions, ExtractSettings, Manifest, Model, Project, Vocabulary, serialize_cel};
-use cel_server::{Cli, ConfigError, ServerConfig};
+use cel_server::{Cli, ServerConfig};
 use clap::Parser;
 use common::*;
 use rmcp::model::{CallToolRequestParams, JsonObject};
@@ -406,10 +406,7 @@ async fn test_checkout_layers_with_another_store_are_a_startup_error() {
         .expect("cli parses");
         let config = ServerConfig::from_cli(cli, cel_app::StoreEnv::default()).expect("config validates");
         let refused = cel_server::prepare(&config).await.err().expect("refused");
-        assert!(
-            matches!(refused, cel_server::ServerError::Config(ConfigError::FlagNeedsInRepo { .. })),
-            "{flag}: {refused}"
-        );
+        assert!(matches!(refused, cel_server::Error::FlagNeedsInRepo { .. }), "{flag}: {refused}");
         let said = refused.to_string();
         assert!(said.contains(flag) && said.contains("local-dir"), "{said}");
     }

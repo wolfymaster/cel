@@ -6,7 +6,7 @@ use std::process::Command;
 
 use cel_app::{AppConfig, LayerStoreKind, RepoConfig};
 use cel_core::{Model, serialize};
-use cel_server::{Cli, ConfigError, ModelSource, ServerConfig};
+use cel_server::{Cli, Error, ModelSource, ServerConfig};
 use clap::Parser;
 use common::*;
 use serde_json::json;
@@ -228,7 +228,7 @@ fn test_config_git_layer_store_needs_repo_mode_even_without_clap() {
     cli.layer_store = Some(LayerStoreKind::Store);
     assert!(matches!(
         ServerConfig::from_cli(cli, cel_app::StoreEnv::default()),
-        Err(ConfigError::LayerStoreNeedsRepo(LayerStoreKind::Store))
+        Err(Error::LayerStoreNeedsRepo(LayerStoreKind::Store))
     ));
 }
 
@@ -247,9 +247,9 @@ fn test_config_error_is_typed() {
     let cli =
         Cli::try_parse_from(["cel-server", "--base", d, "--layer", &format!("a={d}"), "--layer", &format!("a={d}")])
             .expect("clap accepts");
-    assert!(matches!(ServerConfig::from_cli(cli, cel_app::StoreEnv::default()), Err(ConfigError::Layers(_))));
+    assert!(matches!(ServerConfig::from_cli(cli, cel_app::StoreEnv::default()), Err(Error::Layers(_))));
     let cli = Cli::try_parse_from(["cel-server", "--base", d, "--allow-host", "a/b"]).expect("clap accepts");
-    assert!(matches!(ServerConfig::from_cli(cli, cel_app::StoreEnv::default()), Err(ConfigError::AllowedHost(_))));
+    assert!(matches!(ServerConfig::from_cli(cli, cel_app::StoreEnv::default()), Err(Error::AllowedHost(_))));
 }
 
 #[tokio::test]
@@ -308,7 +308,7 @@ fn test_config_store_and_branch_need_a_project_even_without_clap() {
         assert!(
             matches!(
                 (&refused, expected_store),
-                (Err(ConfigError::StoreNeedsProject), true) | (Err(ConfigError::BranchNeedsProject), false)
+                (Err(Error::StoreNeedsProject), true) | (Err(Error::BranchNeedsProject), false)
             ),
             "{name}: {refused:?}"
         );

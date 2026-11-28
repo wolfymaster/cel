@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use cel_app::{App, AppConfig, InMemoryLayerStore, LiveApp, NeverMerged, OsEntropy, SourceSpec, SystemClock};
 use cel_core::{Edge, Id, Kind, Model, Node};
-use cel_server::{LayoutConfig, ModelSource, ServerConfig, ServerError, ServerState, StreamConfig};
+use cel_server::{Error, LayoutConfig, ModelSource, ServerConfig, ServerState, StreamConfig};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -73,7 +73,7 @@ pub fn app_over_store(store: Arc<InMemoryLayerStore>, config: AppConfig) -> Arc<
 pub struct Served {
     pub addr: SocketAddr,
     pub shutdown: CancellationToken,
-    pub task: JoinHandle<Result<(), ServerError>>,
+    pub task: JoinHandle<Result<(), Error>>,
 }
 
 impl Served {

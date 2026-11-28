@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use crate::error::Error;
 use cel_core::Id;
-use thiserror::Error;
 
 /// Average advance of one character of a node name; 13px system-ui averages about 7.2px.
 const DEFAULT_NAME_CHAR_WIDTH: f64 = 7.4;
@@ -110,34 +110,8 @@ impl Default for LayoutConfig {
     }
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum LayoutError {
-    #[error("layout config {0} must be finite and positive")]
-    NotPositive(&'static str),
-    #[error("layout config {0} must be finite and not negative")]
-    Negative(&'static str),
-    #[error("layout config max_node_width must hold min_node_width and one character between the paddings")]
-    WidthRange,
-    #[error("layout config {0} must be at least 1")]
-    Zero(&'static str),
-    #[error("edge endpoint {0} is not a member of the level it is drawn on")]
-    UnknownEndpoint(NodeKey),
-    #[error("container {0} has no level of its own")]
-    MissingLevel(NodeKey),
-    #[error("containers nest deeper than the configured depth below {0:?}")]
-    TooDeep(Option<NodeKey>),
-    #[error("the layout tree has inner levels but no outermost one")]
-    NoOutermostLevel,
-    #[error("layout engine returned {got} {what} for {expected}")]
-    EngineShape { what: &'static str, expected: usize, got: usize },
-    #[error("layout engine produced a non-finite coordinate")]
-    NonFinite,
-    #[error("layered layout failed: {0}")]
-    Layered(#[from] graphlay::LayoutError),
-}
-
 impl LayoutConfig {
-    pub fn validate(&self) -> Result<(), LayoutError> {
+    pub fn validate(&self) -> Result<(), Error> {
         let positive = [
             ("name_char_width", self.name_char_width),
             ("kind_char_width", self.kind_char_width),
@@ -149,7 +123,7 @@ impl LayoutConfig {
             ("turn_aspect", self.turn_aspect),
         ];
         if let Some((name, _)) = positive.iter().find(|(_, v)| !v.is_finite() || *v <= 0.0) {
-            return Err(LayoutError::NotPositive(name));
+            return Err(Error::LayoutNotPositive(name));
         }
         let non_negative = [
             ("padding_x", self.padding_x),
@@ -161,16 +135,16 @@ impl LayoutConfig {
             ("margin", self.margin),
         ];
         if let Some((name, _)) = non_negative.iter().find(|(_, v)| !v.is_finite() || *v < 0.0) {
-            return Err(LayoutError::Negative(name));
+            return Err(Error::LayoutNegative(name));
         }
         if self.max_node_width < self.min_node_width.max(2.0 * self.padding_x + self.name_char_width) {
-            return Err(LayoutError::WidthRange);
+            return Err(Error::LayoutWidthRange);
         }
         if self.max_name_lines == 0 {
-            return Err(LayoutError::Zero("max_name_lines"));
+            return Err(Error::LayoutZero("max_name_lines"));
         }
         if self.max_depth == 0 {
-            return Err(LayoutError::Zero("max_depth"));
+            return Err(Error::LayoutZero("max_depth"));
         }
         Ok(())
     }
@@ -502,7 +476,7 @@ pub struct EngineOutput {
 /// Lays out one connected component. Coordinates may be in any frame; the caller moves the
 /// result into place. Must be deterministic: the same input gives the same output.
 pub trait LayoutEngine: Send + Sync {
-    fn place(&self, input: &EngineInput) -> Result<EngineOutput, LayoutError>;
+    fn place(&self, input: &EngineInput) -> Result<EngineOutput, Error>;
 }
 
 /// Groups node indices into weakly connected components, each sorted, ordered by smallest index.
@@ -615,7 +589,7 @@ fn place_turning(
     members: &[usize],
     may_turn: bool,
     config: &LayoutConfig,
-) -> Result<Placed, LayoutError> {
+) -> Result<Placed, Error> {
     let wide = place_component(engine, Flow::LeftRight, level, members)?;
     if !may_turn || wide.height <= 0.0 || wide.width / wide.height <= config.turn_aspect {
         return Ok(wide);
@@ -632,7 +606,7 @@ fn place_component(
     flow: Flow,
     level: &LevelInput,
     members: &[usize],
-) -> Result<Placed, LayoutError> {
+) -> Result<Placed, Error> {
     let LevelInput { keys, boxes, groups, edges } = level;
     let local: BTreeMap<usize, usize> = members.iter().enumerate().map(|(l, g)| (*g, l)).collect();
     let nodes = members
@@ -648,10 +622,10 @@ fn place_component(
     };
     let output = engine.place(&input)?;
     if output.centres.len() != members.len() {
-        return Err(LayoutError::EngineShape { what: "centres", expected: members.len(), got: output.centres.len() });
+        return Err(Error::EngineShape { what: "centres", expected: members.len(), got: output.centres.len() });
     }
     if output.routes.len() != mine.len() {
-        return Err(LayoutError::EngineShape { what: "routes", expected: mine.len(), got: output.routes.len() });
+        return Err(Error::EngineShape { what: "routes", expected: mine.len(), got: output.routes.len() });
     }
     let placed: Vec<NodeBox> = members
         .iter()
@@ -663,7 +637,7 @@ fn place_component(
     let route_points = output.routes.iter().flat_map(|r| r.points.iter().copied().chain(r.label));
     let points: Vec<Point> = corners.chain(route_points).collect();
     if !points.iter().all(|p| finite(*p)) {
-        return Err(LayoutError::NonFinite);
+        return Err(Error::NonFinite);
     }
     let Some(bounds) = Bounds::of_points(points) else {
         return Ok(Placed { boxes: Vec::new(), routes: Vec::new(), width: 0.0, height: 0.0 });
@@ -685,17 +659,17 @@ fn draw_level(
     groups: &BTreeMap<&str, u32>,
     config: &LayoutConfig,
     engine: &dyn LayoutEngine,
-) -> Result<LevelDrawing, LayoutError> {
+) -> Result<LevelDrawing, Error> {
     let keys: Vec<&NodeKey> = level.members.keys().collect();
     let index: BTreeMap<&NodeKey, usize> = keys.iter().enumerate().map(|(i, k)| (*k, i)).collect();
     let mut edges = Vec::with_capacity(level.pairs.len());
     for ((from, to), label) in &level.pairs {
-        let endpoint = |k: &NodeKey| index.get(k).copied().ok_or_else(|| LayoutError::UnknownEndpoint(k.clone()));
+        let endpoint = |k: &NodeKey| index.get(k).copied().ok_or_else(|| Error::UnknownEndpoint(k.clone()));
         edges.push((endpoint(from)?, endpoint(to)?, *label));
     }
     let sizes: Vec<(f64, f64, f64)> = keys
         .iter()
-        .map(|k| boxes.get(*k).copied().ok_or_else(|| LayoutError::MissingLevel((*k).clone())))
+        .map(|k| boxes.get(*k).copied().ok_or_else(|| Error::MissingLevel((*k).clone())))
         .collect::<Result<_, _>>()?;
     let member_groups: Vec<Option<u32>> =
         level.members.values().map(|m| m.area.as_deref().and_then(|a| groups.get(a).copied())).collect();
@@ -735,10 +709,10 @@ fn draw_nested(
     config: &LayoutConfig,
     engine: &dyn LayoutEngine,
     budget: usize,
-) -> Result<LevelDrawing, LayoutError> {
+) -> Result<LevelDrawing, Error> {
     let level = tree.levels.get(&level_key.cloned()).ok_or_else(|| match level_key {
-        Some(key) => LayoutError::MissingLevel(key.clone()),
-        None => LayoutError::NoOutermostLevel,
+        Some(key) => Error::MissingLevel(key.clone()),
+        None => Error::NoOutermostLevel,
     })?;
     let mut inner: BTreeMap<NodeKey, LevelDrawing> = BTreeMap::new();
     let mut boxes: BTreeMap<NodeKey, (f64, f64, f64)> = BTreeMap::new();
@@ -748,7 +722,7 @@ fn draw_nested(
             continue;
         }
         if budget == 0 {
-            return Err(LayoutError::TooDeep(level_key.cloned()));
+            return Err(Error::TooDeep(level_key.cloned()));
         }
         let drawn = draw_nested(tree, Some(key), groups, config, engine, budget - 1)?;
         let width = spec.width.max(drawn.width + 2.0 * config.container_padding);
@@ -759,7 +733,7 @@ fn draw_nested(
     let mut out = draw_level(level, level_key.is_some(), &boxes, groups, config, engine)?;
     for (key, drawn) in inner {
         let Some(container) = out.boxes.get(&key).copied() else {
-            return Err(LayoutError::MissingLevel(key));
+            return Err(Error::MissingLevel(key));
         };
         let dx = container.left() + (container.width - drawn.width) / 2.0;
         let dy = container.top() + container.header + config.container_padding;
@@ -774,7 +748,7 @@ fn draw_nested(
 }
 
 /// Lays out `tree`: a pure function of it, the config and the engine.
-pub fn draw(tree: &LayoutTree, config: &LayoutConfig, engine: &dyn LayoutEngine) -> Result<Drawing, LayoutError> {
+pub fn draw(tree: &LayoutTree, config: &LayoutConfig, engine: &dyn LayoutEngine) -> Result<Drawing, Error> {
     if tree.levels.is_empty() {
         return Ok(Drawing::default());
     }
@@ -810,14 +784,14 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn new(config: LayoutConfig, engine: Arc<dyn LayoutEngine>) -> Result<Self, LayoutError> {
+    pub fn new(config: LayoutConfig, engine: Arc<dyn LayoutEngine>) -> Result<Self, Error> {
         config.validate()?;
         Ok(Self { config, engine, cache: BTreeMap::new() })
     }
 
     /// The drawing of `tree` under `focus`, from the cache when the tree is the one last drawn
     /// there. A failed layout leaves the cache as it was.
-    pub fn drawing(&mut self, focus: Option<&Id>, tree: LayoutTree) -> Result<Arc<Drawing>, LayoutError> {
+    pub fn drawing(&mut self, focus: Option<&Id>, tree: LayoutTree) -> Result<Arc<Drawing>, Error> {
         let key = focus.cloned();
         if let Some(cached) = self.cache.get(&key)
             && cached.tree == tree
@@ -1029,17 +1003,17 @@ mod tests {
     fn test_layout_new_rejects_bad_config() {
         let base = LayoutConfig::default();
         let cases = [
-            (LayoutConfig { name_char_width: 0.0, ..base.clone() }, LayoutError::NotPositive("name_char_width")),
-            (LayoutConfig { pack_aspect: f64::NAN, ..base.clone() }, LayoutError::NotPositive("pack_aspect")),
-            (LayoutConfig { node_gap: -1.0, ..base.clone() }, LayoutError::Negative("node_gap")),
-            (LayoutConfig { margin: f64::INFINITY, ..base.clone() }, LayoutError::Negative("margin")),
-            (LayoutConfig { max_node_width: 50.0, ..base.clone() }, LayoutError::WidthRange),
-            (LayoutConfig { max_name_lines: 0, ..base.clone() }, LayoutError::Zero("max_name_lines")),
-            (LayoutConfig { max_depth: 0, ..base.clone() }, LayoutError::Zero("max_depth")),
+            (LayoutConfig { name_char_width: 0.0, ..base.clone() }, Error::LayoutNotPositive("name_char_width")),
+            (LayoutConfig { pack_aspect: f64::NAN, ..base.clone() }, Error::LayoutNotPositive("pack_aspect")),
+            (LayoutConfig { node_gap: -1.0, ..base.clone() }, Error::LayoutNegative("node_gap")),
+            (LayoutConfig { margin: f64::INFINITY, ..base.clone() }, Error::LayoutNegative("margin")),
+            (LayoutConfig { max_node_width: 50.0, ..base.clone() }, Error::LayoutWidthRange),
+            (LayoutConfig { max_name_lines: 0, ..base.clone() }, Error::LayoutZero("max_name_lines")),
+            (LayoutConfig { max_depth: 0, ..base.clone() }, Error::LayoutZero("max_depth")),
         ];
         for (config, expected) in cases {
             let engine = Arc::new(LayeredEngine::new(&base));
-            assert_eq!(Layout::new(config, engine).err(), Some(expected));
+            assert_eq!(Layout::new(config, engine).err().map(|e| e.to_string()), Some(expected.to_string()));
         }
     }
 
