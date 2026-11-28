@@ -14,7 +14,8 @@
 //!
 //! Each section also lists the layer's annotations (see `AnnotationEntry`). The open/resolved
 //! filter is client-side: every row carries its own `data-show` over the page's
-//! `$annotationFilter` signal, so changing the filter costs the server nothing.
+//! `$annotationFilter` signal, so changing the filter costs the server nothing. That one signal drives
+//! every layer's block. Open annotations are listed first and capped apart from the closed ones.
 //!
 //! Rows, annotation rows, violation entries, the element links of one violation and conflict entries are each capped
 //! per layer at the view's row limit, which starts at `SIDEBAR_ROW_CAP` and grows by that much each
@@ -27,7 +28,8 @@
 use std::collections::BTreeSet;
 
 use canvas_app::{
-    Anchor, Annotation, AnnotationStatus, AnnotationView, LayerInfo, NarrationView, WorktreeMark, area_of,
+    Anchor, Annotation, AnnotationSeverity, AnnotationStatus, AnnotationView, LayerInfo, NarrationView, WorktreeMark,
+    area_of,
 };
 use canvas_core::{Change, ChangeKind, Composed, Element, Layer, LifecycleState, Model, Ref, RuleSeverity, compose};
 use canvas_rules::Violation;
@@ -53,6 +55,8 @@ const BREADCRUMB_SEPARATOR: &str = " / ";
 const GROUP_ID_PREFIX: &str = "grp-";
 /// Prefix of the DOM id of a layer's body, which its heading's `aria-controls` names.
 const BODY_ID_PREFIX: &str = "lyr-";
+/// Prefix of the DOM id of an annotation's row, so a morph pairs rows by annotation and not by position.
+const ANNOTATION_ID_PREFIX: &str = "ann-";
 /// Prefix of the DOM id of an unreachable element's reason, which `aria-describedby` names.
 const REASON_ID_PREFIX: &str = "why-";
 /// Separator between the parts a DOM id is hashed from; no part can contain it as text.
@@ -60,6 +64,12 @@ const ID_KEY_SEPARATOR: char = '\u{1f}';
 /// What an orphaned annotation row says on hover and to assistive technology.
 const ORPHANED_REASON: &str = "its element is in neither the model nor this layer";
 /// The values of the page's `$annotationFilter` signal and the label of the button that sets each.
+/// `data-show` of what belongs to open annotations: shown under the Open and All filters.
+const OPEN_ROWS_SHOW: &str = "$annotationFilter !== 'resolved'";
+/// `data-show` of what belongs to resolved and dismissed annotations: shown under the Resolved and All filters.
+const CLOSED_ROWS_SHOW: &str = "$annotationFilter !== 'open'";
+const NO_OPEN_ANNOTATIONS_TEXT: &str = "No open annotations.";
+const NO_CLOSED_ANNOTATIONS_TEXT: &str = "No resolved annotations.";
 const ANNOTATION_FILTERS: [(&str, &str); 3] = [("open", "Open"), ("resolved", "Resolved"), ("all", "All")];
 /// Client-only event that asks the page to centre on the selection ring again; see `PAN_ZOOM`.
 pub const REVEAL_EVENT: &str = "canvas:reveal";
@@ -204,10 +214,18 @@ pub struct Section {
     /// Conflict entries beyond the limit that are not listed.
     pub hidden_conflicts: usize,
     pub groups: Vec<Group>,
-    /// Annotations in the order they were added, of every status.
+    /// Open annotations (most severe first, then oldest first) followed by the resolved and dismissed
+    /// ones in the same order. The two groups are capped separately so that closed annotations never
+    /// push an open one out of the list.
     pub annotations: Vec<AnnotationEntry>,
-    /// Annotations beyond the limit that are not listed.
-    pub hidden_annotations: usize,
+    /// Open annotations beyond the limit that are not listed.
+    pub hidden_open_annotations: usize,
+    /// Resolved and dismissed annotations beyond the limit that are not listed.
+    pub hidden_closed_annotations: usize,
+    /// Open annotations the layer has, listed or not.
+    pub open_annotation_total: usize,
+    /// Resolved and dismissed annotations the layer has, listed or not.
+    pub closed_annotation_total: usize,
     /// Rows beyond the limit that are not shown.
     pub hidden: usize,
     /// The row limit this section was cut at.
@@ -308,6 +326,12 @@ fn link(resolver: &mut NavResolver, world: &World, reference: Ref) -> Link {
     let label = describe(world, &reference).map_or_else(|| reference.to_string(), |d| d.label);
     let nav = resolver.resolve(&reference);
     Link { reference, label, nav }
+}
+
+/// Sort key of the annotation list: most severe first, then oldest, with the id as a tie-break so
+/// the order is the same on every render.
+fn annotation_order(annotation: &Annotation) -> (std::cmp::Reverse<AnnotationSeverity>, u64, &str) {
+    (std::cmp::Reverse(annotation.severity), annotation.created_at, annotation.id.as_str())
 }
 
 fn annotation_entry(resolver: &mut NavResolver, world: &World, view: &AnnotationView) -> AnnotationEntry {
@@ -425,11 +449,14 @@ fn section(inputs: &SidebarInputs, input: &LayerInput, composed: &Composed, reso
         })
         .collect();
 
-    let annotations = input
-        .narration
-        .annotations
+    let mut ordered: Vec<&AnnotationView> = input.narration.annotations.iter().collect();
+    ordered.sort_by(|a, b| annotation_order(&a.annotation).cmp(&annotation_order(&b.annotation)));
+    let (open, closed): (Vec<&AnnotationView>, Vec<&AnnotationView>) =
+        ordered.into_iter().partition(|view| view.annotation.status == AnnotationStatus::Open);
+    let annotations = open
         .iter()
         .take(limit)
+        .chain(closed.iter().take(limit))
         .map(|view| annotation_entry(resolver, &input.world, view))
         .collect();
 
@@ -443,7 +470,10 @@ fn section(inputs: &SidebarInputs, input: &LayerInput, composed: &Composed, reso
         conflicts,
         hidden_conflicts: in_conflict.len().saturating_sub(limit),
         annotations,
-        hidden_annotations: input.narration.annotations.len().saturating_sub(limit),
+        hidden_open_annotations: open.len().saturating_sub(limit),
+        hidden_closed_annotations: closed.len().saturating_sub(limit),
+        open_annotation_total: open.len(),
+        closed_annotation_total: closed.len(),
         groups,
         hidden,
         limit,
@@ -622,8 +652,8 @@ fn annotation_status_text(annotation: &Annotation) -> String {
 /// Resolved filter, and All shows every row.
 fn annotation_show_expr(status: AnnotationStatus) -> &'static str {
     match status {
-        AnnotationStatus::Open => "$annotationFilter !== 'resolved'",
-        AnnotationStatus::Resolved | AnnotationStatus::Dismissed => "$annotationFilter !== 'open'",
+        AnnotationStatus::Open => OPEN_ROWS_SHOW,
+        AnnotationStatus::Resolved | AnnotationStatus::Dismissed => CLOSED_ROWS_SHOW,
     }
 }
 
@@ -661,13 +691,22 @@ fn annotation_row_html(layer: &str, entry: &AnnotationEntry) -> String {
             )
         }
     };
+    let li_id = hashed_id(ANNOTATION_ID_PREFIX, &[layer, "annotation", annotation.id.as_str()]);
     format!(
-        r#"<li class="ann" data-status="{status}" data-preserve-attr="style" data-show="{show}">{button}</li>"#,
+        r#"<li class="ann" id="{li_id}" data-status="{status}" data-preserve-attr="style" data-show="{show}">{button}</li>"#,
         status = annotation.status,
         show = annotation_show_expr(annotation.status),
     )
 }
 
+/// A line under the annotation list that only the filters named by `show` display: the "+N more" of
+/// a capped group, or the empty state of a group with nothing in it.
+fn annotation_note_html(class: &str, text: &str, show: &str) -> String {
+    format!(r#"<p class="{class}" data-preserve-attr="style" data-show="{show}">{text}</p>"#)
+}
+
+/// One global `$annotationFilter` drives the block of every layer: choosing a filter in one layer's
+/// section changes it for all of them.
 fn annotations_html(layer: &str, section: &Section) -> String {
     if section.annotations.is_empty() {
         return String::new();
@@ -676,14 +715,35 @@ fn annotations_html(layer: &str, section: &Section) -> String {
         .iter()
         .map(|(value, label)| {
             format!(
-                r#"<button type="button" class="filter-btn" data-class="{{active: $annotationFilter === '{value}'}}" data-attr="{{'aria-pressed': $annotationFilter === '{value}' ? 'true' : 'false'}}" data-on:click="$annotationFilter = '{value}'">{label}</button>"#
+                r#"<button type="button" class="filter-btn" data-preserve-attr="class aria-pressed" data-class="{{active: $annotationFilter === '{value}'}}" data-attr="{{'aria-pressed': $annotationFilter === '{value}' ? 'true' : 'false'}}" data-on:click="$annotationFilter = '{value}'">{label}</button>"#
             )
         })
         .collect();
-    let rows: String = section.annotations.iter().map(|entry| annotation_row_html(layer, entry)).collect();
+    let rows = |status: AnnotationStatus| -> String {
+        let is_open = status == AnnotationStatus::Open;
+        section
+            .annotations
+            .iter()
+            .filter(|entry| (entry.annotation.status == AnnotationStatus::Open) == is_open)
+            .map(|entry| annotation_row_html(layer, entry))
+            .collect()
+    };
+    let mut notes = String::new();
+    if section.open_annotation_total == 0 {
+        notes.push_str(&annotation_note_html("empty", NO_OPEN_ANNOTATIONS_TEXT, "$annotationFilter === 'open'"));
+    }
+    if section.closed_annotation_total == 0 {
+        notes.push_str(&annotation_note_html("empty", NO_CLOSED_ANNOTATIONS_TEXT, "$annotationFilter === 'resolved'"));
+    }
+    let more = |hidden: usize, show: &str| {
+        if hidden == 0 { String::new() } else { annotation_note_html("more", &format!("+{hidden} more"), show) }
+    };
     format!(
-        r#"<div class="annotations"><h4>Annotations</h4><div class="filter" role="group" aria-label="Show annotations">{filters}</div><ul>{rows}</ul>{}</div>"#,
-        more_html(section.hidden_annotations),
+        r#"<div class="annotations"><h4>Annotations</h4><div class="filter" role="group" aria-label="Show annotations">{filters}</div>{notes}<ul>{open}</ul>{more_open}<ul>{closed}</ul>{more_closed}</div>"#,
+        open = rows(AnnotationStatus::Open),
+        closed = rows(AnnotationStatus::Resolved),
+        more_open = more(section.hidden_open_annotations, OPEN_ROWS_SHOW),
+        more_closed = more(section.hidden_closed_annotations, CLOSED_ROWS_SHOW),
     )
 }
 
@@ -1409,7 +1469,7 @@ mod tests {
             assert!(html.contains(r#"<div class="annotations"><h4>Annotations</h4>"#), "{html}");
             let rows: Vec<&str> = html.split(r#"<li class="ann""#).skip(1).collect();
             assert_eq!(rows.len(), 4, "{html}");
-            let (node, layer, orphaned, resolved) = (rows[0], rows[1], rows[2], rows[3]);
+            let (layer, node, orphaned, resolved) = (rows[0], rows[1], rows[2], rows[3]);
 
             assert!(node.contains(r#"data-status="open""#), "{node}");
             assert!(node.contains("data-show=\"$annotationFilter !== 'resolved'\""), "{node}");
@@ -1451,6 +1511,7 @@ mod tests {
             for value in ["open", "resolved", "all"] {
                 assert!(html.contains(&format!("data-on:click=\"$annotationFilter = '{value}'\"")), "{value}: {html}");
             }
+            assert_eq!(html.matches(r#"data-preserve-attr="class aria-pressed""#).count(), 3, "{html}");
         }
 
         #[test]
@@ -1466,10 +1527,90 @@ mod tests {
             let views: Vec<AnnotationView> = (0..5).map(|n| mine(&format!("a{n}"), Anchor::Layer, "x")).collect();
             let view = view_of(&base, vec![with_annotations(&base, views)], 2);
             assert_eq!(view.sections[0].annotations.len(), 2);
-            assert_eq!(view.sections[0].hidden_annotations, 3);
+            assert_eq!(view.sections[0].hidden_open_annotations, 3);
             let html = sidebar_html(&view);
             assert_eq!(html.matches(r#"<li class="ann""#).count(), 2, "{html}");
-            assert!(html.contains(r#"<p class="more">+3 more</p>"#), "{html}");
+            assert!(html.contains(r#"data-show="$annotationFilter !== 'resolved'">+3 more</p>"#), "{html}");
+        }
+
+        fn closed(raw: &str, status: AnnotationStatus) -> AnnotationView {
+            let mut view = mine(raw, Anchor::Layer, "done");
+            view.annotation.status = status;
+            view
+        }
+
+        #[test]
+        fn test_sidebar_view_open_annotations_are_listed_before_closed_ones_at_the_cap() {
+            let base = base();
+            let mut open = mine("c-open", Anchor::Layer, "still a problem");
+            open.annotation.created_at = 30;
+            let views = vec![
+                closed("a-closed", AnnotationStatus::Resolved),
+                closed("b-closed", AnnotationStatus::Resolved),
+                open,
+            ];
+            let view = view_of(&base, vec![with_annotations(&base, views)], 2);
+            let section = &view.sections[0];
+            let ids: Vec<&str> = section.annotations.iter().map(|e| e.annotation.id.as_str()).collect();
+            assert_eq!(ids, ["c-open", "a-closed", "b-closed"], "open first, closed capped on their own");
+            assert_eq!((section.hidden_open_annotations, section.hidden_closed_annotations), (0, 0));
+        }
+
+        #[test]
+        fn test_sidebar_view_caps_open_and_closed_annotations_separately() {
+            let base = base();
+            let mut views: Vec<AnnotationView> = (0..3).map(|n| mine(&format!("o{n}"), Anchor::Layer, "x")).collect();
+            views.extend((0..4).map(|n| closed(&format!("c{n}"), AnnotationStatus::Dismissed)));
+            let view = view_of(&base, vec![with_annotations(&base, views)], 2);
+            let section = &view.sections[0];
+            assert_eq!(section.annotations.len(), 4);
+            assert_eq!((section.hidden_open_annotations, section.hidden_closed_annotations), (1, 2));
+            let html = sidebar_html(&view);
+            assert!(html.contains(r#"data-show="$annotationFilter !== 'resolved'">+1 more</p>"#), "{html}");
+            assert!(html.contains(r#"data-show="$annotationFilter !== 'open'">+2 more</p>"#), "{html}");
+        }
+
+        #[test]
+        fn test_sidebar_view_annotations_sort_by_severity_then_age_then_id() {
+            let base = base();
+            let mut older = mine("z", Anchor::Layer, "x");
+            older.annotation.created_at = 1;
+            let mut must = viewed(annotation("m", Anchor::Layer, AnnotationSeverity::Must, "x"));
+            must.annotation.created_at = 9;
+            let mut tie = mine("a", Anchor::Layer, "x");
+            tie.annotation.created_at = 5;
+            let mut tie_later = mine("b", Anchor::Layer, "x");
+            tie_later.annotation.created_at = 5;
+            let view = view_of(&base, vec![with_annotations(&base, vec![tie_later, tie, must, older])], 10);
+            let ids: Vec<&str> = view.sections[0].annotations.iter().map(|e| e.annotation.id.as_str()).collect();
+            assert_eq!(ids, ["m", "z", "a", "b"]);
+        }
+
+        #[test]
+        fn test_sidebar_html_annotation_empty_states_per_filter() {
+            let base = base();
+            let only_open = html_of(&base, vec![with_annotations(&base, vec![mine("l", Anchor::Layer, "x")])]);
+            assert!(
+                only_open.contains("data-show=\"$annotationFilter === 'resolved'\">No resolved annotations."),
+                "{only_open}"
+            );
+            assert!(!only_open.contains("No open annotations."), "{only_open}");
+            let only_closed =
+                html_of(&base, vec![with_annotations(&base, vec![closed("c", AnnotationStatus::Resolved)])]);
+            assert!(
+                only_closed.contains("data-show=\"$annotationFilter === 'open'\">No open annotations."),
+                "{only_closed}"
+            );
+            assert!(!only_closed.contains("No resolved annotations."), "{only_closed}");
+        }
+
+        #[test]
+        fn test_sidebar_html_annotation_rows_have_stable_ids() {
+            let base = base();
+            let html = html_of(&base, vec![with_annotations(&base, vec![mine("l", Anchor::Layer, "x")])]);
+            let again = html_of(&base, vec![with_annotations(&base, vec![mine("l", Anchor::Layer, "x")])]);
+            assert!(html.contains(r#"<li class="ann" id="ann-"#), "{html}");
+            assert_eq!(html, again);
         }
 
         #[test]
