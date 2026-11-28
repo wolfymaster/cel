@@ -13,6 +13,8 @@ use crate::store::BackendId;
 const SCHEME: &str = "s3://";
 const MIN_BUCKET_LEN: usize = 3;
 const MAX_BUCKET_LEN: usize = 63;
+const RESERVED_BUCKET_PREFIX: &str = "xn--";
+const RESERVED_BUCKET_SUFFIX: &str = "-s3alias";
 const MAX_PREFIX_BYTES: usize = 512;
 const MAX_REGION_LEN: usize = 64;
 
@@ -35,7 +37,9 @@ pub struct Endpoint {
 
 impl Endpoint {
     /// Fails unless `text` is `https://host[:port]`, or `http://host[:port]` with a loopback host
-    /// and `allow_http`. No userinfo, path, query or fragment.
+    /// and `allow_http`. No userinfo, path, query or fragment. `allow_http` with a host that is
+    /// not loopback is refused whatever the scheme, so the flag never reads as permission for
+    /// plain HTTP anywhere else.
     pub(super) fn parse(text: &str, allow_http: bool) -> Result<Self, &'static str> {
         let (https, rest) = if let Some(rest) = text.strip_prefix("https://") {
             (true, rest)
@@ -69,6 +73,9 @@ impl Endpoint {
         let endpoint = Self { https, host: host.to_owned(), port };
         if !https && !(allow_http && endpoint.is_loopback()) {
             return Err("an http endpoint is only allowed for a loopback host with allow_http=true");
+        }
+        if allow_http && !endpoint.is_loopback() {
+            return Err("allow_http=true is only valid with a loopback endpoint");
         }
         Ok(endpoint)
     }
@@ -209,11 +216,10 @@ impl FromStr for S3Location {
             }
         }
         if let Some(text) = endpoint_text {
-            let endpoint = Endpoint::parse(text, parsed.allow_http).map_err(invalid)?;
-            if parsed.allow_http && !endpoint.is_loopback() {
-                return Err(invalid("allow_http=true is only valid with a loopback endpoint"));
-            }
-            parsed.endpoint = Some(endpoint);
+            parsed.endpoint = Some(Endpoint::parse(text, parsed.allow_http).map_err(invalid)?);
+        }
+        if parsed.bucket.contains('.') && !parsed.path_style {
+            return Err(invalid("a bucket name with '.' needs path_style=true: its certificate would not match"));
         }
         Ok(parsed)
     }
@@ -240,8 +246,23 @@ fn validate_bucket(bucket: &str) -> Result<(), &'static str> {
         && bucket.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
         && edge_ok(bucket.chars().next())
         && edge_ok(bucket.chars().next_back())
-        && !bucket.contains("..");
-    if valid { Ok(()) } else { Err("the bucket name breaks the S3 naming rules (3 to 63 of a-z, 0-9, '.', '-')") }
+        && !bucket.contains("..")
+        && !looks_like_ip(bucket)
+        && !bucket.starts_with(RESERVED_BUCKET_PREFIX)
+        && !bucket.ends_with(RESERVED_BUCKET_SUFFIX);
+    if valid {
+        Ok(())
+    } else {
+        Err(
+            "the bucket name breaks the S3 naming rules (3 to 63 of a-z, 0-9, '.', '-'; no IP address, xn-- or -s3alias)",
+        )
+    }
+}
+
+/// Four dot-separated runs of digits, which S3 reads as an address, not a name.
+fn looks_like_ip(bucket: &str) -> bool {
+    let parts: Vec<&str> = bucket.split('.').collect();
+    parts.len() == 4 && parts.iter().all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// The prefix without a trailing `/`; each segment is a non-empty run of `A-Za-z0-9._-`, never `.` or `..`.
@@ -279,7 +300,7 @@ mod tests {
             ("s3://my-bucket", "my-bucket", "", "s3://my-bucket"),
             ("s3://my-bucket/", "my-bucket", "", "s3://my-bucket"),
             ("s3://my-bucket/models/team-a/", "my-bucket", "models/team-a", "s3://my-bucket/models/team-a"),
-            ("s3://a.b-c1/x.y_z", "a.b-c1", "x.y_z", "s3://a.b-c1/x.y_z"),
+            ("s3://a.b-c1/x.y_z?path_style=true", "a.b-c1", "x.y_z", "s3://a.b-c1/x.y_z"),
         ];
         for (input, bucket, prefix, label) in table {
             let location: S3Location = input.parse().unwrap();
@@ -322,6 +343,12 @@ mod tests {
             ("s3://bucket-", "bucket name"),
             ("s3://bu..cket", "bucket name"),
             ("s3://bu_cket", "bucket name"),
+            ("s3://192.168.5.4", "bucket name"),
+            ("s3://1.2.3.4?path_style=true", "bucket name"),
+            ("s3://xn--bucket", "bucket name"),
+            ("s3://bucket-s3alias", "bucket name"),
+            ("s3://my.bucket", "path_style=true"),
+            ("s3://my.bucket?path_style=false", "path_style=true"),
             ("s3://key:secret@bucket", "userinfo"),
             ("s3://bucket/../x", "prefix"),
             ("s3://bucket/a/./x", "prefix"),
@@ -341,6 +368,16 @@ mod tests {
             ("s3://bucket?endpoint=http://example.com&allow_http=true", "loopback"),
             ("s3://bucket?endpoint=http://127.0.0.1", "loopback"),
             ("s3://bucket?endpoint=https://example.com&allow_http=true", "loopback"),
+            ("s3://bucket?endpoint=http://127.0.0.1.evil.com&allow_http=true", "loopback"),
+            ("s3://bucket?endpoint=http://localhost.&allow_http=true", "loopback"),
+            ("s3://bucket?endpoint=http://LOCALHOST&allow_http=true", "loopback"),
+            ("s3://bucket?endpoint=http://[::2]&allow_http=true", "loopback"),
+            ("s3://bucket?endpoint=http://::1&allow_http=true", "host"),
+            ("s3://bucket?endpoint=http://[::1]:&allow_http=true", "port"),
+            ("s3://bucket?endpoint=https://h%41st", "host"),
+            ("s3://bucket?endpoint=https://h\u{e9}st.com", "host"),
+            ("s3://bucket?endpoint=http://0x7f000001&allow_http=true", "loopback"),
+            ("s3://bucket?endpoint=http://127.1&allow_http=true", "loopback"),
             ("s3://bucket?endpoint=https://user:pw@example.com", "userinfo"),
             ("s3://bucket?endpoint=https://example.com/path", "bare host"),
             ("s3://bucket?endpoint=https://example.com?x=1", "bare host"),
@@ -372,10 +409,13 @@ mod tests {
     #[test]
     fn test_spec_endpoint_shapes() {
         let table = [
-            ("https://s3.example.com", true, true),
-            ("https://s3.example.com:8443/", true, true),
+            ("https://s3.example.com", false, true),
+            ("https://s3.example.com", true, false),
+            ("https://s3.example.com:8443/", false, true),
             ("http://localhost:9000", true, true),
             ("http://localhost:9000", false, false),
+            ("http://[::1]", true, true),
+            ("http://[::1]:9000", true, true),
             ("http://10.0.0.1", true, false),
             ("https://", true, false),
         ];
