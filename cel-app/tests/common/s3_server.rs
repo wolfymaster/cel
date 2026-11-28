@@ -53,6 +53,14 @@ struct ServerState {
     writes: u64,
     faults: Faults,
     log: Vec<String>,
+    signings: Vec<Signing>,
+}
+
+/// The credentials headers one request carried.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signing {
+    pub authorization: Option<String>,
+    pub security_token: Option<String>,
 }
 
 struct Shared {
@@ -82,21 +90,37 @@ impl S3Server {
         let shared = Arc::new(Shared { bucket: bucket.to_owned(), state: Mutex::new(ServerState::default()) });
         let (stop, stopped) = oneshot::channel::<()>();
         let served = Arc::clone(&shared);
+        let (ready, started) = std::sync::mpsc::channel::<io::Result<()>>();
         let thread = std::thread::spawn(move || {
-            let Ok(runtime) = Builder::new_current_thread().enable_all().build() else {
-                return;
+            // The receiver outlives this thread's startup, so a failed send cannot happen before `start` returns.
+            let runtime = match Builder::new_current_thread().enable_all().build() {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return;
+                }
             };
             runtime.block_on(async move {
-                let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
-                    return;
+                let listener = match tokio::net::TcpListener::from_std(listener) {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
                 };
                 let app = Router::new().fallback(handle).with_state(served);
                 tokio::spawn(async move {
                     let _ = axum::serve(listener, app).await;
                 });
+                let _ = ready.send(Ok(()));
                 let _ = stopped.await;
             });
         });
+        let outcome = started.recv().unwrap_or_else(|_| Err(io::Error::other("the server thread died while starting")));
+        if let Err(error) = outcome {
+            let _ = thread.join();
+            return Err(error);
+        }
         Ok(Self { address, shared, stop: Some(stop), thread: Some(thread) })
     }
 
@@ -183,6 +207,11 @@ impl S3Server {
         self.shared.lock().log.clone()
     }
 
+    /// The `Authorization` and `x-amz-security-token` headers of every request, in order.
+    pub fn signings(&self) -> Vec<Signing> {
+        self.shared.lock().signings.clone()
+    }
+
     pub fn request_count(&self) -> usize {
         self.shared.lock().log.len()
     }
@@ -247,6 +276,10 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let (delay, forced) = {
         let mut state = shared.lock();
         state.log.push(format!("{} /{path}", parts.method));
+        let text_of = |name: &str| parts.headers.get(name).and_then(|value| value.to_str().ok()).map(str::to_owned);
+        state
+            .signings
+            .push(Signing { authorization: text_of("authorization"), security_token: text_of("x-amz-security-token") });
         let delay = state.faults.delay;
         let by_prefix =
             state.faults.by_prefix.iter().find(|(prefix, _)| subject.starts_with(prefix)).map(|(_, status)| *status);
