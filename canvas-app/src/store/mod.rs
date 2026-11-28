@@ -6,6 +6,7 @@ mod git_models;
 mod git_remote;
 mod hidden_refs;
 mod in_repo;
+mod layer_merge;
 mod layers;
 mod local_dir;
 mod model_merge;
@@ -24,6 +25,7 @@ pub use discovery::{LayerBranch, LayerVerdict, layer_branches};
 pub use file_layers::FileLayerStore;
 pub use git_models::GitModelStore;
 pub use in_repo::InRepoStore;
+pub use layer_merge::Unmergeable;
 pub(crate) use layers::changes_digest;
 pub use layers::{
     GitLayerStore, InMemoryLayerStore, LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Pruned,
@@ -32,7 +34,9 @@ pub use layers::{
 pub use local_dir::LocalDirStore;
 pub use model_store::{ModelStore, check_canvas_files};
 pub use registry::{StoreContext, StoreFactory, StoreRegistry};
-pub use remote::{PushReceipt, RecordsReceipt, RemoteState};
+pub use remote::{
+    DivergedReason, Fetched, PushReceipt, RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt, RemoteState,
+};
 pub use resolve::{
     ChoiceFile, ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
     set_store_choice,

@@ -277,7 +277,7 @@ fn test_remote_cli_status_json_has_a_stable_shape() {
     let parent = tempfile::tempdir().expect("temp dir");
     let (a, _b) = shared_base(parent.path(), sidecar);
     let text = a.ok(&["status", "--json"]).stdout;
-    let keys = ["\"branch\"", "\"conflicts\"", "\"freshness\"", "\"lock\"", "\"lock_mode\"", "\"sync\""];
+    let keys = ["\"branch\"", "\"conflicts\"", "\"freshness\"", "\"lock\"", "\"lock_mode\"", "\"records\"", "\"sync\""];
     let positions: Vec<usize> =
         keys.iter().map(|key| text.find(key).unwrap_or_else(|| panic!("{key} in {text}"))).collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "keys are sorted: {text}");
@@ -286,6 +286,22 @@ fn test_remote_cli_status_json_has_a_stable_shape() {
     assert_eq!(value["lock"], serde_json::Value::Null);
     assert_eq!(value["lock_mode"], "atomic");
     assert_eq!(value["freshness"]["state"], "current");
+    assert_eq!(value["records"], serde_json::json!({"ahead": [], "behind": [], "diverged": []}));
+}
+
+#[test]
+fn test_remote_cli_status_names_the_layer_records_that_are_not_level_with_the_remote() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let (a, _b) = shared_base(parent.path(), sidecar);
+    a.put_draft("plan", LifecycleState::Drafting);
+    assert_eq!(
+        status_json(&a, false)["records"],
+        serde_json::json!({"ahead": ["drafts/plan"], "behind": [], "diverged": []})
+    );
+    let text = a.ok(&["status"]).stdout;
+    assert!(text.contains("layer records: 1 ahead (push sends them)"), "{text}");
+    a.ok(&["push"]);
+    assert!(!a.ok(&["status"]).stdout.contains("layer records"), "nothing to say when level");
 }
 
 #[test]
@@ -619,7 +635,11 @@ fn test_layer_records_both_sides_advanced_are_reported_and_model_pushes_keep_wor
         assert!(pulled.stdout.contains("layer record") && pulled.stdout.contains("plan"), "{name}: {}", pulled.stdout);
         let pushed = a.ok(&["push"]);
         assert!(pushed.stdout.contains("pushed"), "{name}: {}", pushed.stdout);
-        assert!(pushed.stdout.contains("changed on both sides"), "{name}: reported, not hidden: {}", pushed.stdout);
+        assert!(
+            pushed.stdout.contains("changed on both sides") && pushed.stdout.contains("lifecycle state"),
+            "{name}: reported with its reason: {}",
+            pushed.stdout
+        );
         assert_eq!(a.draft_state("plan"), Some(LifecycleState::Approved), "{name}: a keeps its own");
 
         b.ok(&["pull"]);

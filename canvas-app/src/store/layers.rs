@@ -484,7 +484,7 @@ fn narration_to_wire(narration: &Narration) -> (Option<DescriptionV1>, Vec<Annot
 /// record cannot make a reader allocate without bound.
 const STORED_TEXT_MAX_BYTES: usize = 1 << 20;
 /// Most annotations a stored record may hold; see `STORED_TEXT_MAX_BYTES`.
-const STORED_ANNOTATIONS_MAX: usize = 10_000;
+pub(super) const STORED_ANNOTATIONS_MAX: usize = 10_000;
 /// Longest author a stored record may name, in characters; see `STORED_TEXT_MAX_BYTES`.
 const STORED_AUTHOR_MAX_CHARS: usize = 256;
 
@@ -670,6 +670,48 @@ pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>)
     })
 }
 
+/// Writes `record` (and its spec, when it has one) as a commit on top of `parents`: one for an
+/// ordinary write, two for the merge of diverged records. Dated by the record's `updated_at`, so
+/// the same record and parents always give the same commit.
+pub(super) fn write_record_commit(repo: &GitRepo, record: &LayerRecord, parents: &[&str]) -> Result<String, Error> {
+    let record_blob = repo.write_blob(record_to_json(record)?.as_bytes())?;
+    let mut files = vec![(RECORD_FILE, record_blob)];
+    if let Some(spec) = &record.spec {
+        files.push((SPEC_FILE, repo.write_blob(spec.as_bytes())?));
+    }
+    let files: Vec<(&str, TreeKind, &str)> =
+        files.iter().map(|(file, blob)| (*file, TreeKind::Blob, blob.as_str())).collect();
+    let tree = repo.write_tree(&files)?;
+    let message = format!("layer {}: version {}", record.name, record.version);
+    repo.write_commit(&tree, parents, record.updated_at, &message)
+}
+
+/// What `commit` holds for layer `name`.
+fn stored_at(repo: &GitRepo, name: &str, commit: &str) -> Result<Stored, Error> {
+    let files = [RECORD_FILE.to_owned(), SPEC_FILE.to_owned(), TOMBSTONE_FILE.to_owned()];
+    let mut blobs = repo.read_blobs(commit, &files)?;
+    let corrupt = |reason: String| Error::CorruptRecord { layer: name.to_owned(), reason };
+    if let Some(text) = blobs.remove(TOMBSTONE_FILE).flatten() {
+        let version = std::str::from_utf8(&text)
+            .ok()
+            .and_then(|text| text.strip_prefix(TOMBSTONE_HEADER))
+            .and_then(|rest| rest.trim_end().parse().ok())
+            .ok_or_else(|| corrupt(format!("{TOMBSTONE_FILE} does not hold a removed version")))?;
+        return Ok(Stored::Removed { version });
+    }
+    let json = blobs.remove(RECORD_FILE).flatten().ok_or_else(|| corrupt(format!("{RECORD_FILE} is missing")))?;
+    Ok(Stored::Live(Box::new(record_from_files(name, &json, blobs.remove(SPEC_FILE).flatten())?)))
+}
+
+/// The record layer `name` holds at `commit`; `None` when that commit is a tombstone (the layer
+/// was removed there).
+pub(super) fn record_at(repo: &GitRepo, name: &str, commit: &str) -> Result<Option<LayerRecord>, Error> {
+    Ok(match stored_at(repo, name, commit)? {
+        Stored::Live(record) => Some(*record),
+        Stored::Removed { .. } => None,
+    })
+}
+
 /// A `LayerStore` that keeps each layer as a commit in the repository, so layer state survives a
 /// restart and can be shared by pushing the hidden refs (a store with a remote pushes them along with its models).
 ///
@@ -811,21 +853,7 @@ impl GitLayerStore {
         if let Some(stored) = self.cache().get(commit) {
             return Ok(stored.clone());
         }
-        let files = [RECORD_FILE.to_owned(), SPEC_FILE.to_owned(), TOMBSTONE_FILE.to_owned()];
-        let mut blobs = self.repo.read_blobs(commit, &files)?;
-        let corrupt = |reason: String| Error::CorruptRecord { layer: name.to_owned(), reason };
-        let stored = if let Some(text) = blobs.remove(TOMBSTONE_FILE).flatten() {
-            let version = std::str::from_utf8(&text)
-                .ok()
-                .and_then(|text| text.strip_prefix(TOMBSTONE_HEADER))
-                .and_then(|rest| rest.trim_end().parse().ok())
-                .ok_or_else(|| corrupt(format!("{TOMBSTONE_FILE} does not hold a removed version")))?;
-            Stored::Removed { version }
-        } else {
-            let json =
-                blobs.remove(RECORD_FILE).flatten().ok_or_else(|| corrupt(format!("{RECORD_FILE} is missing")))?;
-            Stored::Live(Box::new(record_from_files(name, &json, blobs.remove(SPEC_FILE).flatten())?))
-        };
+        let stored = stored_at(&self.repo, name, commit)?;
         self.cache().insert(commit.to_owned(), stored.clone());
         Ok(stored)
     }
@@ -861,16 +889,7 @@ impl GitLayerStore {
     }
 
     fn write_commit(&self, record: &LayerRecord, parent: Option<&str>) -> Result<String, Error> {
-        let record_blob = self.repo.write_blob(record_to_json(record)?.as_bytes())?;
-        let mut files = vec![(RECORD_FILE, record_blob)];
-        if let Some(spec) = &record.spec {
-            files.push((SPEC_FILE, self.repo.write_blob(spec.as_bytes())?));
-        }
-        let files: Vec<(&str, TreeKind, &str)> =
-            files.iter().map(|(file, blob)| (*file, TreeKind::Blob, blob.as_str())).collect();
-        let tree = self.repo.write_tree(&files)?;
-        let message = format!("layer {}: version {}", record.name, record.version);
-        self.repo.write_commit(&tree, parent.as_slice(), record.updated_at, &message)
+        write_record_commit(&self.repo, record, parent.as_slice())
     }
 
     /// Whether `kind`'s local ref of `name` is what keeps a fetched copy of it removed: only

@@ -210,9 +210,10 @@ and a hostile record cannot make a reader allocate without bound.
 
 Narration travels with the rest of the record: `canvas export` and `canvas import` copy whole
 records, so it moves between stores, and importing a record that differs from the stored one only by
-its narration is refused without `--replace`. Push, pull and fetch send and bring in whole records
-too; a record both sides changed is kept as each side has it and never merged, so two people's
-annotations on one layer are not combined.
+its narration is refused without `--replace`. Push and pull send and bring in whole records
+too, and a record both sides changed is merged, so two people's annotations on one layer are
+combined (see [Layer records on pull and push](#layer-records-on-pull-and-push)). The record format
+is unchanged: an older reader sees an ordinary version 1 or 2 record.
 
 ## What a stored model carries
 
@@ -361,10 +362,14 @@ model stands against the remote:
 | `not-stored` | neither side has a model of this branch, as far as the last fetch saw: run `canvas status --fetch` or `canvas pull` |
 
 It also prints whether the model still describes the code at `HEAD` (see
-[Staleness](#staleness-against-the-code)), any live lock and the open conflicts. `--json` prints the
+[Staleness](#staleness-against-the-code)), any live lock, the open conflicts and, when some layer
+records are not level with the remote, one line such as
+`layer records: 1 ahead (push sends them), 2 behind (pull brings them in), 1 changed on both sides (pull merges them)`.
+`--json` prints the
 branch, `sync`, `freshness` (`{"state": ...}` and its details, or `null`), `lock` (id, owner,
 operation, created_ms, expires_ms, or `null`), `lock_mode` (`atomic` or `explicit`) and `conflicts`
-(`target`, `ours`, `theirs`). Exit status is 0 whatever it shows, including `not-stored`: it reports,
+(`target`, `ours`, `theirs`) and `records` (`{"ahead": [...], "behind": [...], "diverged": [...]}`
+of record names such as `drafts/plan`; the arrays are empty, never null). Exit status is 0 whatever it shows, including `not-stored`: it reports,
 it does not judge; it is 2 when it could not run.
 
 ### pull
@@ -440,10 +445,57 @@ Resolve in one of two ways:
 ### Layer records on pull and push
 
 Layer and draft records ride along with the model. A push sends the records that are new or ahead of
-the remote's; a pull brings the remote's records in when yours are behind. A record both sides
-advanced since they last matched is left alone on both sides (yours stays here, the remote's stays
-there) and named in the output as `layer record <name> changed on both sides`; it never blocks a model
-push. A record the remote dropped, which you did not touch since, is not sent back.
+the remote's; a pull brings the remote's records in when yours are behind. A record the remote
+dropped, which you did not touch since, is not sent back.
+
+A record both sides advanced since they last matched is **merged** by the pull (or by the push, once
+it knows the push is not refused as stale; the server's fetch tick does it too), starting from the
+version they last shared:
+
+- Annotations are the union by id. When both sides changed the same annotation, the one with the
+  later `updated_at` wins; equal stamps fall back to the status order `open < resolved < dismissed`,
+  then `status_by`. Two different annotations that happen to share an id are both kept, the later one
+  re-keyed to `<id>-<16 hex>`, and the output names it. The original id stays with the annotation
+  created earlier, so changing a status by that id applies to that one. The new id depends only on
+  the annotation itself, so every store ends up with the same ids however the merges were grouped.
+  If no free id can be found (only possible when ids were made up on purpose), the record is not
+  merged: it stays as each side has it and the output names the id that clashed.
+- The description is the later one by `updated_at`. The superseded one is named in the output and
+  stays in the record's git history.
+- The lifecycle state, and a draft's changes, are merged only when one side left them alone. If both
+  sides changed them differently the record is not merged: it stays as each side has it (yours stays
+  here, the remote's stays there) and the output names it with the reason.
+- A branch layer's changes and spec are derived data that the watcher recomputes, so when both sides
+  changed them the newer side's copy is taken.
+- Nothing is ever dropped. Over the per-layer annotation limit the merge keeps everything, says so
+  in the output, and new annotations are refused until the layer is back under it. Over the hard
+  read cap of 10,000 annotations the record is not merged.
+- A layer removed on one side and changed on the other, and a record that cannot be read, are left
+  as they are and named with the reason. One such record never stops the others.
+- The merge needs the version both sides last shared. When there is none, every difference counts as
+  a change on both sides, which only makes the merge more careful. When there is one but it cannot be
+  read, the record is not merged: it stays as each side has it and the output names the reason, since
+  guessing would make an unchanged side look changed.
+- Failing to bring the records in at all never stops a pull or a push, and never undoes one that
+  went through: the model is pulled or pushed as usual and the output says that the layer records
+  could not be brought in, and why. A pull whose model step fails merges no records, so the next
+  pull reports the merges.
+
+The merge is written as a commit with both sides as parents, so history keeps both. A record
+never goes back to a lower version: when one side already holds the whole result at a higher version
+(or both are identical), that side is kept as it is; otherwise the merge is a new version above both,
+so a stale writer is refused. Two stores merging the same pair can therefore end with different
+commits that hold the same content. The merge descends from the remote's version, so it
+is ahead of the remote and the next push sends it, under the usual lease: a teammate's push in
+between makes the record diverge again and the next pull merges again. A record that is still
+diverged never blocks a model push.
+
+The output of `pull` and `push` lists `merged layer record <name>` for each merge, what each merge
+decided as `layer record <name>: <note>`, and each record left as it is with its reason.
+
+With the in-repo store the records live in the project's git refs, but canvas does not sync them (you
+push the refs yourself), so no merge happens there. A local-dir store is one machine: there is nothing
+to share.
 
 ### Locks
 
@@ -667,8 +719,11 @@ canvas serve --project ~/code/app --store sidecar:git@host:team/models.git --fet
   store with a remote, the store's remote. A fetch only downloads. After it, the server
   fast-forwards each branch whose local model is exactly what was last pulled (or is missing) and
   where the remote moved on, including a deletion on the remote of a model you did not change. It
-  never merges, never records a conflict, never pushes and never overwrites a local edit: if an edit
-  lands while it works, that branch is left for the next tick. Where a merge is needed, the header
+  never merges a model, never records a conflict, never pushes and never overwrites a local edit: if an edit
+  lands while it works, that branch is left for the next tick. Layer records are the exception:
+  records the remote advanced are brought in, and a record both sides advanced is merged (see
+  [Layer records on pull and push](#layer-records-on-pull-and-push)); the open page is refreshed for
+  each and what the merge decided is logged as a warning once. Where a merge is needed, the header
   says `diverged` and `canvas pull` does the merge. A fetch or a pull that fails is logged as a
   warning once per message and the server carries on; each fast-forward is logged at info.
 - The header has an indicator. It names the backend and the location (shortened: a path under a home

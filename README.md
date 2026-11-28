@@ -396,9 +396,10 @@ per layer, most urgent first.
 
 Narration lives in the layer's record. With the default `--layer-store memory` it is gone after a
 restart; with `--layer-store store` it survives. A branch layer's narration is local, like its
-lifecycle state: it is saved in the record of that branch, travels whole with a push or fetch of
-layer records, and is never merged with a teammate's record of the same layer (a record both sides
-changed is kept as each side has it, see [docs/stores.md](docs/stores.md#layer-records)).
+lifecycle state: it is saved in the record of that branch and travels with a push or fetch of layer
+records. When you and a teammate both narrated the same layer, `canvas pull` (or the server's fetch)
+combines the two: every annotation is kept, the newer status and the newer description win, and the
+output says what was decided (see [docs/stores.md](docs/stores.md#layer-records-on-pull-and-push)).
 
 ## Lifecycle
 

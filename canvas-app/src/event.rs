@@ -37,6 +37,9 @@ pub enum AppChange {
     SpecGenerated,
     /// The layer's description or annotations changed; its structure did not.
     NarrationChanged,
+    /// The layer's record was brought in from the store's remote, fast-forwarded or merged:
+    /// anything about the layer may have changed.
+    RecordArrived,
     /// The review queue or the code-element id map changed.
     ReviewChanged,
 }

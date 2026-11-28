@@ -8,14 +8,15 @@ use canvas_extract::CancelFlag;
 use canvas_rules::EngineRegistry;
 
 use crate::app::App;
-use crate::config::{RepoConfig, StoreConfig};
+use crate::config::{NarrationLimits, RepoConfig, StoreConfig};
 use crate::error::Error;
 use crate::facts::GitFacts;
 use crate::repo::{Branch, GitRepo, LoadedCanvas, REMOTE_LAYER_NAME_PREFIX, load_canvas};
 use crate::source::{CanvasStamp, canvas_stamp};
 use crate::store::{
-    BranchName, ContentId, Freshness, LayerBranch, LayerSeed, LayerVerdict, ModelAt, ModelStore, Services, StoredModel,
-    SyncState, Syncer, WorkingState, freshness, layer_branches, strip_userinfo, validate_layer_name,
+    BranchName, ContentId, DivergedReason, Freshness, LayerBranch, LayerSeed, LayerVerdict, ModelAt, ModelStore,
+    Services, StoredModel, SyncState, Syncer, WorkingState, freshness, layer_branches, strip_userinfo,
+    validate_layer_name,
 };
 
 /// Name of the layer holding the uncommitted `.canvas/` of the working tree. `HEAD` passes
@@ -84,6 +85,9 @@ pub struct RefreshReport {
     pub fetched: bool,
     /// Branches whose model was fast-forwarded from the store's remote in this refresh.
     pub fast_forwarded: Vec<String>,
+    /// Layers whose record was brought in from the store's remote in this refresh, fast-forwarded
+    /// or merged, so anything about them may have changed.
+    pub records_arrived: Vec<String>,
     /// Branch layer records left behind by deleted branches, removed from the store. Drafts are
     /// never pruned; fetched copies are left to `fetch --prune`.
     pub pruned: Vec<String>,
@@ -216,6 +220,8 @@ pub struct RepoWatcher<C: Clock> {
     pull_problem: Option<String>,
     /// The problem last put in a report, so a repeating one is reported once.
     pull_warned: Option<String>,
+    /// Records left diverged as the last tick reported them, so a reason is warned about once.
+    diverged_warned: Vec<(String, DivergedReason)>,
     /// The message of the last fetch failure, so a repeating failure is reported once.
     fetch_failure: Option<String>,
     /// Names of the persisted branch layer records (the working-tree layer's among them) found at
@@ -241,6 +247,8 @@ pub struct RepoWatcher<C: Clock> {
 pub struct SyncSettings {
     pub services: Services,
     pub config: StoreConfig,
+    /// The limits a merge of two stores' narration reports against; the app's own.
+    pub narration: NarrationLimits,
     /// Who the locks a pull takes are taken as.
     pub owner: String,
     /// The store branch whose standing is reported; the default branch when `None`.
@@ -342,6 +350,7 @@ impl<C: Clock> RepoWatcher<C> {
             last_fetch_ms: None,
             pull_problem: None,
             pull_warned: None,
+            diverged_warned: Vec::new(),
             fetch_failure: None,
             persisted: BTreeSet::new(),
             unreadable_seen: BTreeSet::new(),
@@ -574,6 +583,13 @@ impl<C: Clock> RepoWatcher<C> {
             present.insert(WORKING_TREE_LAYER.to_owned());
         }
         self.prune_orphans(app, &present, &mut report);
+        for layer in report.records_arrived.clone() {
+            if let Err(e) = app.record_arrived(&layer) {
+                report
+                    .warnings
+                    .push(format!("layer {layer}: its arrived record could not be read: {}", redact(&e.to_string())));
+            }
+        }
         self.standing = self.stand(&default, &mut report);
         self.last_report = Some(report.clone());
         Ok(report)
@@ -1247,8 +1263,8 @@ impl<C: Clock> RepoWatcher<C> {
         self.fast_forward_store(report);
     }
 
-    /// Brings in what the store's remote changed where that needs no merge: never merges, never
-    /// writes conflicts, never pushes. Whatever it cannot do (a diverged branch) is left for
+    /// Brings in what the store's remote changed where that needs no model merge: never merges a
+    /// model, never writes conflicts, never pushes. Whatever it cannot do (a diverged branch) is left for
     /// `canvas pull`, and shows in `sync_status`.
     fn fast_forward_store(&mut self, report: &mut RefreshReport) {
         let Some(sync) = &self.sync else {
@@ -1262,8 +1278,17 @@ impl<C: Clock> RepoWatcher<C> {
         self.pull_problem = match syncer.fast_forward_all() {
             Ok(done) => {
                 report.fast_forwarded.extend(done.adopted.iter().map(ToString::to_string));
-                let failures: Vec<String> =
+                report.records_arrived.extend(done.arrived_layers().into_iter().map(str::to_owned));
+                report.warnings.extend(done.records.notes.iter().map(ToString::to_string));
+                for (record, reason) in &done.records.diverged {
+                    if !self.diverged_warned.contains(&(record.clone(), reason.clone())) {
+                        report.warnings.push(format!("layer record {record} is left as each side has it: {reason}"));
+                    }
+                }
+                self.diverged_warned = done.records.diverged;
+                let mut failures: Vec<String> =
                     done.failed.iter().map(|(branch, e)| format!("{branch}: {}", redact(&e.to_string()))).collect();
+                failures.extend(done.records_failed.iter().map(|e| format!("layer records: {}", redact(e))));
                 (!failures.is_empty()).then(|| format!("pull failed: {}", failures.join("; ")))
             }
             Err(e) => Some(format!("pull failed: {}", redact(&e.to_string()))),
@@ -1278,7 +1303,15 @@ impl<C: Clock> RepoWatcher<C> {
 
     fn syncer<'a>(store: &'a dyn ModelStore, project: &'a GitRepo, sync: &'a SyncContext) -> Syncer<'a> {
         let settings = &sync.settings;
-        Syncer::new(store, project, &settings.services, &settings.config, &sync.engines, &settings.owner)
+        Syncer::new(
+            store,
+            project,
+            &settings.services,
+            &settings.config,
+            &sync.engines,
+            &settings.narration,
+            &settings.owner,
+        )
     }
 
     /// How the store's model of the watched branch (the default branch unless the settings name

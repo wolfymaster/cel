@@ -1,8 +1,12 @@
 //! What a store with a remote offers beyond its local models: fetching, pushing, the remote's
 //! locks, and the local bookkeeping that tells a pull what changed where.
 
+use super::layer_merge::Unmergeable;
 use super::types::{BranchName, LockId, LockInfo, LockMode, LockRequest, Revision, StoredModel, WorkingState};
+use crate::config::NarrationLimits;
 use crate::error::Error;
+use crate::narration::MergeNote;
+use std::fmt;
 
 /// What a push left behind besides the model it sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,9 +15,6 @@ pub struct PushReceipt {
     pub revision: Revision,
     /// Layer and draft records (`layers/<name>`, `drafts/<name>`) that went along with the model.
     pub records_pushed: Vec<String>,
-    /// Layer and draft records (`layers/<name>`, `drafts/<name>`) both sides advanced since they
-    /// last matched. They did not travel and are not overwritten; the local copy is kept.
-    pub diverged_records: Vec<String>,
     /// Things that went wrong after the push had landed and that the next fetch repairs.
     pub warnings: Vec<String>,
 }
@@ -23,10 +24,94 @@ pub struct PushReceipt {
 pub struct RecordsReceipt {
     /// Records sent because the remote lacked them or was behind.
     pub pushed: Vec<String>,
-    /// Records both sides advanced since they last matched; not sent, not overwritten.
-    pub diverged_records: Vec<String>,
     /// Things that went wrong after the push had landed and that the next fetch repairs.
     pub warnings: Vec<String>,
+}
+
+/// Why a record both sides advanced was left as each side has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DivergedReason {
+    /// The two versions cannot be combined without a person choosing.
+    Unmergeable(Unmergeable),
+    /// One side removed the layer and the other changed it.
+    RemovedOnOneSide,
+    /// A version of the record could not be read; carries what the read said.
+    Unreadable(String),
+    /// The repository could not answer for the record; carries what it said. The record is left as
+    /// it is and the next advance tries again.
+    Failed(String),
+}
+
+impl fmt::Display for DivergedReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unmergeable(reason) => reason.fmt(f),
+            Self::RemovedOnOneSide => f.write_str("one side removed the layer"),
+            Self::Unreadable(reason) => write!(f, "a version could not be read: {reason}"),
+            Self::Failed(reason) => write!(f, "the repository failed on it: {reason}"),
+        }
+    }
+}
+
+/// What a fetch brought that no local ref mirrors.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fetched {
+    /// Records (`layers/<name>` or `drafts/<name>`) held only as fetched copies, such as a
+    /// teammate's draft, whose fetched version is new or moved in this fetch. `advance_records`
+    /// never touches them, but a reader of the store sees them change.
+    pub records_moved: Vec<String>,
+}
+
+/// Something a merge of record `record` decided that a person may want to know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordNote {
+    /// `layers/<name>` or `drafts/<name>`.
+    pub record: String,
+    pub note: MergeNote,
+}
+
+impl fmt::Display for RecordNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "layer record {}: {}", self.record, self.note)
+    }
+}
+
+/// What `RemoteState::advance_records` did. Record names are `layers/<name>` or `drafts/<name>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordsAdvance {
+    /// Records fast-forwarded to the fetched version.
+    pub advanced: Vec<String>,
+    /// Records both sides changed that were combined; the result is ahead of the remote and the
+    /// next push sends it.
+    pub merged: Vec<String>,
+    /// Records both sides changed that were left as each side has them, each with why.
+    pub diverged: Vec<(String, DivergedReason)>,
+    /// What the merges decided.
+    pub notes: Vec<RecordNote>,
+}
+
+impl RecordsAdvance {
+    /// The layers whose local record changed: fast-forwarded or merged.
+    pub fn arrived_layers(&self) -> impl Iterator<Item = &str> {
+        self.advanced.iter().chain(&self.merged).map(|record| layer_of(record))
+    }
+}
+
+/// The layer a record name belongs to: `plan` for `layers/plan` and `drafts/plan`.
+pub(super) fn layer_of(record: &str) -> &str {
+    record.split_once('/').map_or(record, |(_, layer)| layer)
+}
+
+/// Where the local layer and draft records stand against the last fetch. Names are
+/// `layers/<name>` or `drafts/<name>`, sorted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordStanding {
+    /// Never sent, or changed since: a push sends them.
+    pub ahead: Vec<String>,
+    /// The remote has newer versions: a pull brings them in.
+    pub behind: Vec<String>,
+    /// Both sides changed them: a pull merges them where it can.
+    pub diverged: Vec<String>,
 }
 
 /// A store's link to the place its models are shared.
@@ -39,7 +124,7 @@ pub trait RemoteState: Send + Sync {
     fn lock_mode(&self) -> LockMode;
 
     /// Brings the remote's models, and whatever travels with them, up to date locally.
-    fn fetch(&self) -> Result<(), Error>;
+    fn fetch(&self) -> Result<Fetched, Error>;
 
     /// The model the last fetch (or push) saw on the remote for `branch`; `None` when the remote
     /// has none.
@@ -73,10 +158,15 @@ pub trait RemoteState: Send + Sync {
     /// the model have nothing to send.
     fn push_records(&self) -> Result<RecordsReceipt, Error>;
 
-    /// Brings the local layer and draft records level with the fetched ones that are ahead of
-    /// them, and returns the names of those both sides advanced (see `PushReceipt`). For stores
-    /// whose records do not travel with the model, there is nothing to do.
-    fn advance_records(&self) -> Result<Vec<String>, Error>;
+    /// Brings the local layer and draft records level with the fetched ones: those behind are
+    /// fast-forwarded, those both sides changed are merged where `limits` and the records allow,
+    /// and the rest are left as they are, each with why. One record that cannot be brought in
+    /// never stops the others. For stores whose records do not travel with the model, there is
+    /// nothing to do.
+    fn advance_records(&self, limits: &NarrationLimits) -> Result<RecordsAdvance, Error>;
+
+    /// Where the local records stand against the last fetch. Offline.
+    fn record_standing(&self) -> Result<RecordStanding, Error>;
 
     /// Deletes the remote's model of `branch` if it still is at `expected`. Fails with
     /// `StalePush` when the remote moved.

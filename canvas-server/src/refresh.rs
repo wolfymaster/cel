@@ -65,6 +65,9 @@ pub fn log_report(report: &RefreshReport) {
     if !report.fast_forwarded.is_empty() {
         tracing::info!(fast_forwarded = ?report.fast_forwarded, "models brought in from the store's remote");
     }
+    if !report.records_arrived.is_empty() {
+        tracing::info!(layers = ?report.records_arrived, "layer records brought in from the store's remote");
+    }
     if !report.pruned.is_empty() {
         tracing::info!(pruned = ?report.pruned, "layer records of deleted branches removed");
     }

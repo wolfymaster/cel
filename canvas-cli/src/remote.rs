@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use canvas_app::{
     BackendId, BranchName, ChoiceFile, ConfigOrigin, Deletion, ElementConflict, Expected, Freshness, LayerListing,
     LayerRecord, LocalDirStore, LockId, LockInfo, LockMode, ModelAt, ModelStore, PullOutcome, PullReport, PushOutcome,
-    ResolvedStore, Serial, StateMeta, Status, StoreEnv, StoreRegistry, StoreSpec, StoredModel, SyncState, Syncer,
-    WriteRequest, display_location, load_store_choice, set_store_choice,
+    RecordStanding, RecordsAdvance, ResolvedStore, Serial, StateMeta, Status, StoreEnv, StoreRegistry, StoreSpec,
+    StoredModel, SyncState, Syncer, WriteRequest, display_location, load_store_choice, set_store_choice,
 };
 use canvas_rules::EngineRegistry;
 use serde_json::{Value, json};
@@ -144,8 +144,15 @@ fn with_syncer<T>(
 ) -> Result<T, Error> {
     let engines = EngineRegistry::with_defaults()?;
     let branch = repo.working_branch()?;
-    let syncer =
-        Syncer::new(repo.store().as_ref(), repo.canvas_repo(), repo.services(), repo.store_config(), &engines, owner);
+    let syncer = Syncer::new(
+        repo.store().as_ref(),
+        repo.canvas_repo(),
+        repo.services(),
+        repo.store_config(),
+        &engines,
+        repo.narration(),
+        owner,
+    );
     work(&syncer, &branch)
 }
 
@@ -153,17 +160,20 @@ fn conflict_line(conflict: &ElementConflict) -> String {
     format!("  {} (you {}, the remote {})", tame(&conflict.target.to_string()), conflict.ours, conflict.theirs)
 }
 
-/// What a sync says about layer records both sides advanced: they were left as they are.
-fn diverged_lines(records: &[String]) -> String {
-    records
-        .iter()
-        .map(|name| {
-            format!(
-                "layer record {} changed on both sides: kept yours here, did not overwrite the remote's\n",
-                tame(name)
-            )
-        })
-        .collect()
+/// What a sync did to layer records: merged ones, what the merges decided, and the ones that
+/// stay as each side has them.
+fn record_lines(records: &RecordsAdvance) -> String {
+    let mut text = String::new();
+    for name in &records.merged {
+        text.push_str(&format!("merged layer record {}\n", tame(name)));
+    }
+    for note in &records.notes {
+        text.push_str(&format!("{}\n", tame(&note.to_string())));
+    }
+    for (name, reason) in &records.diverged {
+        text.push_str(&format!("layer record {} changed on both sides and was left as it is: {reason}\n", tame(name)));
+    }
+    text
 }
 
 fn conflict_lines(conflicts: &[ElementConflict]) -> String {
@@ -191,7 +201,10 @@ fn render_pull(branch: &BranchName, report: &PullReport) -> String {
     for violation in &report.new_violations {
         text.push_str(&format!("new rule violation: {} {}\n", violation.rule, tame(&violation.message)));
     }
-    text.push_str(&diverged_lines(&report.diverged_records));
+    text.push_str(&record_lines(&report.records));
+    if let Some(failed) = &report.records_failed {
+        text.push_str(&format!("layer records could not be brought in: {}\n", tame(failed)));
+    }
     if !report.conflicts.is_empty() {
         text.push_str(&format!(
             "{} conflict(s), your version kept; push is blocked until they are resolved:\n{}",
@@ -227,7 +240,10 @@ pub fn push(repo: &Repo, owner: &str, out: &mut dyn Write) -> Result<u8, Error> 
         if !report.records_pushed.is_empty() {
             text.push_str(&format!("pushed {} layer record(s) too\n", report.records_pushed.len()));
         }
-        text.push_str(&diverged_lines(&report.diverged_records));
+        text.push_str(&record_lines(&report.records));
+        if let Some(failed) = &report.records_failed {
+            text.push_str(&format!("layer records could not be brought in: {}\n", tame(failed)));
+        }
         for warning in &report.warnings {
             text.push_str(&format!("warning: {}\n", tame(warning)));
         }
@@ -320,6 +336,11 @@ fn status_json(branch: &BranchName, status: &Status) -> Value {
             "ours": c.ours.to_string(),
             "theirs": c.theirs.to_string(),
         })).collect::<Vec<_>>(),
+        "records": {
+            "ahead": status.records.ahead,
+            "behind": status.records.behind,
+            "diverged": status.records.diverged,
+        },
     })
 }
 
@@ -343,7 +364,20 @@ fn render_status(branch: &BranchName, status: &Status, now_ms: u64) -> String {
     } else {
         text.push_str(&format!("conflicts: {}\n{}", status.conflicts.len(), conflict_lines(&status.conflicts)));
     }
+    text.push_str(&records_line(&status.records));
     text
+}
+
+/// One line for the layer records that are not level with the remote; nothing when they all are.
+fn records_line(records: &RecordStanding) -> String {
+    let groups = [
+        (records.ahead.len(), "ahead (push sends them)"),
+        (records.behind.len(), "behind (pull brings them in)"),
+        (records.diverged.len(), "changed on both sides (pull merges them)"),
+    ];
+    let parts: Vec<String> =
+        groups.iter().filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}")).collect();
+    if parts.is_empty() { String::new() } else { format!("layer records: {}\n", parts.join(", ")) }
 }
 
 /// Offline unless `fetch`. Exit status is 0 whatever the state: it reports, it does not judge.
@@ -593,7 +627,15 @@ pub fn import(
         return Err(Error::Refused(format!("nothing was imported:{list}")));
     }
     let engines = EngineRegistry::with_defaults()?;
-    let syncer = Syncer::new(store.as_ref(), repo.canvas_repo(), repo.services(), repo.store_config(), &engines, owner);
+    let syncer = Syncer::new(
+        store.as_ref(),
+        repo.canvas_repo(),
+        repo.services(),
+        repo.store_config(),
+        &engines,
+        repo.narration(),
+        owner,
+    );
     let mut landed = String::new();
     let applied = apply_import(repo, &syncer, plan, layer_plan, replace, &mut landed);
     // What landed is shown even when a later step failed: the import is not atomic.
@@ -674,4 +716,34 @@ fn write_imported(
         when_ms: repo.services().now_millis(),
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use canvas_app::{DivergedReason, MergeNote, RecordNote, Unmergeable};
+
+    use super::*;
+
+    #[test]
+    fn test_record_lines_name_merged_records_notes_and_reasons() {
+        let records = RecordsAdvance {
+            advanced: vec!["layers/quiet".to_owned()],
+            merged: vec!["drafts/plan".to_owned()],
+            diverged: vec![(
+                "drafts/stuck".to_owned(),
+                DivergedReason::Unmergeable(Unmergeable::StateChangedOnBothSides),
+            )],
+            notes: vec![RecordNote {
+                record: "drafts/plan".to_owned(),
+                note: MergeNote::OverLimit { count: 9, limit: 8 },
+            }],
+        };
+        assert_eq!(
+            record_lines(&records),
+            "merged layer record drafts/plan\n\
+             layer record drafts/plan: 9 annotations, over the limit of 8; none were dropped\n\
+             layer record drafts/stuck changed on both sides and was left as it is: both sides moved the lifecycle state to different values\n"
+        );
+        assert_eq!(record_lines(&RecordsAdvance::default()), "");
+    }
 }

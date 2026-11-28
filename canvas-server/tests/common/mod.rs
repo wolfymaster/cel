@@ -53,8 +53,13 @@ pub fn app_with_base() -> Arc<LiveApp> {
 }
 
 pub fn app_with_config(config: AppConfig) -> Arc<LiveApp> {
+    app_over_store(Arc::new(InMemoryLayerStore::new()), config)
+}
+
+/// The base app over a store the caller keeps a handle to, so tests can write records behind the app's back.
+pub fn app_over_store(store: Arc<InMemoryLayerStore>, config: AppConfig) -> Arc<LiveApp> {
     let app = App::new(
-        Arc::new(InMemoryLayerStore::new()),
+        store,
         Arc::new(NeverMerged),
         SystemClock::new().expect("clock"),
         OsEntropy::new().expect("entropy"),

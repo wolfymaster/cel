@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use canvas_app::{
-    App, AppConfig, Describes, Error, Expected, Freshness, InMemoryLayerStore, ModelAt, ProjectIdentity, RefreshReport,
-    RepoConfig, RepoWatcher, RetireReason, Serial, StateMeta, StoreStanding, SyncSettings, SyncState, Syncer,
-    WriteRequest,
+    App, AppConfig, Describes, Error, Expected, Freshness, InMemoryLayerStore, LayerStore, ModelAt, NarrationLimits,
+    ProjectIdentity, RefreshReport, RepoConfig, RepoWatcher, RetireReason, Serial, StateMeta, StoreStanding,
+    SyncSettings, SyncState, Syncer, WriteRequest,
 };
-use canvas_core::{deserialize_canvas, serialize_canvas};
+use canvas_core::{LifecycleState, deserialize_canvas, serialize_canvas};
 use canvas_rules::EngineRegistry;
-use common::remote_rig::{GitKind, Peer, World, WorldKind, git_peer};
+use common::remote_rig::{GitKind, Peer, World, WorldKind, annotation, description, git_peer};
 use common::spy_store::SpyStore;
 use common::store_support::{branch, commit_file, git_in, model_files_with_elements};
 use common::{CountingEntropy, FakeClock, TestApp};
@@ -73,6 +73,16 @@ struct Rig {
 
 impl Rig {
     fn new(peer: Peer, repo_config: RepoConfig, sync: bool) -> Self {
+        Self::over(peer, repo_config, sync, Arc::new(InMemoryLayerStore::new()))
+    }
+
+    /// A rig whose app reads the layer records from the peer's own store, as a server does.
+    fn over_records(peer: Peer, repo_config: RepoConfig) -> Self {
+        let layers = peer.store.layer_store().expect("layer store");
+        Self::over(peer, repo_config, true, layers)
+    }
+
+    fn over(peer: Peer, repo_config: RepoConfig, sync: bool, layers: Arc<dyn LayerStore>) -> Self {
         let clock = FakeClock::default();
         clock.set(1_000);
         let mut watcher = RepoWatcher::new(peer.project.clone(), Arc::clone(&peer.store), repo_config, clock.clone())
@@ -82,19 +92,14 @@ impl Rig {
                 .with_sync(SyncSettings {
                     services: peer.services.clone(),
                     config: peer.config.clone(),
+                    narration: NarrationLimits::default(),
                     owner: "watcher".to_owned(),
                     branch: None,
                 })
                 .expect("sync");
         }
-        let app = App::new(
-            Arc::new(InMemoryLayerStore::new()),
-            Arc::new(watcher.facts()),
-            clock.clone(),
-            CountingEntropy(0),
-            AppConfig::default(),
-        )
-        .expect("app");
+        let app = App::new(layers, Arc::new(watcher.facts()), clock.clone(), CountingEntropy(0), AppConfig::default())
+            .expect("app");
         Self { peer, clock, app, watcher }
     }
 
@@ -201,18 +206,23 @@ fn shared(kind: GitKind) -> (World, Peer, Rig) {
 }
 
 fn sync(peer: &Peer) -> SyncerOwner<'_> {
-    SyncerOwner { peer, engines: EngineRegistry::with_defaults().expect("engines") }
+    SyncerOwner {
+        peer,
+        engines: EngineRegistry::with_defaults().expect("engines"),
+        narration: NarrationLimits::default(),
+    }
 }
 
 struct SyncerOwner<'a> {
     peer: &'a Peer,
     engines: EngineRegistry,
+    narration: NarrationLimits,
 }
 
 impl SyncerOwner<'_> {
     fn syncer(&self) -> Syncer<'_> {
         let peer = self.peer;
-        Syncer::new(&*peer.store, &peer.project, &peer.services, &peer.config, &self.engines, "dev")
+        Syncer::new(&*peer.store, &peer.project, &peer.services, &peer.config, &self.engines, &self.narration, "dev")
     }
 
     fn push(&self, on: &canvas_app::BranchName) -> Result<canvas_app::PushReport, Error> {
@@ -404,4 +414,100 @@ fn test_store_watcher_without_a_project_origin_fetches_the_store_and_does_not_wa
     let report = b.refresh();
     assert!(report.warnings.is_empty(), "{report:?}");
     assert_eq!(report.fast_forwarded, ["main"], "the store was still fetched: {report:?}");
+}
+
+/// A record of the layer `plan` that both a teammate and the watcher's developer hold, level with
+/// the remote.
+fn shared_plan(kind: GitKind) -> (World, Peer, Rig) {
+    let (world, a, b) = shared(kind);
+    a.edit_draft("plan", |record| record.narration.annotations.push(annotation("a1", "a", 10)));
+    sync(&a).push(&branch("main")).expect("a sends the record");
+    let config = RepoConfig { fetch_interval: Some(FETCH_EVERY), ..RepoConfig::default() };
+    let b = Rig::over_records(b.peer, config);
+    sync(&b.peer).pull(&branch("main"), false).expect("b brings it in");
+    b.peer.edit_draft("plan", |_| {});
+    sync(&b.peer).push(&branch("main")).expect("b shares its copy");
+    (world, a, b)
+}
+
+fn arrived_layers(events: &mut tokio::sync::broadcast::Receiver<canvas_app::AppEvent>) -> Vec<String> {
+    let mut layers = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if event.change == canvas_app::AppChange::RecordArrived {
+            layers.extend(event.layer);
+        }
+    }
+    layers
+}
+
+#[test]
+fn test_store_watcher_announces_a_teammates_narration_that_fast_forwards_the_record() {
+    for kind in GIT_KINDS {
+        let name = kind_name(kind);
+        let (_world, a, mut b) = shared_plan(kind);
+        a.edit_draft("plan", |record| record.narration.annotations.push(annotation("a2", "a", 20)));
+        sync(&a).push(&branch("main")).expect("a sends the news");
+        let mut events = b.app.subscribe();
+
+        b.clock.set(100_000);
+        let report = b.refresh();
+        assert_eq!(report.records_arrived, ["plan"], "{name}: {report:?}");
+        assert_eq!(arrived_layers(&mut events), ["plan"], "{name}: the stream is woken for the layer");
+        assert_eq!(b.peer.draft("plan").expect("record").narration.annotations.len(), 2, "{name}");
+        assert_eq!(b.peer.draft_tip("plan"), a.draft_tip("plan"), "{name}");
+
+        b.clock.set(200_000);
+        assert!(b.refresh().records_arrived.is_empty(), "{name}: nothing new, nothing announced");
+        assert!(arrived_layers(&mut events).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn test_store_watcher_merges_a_record_both_sides_narrated_and_warns_about_what_it_decided() {
+    for kind in GIT_KINDS {
+        let name = kind_name(kind);
+        let (_world, a, mut b) = shared_plan(kind);
+        a.edit_draft("plan", |record| {
+            record.narration.annotations.push(annotation("a2", "a", 20));
+            record.narration.description = Some(description("a", 60));
+        });
+        sync(&a).push(&branch("main")).expect("a sends its side");
+        b.peer.edit_draft("plan", |record| {
+            record.narration.annotations.push(annotation("b2", "b", 30));
+            record.narration.description = Some(description("b", 80));
+        });
+        let mut events = b.app.subscribe();
+
+        b.clock.set(100_000);
+        let report = b.refresh();
+        assert_eq!(report.records_arrived, ["plan"], "{name}: {report:?}");
+        assert!(report.warnings.iter().any(|w| w.contains("superseded")), "{name}: {report:?}");
+        assert_eq!(arrived_layers(&mut events), ["plan"], "{name}");
+        let record = b.peer.draft("plan").expect("record");
+        let ids: Vec<&str> = record.narration.annotations.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["a1", "a2", "b2"], "{name}: both sides' annotations");
+        assert_eq!(record.narration.description, Some(description("b", 80)), "{name}");
+
+        b.clock.set(200_000);
+        let again = b.refresh();
+        assert!(again.warnings.is_empty() && again.records_arrived.is_empty(), "{name}: said once: {again:?}");
+    }
+}
+
+#[test]
+fn test_store_watcher_warns_once_about_a_record_it_cannot_merge() {
+    for kind in GIT_KINDS {
+        let name = kind_name(kind);
+        let (_world, a, mut b) = shared_plan(kind);
+        a.edit_draft("plan", |record| record.state = LifecycleState::Proposed);
+        sync(&a).push(&branch("main")).expect("a sends its side");
+        b.peer.edit_draft("plan", |record| record.state = LifecycleState::Approved);
+
+        b.clock.set(100_000);
+        let first = b.refresh();
+        assert!(first.warnings.iter().any(|w| w.contains("drafts/plan")), "{name}: {first:?}");
+        assert!(first.records_arrived.is_empty(), "{name}");
+        b.clock.set(200_000);
+        assert!(b.refresh().warnings.is_empty(), "{name}: not repeated while it stays so");
+    }
 }
