@@ -32,13 +32,16 @@ The first of these that says something wins:
 A `stores.toml` entry is keyed by the project's identity, which comes from the URL of its `origin`
 remote (`git@host:team/app.git` and `https://host/team/app` are the same project). For a project
 whose `origin` is a local path, or that has no `origin`, the identity is its location on this
-machine; `cel backend set` currently writes a key for such a project that is not read back, so
-write the entry by hand, keyed by the project's absolute path, or use `--store` or `--committed`:
+machine, and `cel backend set` keys the entry by `path:` and a hash of that location. An entry
+written by hand can use the project's absolute path instead; both name the same project:
 
 ```toml
 [projects."/home/me/code/app"]
 spec = "local-dir:/home/me/cel-models/app"
 ```
+
+`cel backend set` checks that the file it is about to write gives the new store back for the
+project, and writes nothing (with an error) if it would not.
 
 The recipes below start from a git repository with some code and no model. They were run as
 written against throwaway repositories, with local bare repositories standing in for hosted remotes.

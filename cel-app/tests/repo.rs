@@ -12,7 +12,7 @@ use cel_app::{
     LayerListing, LayerRecord, LayerStore, Pruned, RefreshReport, RepoConfig, RepoWatcher, RetireReason,
     WORKING_TREE_LAYER,
 };
-use cel_core::{Model, Op};
+use cel_core::{LifecycleEvent, LifecycleState, Model, Op};
 use common::*;
 
 const TRUNK_MANIFEST: &str = r#"{"format_version": 1, "project": {"name": "demo", "default_branch": "trunk"}}"#;
@@ -642,6 +642,17 @@ fn test_git_facts_reports_ancestry_of_the_default_branch() {
 }
 
 #[test]
+fn test_drafted_layer_in_repo_mode_takes_steps_without_a_branch() {
+    let fixture = Fixture::new("main", None);
+    let mut rig = Rig::new(fixture, RepoConfig::default());
+    rig.refresh();
+
+    rig.app.create_layer("mine").expect("create");
+    assert_eq!(rig.app.valid_events("mine").expect("events"), [LifecycleEvent::Propose, LifecycleEvent::Abandon]);
+    assert_eq!(rig.app.transition("mine", LifecycleEvent::Propose).expect("propose"), LifecycleState::Proposed);
+}
+
+#[test]
 fn test_repo_layers_refuse_edits_in_every_editable_state() {
     let fixture = Fixture::new("main", None);
     fixture.branch_with_node("feat", "n1", "main");
@@ -652,7 +663,8 @@ fn test_repo_layers_refuse_edits_in_every_editable_state() {
     assert!(!rig.app.layer("feat").expect("layer").editable);
     let op = Op::AddNode { node: node("extra", "service", None, &[]) };
     let err = rig.app.apply_ops("feat", &[op]).expect_err("read-only");
-    assert!(matches!(err, Error::LayerNotEditable { .. }), "{err:?}");
+    assert!(matches!(err, Error::BranchLayerNotEditable { .. }), "{err:?}");
+    assert_eq!(err.to_string(), "layer feat is read from a branch: edits arrive by committing to the branch");
 
     rig.app.create_layer("mine").expect("create");
     assert!(rig.app.is_editable("mine").expect("known"), "app-made layers stay editable");

@@ -76,6 +76,13 @@ changes. Only layers drafted through MCP accept `apply_ops`, and only in `drafti
 `implementing`; branch layers change by committing to the branch. A server started with `--base`
 has no git facts, so `merge` always fails its guard there.
 
+In repo mode a layer drafted through MCP has no branch. It takes edits and every lifecycle step up
+to `in_review` like anywhere else, but with no branch head there is nothing to be an ancestor of
+the default branch, so `merge` fails its guard (`guard_failed`); from review it goes back with
+`changes_requested` or ends with `abandon`. A branch created later under a draft's name is not
+shown as a layer: the server logs `branch skipped` with a warning, and the draft keeps the name
+until one of the two is renamed.
+
 ## The page
 
 - **Drill down.** Click a box with children to open it; **Back** and the path beside it lead back

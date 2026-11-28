@@ -117,7 +117,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         AppError::LayerExists(_) => "layer_exists",
         AppError::DuplicateLayer(_) => "duplicate_layer",
         AppError::StaleVersion { .. } | AppError::RefMovedUnderVersion { .. } => "stale_version",
-        AppError::LayerNotEditable { .. } => "layer_not_editable",
+        AppError::LayerNotEditable { .. } | AppError::BranchLayerNotEditable { .. } => "layer_not_editable",
         AppError::LayerTerminal { .. } => "layer_terminal",
         AppError::EmptyQuery => "empty_query",
         AppError::StaleModel { .. }
@@ -174,6 +174,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::InvalidStoreSpec { .. }
         | AppError::SecretInLocation
         | AppError::StoreConfigFile { .. }
+        | AppError::StoreChoiceNotReadBack { .. }
         | AppError::InvalidStoreValue { .. }
         | AppError::InvalidBranch { .. }
         | AppError::NoStoredModel { .. }
@@ -248,6 +249,7 @@ mod tests {
             ("duplicate_layer", AppError::DuplicateLayer("x".into())),
             ("stale_version", AppError::StaleVersion { name: "x".into(), expected: 1, actual: 2 }),
             ("layer_not_editable", AppError::LayerNotEditable { layer: "x".into(), state: LifecycleState::Proposed }),
+            ("layer_not_editable", AppError::BranchLayerNotEditable { layer: "x".into() }),
             ("layer_terminal", AppError::LayerTerminal { layer: "x".into(), state: LifecycleState::Merged }),
             ("empty_query", AppError::EmptyQuery),
             ("invalid_value", CoreError::InvalidRuleName("!".into()).into()),

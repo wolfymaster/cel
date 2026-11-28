@@ -436,11 +436,6 @@ cel is early and unreleased; formats carry version numbers but may still change.
 
 - The page is tested over HTTP and SSE, not in a real browser; no browser automation runs.
 - The object-store backend is a protocol on paper only.
-- In repo mode, a layer created with `create_layer` whose name is not a git branch breaks
-  `tools/list` and its lifecycle steps for the session (the server looks for the branch).
-- `cel backend set` without `--committed` has no effect for a project whose `origin` is a local
-  path or missing; use `--store`, `--committed`, or a `stores.toml` entry keyed by the project's
-  path ([details](docs/where-the-model-lives.md#choosing-a-store)).
 - Code is extracted for TypeScript, Go and Rust; other languages can be described, but their code
   refs resolve only as paths and text.
 

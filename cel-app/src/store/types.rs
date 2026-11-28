@@ -333,6 +333,12 @@ impl fmt::Display for Serial {
     }
 }
 
+/// Prefix of the identity of a project known only by its path; a hash of the path follows.
+const PATH_IDENTITY_PREFIX: &str = "path:";
+
+/// Hex digits in the path hash of a `path:` identity: an xxh3-128 digest.
+const PATH_HASH_HEX_LEN: usize = 32;
+
 /// Which project a model describes, independent of where the project is cloned: the normalised
 /// origin URL (`host/owner/repo`, lowercase host, no scheme, userinfo, `.git` or trailing slash),
 /// or, when the project has no usable origin, `path:` and a hash of its absolute path. The path
@@ -366,9 +372,20 @@ impl ProjectIdentity {
     }
 
     /// Normalises the key of a `stores.toml` entry: a remote URL, an scp-style address, a bare
-    /// `host/owner/repo`, or an absolute path (without a trailing `/`).
+    /// `host/owner/repo`, an absolute path (without a trailing `/`), or a `path:<hash>` identity as
+    /// `cel backend set` writes it for a project without a usable origin. A `path:` key whose hash
+    /// is not 32 lowercase hex digits fails with `InvalidStoreValue` rather than being read as an
+    /// scp address of a host named `path`.
     pub fn from_config_key(key: &str) -> Result<Self, Error> {
         let key = key.trim();
+        if let Some(hash) = key.strip_prefix(PATH_IDENTITY_PREFIX) {
+            let is_hash =
+                hash.len() == PATH_HASH_HEX_LEN && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            if !is_hash {
+                return Err(invalid_value("project identity", key, "a path: key needs 32 lowercase hex digits"));
+            }
+            return Ok(Self(key.to_owned()));
+        }
         if key.starts_with('/') {
             return Self::from_path(Path::new(key.trim_end_matches('/')));
         }
@@ -393,7 +410,7 @@ impl ProjectIdentity {
         if text.is_empty() || text.chars().any(char::is_control) {
             return Err(invalid_value("project identity", &text, "must be a path without control characters"));
         }
-        Ok(Self(format!("path:{}", to_hex(&xxh3_128(text.as_bytes()).to_be_bytes()))))
+        Ok(Self(format!("{PATH_IDENTITY_PREFIX}{}", to_hex(&xxh3_128(text.as_bytes()).to_be_bytes()))))
     }
 
     fn from_normalised(value: &str) -> Result<Self, Error> {
@@ -821,19 +838,43 @@ mod tests {
 
     #[test]
     fn test_project_identity_normalises_config_keys() {
+        let hash = "0123456789abcdef0123456789abcdef";
+        let path_key = format!("path:{hash}");
         let table = [
             ("github.com/o/r", "github.com/o/r"),
             ("GitHub.com/o/r.git/", "github.com/o/r"),
             ("https://GitHub.com/o/r.git", "github.com/o/r"),
             ("git@GitHub.com:o/r.git", "github.com/o/r"),
+            ("ssh://git@github.com:22/o/r", "github.com/o/r"),
+            (path_key.as_str(), path_key.as_str()),
+            (" path:0123456789abcdef0123456789abcdef ", path_key.as_str()),
         ];
         for (input, want) in table {
             assert_eq!(ProjectIdentity::from_config_key(input).unwrap().as_str(), want, "{input}");
         }
         let path = ProjectIdentity::from_path(Path::new("/home/me/app")).unwrap();
         assert_eq!(ProjectIdentity::from_config_key("/home/me/app/").unwrap(), path);
-        for bad in ["", "/", "github.com", "https://host"] {
-            assert!(ProjectIdentity::from_config_key(bad).is_err(), "{bad:?}");
+        assert_eq!(ProjectIdentity::from_config_key("/home/me/app").unwrap(), path);
+        let bad_paths = [
+            "path:",
+            "path:0123456789abcdef",
+            "path:0123456789ABCDEF0123456789ABCDEF",
+            "path:0123456789abcdef0123456789abcdeg",
+            "path:0123456789abcdef0123456789abcdef0",
+            "path:/home/me/app",
+            "path:owner/repo",
+        ];
+        for bad in ["", "/", "github.com", "https://host"].into_iter().chain(bad_paths) {
+            let result = ProjectIdentity::from_config_key(bad);
+            assert!(matches!(result, Err(Error::InvalidStoreValue { .. })), "{bad:?}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn test_project_identity_path_key_round_trips() {
+        for path in ["/home/me/code/app", "/srv/app", "/"] {
+            let identity = ProjectIdentity::from_path(Path::new(path)).unwrap();
+            assert_eq!(ProjectIdentity::from_config_key(identity.as_str()).unwrap(), identity, "{path}");
         }
     }
 

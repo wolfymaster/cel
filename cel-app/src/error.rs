@@ -32,6 +32,8 @@ pub enum Error {
     StaleVersion { name: String, expected: u64, actual: u64 },
     #[error("layer {layer} is {state}: edits are only accepted while drafting or implementing")]
     LayerNotEditable { layer: String, state: LifecycleState },
+    #[error("layer {layer} is read from a branch: edits arrive by committing to the branch")]
+    BranchLayerNotEditable { layer: String },
     #[error("layer {layer} is {state}, which is terminal")]
     LayerTerminal { layer: String, state: LifecycleState },
     #[error("search query must not be empty")]
@@ -100,6 +102,8 @@ pub enum Error {
     SecretInLocation,
     #[error("store config {path}: {reason}")]
     StoreConfigFile { path: String, reason: String },
+    #[error("store config {path}: the choice {spec} would not be read back for this project, so nothing was written")]
+    StoreChoiceNotReadBack { path: String, spec: String },
     #[error("invalid {kind} {value:?}: {reason}")]
     InvalidStoreValue { kind: &'static str, value: String, reason: &'static str },
     #[error("invalid branch name {name:?}: {reason}")]

@@ -1,11 +1,12 @@
 mod common;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-use cel_core::{AreaDef, Conventions, ExtractSettings, Manifest, Model, Node, Project, Vocabulary};
+use cel_core::{AreaDef, Conventions, ExtractSettings, Manifest, Model, Node, Op, Project, Vocabulary};
 use common::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// How often a wait re-checks the page. The server polls the repository once a second, so
 /// checking much faster only burns requests.
@@ -149,4 +150,76 @@ async fn test_repo_mode_branch_layer_appears_updates_and_retires() {
     wait_for_layer(&served, "feat/queue", false).await;
 
     served.stop(vec![base_view, layer_view, merged_view]).await;
+}
+
+fn set_of(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|n| (*n).to_owned()).collect()
+}
+
+fn add_node_ops(added: Node) -> Value {
+    json!({ "ops": [serde_json::to_value(Op::AddNode { node: added }).expect("op json")] })
+}
+
+/// Takes one lifecycle step and checks the state and the lifecycle tools offered after it.
+async fn step(agent: &Agent, tool: &'static str, state: &str, offered: &[&str]) {
+    agent.ok(tool, json!({})).await;
+    assert_eq!(agent.layer_state("idea").await, state, "after {tool}");
+    assert_eq!(agent.lifecycle_tools().await, set_of(offered), "after {tool}");
+}
+
+#[tokio::test]
+async fn test_repo_mode_drafted_layer_walks_the_lifecycle_and_survives_a_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    git(repo, &["init", "--quiet", "-b", "main"]);
+    let base = base_model();
+    commit_model(repo, &base, "base");
+    let scratch = Scratch::new(repo);
+    let repo_arg = repo.to_str().expect("utf8");
+    let args = ["--repo", repo_arg, "--poll-interval", POLL_SECS, "--layer-store", "store"];
+
+    // A layer drafted over MCP has no branch, yet lists its tools and takes edits and steps.
+    let served = start(config_from(&args)).await;
+    let agent = Agent::connect(&served).await;
+    agent.ok("create_layer", json!({"name": "idea"})).await;
+    assert!(agent.tool_names().await.contains("apply_ops"));
+    assert_eq!(agent.lifecycle_tools().await, set_of(&["propose", "abandon"]));
+    agent.ok("apply_ops", add_node_ops(node("cache", "service", None, &["area:core"]))).await;
+    assert!(agent.ok("diff", json!({})).await.contains("node:cache"));
+
+    step(&agent, "propose", "proposed", &["reject", "abandon"]).await;
+    assert_eq!(agent.error_code("approve").await, "guard_failed");
+    agent.ok("generate_spec", json!({})).await;
+    assert_eq!(agent.lifecycle_tools().await, set_of(&["reject", "approve", "abandon"]));
+    step(&agent, "approve", "approved", &["start", "abandon"]).await;
+    step(&agent, "start", "implementing", &["request_review", "abandon"]).await;
+    agent.ok("apply_ops", add_node_ops(node("queue", "service", None, &[]))).await;
+    step(&agent, "request_review", "in_review", &["changes_requested", "abandon"]).await;
+    // Without a branch there is no head to be an ancestor of main, so a draft never merges.
+    assert_eq!(agent.error_code("merge").await, "guard_failed");
+    agent.close().await;
+    served.stop(Vec::new()).await;
+
+    // The draft, its state and its changes come back after a restart.
+    let served = start(config_from(&args)).await;
+    let agent = Agent::connect(&served).await;
+    agent.ok("select_layer", json!({"name": "idea"})).await;
+    assert_eq!(agent.layer_state("idea").await, "in_review");
+    assert_eq!(agent.lifecycle_tools().await, set_of(&["changes_requested", "abandon"]));
+    step(&agent, "changes_requested", "implementing", &["request_review", "abandon"]).await;
+
+    // A branch created later under the draft's name is not a layer: the draft keeps the name and
+    // stays editable. `feat/later` is created after it, so once it is listed the watcher has seen
+    // `idea` too.
+    let branch_node = node("branch-only", "service", None, &[]);
+    scratch.commit_on_branch("idea", true, &with_node(&base, branch_node), "branch named like the draft");
+    scratch.commit_on_branch("feat/later", true, &with_node(&base, node("later", "service", None, &[])), "later");
+    wait_for_layer(&served, "feat/later", true).await;
+    let diff = agent.ok("diff", json!({})).await;
+    assert!(diff.contains("node:cache") && !diff.contains("node:branch-only"), "{diff}");
+    agent.ok("apply_ops", add_node_ops(node("worker", "service", None, &[]))).await;
+    assert_eq!(agent.layer_state("idea").await, "implementing");
+
+    agent.close().await;
+    served.stop(Vec::new()).await;
 }

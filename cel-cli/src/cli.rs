@@ -97,7 +97,7 @@ pub enum Command {
     /// A run that changes .cel/ is rejected. Each unit gets a few attempts, with the errors of
     /// the last one fed back; a unit that never validates writes nothing and the exit status is 1.
     Curate(CurateArgs),
-    /// Import and export invariants.
+    /// Import the invariants a document states as invariant nodes.
     Invariants {
         #[command(subcommand)]
         command: InvariantsCommand,
