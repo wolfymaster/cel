@@ -172,3 +172,43 @@ fn test_object_store_cli_an_endpoint_nobody_listens_on_is_reported_as_unavailabl
     assert!(fetch.stderr.contains("unavailable") || fetch.stderr.contains("could not be reached"), "{}", fetch.stderr);
     assert_no_secret("unreachable endpoint", &fetch);
 }
+
+#[test]
+fn test_object_store_cli_init_keeps_the_worktree_clean_and_never_overwrites() {
+    let server = S3Server::start(BUCKET).expect("s3 server");
+    let world = World::new();
+    world.ok(&["backend", "set", &spec_for(&server.endpoint())]);
+    world.ok(&["init"]);
+    assert_eq!(world.project.git(&["status", "--porcelain"]), "", "nothing in the worktree");
+    assert!(!world.project.path().join(".cel").exists());
+    assert_eq!(server.request_count(), 0, "a local init sends nothing: {:?}", server.requests());
+
+    let again = world.run(&["init"]);
+    assert_eq!(again.code, 1, "init never overwrites a stored model: {}", again.stderr);
+}
+
+#[test]
+fn test_object_store_cli_check_warns_when_the_model_describes_older_code() {
+    let server = S3Server::start(BUCKET).expect("s3 server");
+    let world = World::new();
+    world.ok(&["backend", "set", &spec_for(&server.endpoint())]);
+    world.ok(&["init"]);
+    let described = world.project.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    world.project.write("src/b.ts", "export const b = 2;\n");
+    let head = world.project.commit("more code");
+
+    let check = world.ok(&["check"]);
+    let want = format!("model describes {}, code is at {} (1 commits later)", &described[..8], &head[..8]);
+    assert!(check.stdout.contains(&want) && check.stdout.contains("stale-model"), "{}", check.stdout);
+}
+
+#[test]
+fn test_object_store_cli_a_detached_head_needs_a_branch() {
+    let server = S3Server::start(BUCKET).expect("s3 server");
+    let world = World::new();
+    world.ok(&["backend", "set", &spec_for(&server.endpoint())]);
+    world.project.git(&["checkout", "-q", "--detach"]);
+    let run = world.run(&["status"]);
+    assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("--branch"), "{}", run.stderr);
+}
