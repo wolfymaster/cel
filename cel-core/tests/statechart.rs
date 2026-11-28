@@ -1,6 +1,6 @@
 use cel_core::{
-    ChartDiff, Error, Id, State, StateFault, StateField, StateKind, Statechart, Transition, TransitionField, Trigger,
-    diff_charts, spec_skeleton,
+    ChartDiff, Error, Id, State, StateField, StateKind, Statechart, Transition, TransitionField, Trigger, diff_charts,
+    spec_skeleton,
 };
 
 fn id(raw: &str) -> Id {
@@ -243,17 +243,13 @@ fn test_canonical_rejects_invalid_charts_table() {
         (
             "initial is not a child",
             |c| c.root.initial = Some(id("nowhere")),
-            |e| matches!(e, Error::InvalidState { fault: StateFault::InitialNotChild(_), .. }),
+            |e| matches!(e, Error::StateInitialNotChild { .. }),
         ),
-        (
-            "compound without initial",
-            |c| c.root.initial = None,
-            |e| matches!(e, Error::InvalidState { fault: StateFault::MissingInitial, .. }),
-        ),
+        ("compound without initial", |c| c.root.initial = None, |e| matches!(e, Error::StateMissingInitial { .. })),
         (
             "atomic with children",
             |c| c.root.states[0].states.push(state("s_inner", "inner", StateKind::Atomic)),
-            |e| matches!(e, Error::InvalidState { fault: StateFault::ChildrenOnLeaf(StateKind::Atomic), .. }),
+            |e| matches!(e, Error::StateChildrenOnLeaf { kind: StateKind::Atomic, .. }),
         ),
         (
             "compound with no children",
@@ -261,12 +257,12 @@ fn test_canonical_rejects_invalid_charts_table() {
                 c.root.states[1].kind = StateKind::Compound;
                 c.root.states[1].initial = None;
             },
-            |e| matches!(e, Error::InvalidState { fault: StateFault::NoChildren(StateKind::Compound), .. }),
+            |e| matches!(e, Error::StateWithoutChildren { kind: StateKind::Compound, .. }),
         ),
         (
             "initial on a non-compound state",
             |c| c.root.states[0].initial = Some(id("s_open")),
-            |e| matches!(e, Error::InvalidState { fault: StateFault::UnexpectedInitial, .. }),
+            |e| matches!(e, Error::StateUnexpectedInitial { .. }),
         ),
         (
             "final state with transitions",
@@ -274,7 +270,7 @@ fn test_canonical_rejects_invalid_charts_table() {
                 c.root.states[0].kind = StateKind::Final;
                 c.root.states[0].entry.clear();
             },
-            |e| matches!(e, Error::InvalidState { fault: StateFault::FinalWithTransitions, .. }),
+            |e| matches!(e, Error::StateFinalWithTransitions { .. }),
         ),
     ];
     for (name, break_it, check) in cases {

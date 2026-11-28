@@ -5,6 +5,10 @@
       "symbol": ""
     },
     {
+      "path": "cel-server/src/error.rs",
+      "symbol": "Error"
+    },
+    {
       "path": "cel-server/src/lib.rs",
       "symbol": ""
     }

@@ -21,7 +21,7 @@ use cel_app::{
     StoreRegistry, StoreSpec, WriteRequest, load_store_choice,
 };
 use cel_core::{Cel, Conventions, ExtractSettings, Manifest, Model, Project, Vocabulary, serialize_cel};
-use cel_server::{Cli, ConfigError, ServerConfig};
+use cel_server::{Cli, ServerConfig};
 use clap::Parser;
 use common::{WAIT, base_model, node};
 use s3_server::S3Server;
@@ -103,7 +103,8 @@ impl Publisher {
     fn publish(&self, branch: &str, model: Model) {
         let branch = BranchName::new(branch).expect("branch");
         let files = files_of(model);
-        let meta = StateMeta { lineage: self.services.lineage(), serial: Serial::FIRST, describes: None };
+        let meta =
+            StateMeta { lineage: self.services.lineage().expect("lineage"), serial: Serial::FIRST, describes: None };
         self.store
             .write(&WriteRequest {
                 branch: &branch,
@@ -243,10 +244,7 @@ async fn test_object_store_server_refuses_the_flags_that_need_the_projects_own_m
         .expect("cli parses");
         let config = ServerConfig::from_cli(cli, env.clone()).expect("config validates");
         let refused = cel_server::prepare(&config).await.err().expect("refused");
-        assert!(
-            matches!(refused, cel_server::ServerError::Config(ConfigError::FlagNeedsInRepo { .. })),
-            "{flag}: {refused}"
-        );
+        assert!(matches!(refused, cel_server::Error::FlagNeedsInRepo { .. }), "{flag}: {refused}");
         let said = refused.to_string();
         assert!(said.contains(flag) && said.contains("object-store"), "{said}");
         assert!(!said.contains(KEY_ID) && !said.contains(SECRET), "{said}");

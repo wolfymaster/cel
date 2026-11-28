@@ -112,7 +112,7 @@ fn test_apply_ops_machine_rejections_table() {
             matches!(e, Error::WrongKindForMachine { .. })
         }),
         ("invalid chart", vec![Op::SetMachine { node: id("m"), chart: broken_chart() }], |e| {
-            matches!(e, Error::InvalidState { .. })
+            matches!(e, Error::StateUnexpectedInitial { .. })
         }),
         ("remove missing machine", vec![Op::RemoveMachine { node: id("s") }], |e| {
             matches!(e, Error::UnknownMachine(_))

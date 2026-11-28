@@ -10,7 +10,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use cel_core::{Cel, Id, Kind, LifecycleEvent, Manifest, Model, Node, serialize, serialize_cel};
-use cel_server::{Cli, ServerConfig, ServerError};
+use cel_server::{Cli, ServerConfig};
 use clap::Parser;
 use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject};
 use rmcp::service::{NotificationContext, RunningService};
@@ -95,7 +95,7 @@ pub fn config_from(args: &[&str]) -> ServerConfig {
 pub struct Served {
     pub addr: std::net::SocketAddr,
     pub shutdown: CancellationToken,
-    pub task: JoinHandle<Result<(), ServerError>>,
+    pub task: JoinHandle<Result<(), cel_server::Error>>,
 }
 
 impl Served {

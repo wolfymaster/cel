@@ -12,8 +12,8 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::badge::StoreBadge;
+use crate::error::Error;
 use crate::render::area_slug;
-use crate::runtime::ServerError;
 use crate::server::ServerState;
 
 /// The manifest's declared area colours by area slug; empty without a manifest (a legacy v0
@@ -99,7 +99,7 @@ pub async fn poll(
     period: Duration,
     home: Option<PathBuf>,
     shutdown: CancellationToken,
-) -> Result<(), ServerError> {
+) -> Result<(), Error> {
     let cancel = watcher.cancel_handle();
     // The first refresh already ran at startup, so the first tick is one period away.
     let mut ticker = tokio::time::interval_at(Instant::now() + period, period);
@@ -128,7 +128,7 @@ pub async fn poll(
                 watcher = returned;
                 result
             }
-            Err(error) => return Err(ServerError::RefreshTask(error)),
+            Err(error) => return Err(Error::RefreshTask(error)),
         };
         match result {
             Ok(Some(report)) => {

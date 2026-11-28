@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use cel_core::{Model, Op, deserialize_cel};
+use cel_core::{Model, Op, RuleDef, RuleName, deserialize_cel};
 use serde::Serialize;
 
 use crate::agent::AgentRunner;
@@ -17,11 +17,12 @@ use crate::report::Reporter;
 const NO_GUIDE: &str = "(this project has no guide)";
 const NO_EXISTING: &str = "(this unit is not in the model yet)";
 
-/// The model of the working tree with its manifest and guide; curation needs all three.
+/// The model of the working tree with its manifest, guide and rules; curation needs them all.
 pub struct Project {
     pub manifest: cel_core::Manifest,
     pub guide: String,
     pub model: Model,
+    pub rules: BTreeMap<RuleName, RuleDef>,
     /// The stored state `model` was read from, advanced by every write.
     pub stored: WorkingModel,
 }
@@ -34,7 +35,7 @@ pub fn load_project(repo: &Repo) -> Result<Project, Error> {
     let manifest = cel.manifest.ok_or_else(|| {
         Error::Usage("this .cel/ has no cel.json (format v0); run cel init in a repository without one".into())
     })?;
-    Ok(Project { manifest, guide: cel.guide.unwrap_or_default(), model: cel.model, stored })
+    Ok(Project { manifest, guide: cel.guide.unwrap_or_default(), model: cel.model, rules: cel.rules, stored })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -325,7 +326,13 @@ pub fn curate(
             ));
             continue;
         }
-        let ctx = Context { repo, manifest: &project.manifest, guide: &project.guide, config: &options.config };
+        let ctx = Context {
+            repo,
+            manifest: &project.manifest,
+            guide: &project.guide,
+            rules: &project.rules,
+            config: &options.config,
+        };
         // One unit failing for any reason must not lose the reports of the units before it.
         let unit_report =
             execute(&ctx, &task, &mut project.model, &mut project.stored, runner, options.dry_run, reporter)

@@ -190,7 +190,7 @@ pub fn import(
     let text = repo.read_working_file(&name)?.ok_or_else(|| Error::Usage(format!("{name} does not exist")))?;
     let mut project = load_project(repo)?;
     let task = InvariantsTask { file: name, text };
-    let ctx = Context { repo, manifest: &project.manifest, guide: &project.guide, config };
+    let ctx = Context { repo, manifest: &project.manifest, guide: &project.guide, rules: &project.rules, config };
     let report = execute(&ctx, &task, &mut project.model, &mut project.stored, runner, dry_run, reporter)?;
     Ok(CurateReport { units: vec![report] })
 }

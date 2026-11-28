@@ -57,9 +57,10 @@ fn put_model(peer: &Peer, on: &str, guide: &str, extra_node: Option<&str>) {
                 Expected::At(model.revision.clone()),
             )
         }
-        None => {
-            (StateMeta { lineage: peer.services.lineage(), serial: Serial::FIRST, describes: None }, Expected::Absent)
-        }
+        None => (
+            StateMeta { lineage: peer.services.lineage().expect("lineage"), serial: Serial::FIRST, describes: None },
+            Expected::Absent,
+        ),
     };
     peer.store
         .write(&WriteRequest {

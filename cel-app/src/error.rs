@@ -67,8 +67,6 @@ pub enum Error {
     NotUtf8(String),
     #[error("system clock reads before the Unix epoch")]
     ClockBeforeEpoch,
-    #[error("operating system randomness is unavailable: {0}")]
-    EntropyUnavailable(String),
     #[error("{0}: only regular files and directories are allowed under .cel, not symlinks or special files")]
     UnsupportedEntry(String),
     #[error("{path}: not a usable git repository: {reason}")]

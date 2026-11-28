@@ -2,13 +2,10 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use cel_app::{
-    BranchName, Error as AppError, LayerStoreKind, NamedSource, RepoConfig, SourceSpec, StoreEnv, StoreSpec,
-    check_unique,
-};
+use cel_app::{BranchName, LayerStoreKind, NamedSource, RepoConfig, SourceSpec, StoreEnv, StoreSpec, check_unique};
 use clap::{ArgGroup, Parser};
-use thiserror::Error;
 
+use crate::error::Error;
 use crate::layout::LayoutConfig;
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:7878";
@@ -194,73 +191,44 @@ pub struct ServerConfig {
     pub stream: StreamConfig,
 }
 
-#[derive(Debug, Error)]
-pub enum ConfigError {
-    #[error("--layer: {0}")]
-    Layers(#[source] Box<AppError>),
-    #[error("exactly one of --base, --repo and --project is required")]
-    ModelSource,
-    #[error("{flag} {path:?} is not a directory")]
-    RepoPath { flag: &'static str, path: PathBuf },
-    #[error("--layer-store {0} needs --repo or --project: only a repository can hold layer state")]
-    LayerStoreNeedsRepo(LayerStoreKind),
-    #[error("--store needs --project: --repo always serves the project's own .cel/ and --base reads fixed sources")]
-    StoreNeedsProject,
-    #[error("--branch needs --project: --repo serves the project's own .cel/ and --base has no store")]
-    BranchNeedsProject,
-    #[error(
-        "{flag} needs the in-repo store, but the model is kept in {store}: the uncommitted .cel/ of a checkout is not part of that store"
-    )]
-    FlagNeedsInRepo { flag: &'static str, store: String },
-    #[error("--store: {0}")]
-    Store(#[source] Box<AppError>),
-    #[error("--branch: {0}")]
-    Branch(#[source] Box<AppError>),
-    #[error("repo options: {0}")]
-    Repo(#[source] Box<AppError>),
-    #[error("--allow-host {0:?} must be a bare host name or address, without scheme, path or spaces")]
-    AllowedHost(String),
-}
-
 impl ServerConfig {
     /// Checks what spans the arguments of `cli`. `env` is the process environment the model store
     /// is resolved in (home directory, credentials for remotes), read once by the caller.
-    pub fn from_cli(cli: Cli, env: StoreEnv) -> Result<Self, ConfigError> {
+    pub fn from_cli(cli: Cli, env: StoreEnv) -> Result<Self, Error> {
         let (repo, in_repo) = match (cli.repo, cli.project) {
             (Some(path), None) => (Some(path), true),
             (None, project) => (project, false),
             // Clap's group prevents this for parsed arguments; a hand-built `Cli` can still get here.
-            (Some(_), Some(_)) => return Err(ConfigError::ModelSource),
+            (Some(_), Some(_)) => return Err(Error::ModelSource),
         };
         let source = match (cli.base, repo) {
             (Some(base), None) => {
                 if cli.store.is_some() {
-                    return Err(ConfigError::StoreNeedsProject);
+                    return Err(Error::StoreNeedsProject);
                 }
                 if cli.branch.is_some() {
-                    return Err(ConfigError::BranchNeedsProject);
+                    return Err(Error::BranchNeedsProject);
                 }
                 if let Some(kind @ LayerStoreKind::Store) = cli.layer_store {
-                    return Err(ConfigError::LayerStoreNeedsRepo(kind));
+                    return Err(Error::LayerStoreNeedsRepo(kind));
                 }
-                check_unique(&cli.layers).map_err(|e| ConfigError::Layers(Box::new(e)))?;
+                check_unique(&cli.layers).map_err(|e| Error::Layers(Box::new(e)))?;
                 ModelSource::Fixed { base, layers: cli.layers }
             }
             (None, Some(path)) => {
                 if !path.is_dir() {
                     let flag = if in_repo { "--repo" } else { "--project" };
-                    return Err(ConfigError::RepoPath { flag, path });
+                    return Err(Error::RepoPath { flag, path });
                 }
                 if in_repo && cli.store.is_some() {
-                    return Err(ConfigError::StoreNeedsProject);
+                    return Err(Error::StoreNeedsProject);
                 }
                 if in_repo && cli.branch.is_some() {
-                    return Err(ConfigError::BranchNeedsProject);
+                    return Err(Error::BranchNeedsProject);
                 }
-                let spec =
-                    cli.store.as_deref().map(str::parse).transpose().map_err(|e| ConfigError::Store(Box::new(e)))?;
+                let spec = cli.store.as_deref().map(str::parse).transpose().map_err(|e| Error::Store(Box::new(e)))?;
                 let branch =
-                    cli.branch.as_deref().map(str::parse).transpose().map_err(|e| ConfigError::Branch(Box::new(e)))?;
+                    cli.branch.as_deref().map(str::parse).transpose().map_err(|e| Error::Branch(Box::new(e)))?;
                 let store = Box::new(StoreChoice { spec, in_repo, branch, env });
                 let defaults = RepoConfig::default();
                 let config = RepoConfig {
@@ -274,14 +242,14 @@ impl ServerConfig {
                     layer_store: cli.layer_store.unwrap_or(defaults.layer_store),
                     ..defaults
                 };
-                config.validate().map_err(|e| ConfigError::Repo(Box::new(e)))?;
+                config.validate().map_err(|e| Error::Repo(Box::new(e)))?;
                 ModelSource::Repo { path, config, store }
             }
             // Clap's group prevents this for parsed arguments; a hand-built `Cli` can still get here.
-            _ => return Err(ConfigError::ModelSource),
+            _ => return Err(Error::ModelSource),
         };
         if let Some(bad) = cli.allowed_hosts.iter().find(|h| h.is_empty() || h.contains(['/', ' ', '@'])) {
-            return Err(ConfigError::AllowedHost(bad.clone()));
+            return Err(Error::AllowedHost(bad.clone()));
         }
         Ok(Self {
             source,

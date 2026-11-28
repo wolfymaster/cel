@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,43 +12,18 @@ use cel_app::{
 use cel_mcp::{CelMcp, LiveMcp};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{ConfigError, ModelSource, ServerConfig, StoreChoice};
-use crate::layout::LayoutError;
+use crate::config::{ModelSource, ServerConfig, StoreChoice};
+use crate::error::Error;
 use crate::refresh::{self, apply_manifest};
 use crate::server::{ServerState, router};
 
 pub const MCP_PATH: &str = "/mcp";
 
-#[derive(Debug, Error)]
-pub enum ServerError {
-    #[error(transparent)]
-    Config(#[from] ConfigError),
-    #[error(transparent)]
-    Layout(#[from] LayoutError),
-    #[error("invalid stream config: {0}")]
-    StreamConfig(&'static str),
-    #[error("starting the app: {0}")]
-    App(#[source] Box<AppError>),
-    #[error("cannot listen on {addr}: {source}")]
-    Bind { addr: String, source: io::Error },
-    #[error("server failed: {0}")]
-    Serve(#[source] io::Error),
-    #[error("server task failed: {0}")]
-    Task(#[from] tokio::task::JoinError),
-    #[error("repository refresh task failed, so the served model would have gone stale: {0}")]
-    RefreshTask(#[source] tokio::task::JoinError),
-    #[error("a repository refresh was still running {0:?} after shutdown began")]
-    RefreshStuck(Duration),
-    #[error("connections still open {0:?} after the shutdown signal; forced exit")]
-    ShutdownTimeout(Duration),
-}
-
-pub async fn bind(addr: std::net::SocketAddr) -> Result<TcpListener, ServerError> {
-    TcpListener::bind(addr).await.map_err(|source| ServerError::Bind { addr: addr.to_string(), source })
+pub async fn bind(addr: std::net::SocketAddr) -> Result<TcpListener, Error> {
+    TcpListener::bind(addr).await.map_err(|source| Error::Bind { addr: addr.to_string(), source })
 }
 
 /// Serves `router` until `stop` resolves, then cancels `shutdown` (which ends every SSE stream),
@@ -61,19 +35,19 @@ pub async fn serve(
     shutdown: CancellationToken,
     stop: impl Future<Output = ()>,
     timeout: Duration,
-) -> Result<(), ServerError> {
+) -> Result<(), Error> {
     let graceful = shutdown.clone().cancelled_owned();
     let mut server = tokio::spawn(async move { axum::serve(listener, router).with_graceful_shutdown(graceful).await });
     tokio::select! {
-        done = &mut server => return done?.map_err(ServerError::Serve),
+        done = &mut server => return done.map_err(Error::ServerTask)?.map_err(Error::Serve),
         () = stop => {}
     }
     shutdown.cancel();
     match tokio::time::timeout(timeout, &mut server).await {
-        Ok(done) => done?.map_err(ServerError::Serve),
+        Ok(done) => done.map_err(Error::ServerTask)?.map_err(Error::Serve),
         Err(_) => {
             server.abort();
-            Err(ServerError::ShutdownTimeout(timeout))
+            Err(Error::ShutdownTimeout(timeout))
         }
     }
 }
@@ -121,8 +95,8 @@ fn repo_app(
     path: &Path,
     config: RepoConfig,
     choice: StoreChoice,
-) -> Result<(LiveApp, RepoWatcher<SystemClock>), ServerError> {
-    let app = |e: AppError| ServerError::App(Box::new(e));
+) -> Result<(LiveApp, RepoWatcher<SystemClock>), Error> {
+    let app = |e: AppError| Error::StartApp(Box::new(e));
     let app_config = AppConfig::default();
     let project = GitRepo::new(path, &app_config, &config).map_err(app)?;
     let StoreChoice { spec, in_repo, branch, env } = choice;
@@ -142,7 +116,7 @@ fn repo_app(
             (false, false) => None,
         };
         if let Some(flag) = flag {
-            return Err(ConfigError::FlagNeedsInRepo { flag, store: resolved.spec.to_string() }.into());
+            return Err(Error::FlagNeedsInRepo { flag, store: resolved.spec.to_string() });
         }
     }
     let wiring = StoreWiring {
@@ -179,18 +153,19 @@ pub struct PreparedServer {
 /// Loads the model described by `config.source` and binds `config.bind`. Fails when the model
 /// cannot be loaded (repo mode: the repository, or its default branch, is unusable) or the
 /// address is taken.
-pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, ServerError> {
+pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
     let source = config.source.clone();
     // Loading shells out to git, so it stays off the async threads.
     let (app, watcher) = tokio::task::spawn_blocking(move || match source {
         ModelSource::Fixed { base, layers } => live_app(&base, &layers, AppConfig::default())
             .map(|app| (app, None))
-            .map_err(|e| ServerError::App(Box::new(e))),
+            .map_err(|e| Error::StartApp(Box::new(e))),
         ModelSource::Repo { path, config, store } => {
             repo_app(&path, config, *store).map(|(app, watcher)| (app, Some(watcher)))
         }
     })
-    .await??;
+    .await
+    .map_err(Error::ServerTask)??;
     let app = Arc::new(app);
     let state = ServerState::new(app.clone(), config.layout.clone(), config.stream.clone())?;
     let shutdown = state.shutdown_token();
@@ -209,8 +184,8 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, ServerErro
         }
         _ => None,
     };
-    let layers = app.layers().map_err(|e| ServerError::App(Box::new(e)))?.len();
-    tracing::info!(addr = %listener.local_addr().map_err(ServerError::Serve)?, layers, "serving");
+    let layers = app.layers().map_err(|e| Error::StartApp(Box::new(e)))?.len();
+    tracing::info!(addr = %listener.local_addr().map_err(Error::Serve)?, layers, "serving");
     let mcp = mcp_service(app, config, &shutdown);
     Ok(PreparedServer {
         listener,
@@ -222,8 +197,8 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, ServerErro
 }
 
 impl PreparedServer {
-    pub fn local_addr(&self) -> Result<SocketAddr, ServerError> {
-        self.listener.local_addr().map_err(ServerError::Serve)
+    pub fn local_addr(&self) -> Result<SocketAddr, Error> {
+        self.listener.local_addr().map_err(Error::Serve)
     }
 
     /// Cancelling it stops the server like `stop` does.
@@ -238,7 +213,7 @@ impl PreparedServer {
     /// Fails with the polling task's error when it dies, which also shuts the server down so the
     /// process cannot go on serving a model that no longer follows the repository. Dropping the
     /// returned future cancels the token, so the polling task never outlives it.
-    pub async fn serve(self, stop: impl Future<Output = ()>) -> Result<(), ServerError> {
+    pub async fn serve(self, stop: impl Future<Output = ()>) -> Result<(), Error> {
         let Self { listener, router, shutdown, timeout, polling } = self;
         let _cancel_on_drop = shutdown.clone().drop_guard();
         let poller = polling.map(|p| {
@@ -260,8 +235,8 @@ impl PreparedServer {
             };
             shutdown.cancelled().await;
             match tokio::time::timeout(timeout, poller).await {
-                Ok(joined) => joined?,
-                Err(_) => Err(ServerError::RefreshStuck(timeout)),
+                Ok(joined) => joined.map_err(Error::ServerTask)?,
+                Err(_) => Err(Error::RefreshStuck(timeout)),
             }
         };
         let (served, polled) = tokio::join!(drain, stop_poller);
@@ -270,6 +245,6 @@ impl PreparedServer {
 }
 
 /// The whole server: `prepare`, then serve until `stop` resolves.
-pub async fn run(config: ServerConfig, stop: impl Future<Output = ()>) -> Result<(), ServerError> {
+pub async fn run(config: ServerConfig, stop: impl Future<Output = ()>) -> Result<(), Error> {
     prepare(&config).await?.serve(stop).await
 }

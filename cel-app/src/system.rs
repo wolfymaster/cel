@@ -132,21 +132,17 @@ impl OsEntropy {
     /// Draws once and fails with `EntropyUnavailable` when the OS cannot supply randomness, so a
     /// host without it stops at startup.
     pub fn new() -> Result<Self, Error> {
-        let mut probe = [0u8; 1];
-        getrandom::fill(&mut probe).map_err(|e| Error::EntropyUnavailable(e.to_string()))?;
+        Self.fill(&mut [0u8; 1])?;
         Ok(Self)
     }
 }
 
 impl Entropy for OsEntropy {
-    /// Fills `buf` from the OS. `Entropy` cannot return an error, and the alternatives (zeros or
-    /// stale bytes) would hand out duplicate or guessable ids, so a failure after a successful
-    /// `new` panics: it means the OS randomness source vanished mid-run, and stopping is safer
-    /// than continuing in that state.
-    fn fill(&mut self, buf: &mut [u8]) {
-        if let Err(e) = getrandom::fill(buf) {
-            panic!("operating system randomness failed after startup probe: {e}");
-        }
+    /// Fills `buf` from the OS. A failure after a successful `new` means the OS randomness source
+    /// vanished mid-run; it is returned, never papered over with zeros or stale bytes, which would
+    /// hand out duplicate or guessable ids.
+    fn fill(&mut self, buf: &mut [u8]) -> Result<(), cel_core::Error> {
+        getrandom::fill(buf).map_err(|e| cel_core::Error::EntropyUnavailable(format!("operating system: {e}")))
     }
 }
 
@@ -165,8 +161,8 @@ mod tests {
     fn test_os_entropy_fills_and_varies() {
         let mut entropy = OsEntropy::new().expect("entropy");
         let (mut a, mut b) = ([0u8; 16], [0u8; 16]);
-        entropy.fill(&mut a);
-        entropy.fill(&mut b);
+        entropy.fill(&mut a).expect("fill");
+        entropy.fill(&mut b).expect("fill");
         assert_ne!(a, b);
     }
 

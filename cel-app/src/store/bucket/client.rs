@@ -357,7 +357,7 @@ impl Bucket {
         if *honoured {
             return Ok(());
         }
-        let key = format!("{PROBE_DIR}/{}", self.services.token());
+        let key = format!("{PROBE_DIR}/{}", self.services.token()?);
         let outcome = self.run_probe(&key);
         // The probe's verdict matters more than whether its leftover object could be removed.
         let cleanup = self.remove(&key);
@@ -459,7 +459,7 @@ impl Bucket {
                     Verdict::Fail(error) => return Err(error),
                     Verdict::Transient => {
                         if attempt + 1 < attempts {
-                            self.pause.pause(self.pause_before_retry(attempt));
+                            self.pause.pause(self.pause_before_retry(attempt)?);
                         }
                     }
                 },
@@ -489,13 +489,13 @@ impl Bucket {
 
     /// The pause after failed try `attempt` (from 0): `retry_base * 2^attempt` capped at
     /// `retry_cap`, then drawn uniformly from half of it to all of it.
-    fn pause_before_retry(&self, attempt: u32) -> Duration {
+    fn pause_before_retry(&self, attempt: u32) -> Result<Duration, Error> {
         let factor = 2u32.checked_pow(attempt).unwrap_or(u32::MAX);
         let ceiling = self.config.retry_base.saturating_mul(factor).min(self.config.retry_cap);
         let nanos = u64::try_from(ceiling.as_nanos()).unwrap_or(u64::MAX);
         let floor = nanos / 2;
         let spread = nanos - floor;
-        Duration::from_nanos(floor + self.services.random_u64() % (spread + 1))
+        Ok(Duration::from_nanos(floor + self.services.random_u64()? % (spread + 1)))
     }
 
     fn classify(&self, error: &object_store::Error, key: &str) -> Verdict {

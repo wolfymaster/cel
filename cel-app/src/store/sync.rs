@@ -256,7 +256,7 @@ impl<'a> Syncer<'a> {
         operation: LockOperation,
         work: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let id: LockId = self.services.token().parse()?;
+        let id: LockId = self.services.token()?.parse()?;
         let request = LockRequest {
             id: &id,
             branch,

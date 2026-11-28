@@ -10,9 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cel_app::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, RuleMark};
 use cel_core::{Id, Ref, RuleSeverity};
-use thiserror::Error;
 use xxhash_rust::xxh3::xxh3_64;
 
+use crate::error::Error;
 use crate::layout::{
     Bounds, Drawing, LayoutConfig, NodeBox, NodeKey, Point, Route, kind_label, label_text, name_lines,
 };
@@ -78,18 +78,6 @@ const DEFAULT_SHAPE: Shape = Shape::Rounded(BOX_RADIUS);
 
 fn shape_of(kind: &str) -> Shape {
     KIND_SHAPES.iter().find(|(k, _)| *k == kind).map_or(DEFAULT_SHAPE, |(_, s)| *s)
-}
-
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum RenderError {
-    #[error("no layout position for node {0}")]
-    MissingPosition(NodeKey),
-    #[error("no route for the edge from {0} to {1}")]
-    MissingRoute(NodeKey, NodeKey),
-    #[error("no diagram lists node {0}")]
-    MissingNodeStatus(Id),
-    #[error("no diagram lists edge {0}")]
-    MissingEdgeStatus(Id),
 }
 
 /// Everything drawn for one view, as markup keyed by DOM id.
@@ -652,7 +640,7 @@ pub fn render(
     overlays: Overlays,
     config: &LayoutConfig,
     area_colours: &BTreeMap<String, String>,
-) -> Result<Fragments, RenderError> {
+) -> Result<Fragments, Error> {
     let node_status: BTreeMap<&Id, &DiagramNode> =
         diagrams.iter().flat_map(|d| &d.nodes).map(|n| (&n.node.id, n)).collect();
     let edge_status: BTreeMap<&Id, &DiagramEdge> =
@@ -667,8 +655,8 @@ pub fn render(
         if let Some(area) = &member.area {
             slugs.insert(area_slug(area));
         }
-        let at = drawing.nodes.get(key).ok_or_else(|| RenderError::MissingPosition(key.clone()))?;
-        let status = node_status.get(&key.id).ok_or_else(|| RenderError::MissingNodeStatus(key.id.clone()))?;
+        let at = drawing.nodes.get(key).ok_or_else(|| Error::MissingPosition(key.clone()))?;
+        let status = node_status.get(&key.id).ok_or_else(|| Error::MissingNodeStatus(key.id.clone()))?;
         let dom = format!("{NODE_ID_PREFIX}{}", key.id);
         let markup = node_fragment(key, member, status, at, overlays.notes_of(Some(&dom)), config);
         if at.header > 0.0 {
@@ -681,10 +669,10 @@ pub fn render(
         let route = drawing
             .routes
             .get(&(from.clone(), to.clone()))
-            .ok_or_else(|| RenderError::MissingRoute(from.clone(), to.clone()))?;
+            .ok_or_else(|| Error::MissingRoute(from.clone(), to.clone()))?;
         let edges: Vec<&DiagramEdge> = ids
             .iter()
-            .map(|id| edge_status.get(id).copied().ok_or_else(|| RenderError::MissingEdgeStatus(id.clone())))
+            .map(|id| edge_status.get(id).copied().ok_or_else(|| Error::MissingEdgeStatus(id.clone())))
             .collect::<Result<_, _>>()?;
         let context = [from, to].iter().any(|k| scene.members.get(*k).is_some_and(|m| m.role == Role::Context));
         let notes = overlays.notes_of(scene.dom_id(&Drawn::Link(from.clone(), to.clone())).as_deref());

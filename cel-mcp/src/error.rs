@@ -63,12 +63,18 @@ fn core_code(error: &CoreError) -> &'static str {
         | CoreError::DiffDoesNotFit(_)
         | CoreError::InvalidModel(_)
         | CoreError::UnknownTarget { .. }
-        | CoreError::InvalidState { .. } => "invalid_model",
+        | CoreError::StateChildrenOnLeaf { .. }
+        | CoreError::StateWithoutChildren { .. }
+        | CoreError::StateMissingInitial { .. }
+        | CoreError::StateUnexpectedInitial { .. }
+        | CoreError::StateInitialNotChild { .. }
+        | CoreError::StateFinalWithTransitions { .. } => "invalid_model",
         CoreError::InvalidOp(_) => "invalid_op",
         CoreError::InvalidTransition { .. } => "invalid_transition",
         CoreError::GuardFailed { .. } => "guard_failed",
         CoreError::ClockOutOfRange(_)
         | CoreError::EntropyExhausted(_)
+        | CoreError::EntropyUnavailable(_)
         | CoreError::UnexpectedPath(_)
         | CoreError::BadJson { .. }
         | CoreError::IdMismatch { .. }
@@ -155,7 +161,6 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::NotUtf8(_)
         | AppError::UnsupportedEntry(_)
         | AppError::ClockBeforeEpoch
-        | AppError::EntropyUnavailable(_)
         | AppError::Store(_)
         | AppError::UnsupportedRecord { .. }
         | AppError::CorruptRecord { .. }

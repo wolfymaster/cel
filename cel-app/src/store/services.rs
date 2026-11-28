@@ -70,22 +70,53 @@ impl Services {
         self.clock.now_millis()
     }
 
-    /// A fresh lineage for a model that is being created.
-    pub fn lineage(&self) -> Lineage {
-        Lineage::from_entropy(&mut *self.entropy.lock().unwrap_or_else(PoisonError::into_inner))
+    /// A fresh lineage for a model that is being created. Fails when the entropy source does.
+    pub fn lineage(&self) -> Result<Lineage, Error> {
+        Ok(Lineage::from_entropy(&mut *self.entropy.lock().unwrap_or_else(PoisonError::into_inner))?)
     }
 
-    /// A uniformly random word, for jittering retry pauses.
-    pub(crate) fn random_u64(&self) -> u64 {
+    /// A uniformly random word, for jittering retry pauses. Fails when the entropy source does.
+    pub(crate) fn random_u64(&self) -> Result<u64, Error> {
         let mut bytes = [0u8; 8];
-        self.entropy.lock().unwrap_or_else(PoisonError::into_inner).fill(&mut bytes);
-        u64::from_le_bytes(bytes)
+        self.entropy.lock().unwrap_or_else(PoisonError::into_inner).fill(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
     }
 
-    /// 32 lowercase hex digits nobody else draws: tells one holder of a lock from another.
-    pub(crate) fn token(&self) -> String {
+    /// 32 lowercase hex digits nobody else draws: tells one holder of a lock from another. Fails
+    /// when the entropy source does.
+    pub(crate) fn token(&self) -> Result<String, Error> {
         let mut bytes = [0u8; TOKEN_BYTES];
-        self.entropy.lock().unwrap_or_else(PoisonError::into_inner).fill(&mut bytes);
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        self.entropy.lock().unwrap_or_else(PoisonError::into_inner).fill(&mut bytes)?;
+        Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct StoppedClock;
+
+    impl Clock for StoppedClock {
+        fn now_millis(&self) -> u64 {
+            0
+        }
+    }
+
+    struct BrokenEntropy;
+
+    impl Entropy for BrokenEntropy {
+        fn fill(&mut self, _: &mut [u8]) -> Result<(), cel_core::Error> {
+            Err(cel_core::Error::EntropyUnavailable("gone".into()))
+        }
+    }
+
+    #[test]
+    fn test_services_report_a_failed_entropy_source() {
+        let services = Services::new(StoppedClock, BrokenEntropy);
+        let unavailable = |e: &Error| matches!(e, Error::Core(cel_core::Error::EntropyUnavailable(_)));
+        assert!(services.lineage().is_err_and(|e| unavailable(&e)));
+        assert!(services.token().is_err_and(|e| unavailable(&e)));
+        assert!(services.random_u64().is_err_and(|e| unavailable(&e)));
     }
 }

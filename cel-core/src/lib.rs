@@ -49,6 +49,6 @@ pub use serialize::{
     serialize_cel,
 };
 pub use statechart::{
-    Canonical, ChartDiff, Delta, FlatState, FlatTransition, Modified, State, StateFault, StateField, StateKind,
-    Statechart, Transition, TransitionField, Trigger, diff_canonical, diff_charts, spec_skeleton,
+    Canonical, ChartDiff, Delta, FlatState, FlatTransition, Modified, State, StateField, StateKind, Statechart,
+    Transition, TransitionField, Trigger, diff_canonical, diff_charts, spec_skeleton,
 };

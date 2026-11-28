@@ -4,7 +4,8 @@
 
 use graphlay::{Direction, Edge, GraphBuilder, GroupId, LayoutOptions, Node, Size};
 
-use crate::layout::{EngineInput, EngineOutput, Flow, LayoutConfig, LayoutEngine, LayoutError, Point, Route};
+use crate::error::Error;
+use crate::layout::{EngineInput, EngineOutput, Flow, LayoutConfig, LayoutEngine, Point, Route};
 
 pub struct LayeredEngine {
     options: LayoutOptions,
@@ -22,7 +23,7 @@ impl LayeredEngine {
 }
 
 impl LayoutEngine for LayeredEngine {
-    fn place(&self, input: &EngineInput) -> Result<EngineOutput, LayoutError> {
+    fn place(&self, input: &EngineInput) -> Result<EngineOutput, Error> {
         let mut builder = GraphBuilder::new();
         let ids: Vec<_> = input
             .nodes
@@ -38,11 +39,7 @@ impl LayoutEngine for LayeredEngine {
             .collect();
         for edge in &input.edges {
             let (Some(&from), Some(&to)) = (ids.get(edge.from), ids.get(edge.to)) else {
-                return Err(LayoutError::EngineShape {
-                    what: "nodes",
-                    expected: edge.from.max(edge.to) + 1,
-                    got: ids.len(),
-                });
+                return Err(Error::EngineShape { what: "nodes", expected: edge.from.max(edge.to) + 1, got: ids.len() });
             };
             let label_size = edge.label.map(|l| Size::new(l.width, l.height));
             builder.add_edge(Edge { label_size, ..Edge::new(from, to) });

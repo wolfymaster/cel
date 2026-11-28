@@ -874,7 +874,7 @@ fn two_devs_over_a_bucket(parent: &Path) -> (Dev, Dev, S3Server) {
 /// Takes the lock on `main` in the bucket as another process would; `now_ms` is when it was taken,
 /// and it holds for `ttl` from then.
 fn hold_lock(dev: &Dev, owner: &str, now_ms: u64, ttl: Duration) -> LockId {
-    let id: LockId = dev.repo().services().lineage().to_string().parse().expect("a 32 hex id");
+    let id: LockId = dev.repo().services().lineage().expect("lineage").to_string().parse().expect("a 32 hex id");
     let on = BranchName::new("main").expect("branch");
     let repo = dev.repo();
     let remote = repo.store().remote().expect("a remote");
