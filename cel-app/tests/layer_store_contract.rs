@@ -11,11 +11,14 @@ use cel_app::{
     StoreConfig,
 };
 use cel_core::{LifecycleState, diff};
+use common::remote_rig::{self, BUCKET};
+use common::s3_server::S3Server;
 use common::*;
 
 /// A place that keeps layer records, and a way to open another handle onto the same place.
 struct Place {
-    _dir: tempfile::TempDir,
+    /// What must outlive the handles: the directory, or the bucket's server and working copy.
+    _keep: Box<dyn std::any::Any>,
     open: Box<dyn Fn() -> Arc<dyn LayerStore>>,
 }
 
@@ -30,7 +33,7 @@ fn git_place() -> Place {
         let repo = GitRepo::new(&path, &AppConfig::default(), &RepoConfig::default()).expect("repo");
         Arc::new(GitLayerStore::new(repo)) as Arc<dyn LayerStore>
     });
-    Place { _dir: dir, open }
+    Place { _keep: Box::new(dir), open }
 }
 
 fn file_place() -> Place {
@@ -40,10 +43,19 @@ fn file_place() -> Place {
         Arc::new(FileLayerStore::new(path.clone(), &StoreConfig::default(), Services::system().expect("services")))
             as Arc<dyn LayerStore>
     });
-    Place { _dir: dir, open }
+    Place { _keep: Box::new(dir), open }
 }
 
-const PLACES: [(&str, Make); 2] = [("git", git_place), ("file", file_place)];
+/// The layer store of an object-store developer, whose records live next to the bucket's cache.
+fn bucket_place() -> Place {
+    let server = S3Server::start(BUCKET).expect("s3 server");
+    let peer = remote_rig::bucket_peer(&server, 1);
+    let store = Arc::clone(&peer.store);
+    let open = Box::new(move || store.layer_store().expect("layer store"));
+    Place { _keep: Box::new((server, peer)), open }
+}
+
+const PLACES: [(&str, Make); 3] = [("git", git_place), ("file", file_place), ("bucket", bucket_place)];
 
 fn fresh(name: &str) -> LayerRecord {
     LayerRecord {

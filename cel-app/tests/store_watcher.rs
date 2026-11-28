@@ -23,6 +23,15 @@ use common::{CountingEntropy, FakeClock, TestApp};
 const GIT_KINDS: [GitKind; 2] = [GitKind::HiddenRefs, GitKind::Sidecar];
 const FETCH_EVERY: Duration = Duration::from_secs(10);
 
+const RECORD_KINDS: [WorldKind; 3] = [WorldKind::HiddenRefs, WorldKind::Sidecar, WorldKind::ObjectStore];
+
+fn world_of(kind: GitKind) -> WorldKind {
+    match kind {
+        GitKind::HiddenRefs => WorldKind::HiddenRefs,
+        GitKind::Sidecar => WorldKind::Sidecar,
+    }
+}
+
 fn kind_name(kind: GitKind) -> &'static str {
     match kind {
         GitKind::HiddenRefs => "hidden-refs",
@@ -190,11 +199,8 @@ fn test_store_watcher_refuses_checkout_layers_for_a_store_that_does_not_hold_the
 }
 
 /// Two developers on one remote, the first having pushed `main`'s model and the second pulled it.
-fn shared(kind: GitKind) -> (World, Peer, Rig) {
-    let world = World::new(match kind {
-        GitKind::HiddenRefs => WorldKind::HiddenRefs,
-        GitKind::Sidecar => WorldKind::Sidecar,
-    });
+fn shared(kind: WorldKind) -> (World, Peer, Rig) {
+    let world = World::new(kind);
     let (a, b) = (world.peer(), world.peer());
     project_with_main(&a);
     project_with_main(&b);
@@ -243,7 +249,7 @@ fn remote_guide_of(peer: &Peer, on: &str) -> String {
 fn test_store_watcher_fast_forwards_a_remote_change_and_reports_in_sync() {
     for kind in GIT_KINDS {
         let name = kind_name(kind);
-        let (_world, a, mut b) = shared(kind);
+        let (_world, a, mut b) = shared(world_of(kind));
         put_model(&a, "main", "guide by a", None);
         sync(&a).push(&branch("main")).expect("push");
 
@@ -259,7 +265,7 @@ fn test_store_watcher_fast_forwards_a_remote_change_and_reports_in_sync() {
 fn test_store_watcher_never_merges_a_diverged_branch_and_says_so() {
     for kind in GIT_KINDS {
         let name = kind_name(kind);
-        let (world, a, mut b) = shared(kind);
+        let (world, a, mut b) = shared(world_of(kind));
         put_model(&a, "main", "guide by a", None);
         sync(&a).push(&branch("main")).expect("push");
         put_model(&b.peer, "main", "guide by b", None);
@@ -279,7 +285,7 @@ fn test_store_watcher_never_merges_a_diverged_branch_and_says_so() {
 fn test_store_watcher_reports_a_local_edit_as_ahead_and_leaves_the_remote_alone() {
     for kind in GIT_KINDS {
         let name = kind_name(kind);
-        let (world, _a, mut b) = shared(kind);
+        let (world, _a, mut b) = shared(world_of(kind));
         put_model(&b.peer, "main", "guide by b", None);
         let remote_refs_before = git_in(world.bare_path(), &["for-each-ref"]);
 
@@ -294,7 +300,7 @@ fn test_store_watcher_reports_a_local_edit_as_ahead_and_leaves_the_remote_alone(
 fn test_store_watcher_without_a_fetch_interval_never_pulls() {
     for kind in GIT_KINDS {
         let name = kind_name(kind);
-        let (_world, a, b) = shared(kind);
+        let (_world, a, b) = shared(world_of(kind));
         let mut off = Rig::new(b.peer, RepoConfig::default(), true);
         put_model(&a, "main", "guide by a", None);
         sync(&a).push(&branch("main")).expect("push");
@@ -307,7 +313,7 @@ fn test_store_watcher_without_a_fetch_interval_never_pulls() {
 
 #[test]
 fn test_store_watcher_a_failed_pull_is_a_problem_in_the_standing_not_a_failed_refresh() {
-    let (world, a, mut b) = shared(GitKind::Sidecar);
+    let (world, a, mut b) = shared(WorldKind::Sidecar);
     put_model(&a, "main", "guide by a", None);
     sync(&a).push(&branch("main")).expect("push");
     let moved = world.bare_path().with_extension("moved");
@@ -327,7 +333,7 @@ fn test_store_watcher_a_failed_pull_is_a_problem_in_the_standing_not_a_failed_re
 
 #[test]
 fn test_store_watcher_standing_says_when_the_model_is_stale_against_the_code() {
-    let (_world, _a, mut b) = shared(GitKind::HiddenRefs);
+    let (_world, _a, mut b) = shared(WorldKind::HiddenRefs);
     let old_head = git_in(&b.peer.project_dir, &["rev-parse", "HEAD"]);
     let identity = ProjectIdentity::of_project(None, &b.peer.project_dir).expect("identity");
     let current = b.peer.store.read(&ModelAt::Working { branch: &branch("main") }).expect("read").expect("model");
@@ -405,7 +411,7 @@ fn test_store_watcher_failed_fetch_shows_no_credentials_in_warnings_or_standing(
 
 #[test]
 fn test_store_watcher_without_a_project_origin_fetches_the_store_and_does_not_warn() {
-    let (_world, a, mut b) = shared(GitKind::Sidecar);
+    let (_world, a, mut b) = shared(WorldKind::Sidecar);
     assert!(git_in(&b.peer.project_dir, &["remote"]).is_empty(), "the project has no remote");
     put_model(&a, "main", "from a", None);
     sync(&a).push(&branch("main")).expect("push");
@@ -418,7 +424,7 @@ fn test_store_watcher_without_a_project_origin_fetches_the_store_and_does_not_wa
 
 /// A record of the layer `plan` that both a teammate and the watcher's developer hold, level with
 /// the remote.
-fn shared_plan(kind: GitKind) -> (World, Peer, Rig) {
+fn shared_plan(kind: WorldKind) -> (World, Peer, Rig) {
     let (world, a, b) = shared(kind);
     a.edit_draft("plan", |record| record.narration.annotations.push(annotation("a1", "a", 10)));
     sync(&a).push(&branch("main")).expect("a sends the record");
@@ -442,8 +448,8 @@ fn arrived_layers(events: &mut tokio::sync::broadcast::Receiver<cel_app::AppEven
 
 #[test]
 fn test_store_watcher_announces_a_teammates_narration_that_fast_forwards_the_record() {
-    for kind in GIT_KINDS {
-        let name = kind_name(kind);
+    for kind in RECORD_KINDS {
+        let name = kind.name();
         let (_world, a, mut b) = shared_plan(kind);
         a.edit_draft("plan", |record| record.narration.annotations.push(annotation("a2", "a", 20)));
         sync(&a).push(&branch("main")).expect("a sends the news");
@@ -454,7 +460,11 @@ fn test_store_watcher_announces_a_teammates_narration_that_fast_forwards_the_rec
         assert_eq!(report.records_arrived, ["plan"], "{name}: {report:?}");
         assert_eq!(arrived_layers(&mut events), ["plan"], "{name}: the stream is woken for the layer");
         assert_eq!(b.peer.draft("plan").expect("record").narration.annotations.len(), 2, "{name}");
-        assert_eq!(b.peer.draft_tip("plan"), a.draft_tip("plan"), "{name}");
+        assert_eq!(
+            b.peer.draft("plan").map(|record| record.narration),
+            a.draft("plan").map(|record| record.narration),
+            "{name}"
+        );
 
         b.clock.set(200_000);
         assert!(b.refresh().records_arrived.is_empty(), "{name}: nothing new, nothing announced");
@@ -464,8 +474,8 @@ fn test_store_watcher_announces_a_teammates_narration_that_fast_forwards_the_rec
 
 #[test]
 fn test_store_watcher_merges_a_record_both_sides_narrated_and_warns_about_what_it_decided() {
-    for kind in GIT_KINDS {
-        let name = kind_name(kind);
+    for kind in RECORD_KINDS {
+        let name = kind.name();
         let (_world, a, mut b) = shared_plan(kind);
         a.edit_draft("plan", |record| {
             record.narration.annotations.push(annotation("a2", "a", 20));
@@ -496,8 +506,8 @@ fn test_store_watcher_merges_a_record_both_sides_narrated_and_warns_about_what_i
 
 #[test]
 fn test_store_watcher_warns_once_about_a_record_it_cannot_merge() {
-    for kind in GIT_KINDS {
-        let name = kind_name(kind);
+    for kind in RECORD_KINDS {
+        let name = kind.name();
         let (_world, a, mut b) = shared_plan(kind);
         a.edit_draft("plan", |record| record.state = LifecycleState::Proposed);
         sync(&a).push(&branch("main")).expect("a sends its side");
