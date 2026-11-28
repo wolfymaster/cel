@@ -11,6 +11,7 @@ mod extraction;
 mod git;
 mod go;
 mod hashing;
+mod hunks;
 mod idmap;
 mod language;
 mod ownership;
@@ -35,6 +36,7 @@ pub use git::{
 };
 pub use go::{GoExtractor, GoMod};
 pub use hashing::HASH_SCHEME;
+pub use hunks::{Hunk, LineRange, parse_hunks};
 pub use idmap::{CounterIds, ElementKey, IdMap, IdSource};
 pub use language::{
     ConfigWarning, Configured, Extracted, Language, LanguageSpec, ManifestName, ManifestScope, Registry,
