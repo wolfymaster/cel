@@ -160,6 +160,35 @@ fn test_object_store_cli_a_fresh_ci_clone_pulls_then_checks_from_cel_toml_alone(
 }
 
 #[test]
+fn test_object_store_cli_check_in_ci_never_contacts_the_bucket() {
+    let server = S3Server::start(BUCKET).expect("s3 server");
+    let world = World::new();
+    world.ok(&["backend", "set", &spec_for(&server.endpoint())]);
+    world.ok(&["init"]);
+    world.ok(&["push"]);
+
+    let before = server.request_count();
+    let check = world.ok(&["--branch", "main", "check", "--ci", "--rules"]);
+    assert_eq!(server.request_count(), before, "check --ci sent: {:?}\n{}", server.requests(), check.stdout);
+}
+
+#[test]
+fn test_object_store_cli_a_refused_bucket_shows_no_credential_in_status_pull_or_push() {
+    let server = S3Server::start(BUCKET).expect("s3 server");
+    let world = World::new();
+    world.ok(&["backend", "set", &spec_for(&server.endpoint())]);
+    world.ok(&["init"]);
+    world.ok(&["push"]);
+    server.fail_prefix("", 403);
+
+    for args in [&["status", "--fetch"][..], &["pull"], &["push"]] {
+        let run = world.run(args);
+        assert_ne!(run.code, 0, "{args:?} reached a refused bucket: {}{}", run.stdout, run.stderr);
+        assert_no_secret(&format!("{args:?}"), &run);
+    }
+}
+
+#[test]
 fn test_object_store_cli_an_endpoint_nobody_listens_on_is_reported_as_unavailable() {
     let closed = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
     let world = World::new();

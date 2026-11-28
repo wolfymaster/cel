@@ -323,7 +323,17 @@ fn test_remote_cli_status_json_has_a_stable_shape() {
     let parent = tempfile::tempdir().expect("temp dir");
     let (a, _b) = shared_base(parent.path(), sidecar);
     let text = a.ok(&["status", "--json"]).stdout;
-    let keys = ["\"branch\"", "\"conflicts\"", "\"freshness\"", "\"lock\"", "\"lock_mode\"", "\"records\"", "\"sync\""];
+    let keys = [
+        "\"branch\"",
+        "\"branches_unfetched\"",
+        "\"conflicts\"",
+        "\"freshness\"",
+        "\"lock\"",
+        "\"lock_mode\"",
+        "\"records\"",
+        "\"records_unfetched\"",
+        "\"sync\"",
+    ];
     let positions: Vec<usize> =
         keys.iter().map(|key| text.find(key).unwrap_or_else(|| panic!("{key} in {text}"))).collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "keys are sorted: {text}");
@@ -333,6 +343,8 @@ fn test_remote_cli_status_json_has_a_stable_shape() {
     assert_eq!(value["lock_mode"], "atomic");
     assert_eq!(value["freshness"]["state"], "current");
     assert_eq!(value["records"], serde_json::json!({"ahead": [], "behind": [], "diverged": []}));
+    assert_eq!(value["branches_unfetched"], serde_json::json!([]));
+    assert_eq!(value["records_unfetched"], serde_json::json!([]));
 }
 
 #[test]
