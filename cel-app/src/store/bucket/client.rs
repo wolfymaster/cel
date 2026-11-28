@@ -35,7 +35,7 @@ use object_store::{
 };
 use tokio::runtime::{Builder, Runtime};
 
-use super::credentials::{Credentials, EnvLookup, env_text};
+use super::credentials::{Credentials, env_text};
 use super::spec::{Endpoint, S3Location, validate_region};
 use crate::config::ObjectStoreConfig;
 use crate::error::{Error, StoreOperation};
@@ -172,16 +172,13 @@ impl fmt::Debug for Bucket {
 }
 
 impl Bucket {
-    /// Builds the client for `location`. The environment arrives through `env`: the credentials,
-    /// and the endpoint and region the spec leaves out. Nothing is requested yet; a missing
-    /// credential, an invalid endpoint or region fails here.
-    pub fn open(
-        location: &S3Location,
-        config: &ObjectStoreConfig,
-        services: Services,
-        env: EnvLookup<'_>,
-        pause: Arc<dyn Pause>,
-    ) -> Result<Self, Error> {
+    /// Builds the client for `location`. The environment of `services` supplies the credentials,
+    /// and the endpoint and region the spec leaves out; its pause is what the client waits with
+    /// between retries. Nothing is requested yet; a missing credential, an invalid endpoint or
+    /// region fails here.
+    pub fn open(location: &S3Location, config: &ObjectStoreConfig, services: Services) -> Result<Self, Error> {
+        let env = services.env();
+        let pause = services.pause();
         config.validate()?;
         let label = location.label();
         let invalid = |reason: &'static str| Error::InvalidStoreSpec {

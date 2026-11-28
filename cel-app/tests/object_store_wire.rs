@@ -71,10 +71,10 @@ fn services() -> Services {
 fn open_with(
     endpoint: &str,
     config: ObjectStoreConfig,
-    env: &dyn Fn(&str) -> Option<OsString>,
+    env: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
 ) -> Result<(Bucket, Arc<Pauses>), Error> {
     let pauses = Arc::new(Pauses::default());
-    let bucket = Bucket::open(&location_for(endpoint), &config, services(), env, pauses.clone())?;
+    let bucket = Bucket::open(&location_for(endpoint), &config, services().with_env(env).with_pause(pauses.clone()))?;
     Ok((bucket, pauses))
 }
 
@@ -134,7 +134,7 @@ struct Rig {
 
 fn rig_with(config: ObjectStoreConfig) -> Rig {
     let server = S3Server::start(BUCKET).expect("server starts");
-    let (bucket, pauses) = open_with(&server.endpoint(), config, &secret_env).expect("bucket opens");
+    let (bucket, pauses) = open_with(&server.endpoint(), config, secret_env).expect("bucket opens");
     Rig { server, bucket, pauses }
 }
 
@@ -285,7 +285,7 @@ fn test_wire_a_slow_server_times_out_as_unavailable() {
 #[test]
 fn test_wire_an_unreachable_endpoint_is_unavailable() {
     let closed = TcpListener::bind("127.0.0.1:0").expect("port").local_addr().expect("address");
-    let (bucket, pauses) = open_with(&format!("http://{closed}"), quick_config(), &secret_env).unwrap();
+    let (bucket, pauses) = open_with(&format!("http://{closed}"), quick_config(), secret_env).unwrap();
     let error = bucket.get("k").unwrap_err();
     assert!(matches!(error, Error::StoreUnavailable { operation: StoreOperation::Get, .. }), "{error}");
     assert_eq!(pauses.taken().len(), 2);
@@ -314,9 +314,10 @@ fn test_wire_the_probe_runs_once_and_leaves_nothing_behind() {
 #[test]
 fn test_wire_a_missing_credential_is_a_startup_error_naming_the_variables() {
     let server = S3Server::start(BUCKET).unwrap();
-    let nothing = |_: &str| None;
-    let only_key_id = |name: &str| (name == "AWS_ACCESS_KEY_ID").then(|| OsString::from(KEY_ID));
-    for env in [&nothing as &dyn Fn(&str) -> Option<OsString>, &only_key_id] {
+    let nothing: fn(&str) -> Option<OsString> = |_| None;
+    let only_key_id: fn(&str) -> Option<OsString> =
+        |name| (name == "AWS_ACCESS_KEY_ID").then(|| OsString::from(KEY_ID));
+    for env in [nothing, only_key_id] {
         let error = open_with(&server.endpoint(), quick_config(), env).expect_err("must not open");
         assert!(matches!(error, Error::MissingCredentials { .. }), "{error}");
         let text = error.to_string();
@@ -343,11 +344,11 @@ fn test_wire_the_environment_supplies_the_endpoint_the_spec_leaves_out() {
     let env =
         move |name: &str| (name == "AWS_ENDPOINT_URL").then(|| OsString::from(&endpoint)).or_else(|| secret_env(name));
     let location: S3Location = format!("s3://{BUCKET}/models?allow_http=true&path_style=true").parse().unwrap();
-    let bucket = Bucket::open(&location, &quick_config(), services(), &env, Arc::new(Pauses::default())).unwrap();
+    let bucket = Bucket::open(&location, &quick_config(), services().with_env(env.clone())).unwrap();
     assert!(bucket.get("k").unwrap().is_some());
 
     let strict: S3Location = format!("s3://{BUCKET}/models?path_style=true").parse().unwrap();
-    let error = Bucket::open(&strict, &quick_config(), services(), &env, Arc::new(Pauses::default()))
+    let error = Bucket::open(&strict, &quick_config(), services().with_env(env))
         .expect_err("an http endpoint needs allow_http");
     assert!(matches!(error, Error::InvalidStoreSpec { .. }), "{error}");
 }
@@ -393,10 +394,10 @@ fn test_wire_no_failure_shows_a_secret_a_header_or_the_url() {
         &get,
     );
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let (bucket, _) = open_with(&format!("http://{closed}"), quick_config(), &secret_env).unwrap();
+    let (bucket, _) = open_with(&format!("http://{closed}"), quick_config(), secret_env).unwrap();
     failures.extend(bucket.get("k").err());
     failures.extend(
-        open_with("http://127.0.0.1:1", quick_config(), &|name| {
+        open_with("http://127.0.0.1:1", quick_config(), |name| {
             (name == "AWS_SECRET_ACCESS_KEY").then(|| SECRET.into())
         })
         .err(),
@@ -528,7 +529,7 @@ fn test_wire_an_answer_that_cannot_be_read_is_a_damaged_store_and_not_retried() 
     ];
     for (what, response) in table {
         let raw = RawServer::start(response);
-        let (bucket, pauses) = open_with(&raw.endpoint(), quick_config(), &secret_env).unwrap();
+        let (bucket, pauses) = open_with(&raw.endpoint(), quick_config(), secret_env).unwrap();
         let failed = if what.starts_with("a listing") { bucket.list("").err() } else { bucket.get("k").err() };
         let error = failed.unwrap_or_else(|| panic!("{what} must fail"));
         assert!(
@@ -545,7 +546,7 @@ fn test_wire_an_environment_value_that_is_not_utf8_is_an_error_naming_it() {
     use std::os::unix::ffi::OsStringExt;
     let server = S3Server::start(BUCKET).unwrap();
     for name in ["AWS_ENDPOINT_URL", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN"] {
-        let env = |asked: &str| {
+        let env = move |asked: &str| {
             if asked == name { Some(OsString::from_vec(vec![0xff])) } else { secret_env(asked) }
         };
         let spec = if name == "AWS_ENDPOINT_URL" {
@@ -554,8 +555,7 @@ fn test_wire_an_environment_value_that_is_not_utf8_is_an_error_naming_it() {
             format!("s3://{BUCKET}?path_style=true&allow_http=true&endpoint={}", server.endpoint())
         };
         let location: S3Location = spec.parse().unwrap();
-        let error = Bucket::open(&location, &quick_config(), services(), &env, Arc::new(Pauses::default()))
-            .expect_err("must not open");
+        let error = Bucket::open(&location, &quick_config(), services().with_env(env)).expect_err("must not open");
         assert!(matches!(&error, Error::EnvNotUnicode { name: got } if *got == name), "{name}: {error}");
     }
 }
@@ -564,7 +564,7 @@ fn test_wire_an_environment_value_that_is_not_utf8_is_an_error_naming_it() {
 fn test_wire_a_session_token_without_a_key_pair_is_refused() {
     let server = S3Server::start(BUCKET).unwrap();
     let only_token = |name: &str| (name == "AWS_SESSION_TOKEN").then(|| OsString::from(TOKEN));
-    let error = open_with(&server.endpoint(), quick_config(), &only_token).expect_err("must not open");
+    let error = open_with(&server.endpoint(), quick_config(), only_token).expect_err("must not open");
     assert!(matches!(error, Error::MissingCredentials { .. }), "{error}");
 }
 
@@ -574,7 +574,7 @@ fn test_wire_allow_http_with_a_remote_endpoint_from_the_environment_is_refused()
     let env = |name: &str| {
         (name == "AWS_ENDPOINT_URL").then(|| OsString::from("https://s3.example.com")).or_else(|| secret_env(name))
     };
-    let error = Bucket::open(&location, &quick_config(), services(), &env, Arc::new(Pauses::default()))
+    let error = Bucket::open(&location, &quick_config(), services().with_env(env))
         .expect_err("allow_http needs a loopback endpoint");
     assert!(matches!(error, Error::InvalidStoreSpec { .. }), "{error}");
 }

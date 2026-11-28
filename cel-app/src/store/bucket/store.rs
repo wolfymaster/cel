@@ -99,7 +99,7 @@ impl BucketStore {
         config.validate()?;
         let parsed: S3Location = location.parse()?;
         let label = parsed.label();
-        let bucket = Bucket::open(&parsed, &config.object_store, services.clone(), services.env(), services.pause())?;
+        let bucket = Bucket::open(&parsed, &config.object_store, services.clone())?;
         let local_dir = working_copy.join(LOCAL_DIR);
         let local_dir = local_dir.to_str().ok_or_else(|| Error::InvalidStoreSpec {
             input: format!("{}:{label}", BackendId::OBJECT_STORE),

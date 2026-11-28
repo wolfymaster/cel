@@ -13,7 +13,7 @@ use crate::system::{OsEntropy, SystemClock};
 
 const TOKEN_BYTES: usize = 16;
 
-type EnvFn = dyn Fn(&str) -> Option<OsString> + Send + Sync;
+pub(crate) type EnvFn = dyn Fn(&str) -> Option<OsString> + Send + Sync;
 
 #[derive(Clone)]
 pub struct Services {
@@ -57,7 +57,7 @@ impl Services {
     }
 
     /// The value of the environment variable `name`; `None` when it is unset.
-    pub(crate) fn env(&self) -> &(dyn Fn(&str) -> Option<OsString> + Send + Sync) {
+    pub(crate) fn env(&self) -> &EnvFn {
         &*self.env
     }
 
