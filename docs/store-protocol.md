@@ -507,6 +507,7 @@ forwarded a response body would show up in the tests.
 The two obvious alternatives do not fit. `object_store`'s `InMemory` store is not a server: it
 bypasses HTTP, so the status mapping, retries, timeouts and ETag and header handling of the real
 client would go untested, and it has no way to inject a fault. A filesystem-backed S3 server crate
-such as `s3s-fs` would exercise the client over HTTP, but the error table needs the fault knobs
-above, which the in-process server provides by construction. The repository records no measured
-comparison with `s3s-fs`.
+such as `s3s-fs` (0.17) would exercise the client over HTTP and honours `If-Match` and
+`If-None-Match`, but it adds about 80 crates to the build, checks a condition and then writes the
+file as two steps (so two racing writers can both win), and has none of the fault knobs above. The
+in-process server is built on `axum`, which the workspace already depends on, so it adds no crate.
