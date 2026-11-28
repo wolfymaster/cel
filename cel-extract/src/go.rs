@@ -9,9 +9,10 @@ use crate::extraction::{
     DuplicateSymbol, Extraction, Extractor, ImportEdge, SkipReason, SkippedPath, Snapshot, Symbol, SymbolKind,
     UnresolvedImport,
 };
+use crate::hunks::LineRange;
 use crate::language::ConfigWarning;
 use crate::resolve::{Resolution, UnresolvedReason};
-use crate::treesitter::body_hash;
+use crate::treesitter::{body_hash, lines_of};
 
 /// Source file extensions the extractor lists; the `LanguageSpec` for Go declares the same.
 pub(crate) const GO_EXTENSIONS: [&str; 1] = [".go"];
@@ -410,7 +411,7 @@ fn file_facts(parser: &mut Parser, path: &str, text: &str, key: &str) -> Result<
             }
             "import_declaration" => collect_imports(node, src, &mut facts.imports),
             _ => {
-                for (name, kind, own, decl) in declarations(node, src) {
+                for (name, kind, own, decl, lines) in declarations(node, src) {
                     if is_exported(&name) {
                         facts.symbols.push(Symbol {
                             module: key.to_string(),
@@ -419,6 +420,7 @@ fn file_facts(parser: &mut Parser, path: &str, text: &str, key: &str) -> Result<
                             file: Some(path.to_string()),
                             body_hash: body_hash(&decl, &own),
                             local_name: None,
+                            lines: Some(lines),
                         });
                     }
                 }
@@ -462,7 +464,7 @@ fn collect_imports(node: Node, src: &[u8], out: &mut Vec<String>) {
 }
 
 /// A declared name with its kind, the name masked when hashing, and the text hashed.
-type Declared = (String, SymbolKind, String, String);
+type Declared = (String, SymbolKind, String, String, LineRange);
 
 /// What a top-level node declares; methods on unexported types and `_` are left out here, other
 /// unexported names are filtered by the caller.
@@ -470,13 +472,13 @@ fn declarations(node: Node, src: &[u8]) -> Vec<Declared> {
     let field = |n: Node, name: &str| n.child_by_field_name(name).map(|f| text_of(f, src));
     match node.kind() {
         "function_declaration" => field(node, "name")
-            .map(|name| vec![(name.clone(), SymbolKind::Function, name, text_of(node, src))])
+            .map(|name| vec![(name.clone(), SymbolKind::Function, name, text_of(node, src), lines_of(node))])
             .unwrap_or_default(),
         "method_declaration" => {
             let receiver = node.child_by_field_name("receiver").and_then(|r| receiver_type(r, src));
             match (receiver, field(node, "name")) {
                 (Some(ty), Some(name)) if is_exported(&ty) && is_exported(&name) => {
-                    vec![(format!("{ty}.{name}"), SymbolKind::Method, name, text_of(node, src))]
+                    vec![(format!("{ty}.{name}"), SymbolKind::Method, name, text_of(node, src), lines_of(node))]
                 }
                 _ => Vec::new(),
             }
@@ -492,7 +494,7 @@ fn declarations(node: Node, src: &[u8]) -> Vec<Declared> {
                         Some("interface_type") if spec.kind() == "type_spec" => SymbolKind::Interface,
                         _ => SymbolKind::TypeAlias,
                     };
-                    Some((name.clone(), kind, name, text_of(spec, src)))
+                    Some((name.clone(), kind, name, text_of(spec, src), lines_of(spec)))
                 })
                 .collect()
         }
@@ -536,7 +538,7 @@ fn value_specs(node: Node, spec_kind: &str, kind: SymbolKind, src: &[u8]) -> Vec
             for name in spec.children_by_field_name("name", &mut names) {
                 let name = text_of(name, src);
                 if name != "_" {
-                    out.push((name.clone(), kind, name, text.clone()));
+                    out.push((name.clone(), kind, name, text.clone(), lines_of(spec)));
                 }
             }
         }
@@ -764,6 +766,23 @@ mod tests {
             ("vendored/x/x.go", "package x"),
         ]);
         assert_eq!(got.imports, [ImportEdge { from: ".".into(), to: "vendored/x".into() }]);
+    }
+
+    #[test]
+    fn test_go_symbols_record_the_lines_they_span() {
+        let source =
+            "package a\n\nfunc F() {\n\treturn\n}\n\ntype T struct {\n\tX int\n}\n\nconst (\n\tA = 1\n\tB = 2\n)\n";
+        let got: Vec<(String, u32, u32)> = extract(&[("a/a.go", source)])
+            .symbols
+            .iter()
+            .map(|s| {
+                let lines = s.lines.expect("every extracted symbol has lines");
+                (s.name.clone(), lines.start, lines.end)
+            })
+            .collect();
+        let want = [("A", 12, 12), ("B", 13, 13), ("F", 3, 5), ("T", 7, 9)];
+        let want: Vec<_> = want.iter().map(|(n, s, e)| (n.to_string(), *s, *e)).collect();
+        assert_eq!(got, want);
     }
 
     #[test]

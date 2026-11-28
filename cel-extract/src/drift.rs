@@ -218,6 +218,7 @@ mod tests {
             kind: crate::SymbolKind::Function,
             body_hash: hash,
             file: None,
+            lines: None,
             local_name: None,
         });
         ids.insert(ElementKey::symbol(module, name), Id::new(id).unwrap());
@@ -326,6 +327,7 @@ mod tests {
             kind: crate::SymbolKind::Function,
             body_hash: 1,
             file: Some(file.into()),
+            lines: None,
             local_name: None,
         });
         extraction.sources.insert(file.into(), "store".into());

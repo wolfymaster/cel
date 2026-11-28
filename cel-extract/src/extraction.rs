@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::hashing::HASH_SCHEME;
+use crate::hunks::LineRange;
 use crate::resolve::UnresolvedReason;
 
 /// Repo-relative path (forward slashes) to file text.
@@ -50,6 +51,11 @@ pub struct Symbol {
     /// and feeds hashing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_name: Option<String>,
+    /// The lines the declaration spans in its defining file, 1-based and inclusive. Never part
+    /// of an element key or a hash, so moving code does not change what the symbol is. `None`
+    /// for values built without positions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<LineRange>,
 }
 
 impl Symbol {
@@ -211,6 +217,7 @@ mod tests {
                     kind: SymbolKind::Function,
                     file: None,
                     body_hash: 42,
+                    lines: None,
                     local_name: None,
                 },
                 Symbol {
@@ -219,6 +226,7 @@ mod tests {
                     kind: SymbolKind::DefaultValue,
                     file: None,
                     body_hash: 7,
+                    lines: None,
                     local_name: Some("Foo".into()),
                 },
             ],

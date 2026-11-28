@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::extraction::{Extraction, Symbol, SymbolKind};
+use crate::hunks::LineRange;
 
 /// What happened to one symbol between two extractions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -27,6 +28,8 @@ pub struct SymbolChange {
     pub file: Option<String>,
     pub name: String,
     pub kind: SymbolKind,
+    /// Where the declaration sits: in the older file for a removed symbol, else in the newer one.
+    pub lines: Option<LineRange>,
     pub change: SymbolChangeKind,
 }
 
@@ -97,6 +100,7 @@ fn change_of(symbol: &Symbol, change: SymbolChangeKind) -> SymbolChange {
         file: symbol.file.clone(),
         name: symbol.name.clone(),
         kind: symbol.kind,
+        lines: symbol.lines,
         change,
     }
 }
@@ -112,6 +116,7 @@ mod tests {
             kind: SymbolKind::Function,
             file: None,
             body_hash: hash,
+            lines: None,
             local_name: None,
         }
     }
@@ -211,6 +216,7 @@ mod tests {
             file: None,
             name: "f".into(),
             kind: SymbolKind::Function,
+            lines: None,
             change: SymbolChangeKind::Added,
         };
         let packaged = SymbolChange { module: "pkg".into(), file: Some("pkg/x.go".into()), ..single.clone() };
