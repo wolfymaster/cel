@@ -53,6 +53,15 @@ impl fmt::Display for DivergedReason {
     }
 }
 
+/// What a fetch brought that no local ref mirrors.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fetched {
+    /// Records (`layers/<name>` or `drafts/<name>`) held only as fetched copies, such as a
+    /// teammate's draft, whose fetched version is new or moved in this fetch. `advance_records`
+    /// never touches them, but a reader of the store sees them change.
+    pub records_moved: Vec<String>,
+}
+
 /// Something a merge of record `record` decided that a person may want to know.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordNote {
@@ -115,7 +124,7 @@ pub trait RemoteState: Send + Sync {
     fn lock_mode(&self) -> LockMode;
 
     /// Brings the remote's models, and whatever travels with them, up to date locally.
-    fn fetch(&self) -> Result<(), Error>;
+    fn fetch(&self) -> Result<Fetched, Error>;
 
     /// The model the last fetch (or push) saw on the remote for `branch`; `None` when the remote
     /// has none.

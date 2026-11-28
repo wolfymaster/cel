@@ -6,10 +6,12 @@
 //! known without a history. A pull merges the two sides from that common version, a push goes
 //! through only when the remote still is at it, and a conflict stops a push until it is resolved.
 
+use std::collections::BTreeSet;
+
 use canvas_rules::{EngineRegistry, Violation};
 
 use super::model_merge::{Keep, merge_models, take_theirs};
-use super::remote::{RecordStanding, RecordsAdvance, RemoteState};
+use super::remote::{RecordStanding, RecordsAdvance, RemoteState, layer_of};
 use super::staleness::{Freshness, freshness};
 use super::types::{
     BranchName, CanvasFiles, ElementConflict, Expected, LockId, LockInfo, LockMode, LockOperation, LockRequest,
@@ -128,8 +130,18 @@ pub struct FastForward {
     pub records: RecordsAdvance,
     /// Why the records could not be brought in at all; the branches were handled regardless.
     pub records_failed: Option<Error>,
+    /// Records held only as fetched copies, such as a teammate's draft, that moved in this fetch.
+    pub records_moved: Vec<String>,
     /// Branches that could not be brought in, each with why. The others were still handled.
     pub failed: Vec<(BranchName, Error)>,
+}
+
+impl FastForward {
+    /// The layers whose record a reader of the store now sees differently: brought in or merged
+    /// locally, or held only as a fetched copy that moved. Sorted, each once.
+    pub fn arrived_layers(&self) -> BTreeSet<&str> {
+        self.records.arrived_layers().chain(self.records_moved.iter().map(|record| layer_of(record))).collect()
+    }
 }
 
 /// Everything a sync command needs, borrowed for the length of one command.
@@ -324,8 +336,8 @@ impl<'a> Syncer<'a> {
     /// failing as a whole (`FastForward::records_failed`). Fails when the remote cannot be fetched.
     pub fn fast_forward_all(&self) -> Result<FastForward, Error> {
         let remote = self.remote()?;
-        remote.fetch()?;
-        let mut done = FastForward::default();
+        let fetched = remote.fetch()?;
+        let mut done = FastForward { records_moved: fetched.records_moved, ..FastForward::default() };
         match remote.advance_records(self.narration) {
             Ok(records) => done.records = records,
             Err(failed) => done.records_failed = Some(failed),

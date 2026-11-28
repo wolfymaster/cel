@@ -20,7 +20,8 @@ use super::layer_merge::{RecordMerge, merge_records};
 use super::layers::{LayerRecord, record_at, write_record_commit};
 use super::model_store::ModelStore;
 use super::remote::{
-    DivergedReason, PushReceipt, RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt, RemoteState, layer_of,
+    DivergedReason, Fetched, PushReceipt, RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt, RemoteState,
+    layer_of,
 };
 use super::types::{
     BranchName, ConflictChange, ConflictTarget, ContentId, ElementConflict, LockId, LockInfo, LockMode, LockRequest,
@@ -424,7 +425,7 @@ impl RemoteState for GitModelStore {
         LockMode::Atomic
     }
 
-    fn fetch(&self) -> Result<(), Error> {
+    fn fetch(&self) -> Result<Fetched, Error> {
         let remote = self.remote_config()?;
         let models = self.models.ensure()?;
         let seen = self.records(&models, remote)?;
@@ -441,7 +442,22 @@ impl RemoteState for GitModelStore {
                 models.transact(&[RefEdit::Delete { refname: &gone.local_ref, expected }])?;
             }
         }
-        Ok(())
+        let held_before: BTreeMap<&str, &str> = seen
+            .iter()
+            .filter_map(|record| Some((record.tracking_ref.as_str(), record.tracking.as_deref()?)))
+            .collect();
+        let records_moved = now
+            .iter()
+            .filter(|record| record.local.is_none())
+            .filter(|record| {
+                record
+                    .tracking
+                    .as_deref()
+                    .is_some_and(|commit| held_before.get(record.tracking_ref.as_str()) != Some(&commit))
+            })
+            .map(|record| record.name.clone())
+            .collect();
+        Ok(Fetched { records_moved })
     }
 
     fn read_remote(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error> {

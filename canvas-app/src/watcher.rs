@@ -1274,7 +1274,7 @@ impl<C: Clock> RepoWatcher<C> {
         self.pull_problem = match syncer.fast_forward_all() {
             Ok(done) => {
                 report.fast_forwarded.extend(done.adopted.iter().map(ToString::to_string));
-                report.records_arrived.extend(done.records.arrived_layers().map(str::to_owned));
+                report.records_arrived.extend(done.arrived_layers().into_iter().map(str::to_owned));
                 report.warnings.extend(done.records.notes.iter().map(ToString::to_string));
                 for (record, reason) in &done.records.diverged {
                     if !self.diverged_warned.contains(&(record.clone(), reason.clone())) {

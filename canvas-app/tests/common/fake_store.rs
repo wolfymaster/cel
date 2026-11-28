@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use canvas_app::{
-    BackendId, BranchName, ContentId, Error, Expected, InMemoryLayerStore, LayerStore, LockId, LockInfo, LockMode,
-    LockRequest, LockVersion, ModelAt, ModelStore, NarrationLimits, PushReceipt, RecordStanding, RecordsAdvance,
-    RecordsReceipt, RemoteState, Revision, StateMeta, StoredModel, WorkingState, WriteRequest, check_canvas_files,
+    BackendId, BranchName, ContentId, Error, Expected, Fetched, InMemoryLayerStore, LayerStore, LockId, LockInfo,
+    LockMode, LockRequest, LockVersion, ModelAt, ModelStore, NarrationLimits, PushReceipt, RecordStanding,
+    RecordsAdvance, RecordsReceipt, RemoteState, Revision, StateMeta, StoredModel, WorkingState, WriteRequest,
+    check_canvas_files,
 };
 
 #[derive(Clone)]
@@ -215,11 +216,11 @@ impl RemoteState for FakeStore {
         LockMode::Explicit
     }
 
-    fn fetch(&self) -> Result<(), Error> {
+    fn fetch(&self) -> Result<Fetched, Error> {
         let remote = self.remote_handle()?.lock();
         let latest = remote.versions.iter().filter_map(|(b, v)| Some((b.clone(), v.last()?.clone()))).collect();
         *self.fetched.lock().unwrap_or_else(PoisonError::into_inner) = latest;
-        Ok(())
+        Ok(Fetched::default())
     }
 
     fn read_remote(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error> {

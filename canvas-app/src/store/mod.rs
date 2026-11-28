@@ -35,7 +35,7 @@ pub use local_dir::LocalDirStore;
 pub use model_store::{ModelStore, check_canvas_files};
 pub use registry::{StoreContext, StoreFactory, StoreRegistry};
 pub use remote::{
-    DivergedReason, PushReceipt, RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt, RemoteState,
+    DivergedReason, Fetched, PushReceipt, RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt, RemoteState,
 };
 pub use resolve::{
     ChoiceFile, ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
