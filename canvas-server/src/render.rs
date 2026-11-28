@@ -133,6 +133,19 @@ fn group(id: &str, members: &BTreeMap<String, String>) -> String {
     format!(r#"<g id="{id}">{}</g>"#, members.values().map(String::as_str).collect::<String>())
 }
 
+/// Longest first line of an annotation shown in a tooltip or a row before it is cut.
+pub(crate) const FIRST_LINE_MAX_CHARS: usize = 120;
+
+/// The first non-blank line of `text`, cut to `FIRST_LINE_MAX_CHARS` with an ellipsis.
+pub(crate) fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    if line.chars().count() <= FIRST_LINE_MAX_CHARS {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(FIRST_LINE_MAX_CHARS).collect();
+    format!("{cut}\u{2026}")
+}
+
 pub fn esc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -687,6 +700,20 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_first_line_cases() {
+        let long = "x".repeat(FIRST_LINE_MAX_CHARS + 5);
+        let cases = [
+            ("one line", "one line".to_owned()),
+            ("\n  \n  padded  \nsecond", "padded".to_owned()),
+            ("", String::new()),
+            (long.as_str(), format!("{}\u{2026}", "x".repeat(FIRST_LINE_MAX_CHARS))),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(first_line(input), expected);
+        }
+    }
 
     #[test]
     fn test_area_slug_is_class_safe() {

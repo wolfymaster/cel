@@ -35,9 +35,8 @@ use canvas_core::{Change, ChangeKind, Composed, Element, Layer, LifecycleState, 
 use canvas_rules::Violation;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::narration::first_line;
 use crate::page::{js_literal, utc_time_of_day, worktree_badges};
-use crate::render::{SIDEBAR_ID, esc};
+use crate::render::{SIDEBAR_ID, esc, first_line};
 use crate::scene::{NavResolver, NavTarget, Unreachable, World, base_element};
 
 /// Rows each layer shows until the user asks for more, and how many more each request adds. About

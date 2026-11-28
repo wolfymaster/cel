@@ -212,6 +212,8 @@ fn sidebar_toggle_handler() -> String {
         "$_sidebarCollapsed = !$_sidebarCollapsed; try {{ localStorage.setItem('{SIDEBAR_STORAGE_KEY}', String($_sidebarCollapsed)) }} catch (_) {{ }}"
     )
 }
+/// DOM id of the part of the banner the toggle hides, which the toggle's `aria-controls` names.
+pub(crate) const BANNER_BODY_ID: &str = "banner-body";
 /// Where the banner's hidden state is remembered in the browser.
 const BANNER_STORAGE_KEY: &str = "canvas.bannerHidden";
 /// Same failure policy as the sidebar's: without storage the banner starts shown on every visit.
@@ -439,7 +441,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
         drill = esc(DRILL_HANDLER),
         banner_restore = esc(&banner_restore_handler()),
         banner_toggle = esc(&banner_toggle_handler()),
-        banner_body = crate::narration::BANNER_BODY_ID,
+        banner_body = BANNER_BODY_ID,
         sidebar_restore = esc(&sidebar_restore_handler()),
         sidebar_toggle = esc(&sidebar_toggle_handler()),
         style_id = AREA_STYLE_ID,

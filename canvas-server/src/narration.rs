@@ -10,22 +10,18 @@ use std::collections::BTreeMap;
 use canvas_app::{Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, NarrationView};
 use canvas_core::Ref;
 
-use crate::page::utc_time_of_day;
-use crate::render::esc;
+use crate::page::{BANNER_BODY_ID, utc_time_of_day};
+use crate::render::{esc, first_line};
 use crate::scene::{Scene, World};
 
 /// DOM id of the banner, the only element of it the server patches.
 pub const BANNER_ID: &str = "narration-banner";
-/// DOM id of the part of the banner the toggle hides; the page's toggle button names it in `aria-controls`.
-pub(crate) const BANNER_BODY_ID: &str = "banner-body";
 /// Most open layer-level annotations the banner lists per layer, most severe first; the rest are
 /// counted. The banner sits above the diagram and scrolls within 30vh, so a long list would bury
 /// the layer's description and be resent on every stream patch for nobody to read.
 const BANNER_NOTES_PER_LAYER: usize = 8;
 /// What the stale marker says when hovered.
 const STALE_TITLE: &str = "the layer changed after this was written";
-/// Longest first line of an annotation shown in a tooltip before it is cut.
-pub(crate) const FIRST_LINE_MAX_CHARS: usize = 120;
 /// Radius of a badge's circle.
 const BADGE_RADIUS: f64 = 9.0;
 /// Most annotations a badge's tooltip lists; the rest are counted.
@@ -36,16 +32,6 @@ const BADGE_TITLE_LINES: usize = 8;
 pub struct LayerNarration<'a> {
     pub name: &'a str,
     pub view: &'a NarrationView,
-}
-
-/// The first non-blank line of `text`, cut to `FIRST_LINE_MAX_CHARS` with an ellipsis.
-pub(crate) fn first_line(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    if line.chars().count() <= FIRST_LINE_MAX_CHARS {
-        return line.to_owned();
-    }
-    let cut: String = line.chars().take(FIRST_LINE_MAX_CHARS).collect();
-    format!("{cut}\u{2026}")
 }
 
 fn is_open_layer_note(annotation: &Annotation) -> bool {
@@ -378,20 +364,6 @@ mod tests {
             (0..BADGE_TITLE_LINES + 3).map(|n| note(AnnotationSeverity::Info, &n.to_string())).collect();
         let html = badge_markup(0.0, 0.0, &many);
         assert!(html.contains("+3 more") && html.contains(&format!(">{}</text>", many.len())), "{html}");
-    }
-
-    #[test]
-    fn test_first_line_cases() {
-        let long = "x".repeat(FIRST_LINE_MAX_CHARS + 5);
-        let cases = [
-            ("one line", "one line".to_owned()),
-            ("\n  \n  padded  \nsecond", "padded".to_owned()),
-            ("", String::new()),
-            (long.as_str(), format!("{}\u{2026}", "x".repeat(FIRST_LINE_MAX_CHARS))),
-        ];
-        for (input, expected) in cases {
-            assert_eq!(first_line(input), expected);
-        }
     }
 
     /// sys holds svc, which holds m; ext sits at the top; ext calls sys and m calls ext.
