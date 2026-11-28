@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::error::Error;
-use crate::facts::{FileFacts, ReadFile, language_of};
+use crate::facts::{FileFacts, ManifestFile, ManifestKind, ReadFile, language_of};
 use crate::filter::PathFilter;
 use crate::repo::Repo;
 use crate::report::Reporter;
@@ -171,7 +171,8 @@ fn assign_prefixes(units: &mut [Unit]) {
 struct UnitBuilder<'a> {
     /// Files the manifest's include and exclude globs keep: only these are counted.
     kept: BTreeSet<&'a str>,
-    /// Root-level build manifests, which describe the build of directory and shared units.
+    /// Root-level build manifests, which describe the build of directory and shared units; a
+    /// virtual Cargo workspace builds none of them and is left out.
     root_manifests: Vec<String>,
     config: &'a PlanConfig,
     read: ReadFile<'a>,
@@ -195,6 +196,19 @@ impl UnitBuilder<'_> {
     }
 }
 
+/// True for a Cargo manifest with a `[workspace]` and no `[package]`: it builds only its members,
+/// which are component units with manifests of their own, so no directory or shared unit is built
+/// by it. A manifest that cannot be read or parsed is not taken for one.
+fn is_virtual_workspace(manifest: &ManifestFile, read: ReadFile<'_>) -> bool {
+    if manifest.kind != ManifestKind::Cargo {
+        return false;
+    }
+    let Some(table) = read(&manifest.path).and_then(|text| text.parse::<toml::Table>().ok()) else {
+        return false;
+    };
+    table.contains_key("workspace") && !table.contains_key("package")
+}
+
 /// Partitions the repository into units. `all` is every file (sorted, repo-relative); `kept` the
 /// subset the manifest's include and exclude globs keep. Ownership and structure come from `all`
 /// so a hidden `main.go` still marks an entrypoint; a unit whose files are all excluded does not
@@ -207,7 +221,12 @@ pub fn build_plan(all: &[String], kept: &[String], config: &PlanConfig, read: Re
     let components = component_dirs(&whole);
     let builder = UnitBuilder {
         kept: kept_set.clone(),
-        root_manifests: whole.manifests.iter().filter(|m| m.dir.is_empty()).map(|m| m.path.clone()).collect(),
+        root_manifests: whole
+            .manifests
+            .iter()
+            .filter(|m| m.dir.is_empty() && !is_virtual_workspace(m, read))
+            .map(|m| m.path.clone())
+            .collect(),
         config,
         read,
     };
@@ -462,6 +481,26 @@ mod tests {
         let web: Vec<&str> =
             unit_of(&plan, "component:apps/web").facts.manifests.iter().map(|m| m.path.as_str()).collect();
         assert_eq!(web, ["apps/web/package.json"], "components keep their own manifest only");
+    }
+
+    #[test]
+    fn test_plan_credits_a_virtual_cargo_workspace_to_no_unit() {
+        let input = files(&["Cargo.toml", "crates/a/Cargo.toml", "crates/a/src/lib.rs", "spikes/x.rs", "build.rs"]);
+        let manifests_of = |root: &'static str| {
+            let read = move |path: &str| (path == "Cargo.toml").then(|| root.to_string());
+            let plan = build_plan(&input, &input, &PlanConfig::default(), &read).unwrap();
+            ["dir:spikes", "shared"]
+                .map(|id| unit_of(&plan, id).facts.manifests.iter().map(|m| m.path.clone()).collect::<Vec<_>>())
+        };
+        let virtual_root = "[workspace]\nmembers = [\"crates/*\"]\n";
+        assert_eq!(
+            manifests_of(virtual_root),
+            [Vec::<String>::new(), Vec::new()],
+            "a virtual manifest builds only members"
+        );
+        let package_root = "[workspace]\n\n[package]\nname = \"root\"\n";
+        assert_eq!(manifests_of(package_root), [vec!["Cargo.toml"], vec!["Cargo.toml"]], "a root package builds them");
+        assert_eq!(manifests_of("not toml ["), [vec!["Cargo.toml"], vec!["Cargo.toml"]], "unreadable: kept");
     }
 
     #[test]
