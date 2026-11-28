@@ -5,7 +5,9 @@ use std::time::Duration;
 use canvas_app::{App, AppConfig, FactSource, InMemoryLayerStore, NeverMerged};
 use canvas_core::{Canvas, Clock, Entropy, LifecycleEvent, Model, RuleDef, RuleName};
 use canvas_mcp::{CanvasMcp, TOOL_APPLY_OPS, TOOL_GENERATE_SPEC};
-use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation, JsonObject,
+};
 use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
@@ -55,9 +57,16 @@ impl FactSource for MergedFacts {
 }
 
 #[derive(Clone, Default)]
-struct Recorder(Arc<AtomicUsize>);
+struct Recorder(Arc<AtomicUsize>, Option<&'static str>);
 
 impl ClientHandler for Recorder {
+    fn get_info(&self) -> ClientConfig {
+        match self.1 {
+            Some(name) => ClientConfig::new(ClientCapabilities::default(), Implementation::new(name, "0")),
+            None => ClientConfig::default(),
+        }
+    }
+
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
@@ -85,13 +94,17 @@ fn new_app(facts: Arc<dyn FactSource>) -> Arc<TestApp> {
 }
 
 async fn connect(app: &Arc<TestApp>) -> Session {
+    connect_as(app, None).await
+}
+
+async fn connect_as(app: &Arc<TestApp>, client_name: Option<&'static str>) -> Session {
     let (server_end, client_end) = tokio::io::duplex(64 * 1024);
     let handler = CanvasMcp::new(Arc::clone(app));
     let server = tokio::spawn(async move {
         let running = handler.serve(server_end).await.expect("server handshake");
         running.waiting().await.expect("server run");
     });
-    let recorder = Recorder::default();
+    let recorder = Recorder(Arc::default(), client_name);
     let notifications = Arc::clone(&recorder.0);
     let client = recorder.serve(client_end).await.expect("client handshake");
     Session { client, notifications, server }
@@ -599,6 +612,38 @@ async fn test_narration_author_defaults_to_the_client_name() {
         &s.ok("annotate", json!({"anchor": {"type": "layer"}, "kind": "gap", "severity": "should", "text": "t"})).await,
     );
     assert_eq!(note["author"], "rmcp");
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_narration_author_falls_back_when_the_client_name_is_unusable() {
+    let too_long: &'static str = Box::leak("n".repeat(65).into_boxed_str());
+    for name in [" ", too_long, "two\nlines"] {
+        let app = new_app(Arc::new(NeverMerged));
+        let s = connect_as(&app, Some(name)).await;
+        s.ok("create_layer", json!({ "name": LAYER })).await;
+        let described = json_of(&s.ok("set_layer_description", json!({"text": "d"})).await);
+        assert_eq!(described["description"]["author"], "agent", "{name:?}");
+        let note = json_of(
+            &s.ok("annotate", json!({"anchor": {"type": "layer"}, "kind": "gap", "severity": "should", "text": "t"}))
+                .await,
+        );
+        assert_eq!(note["author"], "agent", "{name:?}");
+        assert_eq!(note["status_by"], Value::Null);
+        let resolved = json_of(&s.ok("resolve_annotation", json!({"id": note["id"], "status": "resolved"})).await);
+        assert_eq!(resolved["status_by"], "agent", "{name:?}");
+        s.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn test_resolve_annotation_records_the_client_as_who_changed_it() {
+    let s = session_with_node().await;
+    let note = json_of(
+        &s.ok("annotate", json!({"anchor": {"type": "layer"}, "kind": "gap", "severity": "should", "text": "t"})).await,
+    );
+    let resolved = json_of(&s.ok("resolve_annotation", json!({"id": note["id"], "status": "dismissed"})).await);
+    assert_eq!((resolved["status"].as_str(), resolved["status_by"].as_str()), (Some("dismissed"), Some("rmcp")));
     s.finish().await;
 }
 

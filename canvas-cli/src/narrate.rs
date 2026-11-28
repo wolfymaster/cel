@@ -184,6 +184,8 @@ pub struct AnnotationReply {
     pub kind: String,
     pub severity: String,
     pub status: String,
+    #[serde(default)]
+    pub status_by: Option<String>,
     pub text: String,
     pub author: String,
     pub created_at: u64,
@@ -376,8 +378,16 @@ async fn set_status(command: &AnnotationCommand, out: &mut dyn Write, config: Na
     let outcome = connection.set_annotation_status(&target.layer, &target.id, status).await;
     connection.close().await;
     let annotation = outcome?;
-    print_text(out, &format!("{} {}\n", sanitize(&annotation.id), sanitize(&annotation.status)))?;
+    print_text(out, &format!("{} {}\n", sanitize(&annotation.id), status_label(&annotation)))?;
     Ok(EXIT_OK)
+}
+
+/// The status as a person reads it: "resolved by ann" once someone changed it.
+fn status_label(annotation: &AnnotationReply) -> String {
+    match annotation.status_by.as_deref().filter(|_| annotation.status != "open") {
+        Some(by) => format!("{} by {}", sanitize(&annotation.status), sanitize(by)),
+        None => sanitize(&annotation.status),
+    }
 }
 
 /// The human view of a listing: the description, then one line per annotation.
@@ -399,7 +409,7 @@ pub fn render_listing(reply: &ListReply) -> String {
         .map(|a| {
             [
                 sanitize(&a.id),
-                sanitize(&a.status),
+                status_label(a),
                 sanitize(&a.severity),
                 sanitize(&a.kind),
                 sanitize(&a.anchor.to_string()),
@@ -495,12 +505,16 @@ mod tests {
             kind: "risk".into(),
             severity: "must".into(),
             status: "open".into(),
+            status_by: None,
             text: text.into(),
             author: "ann".into(),
             created_at: 1,
             updated_at: 1,
             orphaned,
         };
+        let mut closed = annotation("a22", Anchor::Layer, "whole");
+        closed.status = "resolved".into();
+        closed.status_by = Some("bob\u{1b}".into());
         ListReply {
             layer: "feat/x".into(),
             description: Some(DescriptionReply {
@@ -509,10 +523,7 @@ mod tests {
                 updated_at: 1,
                 stale,
             }),
-            annotations: vec![
-                annotation("a1", Anchor::Node { id: "api".into() }, "first\u{1b}[31m\nsecond"),
-                annotation("a22", Anchor::Layer, "whole"),
-            ],
+            annotations: vec![annotation("a1", Anchor::Node { id: "api".into() }, "first\u{1b}[31m\nsecond"), closed],
         }
     }
 
@@ -520,8 +531,8 @@ mod tests {
     fn test_render_listing_shows_description_markers_and_one_line_per_annotation() {
         let text = render_listing(&reply(Some(true), true));
         assert!(text.starts_with("description by ann (stale):\n  line one\u{FFFD}[2J\n  line two\n"), "{text}");
-        assert!(text.contains("a1  open must risk node:api orphaned first\u{FFFD}[31m\n"), "{text}");
-        assert!(text.contains("a22 open must risk layer    "), "{text}");
+        assert!(text.contains("a1  open             must risk node:api orphaned first\u{FFFD}[31m\n"), "{text}");
+        assert!(text.contains("a22 resolved by bob\u{FFFD} must risk layer    "), "{text}");
         assert!(!text.contains('\u{1b}'), "{text:?}");
         assert!(!text.contains("second"), "{text}");
         let fresh = render_listing(&reply(Some(false), false));

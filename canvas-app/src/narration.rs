@@ -41,6 +41,8 @@ pub struct Annotation {
     pub kind: AnnotationKind,
     pub severity: AnnotationSeverity,
     pub status: AnnotationStatus,
+    /// Who last changed `status`; `None` while it never changed from open.
+    pub status_by: Option<String>,
     pub text: String,
     pub author: String,
     /// Milliseconds since the Unix epoch.
@@ -235,6 +237,7 @@ impl Annotation {
             kind: new.kind,
             severity: new.severity,
             status: AnnotationStatus::Open,
+            status_by: None,
             text: new.text,
             author: new.author,
             created_at: now,

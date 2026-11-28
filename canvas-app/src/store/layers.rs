@@ -342,6 +342,8 @@ struct AnnotationV1 {
     kind: KindV1,
     severity: SeverityV1,
     status: StatusV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status_by: Option<String>,
     text: String,
     author: String,
     created_at: u64,
@@ -466,6 +468,7 @@ fn narration_to_wire(narration: &Narration) -> (Option<DescriptionV1>, Vec<Annot
             kind: kind_to_wire(a.kind),
             severity: severity_to_wire(a.severity),
             status: status_to_wire(a.status),
+            status_by: a.status_by.clone(),
             text: a.text.clone(),
             author: a.author.clone(),
             created_at: a.created_at,
@@ -522,12 +525,17 @@ fn narration_from_wire(
         }
         check_stored_text(NarrationField::Annotation, &a.text, &a.author)
             .map_err(|e| corrupt(format!("annotation {}: {e}", a.id.as_str())))?;
+        if let Some(by) = &a.status_by {
+            check_stored(NarrationField::Author, by, by.chars().count(), STORED_AUTHOR_MAX_CHARS)
+                .map_err(|e| corrupt(format!("annotation {} status_by: {e}", a.id.as_str())))?;
+        }
         converted.push(Annotation {
             id: a.id,
             anchor: anchor_from_wire(a.anchor),
             kind: kind_from_wire(a.kind),
             severity: severity_from_wire(a.severity),
             status: status_from_wire(a.status),
+            status_by: a.status_by,
             text: a.text,
             author: a.author,
             created_at: a.created_at,
@@ -1122,6 +1130,11 @@ mod tests {
             kind,
             severity,
             status,
+            status_by: match status {
+                AnnotationStatus::Open => None,
+                AnnotationStatus::Resolved => Some("triager".to_owned()),
+                AnnotationStatus::Dismissed => Some("agent-1".to_owned()),
+            },
             text: format!("text of {raw}\nsecond line"),
             author: "reviewer".to_owned(),
             created_at,
@@ -1261,6 +1274,8 @@ mod tests {
                 "oversize description",
                 with(&|v| v["description"]["text"] = "x".repeat(STORED_TEXT_MAX_BYTES + 1).into()),
             ),
+            ("blank status_by", with(&|v| v["annotations"][1]["status_by"] = " ".into())),
+            ("multi-line status_by", with(&|v| v["annotations"][1]["status_by"] = "a\nb".into())),
             ("blank author", with(&|v| v["annotations"][0]["author"] = " ".into())),
             ("multi-line author", with(&|v| v["annotations"][0]["author"] = "a\nb".into())),
             ("oversize author", with(&|v| v["description"]["author"] = "a".repeat(STORED_AUTHOR_MAX_CHARS + 1).into())),

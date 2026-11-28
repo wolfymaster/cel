@@ -70,6 +70,7 @@ pub fn annotation_json(annotation: &Annotation) -> Value {
         "kind": annotation.kind.to_string(),
         "severity": annotation.severity.to_string(),
         "status": annotation.status.to_string(),
+        "status_by": annotation.status_by,
         "text": annotation.text,
         "author": annotation.author,
         "created_at": annotation.created_at,

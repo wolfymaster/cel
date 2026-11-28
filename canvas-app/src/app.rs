@@ -12,7 +12,7 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, NarrationLimits};
 use crate::diagram::{Diagram, build_diagram};
 use crate::error::Error;
 use crate::event::{AppChange, AppEvent};
@@ -751,9 +751,8 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         Ok(annotation)
     }
 
-    /// Resolves, dismisses or reopens an annotation and returns it as changed. `author` is
-    /// validated like any author but not stored: an annotation records who wrote it, not who
-    /// closed it. Fails with `UnknownLayer`, `UnknownAnnotation`, the author refusals of `NarrationLimits` and
+    /// Resolves, dismisses or reopens an annotation and returns it as changed, recording `author`
+    /// as who changed its status. Fails with `UnknownLayer`, `UnknownAnnotation`, the author refusals of `NarrationLimits` and
     /// `StaleVersion`.
     pub fn set_annotation_status(
         &self,
@@ -770,10 +769,16 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
                 .find(|annotation| annotation.id == *id)
                 .ok_or_else(|| Error::UnknownAnnotation { layer: record.name.clone(), id: id.clone() })?;
             annotation.status = status;
+            annotation.status_by = Some(author.to_owned());
             annotation.updated_at = self.clock.now_millis();
             Ok(annotation.clone())
         })?;
         Ok(annotation)
+    }
+
+    /// The limits narration written through this app is held to.
+    pub fn narration_limits(&self) -> NarrationLimits {
+        self.config.narration
     }
 
     /// A copy of the code-element id map.

@@ -943,10 +943,16 @@ fn test_set_annotation_status_resolves_dismisses_and_reopens() {
     h.app.create_layer("l").expect("create");
     h.clock.set(2_000);
     let created = h.app.annotate("l", note(Anchor::Layer, "t")).expect("annotate");
+    assert_eq!(created.status_by, None, "nobody changed it yet");
     h.clock.set(9_000);
-    for status in [AnnotationStatus::Resolved, AnnotationStatus::Dismissed, AnnotationStatus::Open] {
-        let changed = h.app.set_annotation_status("l", &created.id, status, "reviewer").expect("status");
+    for (status, by) in [
+        (AnnotationStatus::Resolved, "reviewer"),
+        (AnnotationStatus::Dismissed, "lead"),
+        (AnnotationStatus::Open, "reviewer"),
+    ] {
+        let changed = h.app.set_annotation_status("l", &created.id, status, by).expect("status");
         assert_eq!((changed.status, changed.created_at, changed.updated_at), (status, 2_000, 9_000));
+        assert_eq!(changed.status_by.as_deref(), Some(by));
         assert_eq!(h.app.narration("l").expect("read").annotations[0].annotation, changed);
     }
     let ghost = id("ghost");

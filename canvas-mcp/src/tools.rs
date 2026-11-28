@@ -221,9 +221,13 @@ impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
         }
     }
 
+    /// `author` when the call names one (the app refuses it if unusable), else the client's name,
+    /// else `DEFAULT_AUTHOR`: a client name is not the caller's to choose, so one that fails the
+    /// author rules must not make every narration call fail.
     fn author_or_default(&self, author: Option<String>) -> String {
+        let limits = self.app.narration_limits();
         author.unwrap_or_else(|| match self.client_name {
-            Some(name) if !name.trim().is_empty() => name.to_owned(),
+            Some(name) if limits.check_author(name).is_ok() => name.to_owned(),
             _ => DEFAULT_AUTHOR.to_owned(),
         })
     }
