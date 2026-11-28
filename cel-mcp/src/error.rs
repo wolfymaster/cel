@@ -194,6 +194,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::ObjectTooLarge { .. }
         | AppError::StoreRefused { .. }
         | AppError::CorruptStore { .. }
+        | AppError::StoreEncoding { .. }
         | AppError::ConditionsIgnored { .. } => CODE_INTERNAL,
     }
 }
@@ -294,6 +295,7 @@ mod tests {
             ("internal", AppError::ObjectTooLarge { store: "s3://b".into(), key: "k".into(), limit: 1 }),
             ("internal", AppError::StoreRefused { store: "s3://b".into(), status: 400 }),
             ("internal", AppError::CorruptStore { store: "s3://b".into(), key: "k".into(), reason: "r" }),
+            ("internal", AppError::StoreEncoding { store: "s3://b".into(), key: "k".into(), reason: "r" }),
             ("internal", AppError::ConditionsIgnored { store: "s3://b".into() }),
             ("internal", AppError::InvalidPath { path: "../x".into(), reason: "r" }),
         ];

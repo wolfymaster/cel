@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::cache::{Cache, CachedPointer};
 use super::client::{Bucket, BucketCreate, BucketReplace, ETag};
@@ -66,6 +66,17 @@ fn stale_push() -> Error {
     Error::StalePush { pulled_serial: None, remote_serial: None }
 }
 
+/// Whether writing `state` over what the bucket was last seen to hold moves the branch forward:
+/// the same lineage as the version seen with a higher serial, or, over a deletion marker, another
+/// lineage or a serial above the marker's.
+fn moves_forward(state: &StoreState, seen: Option<&StoreState>, marker: Option<&Deletion>) -> bool {
+    match (seen, marker) {
+        (Some(seen), _) => state.lineage == seen.lineage && state.serial > seen.serial,
+        (None, Some(marker)) => state.lineage != marker.lineage || state.serial > marker.serial,
+        (None, None) => true,
+    }
+}
+
 /// What a pointer write has to be conditioned on.
 enum Condition {
     Create,
@@ -76,7 +87,8 @@ enum Condition {
 pub struct BucketStore {
     location: String,
     label: String,
-    bucket: Bucket,
+    parsed: S3Location,
+    client: OnceLock<Bucket>,
     local: LocalDirStore,
     cache: Cache,
     config: StoreConfig,
@@ -85,10 +97,11 @@ pub struct BucketStore {
 
 impl BucketStore {
     /// The store for `location` (`s3://bucket/prefix?...`, as the spec wrote it) whose working copy
-    /// is `working_copy`. Credentials, endpoint and region the spec leaves out come from the
-    /// environment of `services`. Fails with `InvalidStoreSpec` for a location that does not
-    /// parse, and with `MissingCredentials` when no credential source is complete; nothing is
-    /// requested and nothing is created on disk yet.
+    /// is `working_copy`. Fails with `InvalidStoreSpec` for a location that does not parse.
+    /// Nothing is requested and nothing is created on disk yet, and the client is not built: the
+    /// credentials, endpoint and region the spec leaves out come from the environment of
+    /// `services` when the first operation that talks to the bucket runs, so a store whose
+    /// bucket is never reached needs none of them.
     pub fn open(
         project: &GitRepo,
         location: &str,
@@ -99,7 +112,6 @@ impl BucketStore {
         config.validate()?;
         let parsed: S3Location = location.parse()?;
         let label = parsed.label();
-        let bucket = Bucket::open(&parsed, &config.object_store, services.clone())?;
         let local_dir = working_copy.join(LOCAL_DIR);
         let local_dir = local_dir.to_str().ok_or_else(|| Error::InvalidStoreSpec {
             input: format!("{}:{label}", BackendId::OBJECT_STORE),
@@ -107,7 +119,27 @@ impl BucketStore {
         })?;
         let local = LocalDirStore::new(project, local_dir, config.clone(), services.clone())?;
         let cache = Cache::new(working_copy, &label, &config);
-        Ok(Self { location: location.to_owned(), label, bucket, local, cache, config, services })
+        Ok(Self {
+            location: location.to_owned(),
+            label,
+            parsed,
+            client: OnceLock::new(),
+            local,
+            cache,
+            config,
+            services,
+        })
+    }
+
+    /// The client of the bucket, built on first use. Fails with `MissingCredentials` when no
+    /// credential source is complete, and with the other errors of `Bucket::open`; a failure is
+    /// not remembered, so each call that needs the bucket reports it again.
+    fn bucket(&self) -> Result<&Bucket, Error> {
+        if let Some(bucket) = self.client.get() {
+            return Ok(bucket);
+        }
+        let opened = Bucket::open(&self.parsed, &self.config.object_store, self.services.clone())?;
+        Ok(self.client.get_or_init(|| opened))
     }
 
     fn corrupt(&self, key: &str, reason: &'static str) -> Error {
@@ -118,24 +150,32 @@ impl BucketStore {
         self.corrupt(key, error.reason())
     }
 
+    /// What was read from `key`, or `CorruptStore` when it is not what the protocol says.
+    fn wire_read<T>(&self, key: &str, read: Result<T, WireError>) -> Result<T, Error> {
+        read.map_err(|e| self.wire_corrupt(key, e))
+    }
+
+    /// The text this client wrote for `key`; failing to produce it is a bug here, not damage in the bucket.
     fn encoded<T>(&self, key: &str, encoded: Result<T, WireError>) -> Result<T, Error> {
-        encoded.map_err(|e| self.wire_corrupt(key, e))
+        encoded.map_err(|e| Error::StoreEncoding { store: self.label.clone(), key: key.to_owned(), reason: e.reason() })
     }
 
     /// Makes sure the cache has the object `digest`, fetching it from the bucket if it lacks it or
     /// holds a damaged copy. A state naming an object the bucket lacks is a damaged store.
     fn ensure_object(&self, digest: &Digest) -> Result<(), Error> {
-        if matches!(self.cache.object(digest), Ok(Some(_))) {
-            return Ok(());
+        match self.cache.object(digest) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) | Err(Error::CorruptStore { .. }) => {}
+            Err(e) => return Err(e),
         }
         let key = object_key(digest);
-        let got = self.bucket.get(&key)?.ok_or_else(|| self.corrupt(&key, "is named by a state but is missing"))?;
+        let got = self.bucket()?.get(&key)?.ok_or_else(|| self.corrupt(&key, "is named by a state but is missing"))?;
         self.cache.put_object(digest, &got.bytes)
     }
 
     fn fetch_branch(&self, branch: &BranchName) -> Result<(), Error> {
         let key = pointer_key(branch);
-        let Some(got) = self.bucket.get(&key)? else {
+        let Some(got) = self.bucket()?.get(&key)? else {
             // Deleted between the listing and the read.
             return self.cache.drop_pointer(branch);
         };
@@ -149,12 +189,31 @@ impl BucketStore {
         self.cache.put_pointer(branch, &got.etag, &text)
     }
 
-    /// The cached pointer of `branch`; a pointer file that does not read counts as none, so the
-    /// next fetch replaces it.
+    /// The cached pointer of `branch`. A pointer file that cannot be read as one (damaged, or of
+    /// a version this client does not know) counts as none: the cache is derived data and the
+    /// next fetch replaces the file. A disk that cannot be read at all still fails.
     fn cached_pointer(&self, branch: &BranchName) -> Result<Option<CachedPointer>, Error> {
         match self.cache.pointer(branch) {
-            Err(Error::CorruptStore { .. }) => Ok(None),
-            other => other,
+            Err(e @ Error::Io { .. }) => Err(e),
+            Err(_) => Ok(None),
+            Ok(cached) => Ok(cached),
+        }
+    }
+
+    /// Brings the cache of one listed branch up to date. A branch whose pointer ETag is the cached
+    /// one is current only while every object its state names is still in the cache and verifies;
+    /// a damaged cache is repaired from the bucket.
+    fn fetch_listed(&self, branch: &BranchName, listed: &ETag) -> Result<(), Error> {
+        match self.cached_pointer(branch)? {
+            Some(cached) if cached.etag == *listed => {
+                if let Pointer::Model(state) = &cached.pointer {
+                    for digest in state.files.values() {
+                        self.ensure_object(digest)?;
+                    }
+                }
+                Ok(())
+            }
+            _ => self.fetch_branch(branch),
         }
     }
 
@@ -219,9 +278,27 @@ impl BucketStore {
                 .get(path)
                 .ok_or_else(|| self.corrupt(&object_key(digest), "is not in the model being pushed"))?;
             // An object that exists already is the same bytes: its name is their hash.
-            self.bucket.create(&object_key(digest), text.as_bytes())?;
+            self.bucket()?.create(&object_key(digest), text.as_bytes())?;
         }
         Ok(())
+    }
+
+    /// Writes the history object of a version whose pointer has landed; the warning says why it is
+    /// not there as the pointer's bytes. Only the writer that won the pointer writes this key, so
+    /// other bytes in it mean the bucket was edited by hand.
+    fn record_history(&self, branch: &BranchName, state: &StoreState, text: &str) -> Option<String> {
+        let key = history_key(branch, state);
+        let written = self.bucket().and_then(|bucket| match bucket.create(&key, text.as_bytes())? {
+            BucketCreate::Created(_) => Ok(true),
+            BucketCreate::AlreadyExists => Ok(bucket.landed(&key, text.as_bytes())?.is_some()),
+        });
+        match written {
+            Ok(true) => None,
+            Ok(false) => {
+                Some(format!("the push landed but {key} already holds other bytes: the bucket was edited by hand"))
+            }
+            Err(e) => Some(format!("the push landed but {key} could not be written: {e}")),
+        }
     }
 
     /// Makes the cache match what a push or delete just wrote.
@@ -295,20 +372,25 @@ impl RemoteState for BucketStore {
     }
 
     /// Lists `states/`, reads the pointer of every branch whose ETag differs from the cached one,
-    /// and fetches the objects of each changed model the cache lacks. A pointer that is gone from
-    /// the bucket leaves the cache. A branch whose state or objects are refused stops the fetch,
-    /// naming the key; branches fetched before it stay cached. Nothing local changes when the
-    /// listing itself fails.
+    /// and fetches the objects of each changed model the cache lacks or holds damaged. A pointer
+    /// that is gone from the bucket leaves the cache. A branch whose state or objects are refused
+    /// (`CorruptStore`, `ObjectTooLarge`) keeps what the cache had for it and is reported in
+    /// `Fetched::branches_failed`; the other branches are still fetched. Any other failure,
+    /// including the listing, fails the fetch, and nothing local changes when the listing fails.
     fn fetch(&self) -> Result<Fetched, Error> {
-        let listing = self.bucket.list_dir(STATES_DIR)?;
+        let listing = self.bucket()?.list_dir(STATES_DIR)?;
         let mut listed = BTreeSet::new();
+        let mut branches_failed = Vec::new();
         for entry in &listing.objects {
             let Some(branch) = branch_of_key(&entry.key, STATES_DIR) else {
                 continue;
             };
-            let unchanged = self.cached_pointer(&branch)?.is_some_and(|cached| cached.etag == entry.etag);
-            if !unchanged {
-                self.fetch_branch(&branch)?;
+            match self.fetch_listed(&branch, &entry.etag) {
+                Ok(()) => {}
+                Err(e @ (Error::CorruptStore { .. } | Error::ObjectTooLarge { .. })) => {
+                    branches_failed.push((branch.clone(), e.to_string()));
+                }
+                Err(e) => return Err(e),
             }
             listed.insert(branch);
         }
@@ -317,7 +399,7 @@ impl RemoteState for BucketStore {
                 self.cache.drop_pointer(&branch)?;
             }
         }
-        Ok(Fetched::default())
+        Ok(Fetched { branches_failed, ..Fetched::default() })
     }
 
     fn read_remote(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error> {
@@ -338,11 +420,17 @@ impl RemoteState for BucketStore {
             Pointer::Model(state) => state.lineage.clone(),
             Pointer::Deleted(marker) => marker.lineage.clone(),
         };
+        if matches!(&cached.pointer, Pointer::Model(state) if state.serial == serial)
+            && cached.revision()?.as_ref() != Some(revision)
+        {
+            // The pointer's own serial with another ETag: some earlier write of that serial, not this model.
+            return Ok(None);
+        }
         let key = history_key_of(branch, lineage.as_str(), serial.get());
-        let Some(got) = self.bucket.get(&key)? else {
+        let Some(got) = self.bucket()?.get(&key)? else {
             return Ok(None);
         };
-        let state = self.encoded(&key, StoreState::parse(&got.bytes, self.cache.limits()))?;
+        let state = self.wire_read(&key, StoreState::parse(&got.bytes, self.cache.limits()))?;
         if state.serial != serial || state.lineage != lineage {
             return Err(self.corrupt(&key, "is not the version its name says"));
         }
@@ -350,14 +438,15 @@ impl RemoteState for BucketStore {
         for (path, digest) in &state.files {
             let text = match self.cache.object(digest) {
                 Ok(Some(text)) => text,
-                _ => {
-                    let Some(object) = self.bucket.get(&object_key(digest))? else {
+                Ok(None) | Err(Error::CorruptStore { .. }) => {
+                    let Some(object) = self.bucket()?.get(&object_key(digest))? else {
                         return Ok(None);
                     };
                     self.cache.put_object(digest, &object.bytes)?;
                     String::from_utf8(object.bytes)
                         .map_err(|_| self.corrupt(&object_key(digest), "is not UTF-8 text"))?
                 }
+                Err(e) => return Err(e),
             };
             files.insert(path.clone(), text);
         }
@@ -390,13 +479,18 @@ impl RemoteState for BucketStore {
         Ok(branches)
     }
 
-    /// Writes the objects, then the history object of the new version with `If-None-Match`, then
-    /// the pointer with `If-Match` on the ETag last seen (or `If-None-Match` when the branch has no
-    /// model, or `If-Match` on the deletion marker of a deleted one). A write that finds its key
-    /// taken is a stale push, unless the key holds exactly the bytes being written: that is this
-    /// push having landed in an earlier, interrupted attempt (the client itself covers an answer
-    /// lost within one request). The cache changes only after the pointer
-    /// landed, so a push that fails earlier leaves the old model usable.
+    /// Writes the objects, then the pointer with `If-Match` on the ETag last seen (or
+    /// `If-None-Match` when the branch has no model, or `If-Match` on the deletion marker of a
+    /// deleted one), then the history object of the new version. The pointer is the only
+    /// compare-and-swap: a push that dies after its objects leaves nothing a teammate trips over.
+    /// A write that finds the pointer taken is a stale push, unless it holds exactly the bytes
+    /// being written: that is this push having landed in an earlier, interrupted attempt (the
+    /// client itself covers an answer lost within one request). A push that would not move the
+    /// branch forward (another lineage, or a serial not above the one seen or the marker's) is
+    /// stale too. The history object only serves as a merge base, so once the pointer has landed
+    /// the push has succeeded: a history object that cannot be written, or that holds other bytes,
+    /// is a warning. The cache changes after the pointer landed, so a push that fails earlier
+    /// leaves the old model usable.
     fn push(
         &self,
         branch: &BranchName,
@@ -413,47 +507,43 @@ impl RemoteState for BucketStore {
             Some(cached) => cached.revision()?,
             None => None,
         };
-        let (condition, seen) = match (&cached, expected) {
-            (None, None) => (Condition::Create, None),
-            (Some(CachedPointer { etag, pointer: Pointer::Deleted(_) }), None) => {
-                (Condition::Replace(etag.clone()), None)
+        let (condition, seen, marker) = match (&cached, expected) {
+            (None, None) => (Condition::Create, None, None),
+            (Some(CachedPointer { etag, pointer: Pointer::Deleted(marker) }), None) => {
+                (Condition::Replace(etag.clone()), None, Some(marker))
             }
             (Some(CachedPointer { etag, pointer: Pointer::Model(seen) }), Some(expected))
                 if seen_revision.as_ref() == Some(expected) =>
             {
-                (Condition::Replace(etag.clone()), Some(seen))
+                (Condition::Replace(etag.clone()), Some(seen), None)
             }
             _ => return Err(stale_push()),
         };
         let state = StoreState::of_model(&local.files, meta);
+        if !moves_forward(&state, seen, marker) {
+            return Err(stale_push());
+        }
         let text = self.encoded(&key, state.encode())?;
         self.upload_objects(local, &state, seen)?;
 
-        let history = history_key(branch, &state);
-        let taken = match self.bucket.create(&history, text.as_bytes())? {
-            BucketCreate::Created(_) => false,
-            BucketCreate::AlreadyExists => self.bucket.landed(&history, text.as_bytes())?.is_none(),
-        };
-        if taken {
-            return Err(stale_push());
-        }
-
+        let bucket = self.bucket()?;
         let written = match condition {
-            Condition::Create => match self.bucket.create(&key, text.as_bytes())? {
+            Condition::Create => match bucket.create(&key, text.as_bytes())? {
                 BucketCreate::Created(etag) => Some(etag),
-                BucketCreate::AlreadyExists => self.bucket.landed(&key, text.as_bytes())?,
+                BucketCreate::AlreadyExists => bucket.landed(&key, text.as_bytes())?,
             },
-            Condition::Replace(etag) => match self.bucket.replace(&key, text.as_bytes(), &etag)? {
+            Condition::Replace(etag) => match bucket.replace(&key, text.as_bytes(), &etag)? {
                 BucketReplace::Replaced(etag) => Some(etag),
-                BucketReplace::Stale => self.bucket.landed(&key, text.as_bytes())?,
+                BucketReplace::Stale => bucket.landed(&key, text.as_bytes())?,
             },
         };
         let etag = written.ok_or_else(stale_push)?;
         let revision = revision_of(state.serial, &etag)?;
-        let warnings = match self.remember(branch, Some(local), &etag, &text) {
-            Ok(()) => Vec::new(),
-            Err(e) => vec![format!("the push landed but the local copy of the remote could not be updated: {e}")],
-        };
+        let mut warnings = Vec::new();
+        if let Err(e) = self.remember(branch, Some(local), &etag, &text) {
+            warnings.push(format!("the push landed but the local copy of the remote could not be updated: {e}"));
+        }
+        warnings.extend(self.record_history(branch, &state, &text));
         Ok(PushReceipt { revision, records_pushed: Vec::new(), warnings })
     }
 
@@ -491,9 +581,9 @@ impl RemoteState for BucketStore {
         };
         let marker = Deletion { lineage: state.lineage.clone(), serial: state.serial.next()? };
         let text = self.encoded(&key, marker.encode())?;
-        let written = match self.bucket.replace(&key, text.as_bytes(), etag)? {
+        let written = match self.bucket()?.replace(&key, text.as_bytes(), etag)? {
             BucketReplace::Replaced(etag) => Some(etag),
-            BucketReplace::Stale => self.bucket.landed(&key, text.as_bytes())?,
+            BucketReplace::Stale => self.bucket()?.landed(&key, text.as_bytes())?,
         };
         let etag = written.ok_or_else(stale_push)?;
         self.remember(branch, None, &etag, &text)
@@ -529,10 +619,10 @@ impl RemoteState for BucketStore {
         let text = self.encoded(&key, body.encode())?;
         let mut last_seen = None;
         for _ in 0..self.config.lock_attempts {
-            let etag = match self.bucket.create(&key, text.as_bytes())? {
+            let etag = match self.bucket()?.create(&key, text.as_bytes())? {
                 BucketCreate::Created(etag) => etag,
                 BucketCreate::AlreadyExists => {
-                    let Some(got) = self.bucket.get(&key)? else {
+                    let Some(got) = self.bucket()?.get(&key)? else {
                         continue;
                     };
                     if got.bytes == text.as_bytes() {
@@ -543,7 +633,7 @@ impl RemoteState for BucketStore {
                         if !held.released && held.expires_ms > request.now_ms {
                             return Err(Self::locked_by(request, &held));
                         }
-                        match self.bucket.replace(&key, text.as_bytes(), &got.etag)? {
+                        match self.bucket()?.replace(&key, text.as_bytes(), &got.etag)? {
                             BucketReplace::Replaced(etag) => etag,
                             BucketReplace::Stale => {
                                 last_seen = Some(held);
@@ -569,7 +659,7 @@ impl RemoteState for BucketStore {
     /// carries. A lock that is gone, was taken over or changed under the write is not touched.
     fn release(&self, held: &LockInfo) -> Result<(), Error> {
         let key = lock_key(&held.branch);
-        let Some(got) = self.bucket.get(&key)? else {
+        let Some(got) = self.bucket()?.get(&key)? else {
             return Ok(());
         };
         if lock_version_of(&got.etag)? != held.version {
@@ -581,12 +671,12 @@ impl RemoteState for BucketStore {
         }
         let text = self.encoded(&key, LockBody { released: true, ..body }.encode())?;
         // A stale answer means someone else changed the lock since it was read: nothing of ours is left to release.
-        self.bucket.replace(&key, text.as_bytes(), &got.etag).map(|_| ())
+        self.bucket()?.replace(&key, text.as_bytes(), &got.etag).map(|_| ())
     }
 
     fn current_lock(&self, branch: &BranchName) -> Result<Option<LockInfo>, Error> {
         let key = lock_key(branch);
-        let Some(got) = self.bucket.get(&key)? else {
+        let Some(got) = self.bucket()?.get(&key)? else {
             return Ok(None);
         };
         let body = self.parse_lock(&key, &got.bytes)?;
@@ -601,11 +691,11 @@ impl RemoteState for BucketStore {
     fn force_unlock(&self, id: &LockId) -> Result<LockInfo, Error> {
         for _ in 0..self.config.lock_attempts {
             let mut found = None;
-            for entry in self.bucket.list_dir(LOCKS_DIR)?.objects {
+            for entry in self.bucket()?.list_dir(LOCKS_DIR)?.objects {
                 let Some(branch) = branch_of_key(&entry.key, LOCKS_DIR) else {
                     continue;
                 };
-                let Some(got) = self.bucket.get(&entry.key)? else {
+                let Some(got) = self.bucket()?.get(&entry.key)? else {
                     continue;
                 };
                 if let Ok(body) = LockBody::parse(&got.bytes)
@@ -621,7 +711,7 @@ impl RemoteState for BucketStore {
             };
             let key = lock_key(&branch);
             let text = self.encoded(&key, LockBody { released: true, ..body.clone() }.encode())?;
-            if let BucketReplace::Replaced(_) = self.bucket.replace(&key, text.as_bytes(), &etag)? {
+            if let BucketReplace::Replaced(_) = self.bucket()?.replace(&key, text.as_bytes(), &etag)? {
                 return self.lock_info(&branch, &body, &etag);
             }
         }

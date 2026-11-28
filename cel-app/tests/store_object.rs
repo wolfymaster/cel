@@ -37,15 +37,18 @@ fn main_branch() -> BranchName {
     branch("main")
 }
 
-/// Stores `files` as the local model of `main` and reads it back.
+/// Stores a model with the guide `guide` as the local model of `main` and reads it back.
 fn save(peer: &Peer, guide: &str, state: &StateMeta) -> StoredModel {
-    let on = main_branch();
-    let current = peer.store.read(&ModelAt::Working { branch: &on }).expect("read");
+    save_on(peer, &main_branch(), guide, state)
+}
+
+fn save_on(peer: &Peer, on: &BranchName, guide: &str, state: &StateMeta) -> StoredModel {
+    let current = peer.store.read(&ModelAt::Working { branch: on }).expect("read");
     let expected = current.map_or(Expected::Absent, |model| Expected::At(model.revision));
     let files: CelFiles = model_files(guide);
     peer.store
         .write(&WriteRequest {
-            branch: &on,
+            branch: on,
             files: &files,
             meta: Some(state),
             expected: &expected,
@@ -53,7 +56,16 @@ fn save(peer: &Peer, guide: &str, state: &StateMeta) -> StoredModel {
             when_ms: 1,
         })
         .expect("write");
-    peer.store.read(&ModelAt::Working { branch: &on }).expect("read").expect("stored")
+    peer.store.read(&ModelAt::Working { branch: on }).expect("read").expect("stored")
+}
+
+/// The directory a bucket peer keeps its cache of the bucket in.
+fn cache_dir(peer: &Peer) -> std::path::PathBuf {
+    peer.keep[1].path().join("copy").join("fetched")
+}
+
+fn digest_of(text: &str) -> String {
+    Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn remote(peer: &Peer) -> &dyn cel_app::RemoteState {
@@ -117,7 +129,7 @@ fn test_object_store_an_interrupted_push_leaves_the_old_version_usable() {
     let failed = remote(&a).push(&main_branch(), &second, Some(&pushed.revision));
     assert!(matches!(failed, Err(Error::StoreUnavailable { .. })), "{failed:?}");
 
-    assert!(server.object(&history_key(LINEAGE, 2)).is_some(), "the history object landed before the pointer failed");
+    assert!(server.object(&history_key(LINEAGE, 2)).is_none(), "the history object follows the pointer");
     server.clear_faults();
     assert_eq!(server.object(pointer_key()).as_deref(), Some(before.as_slice()), "the pointer never moved");
     let seen = remote(&a).read_remote(&main_branch()).expect("read").expect("old remote model");
@@ -128,6 +140,110 @@ fn test_object_store_an_interrupted_push_leaves_the_old_version_usable() {
     let retried = remote(&a).push(&main_branch(), &second, Some(&pushed.revision)).expect("a retry succeeds");
     assert_ne!(retried.revision, pushed.revision);
     assert_ne!(server.object(pointer_key()).as_deref(), Some(before.as_slice()));
+}
+
+#[test]
+fn test_object_store_a_push_that_died_after_its_objects_does_not_wedge_the_branch() {
+    let server = server();
+    let (a, b) = (bucket_peer(&server, 1), bucket_peer(&server, 11));
+    let first = save(&a, "one", &meta(LINEAGE, 1));
+    let pushed = remote(&a).push(&main_branch(), &first, None).expect("push");
+    remote(&b).fetch().expect("fetch");
+    remote(&b).adopt(&main_branch(), None).expect("adopt");
+
+    let second = save(&a, "two", &meta(LINEAGE, 2));
+    server.fail_prefix(pointer_key(), 500);
+    let died = remote(&a).push(&main_branch(), &second, Some(&pushed.revision));
+    assert!(matches!(died, Err(Error::StoreUnavailable { .. })), "{died:?}");
+    server.clear_faults();
+
+    let theirs = save(&b, "theirs", &meta(LINEAGE, 2));
+    let receipt = remote(&b).push(&main_branch(), &theirs, Some(&pushed.revision)).expect("not wedged");
+    assert!(receipt.warnings.is_empty(), "{:?}", receipt.warnings);
+    assert_eq!(
+        server.object(&history_key(LINEAGE, 2)),
+        server.object(pointer_key()),
+        "the history object is the winner's pointer"
+    );
+}
+
+#[test]
+fn test_object_store_a_history_key_holding_other_bytes_is_a_warning_not_a_failure() {
+    let server = server();
+    let a = bucket_peer(&server, 1);
+    server.put_object(&history_key(LINEAGE, 1), b"left by an operator");
+    let local = save(&a, "one", &meta(LINEAGE, 1));
+    let receipt = remote(&a).push(&main_branch(), &local, None).expect("the pointer is what counts");
+    assert!(matches!(receipt.warnings.as_slice(), [warning] if warning.contains("other bytes")), "{receipt:?}");
+    let b = bucket_peer(&server, 11);
+    remote(&b).fetch().expect("fetch");
+    assert_eq!(remote(&b).read_remote(&main_branch()).expect("read").expect("model").revision, receipt.revision);
+}
+
+#[test]
+fn test_object_store_a_push_that_does_not_move_the_branch_forward_is_stale() {
+    let server = server();
+    let a = bucket_peer(&server, 1);
+    let first = save(&a, "one", &meta(LINEAGE, 1));
+    let pushed = remote(&a).push(&main_branch(), &first, None).expect("push");
+
+    let same_serial = save(&a, "same serial", &meta(LINEAGE, 1));
+    let refused = remote(&a).push(&main_branch(), &same_serial, Some(&pushed.revision));
+    assert!(matches!(refused, Err(Error::StalePush { .. })), "serial not above the one seen: {refused:?}");
+    let other_lineage = save(&a, "another history", &meta(OTHER_LINEAGE, 2));
+    let refused = remote(&a).push(&main_branch(), &other_lineage, Some(&pushed.revision));
+    assert!(matches!(refused, Err(Error::StalePush { .. })), "another lineage over a model: {refused:?}");
+
+    let before = server.object(pointer_key());
+    remote(&a).push_delete(&main_branch(), &pushed.revision).expect("delete");
+    let marker = server.object(pointer_key());
+    assert_ne!(before, marker);
+    let low = save(&a, "low", &meta(LINEAGE, 2));
+    let refused = remote(&a).push(&main_branch(), &low, None);
+    assert!(matches!(refused, Err(Error::StalePush { .. })), "serial not above the marker's: {refused:?}");
+    assert_eq!(server.object(pointer_key()), marker, "the marker stays");
+    let above = save(&a, "above", &meta(LINEAGE, 3));
+    remote(&a).push(&main_branch(), &above, None).expect("above the marker's serial");
+}
+
+#[test]
+fn test_object_store_fetch_repairs_a_damaged_cache_whose_etag_still_matches() {
+    let server = server();
+    let a = bucket_peer(&server, 1);
+    let local = save(&a, "one", &meta(LINEAGE, 1));
+    remote(&a).push(&main_branch(), &local, None).expect("push");
+    let b = bucket_peer(&server, 11);
+    remote(&b).fetch().expect("fetch");
+
+    let objects = cache_dir(&b).join("objects");
+    let damaged = std::fs::read_dir(&objects).expect("objects").next().expect("an object").expect("entry").path();
+    std::fs::write(&damaged, "tampered").expect("tamper");
+    assert!(remote(&b).read_remote(&main_branch()).is_err(), "the damage is seen");
+    remote(&b).fetch().expect("fetch repairs it");
+    assert_eq!(remote(&b).read_remote(&main_branch()).expect("read").expect("model").files, local.files);
+
+    std::fs::remove_file(&damaged).expect("remove");
+    remote(&b).fetch().expect("fetch brings back a missing object");
+    assert_eq!(remote(&b).read_remote(&main_branch()).expect("read").expect("model").files, local.files);
+}
+
+#[test]
+fn test_object_store_fetch_replaces_a_cached_pointer_that_does_not_read() {
+    let server = server();
+    let a = bucket_peer(&server, 1);
+    let local = save(&a, "one", &meta(LINEAGE, 1));
+    let pushed = remote(&a).push(&main_branch(), &local, None).expect("push");
+    let b = bucket_peer(&server, 11);
+    remote(&b).fetch().expect("fetch");
+
+    let pointer = cache_dir(&b).join("pointers").join("main.json");
+    for damage in ["not json", "{\"etag\":\"x\",\"state\":\"{}\",\"version\":7}"] {
+        std::fs::write(&pointer, damage).expect("damage");
+        assert!(remote(&b).read_remote(&main_branch()).expect("read").is_none(), "{damage}: counts as none");
+        remote(&b).fetch().expect("fetch is not blocked by it");
+        let seen = remote(&b).read_remote(&main_branch()).expect("read").expect("model");
+        assert_eq!(seen.revision, pushed.revision, "{damage}");
+    }
 }
 
 #[test]
@@ -166,45 +282,60 @@ fn test_object_store_a_key_someone_else_took_is_a_stale_push() {
     assert!(matches!(refused, Err(Error::StalePush { .. })), "{refused:?}");
 }
 
-fn tamper_and_fetch(damage: impl FnOnce(&S3Server, &StoredModel)) -> Error {
+/// Damages the objects of the new `main` after a peer fetched its old version, then fetches again.
+/// `damage` gets the bucket key of an object only the new `main` names. A second branch, changed
+/// the same way, stays healthy. Returns the branches the fetch reported failed.
+fn tamper_and_fetch(damage: impl FnOnce(&S3Server, &str)) -> Vec<(BranchName, String)> {
     let server = server();
     let a = bucket_peer(&server, 1);
-    let local = save(&a, "one", &meta(LINEAGE, 1));
-    remote(&a).push(&main_branch(), &local, None).expect("push");
-    damage(&server, &local);
+    let other = branch("other");
+    let main_one = save(&a, "one", &meta(LINEAGE, 1));
+    let main_pushed = remote(&a).push(&main_branch(), &main_one, None).expect("push");
+    let other_one = save_on(&a, &other, "healthy one", &meta(OTHER_LINEAGE, 1));
+    let other_pushed = remote(&a).push(&other, &other_one, None).expect("push");
     let b = bucket_peer(&server, 11);
-    let refused = remote(&b).fetch().expect_err("a damaged store is refused");
-    assert!(remote(&b).read_remote(&main_branch()).expect("read").is_none(), "nothing of it was kept");
-    assert_eq!(b.store.branches().expect("branches"), Vec::<BranchName>::new(), "nothing local changed");
-    refused
+    assert!(remote(&b).fetch().expect("fetch").branches_failed.is_empty());
+
+    let main_two = save(&a, "two", &meta(LINEAGE, 2));
+    remote(&a).push(&main_branch(), &main_two, Some(&main_pushed.revision)).expect("push");
+    let other_two = save_on(&a, &other, "healthy two", &meta(OTHER_LINEAGE, 2));
+    remote(&a).push(&other, &other_two, Some(&other_pushed.revision)).expect("push");
+    let known: Vec<String> = [&main_one, &other_one, &other_two]
+        .iter()
+        .flat_map(|model| model.files.values().map(|t| digest_of(t)))
+        .collect();
+    let unique = main_two.files.values().map(|text| digest_of(text)).find(|digest| !known.contains(digest));
+    damage(&server, &format!("models/objects/{}", unique.expect("an object only the new main names")));
+
+    let fetched = remote(&b).fetch().expect("a damaged branch does not fail the fetch");
+    let kept = remote(&b).read_remote(&main_branch()).expect("read").expect("the old model");
+    assert_eq!((kept.files, kept.revision), (main_one.files, main_pushed.revision), "the old copy is still served");
+    let healthy = remote(&b).read_remote(&other).expect("read").expect("model");
+    assert_eq!(healthy.files, other_two.files, "the healthy branch was fetched");
+    fetched.branches_failed
 }
 
-fn an_object_key(server: &S3Server) -> String {
-    server.keys().into_iter().find(|key| key.starts_with("models/objects/")).expect("an object")
+fn assert_main_failed_with(failed: &[(BranchName, String)], key_start: &str, reason: &str) {
+    assert!(
+        matches!(failed, [(branch, why)] if *branch == main_branch() && why.contains(key_start) && why.contains(reason)),
+        "{failed:?}"
+    );
 }
 
 #[test]
 fn test_object_store_an_object_that_does_not_hash_to_its_key_is_corrupt() {
-    let refused = tamper_and_fetch(|server, _| {
-        let key = an_object_key(server);
-        server.put_object(&key, b"not what its name says");
+    let failed = tamper_and_fetch(|server, key| {
+        server.put_object(key, b"not what its name says");
     });
-    assert!(
-        matches!(&refused, Error::CorruptStore { key, reason, .. } if key.starts_with("objects/") && reason.contains("hash")),
-        "{refused:?}"
-    );
+    assert_main_failed_with(&failed, "objects/", "hash");
 }
 
 #[test]
 fn test_object_store_an_object_a_state_names_but_the_bucket_lacks_is_corrupt() {
-    let refused = tamper_and_fetch(|server, _| {
-        let key = an_object_key(server);
-        assert_eq!(server.remove_prefix(&key), 1);
+    let failed = tamper_and_fetch(|server, key| {
+        assert_eq!(server.remove_prefix(key), 1);
     });
-    assert!(
-        matches!(&refused, Error::CorruptStore { key, reason, .. } if key.starts_with("objects/") && reason.contains("missing")),
-        "{refused:?}"
-    );
+    assert_main_failed_with(&failed, "objects/", "missing");
 }
 
 #[test]
@@ -228,11 +359,8 @@ fn test_object_store_a_state_that_is_not_a_state_is_refused() {
         let server = server();
         server.put_object(pointer_key(), text.as_bytes());
         let b = bucket_peer(&server, 11);
-        let refused = remote(&b).fetch();
-        assert!(
-            matches!(&refused, Err(Error::CorruptStore { key, .. }) if key == "states/main.json"),
-            "{what}: {refused:?}"
-        );
+        let fetched = remote(&b).fetch().expect("a refused state does not fail the fetch");
+        assert_main_failed_with(&fetched.branches_failed, "states/main.json", "");
         assert!(remote(&b).read_remote(&main_branch()).expect("read").is_none(), "{what}");
     }
 }
@@ -442,16 +570,20 @@ fn test_object_store_no_error_carries_a_secret_or_a_header() {
             ("force_unlock", remote(&a).force_unlock(&id).map(|_| ())),
         ];
         for (what, result) in results {
-            if let Err(error) = result {
-                assert_no_secret(&format!("{what} at {status} (display)"), &error.to_string());
-                assert_no_secret(&format!("{what} at {status} (debug)"), &format!("{error:?}"));
+            match result {
+                Err(error) => {
+                    assert_no_secret(&format!("{what} at {status} (display)"), &error.to_string());
+                    assert_no_secret(&format!("{what} at {status} (debug)"), &format!("{error:?}"));
+                }
+                // A missing key is an answer, not a failure, for the reads and the lock listing.
+                Ok(()) => assert_eq!(status, 404, "{what} must fail at {status}"),
             }
         }
     }
 }
 
 #[test]
-fn test_object_store_registry_needs_credentials_and_a_working_copy() {
+fn test_object_store_registry_needs_a_working_copy_and_credentials_only_for_the_bucket() {
     let server = server();
     let (_project, repo) = scratch_git();
     let spec = bucket_spec(&server, "models");
@@ -459,14 +591,22 @@ fn test_object_store_registry_needs_credentials_and_a_working_copy() {
     let services = Services::system().expect("services").with_pause(std::sync::Arc::new(NoPause));
     let registry = StoreRegistry::builtin();
 
-    let no_credentials = registry.open(
-        &spec,
-        repo.clone(),
-        Some(working.path().join("copy")),
-        StoreConfig::default(),
-        services.clone().with_env(|_| None),
-    );
-    assert!(matches!(no_credentials, Err(Error::MissingCredentials { .. })), "{:?}", no_credentials.err());
+    let no_credentials = registry
+        .open(
+            &spec,
+            repo.clone(),
+            Some(working.path().join("copy")),
+            StoreConfig::default(),
+            services.clone().with_env(|_| None),
+        )
+        .expect("opening needs no credentials");
+    assert_eq!(no_credentials.branches().expect("local reads work"), Vec::<BranchName>::new());
+    let remote_without_credentials = no_credentials.remote().expect("a remote");
+    assert_eq!(remote_without_credentials.remote_branches().expect("the cache"), Vec::<BranchName>::new());
+    let fetched = remote_without_credentials.fetch();
+    assert!(matches!(fetched, Err(Error::MissingCredentials { .. })), "{fetched:?}");
+    let fetched_again = remote_without_credentials.fetch();
+    assert!(matches!(fetched_again, Err(Error::MissingCredentials { .. })), "each call reports it again");
 
     let no_copy =
         registry.open(&spec, repo.clone(), None, StoreConfig::default(), services.clone().with_env(fake_credentials));

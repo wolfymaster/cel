@@ -203,6 +203,8 @@ pub enum Error {
     StoreRefused { store: String, status: u16 },
     #[error("{store} is damaged at {key:?}: {reason}")]
     CorruptStore { store: String, key: String, reason: &'static str },
+    #[error("{store} cannot encode {key:?}: {reason}")]
+    StoreEncoding { store: String, key: String, reason: &'static str },
     #[error("{store} ignores conditional writes (If-None-Match, If-Match): it cannot hold a model safely")]
     ConditionsIgnored { store: String },
     #[error("layer store failed")]
