@@ -652,7 +652,7 @@ async fn test_resolve_annotation_records_the_client_as_who_changed_it() {
 async fn test_narration_refusals() {
     let s = session_with_node().await;
     let layer = json!({"type": "layer"});
-    let cases: [(&'static str, Value, &str); 9] = [
+    let cases: [(&'static str, Value, &str); 7] = [
         ("set_layer_description", json!({"layer": "ghost", "text": "x"}), "unknown_layer"),
         ("set_layer_description", json!({"text": "   "}), "invalid_value"),
         ("set_layer_description", json!({"text": "x", "author": ""}), "invalid_value"),
@@ -666,13 +666,11 @@ async fn test_narration_refusals() {
             json!({"anchor": {"type": "node", "id": "nope"}, "kind": "gap", "severity": "must", "text": "x"}),
             "unknown_anchor",
         ),
-        ("annotate", json!({"anchor": layer, "kind": "bug", "severity": "must", "text": "x"}), "invalid_value"),
         (
             "annotate",
             json!({"anchor": layer, "kind": "gap", "severity": "must", "text": "x".repeat(100_000)}),
             "invalid_value",
         ),
-        ("list_annotations", json!({"status": "done"}), "invalid_value"),
         (
             "resolve_annotation",
             json!({"id": "0123456789abcdef0123456789abcdef", "status": "resolved"}),
@@ -687,8 +685,12 @@ async fn test_narration_refusals() {
 
 #[tokio::test]
 async fn test_narration_bad_arguments_are_protocol_errors() {
+    let layer = || json!({"type": "layer"});
     let s = session_with_node().await;
-    let cases: [(&'static str, Value); 3] = [
+    let cases: [(&'static str, Value); 6] = [
+        ("annotate", json!({"anchor": layer(), "kind": "bug", "severity": "must", "text": "x"})),
+        ("annotate", json!({"anchor": layer(), "kind": "gap", "severity": "urgent", "text": "x"})),
+        ("list_annotations", json!({"status": "done"})),
         ("annotate", json!({"anchor": {"type": "planet"}, "kind": "gap", "severity": "must", "text": "x"})),
         (
             "annotate",
@@ -714,5 +716,40 @@ async fn test_narration_is_allowed_when_the_layer_is_not_editable_or_terminal() 
         .await;
     let listed = json_of(&s.ok("list_annotations", json!({})).await);
     assert_eq!(listed["annotations"].as_array().expect("list").len(), 1);
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_narration_word_arguments_are_json_schema_enums() {
+    let s = session_with_node().await;
+    let tools = s.client.list_all_tools().await.expect("list");
+    let words = |tool: &str, field: &str| -> Value {
+        let tool = tools.iter().find(|t| t.name == tool).unwrap_or_else(|| panic!("{tool} listed"));
+        let schema = Value::Object((*tool.input_schema).clone());
+        let property = &schema["properties"][field];
+        let reference = property.get("$ref").and_then(Value::as_str).or_else(|| property["anyOf"][0]["$ref"].as_str());
+        let name = reference.expect("a reference to the word enum").rsplit('/').next().expect("name").to_owned();
+        schema["$defs"][name.as_str()]["enum"].clone()
+    };
+    assert_eq!(words("annotate", "kind"), json!(["gap", "risk", "question", "decision", "note"]));
+    assert_eq!(words("annotate", "severity"), json!(["info", "should", "must"]));
+    assert_eq!(words("list_annotations", "status"), json!(["open", "resolved", "dismissed"]));
+    assert_eq!(words("resolve_annotation", "status"), json!(["open", "resolved", "dismissed"]));
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_resolve_annotation_records_the_author_it_names() {
+    let s = session_with_node().await;
+    let note = json_of(
+        &s.ok("annotate", json!({"anchor": {"type": "layer"}, "kind": "gap", "severity": "should", "text": "t"})).await,
+    );
+    let resolved =
+        json_of(&s.ok("resolve_annotation", json!({"id": note["id"], "status": "resolved", "author": "ann"})).await);
+    assert_eq!(resolved["status_by"], "ann");
+    assert_eq!(
+        s.error_code("resolve_annotation", json!({"id": note["id"], "status": "open", "author": ""})).await,
+        "invalid_value"
+    );
     s.finish().await;
 }

@@ -9,6 +9,7 @@
 mod error;
 mod render;
 mod tools;
+mod wire;
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -27,6 +28,11 @@ pub use tools::{
     DEFAULT_AUTHOR, TOOL_ANNOTATE, TOOL_APPLY_OPS, TOOL_CREATE_LAYER, TOOL_DIAGRAM, TOOL_DIFF, TOOL_GENERATE_SPEC,
     TOOL_LIST_ANNOTATIONS, TOOL_LIST_LAYERS, TOOL_NEW_ID, TOOL_RESOLVE_ANNOTATION, TOOL_SEARCH, TOOL_SELECT_LAYER,
     TOOL_SET_LAYER_DESCRIPTION,
+};
+
+pub use wire::{
+    AnchorWire, AnnotateArgs, AnnotationReply, DescribeReply, DescriptionReply, KindWord, ListAnnotationsArgs,
+    ListReply, ResolveAnnotationArgs, SetLayerDescriptionArgs, SeverityWord, StatusWord,
 };
 
 use tools::{Ctx, Failure, Reply, Toolbox};

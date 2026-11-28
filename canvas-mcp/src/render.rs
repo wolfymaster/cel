@@ -2,11 +2,13 @@
 //! after what an agent reads; only the rule types, which exist for the wire, serialize themselves.
 
 use canvas_app::{
-    Anchor, Annotation, ChangeStatus, Diagram, DiagramEdge, DiagramNode, LayerInfo, NarrationView, RuleReport,
-    SearchField, SearchHit,
+    Anchor, Annotation, ChangeStatus, DescriptionView, Diagram, DiagramEdge, DiagramNode, LayerInfo, NarrationView,
+    RuleReport, SearchField, SearchHit,
 };
 use canvas_core::{Change, ChangeKind, Diff, Element};
 use serde_json::{Value, json};
+
+use crate::wire::{AnchorWire, AnnotationReply, DescribeReply, DescriptionReply, ListReply};
 
 fn status_name(status: ChangeStatus) -> &'static str {
     match status {
@@ -59,50 +61,63 @@ pub fn layer_json(info: &LayerInfo) -> Value {
     })
 }
 
-fn anchor_json(anchor: &Anchor) -> Value {
-    match anchor {
-        Anchor::Layer => json!({ "type": "layer" }),
-        Anchor::Node(id) => json!({ "type": "node", "id": id }),
-        Anchor::Edge(id) => json!({ "type": "edge", "id": id }),
+impl From<&Anchor> for AnchorWire {
+    fn from(anchor: &Anchor) -> Self {
+        match anchor {
+            Anchor::Layer => Self::Layer,
+            Anchor::Node(id) => Self::Node { id: id.to_string() },
+            Anchor::Edge(id) => Self::Edge { id: id.to_string() },
+        }
     }
 }
 
-/// An annotation as the tools show it; `orphaned` is added by `narration_json` only.
-pub fn annotation_json(annotation: &Annotation) -> Value {
-    json!({
-        "id": annotation.id,
-        "anchor": anchor_json(&annotation.anchor),
-        "kind": annotation.kind.to_string(),
-        "severity": annotation.severity.to_string(),
-        "status": annotation.status.to_string(),
-        "status_by": annotation.status_by,
-        "text": annotation.text,
-        "author": annotation.author,
-        "created_at": annotation.created_at,
-        "updated_at": annotation.updated_at,
-    })
+fn annotation_reply(annotation: &Annotation, orphaned: Option<bool>) -> AnnotationReply {
+    AnnotationReply {
+        id: annotation.id.clone(),
+        anchor: (&annotation.anchor).into(),
+        kind: annotation.kind.into(),
+        severity: annotation.severity.into(),
+        status: annotation.status.into(),
+        status_by: annotation.status_by.clone(),
+        text: annotation.text.clone(),
+        author: annotation.author.clone(),
+        created_at: annotation.created_at,
+        updated_at: annotation.updated_at,
+        orphaned,
+    }
 }
 
-/// `{"description": {text, author, updated_at, stale} | null, "annotations": [...]}`.
-pub fn narration_json(view: &NarrationView) -> Value {
-    let description = view.description.as_ref().map(|d| {
-        json!({
-            "text": d.description.text,
-            "author": d.description.author,
-            "updated_at": d.description.updated_at,
-            "stale": d.stale,
-        })
-    });
-    let annotations: Vec<Value> = view
-        .annotations
-        .iter()
-        .map(|entry| {
-            let mut value = annotation_json(&entry.annotation);
-            value["orphaned"] = json!(entry.orphaned);
-            value
-        })
-        .collect();
-    json!({ "description": description, "annotations": annotations })
+fn description_reply(shown: &DescriptionView) -> DescriptionReply {
+    DescriptionReply {
+        text: shown.description.text.clone(),
+        author: shown.description.author.clone(),
+        updated_at: shown.description.updated_at,
+        stale: shown.stale,
+    }
+}
+
+/// An annotation as the tools show it, without `orphaned`, which only a listing knows.
+pub fn annotation_json(annotation: &Annotation) -> Value {
+    json!(annotation_reply(annotation, None))
+}
+
+/// What `set_layer_description` returns.
+pub fn describe_json(layer: &str, view: &NarrationView) -> Value {
+    json!(DescribeReply { layer: layer.to_owned(), description: view.description.as_ref().map(description_reply) })
+}
+
+/// What `list_annotations` returns: `{layer, description: {text, author, updated_at, stale} | null,
+/// annotations: [...]}`.
+pub fn narration_json(layer: &str, view: &NarrationView) -> Value {
+    json!(ListReply {
+        layer: layer.to_owned(),
+        description: view.description.as_ref().map(description_reply),
+        annotations: view
+            .annotations
+            .iter()
+            .map(|entry| annotation_reply(&entry.annotation, Some(entry.orphaned)))
+            .collect(),
+    })
 }
 
 fn change_json(reference: &canvas_core::Ref, change: &Change) -> Value {
