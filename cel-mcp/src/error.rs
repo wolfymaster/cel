@@ -174,6 +174,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::InvalidStoreSpec { .. }
         | AppError::SecretInLocation
         | AppError::StoreConfigFile { .. }
+        | AppError::StoreChoiceNotReadBack { .. }
         | AppError::InvalidStoreValue { .. }
         | AppError::InvalidBranch { .. }
         | AppError::NoStoredModel { .. }

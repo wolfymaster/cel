@@ -102,6 +102,8 @@ pub enum Error {
     SecretInLocation,
     #[error("store config {path}: {reason}")]
     StoreConfigFile { path: String, reason: String },
+    #[error("store config {path}: the choice {spec} would not be read back for this project, so nothing was written")]
+    StoreChoiceNotReadBack { path: String, spec: String },
     #[error("invalid {kind} {value:?}: {reason}")]
     InvalidStoreValue { kind: &'static str, value: String, reason: &'static str },
     #[error("invalid branch name {name:?}: {reason}")]

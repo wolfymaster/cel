@@ -254,7 +254,8 @@ clone and on any machine:
   `ssh://git@github.com:22/o/r` and `git@github.com:o/r` are all `github.com/o/r`.
 - A project with no usable origin (none, or a local path) is `path:<hash>`, a hash of its absolute
   path. The hash, never the path, is what is written into commit trailers, so a shared model does not
-  disclose your home directory.
+  disclose your home directory. `cel backend set` uses the same `path:<hash>` as the project's key in
+  `stores.toml`; an entry written by hand may use the absolute path instead.
 
 ## Choosing a store
 
@@ -314,15 +315,17 @@ clone = "/home/me/cel-clones/repo"   # optional, sidecar only, absolute path
 spec = "local-dir:/home/me/models/scratch"
 ```
 
-A key may be a URL, an scp-style address, a bare `host/owner/repo`, or an absolute path; every spelling
+A key may be a URL, an scp-style address, a bare `host/owner/repo`, an absolute path, or the
+`path:<hash>` identity of a project with no usable origin (what `cel backend set` writes for one); every spelling
 is normalised as described under [Project identity](#project-identity), so `git@github.com:owner/repo`
 and `https://github.com/owner/repo.git` find the same entry. Two keys that name one project are an
 error. `cel backend set <SPEC>` writes the entry under the normalised key and keeps other entries,
 comments and layout.
 
 Both files are capped at 256 KiB and are never read through a symlink. `cel backend set` checks the
-spec (the backend exists, the store opens, a `hidden-refs` remote is one the project has) and
-fetches nothing.
+spec (the backend exists, the store opens, a `hidden-refs` remote is one the project has), checks
+that the updated file gives the new spec back for the project before writing it, and fetches
+nothing.
 
 ## The local copy and remote state
 

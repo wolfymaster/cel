@@ -151,3 +151,38 @@ fn test_backend_show_reports_a_store_that_does_not_open_after_the_facts() {
     assert!(run.stdout.contains("store: local-dir"), "{}", run.stdout);
     assert!(run.stderr.contains("does not open"), "{}", run.stderr);
 }
+
+#[test]
+fn test_backend_set_is_used_by_show_and_status_for_a_project_without_a_url_origin() {
+    for origin in ["none", "a local path"] {
+        let project = ts_repo();
+        let home = tempfile::tempdir().expect("temp dir");
+        let bare = tempfile::tempdir().expect("temp dir");
+        if origin == "a local path" {
+            Fixture::git_at(bare.path(), &["init", "--quiet", "--bare"]);
+            project.git(&["remote", "add", "origin", bare.path().to_str().expect("utf8")]);
+        }
+        let models = bare.path().join("models.git");
+        let spec = format!("sidecar:{}", models.display());
+        let run = |args: &[&str]| {
+            let mut full = vec!["--project", project.path().to_str().expect("utf8")];
+            full.extend_from_slice(args);
+            cel_with_home(project.path(), home.path(), &full)
+        };
+
+        let set = run(&["backend", "set", &spec]);
+        assert_eq!(set.code, 0, "{origin}: {}{}", set.stdout, set.stderr);
+        let text = read(&home.path().join("cel/stores.toml"));
+        assert!(text.contains("[projects.\"path:"), "{origin}: keyed by the path identity: {text}");
+
+        let show = run(&["backend", "show"]);
+        assert_eq!(show.code, 0, "{origin}: {}{}", show.stdout, show.stderr);
+        assert!(show.stdout.contains("store: sidecar:"), "{origin}: {}", show.stdout);
+        assert!(show.stdout.contains("your stores.toml"), "{origin}: {}", show.stdout);
+
+        // The default in-repo store has no remote, so `status` only runs against the chosen sidecar.
+        let status = run(&["status"]);
+        assert_eq!(status.code, 0, "{origin}: {}{}", status.stdout, status.stderr);
+        assert!(status.stdout.contains("sync: not-stored"), "{origin}: {}", status.stdout);
+    }
+}

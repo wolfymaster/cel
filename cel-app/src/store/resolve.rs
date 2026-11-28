@@ -424,7 +424,8 @@ pub(super) fn project_file_with(file: &ConfigText<'_>, spec: &StoreSpec) -> Resu
 }
 
 /// Records `spec` as the project's store in `file`, atomically, and returns the path written. Fails
-/// without writing when the file as it is does not load.
+/// without writing when the file as it is does not load, and with `StoreChoiceNotReadBack` when the
+/// updated file would not give `spec` back for this project, so a choice is never silently ignored.
 pub fn set_store_choice(
     file: ChoiceFile,
     spec: &StoreSpec,
@@ -437,13 +438,19 @@ pub fn set_store_choice(
     };
     let current = read_config(&path)?.unwrap_or_default();
     let text = ConfigText { path: &path, text: &current };
+    let identity = ProjectIdentity::of_project(project.origin_url()?.as_deref(), project.toplevel())?;
     let updated = match file {
         ChoiceFile::Project => project_file_with(&text, spec)?,
-        ChoiceFile::User => {
-            let identity = ProjectIdentity::of_project(project.origin_url()?.as_deref(), project.toplevel())?;
-            user_file_with(&text, &identity, spec)?
-        }
+        ChoiceFile::User => user_file_with(&text, &identity, spec)?,
     };
+    let written = ConfigText { path: &path, text: &updated };
+    let read_back = match file {
+        ChoiceFile::Project => project_choice(&written)?,
+        ChoiceFile::User => user_choice(&written, &identity)?,
+    };
+    if read_back.map(|choice| choice.spec).as_ref() != Some(spec) {
+        return Err(Error::StoreChoiceNotReadBack { path: path.display().to_string(), spec: spec.to_string() });
+    }
     write_atomic(&path, updated.as_bytes())?;
     Ok(path)
 }
@@ -732,6 +739,16 @@ mod tests {
             let result = user_file_with(&ConfigText { path, text: broken }, &identity(), &spec("in-repo"));
             assert!(matches!(result, Err(Error::StoreConfigFile { .. })), "{broken:?}: {result:?}");
         }
+    }
+
+    #[test]
+    fn test_user_file_with_a_path_identity_loads_back() {
+        let path = Path::new("/h/stores.toml");
+        let project = ProjectIdentity::from_path(Path::new("/home/me/code/app")).unwrap();
+        let got = user_file_with(&ConfigText { path, text: "" }, &project, &spec("local-dir:/u")).unwrap();
+        assert!(got.contains(&format!("[projects.\"{project}\"]")), "{got}");
+        let choice = user_choice(&ConfigText { path, text: &got }, &project).unwrap().expect("entry read back");
+        assert_eq!(choice.spec, spec("local-dir:/u"));
     }
 
     #[test]
