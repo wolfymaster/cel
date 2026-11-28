@@ -249,7 +249,8 @@ impl Annotation {
     }
 }
 
-/// Something a merge decided that a person may want to know, reported once per decision.
+/// Something a merge decided that a person may want to know. A note is derived from the two sides,
+/// so every store that merges the same inputs reports it again.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MergeNote {
     /// Two stores minted the same id for different annotations; `to` is the id the later one got.
@@ -304,6 +305,9 @@ pub(crate) fn three_way<'a, T: PartialEq>(base: Option<&T>, ours: &'a T, theirs:
 ///
 /// Commutative and idempotent: swapping `ours` and `theirs`, or merging a result again with either
 /// input, gives the same narration. Annotations come out ordered by `(created_at, id)`.
+///
+/// A re-keyed annotation always gets an id derived from the id it was minted with, whatever it was
+/// merged with before, so grouping merges differently cannot give one annotation two ids.
 ///
 /// Refuses with `IdCollisionUnresolved` when re-keying a colliding annotation never finds a free id.
 pub(crate) fn merge_narration(
@@ -377,23 +381,42 @@ fn moment_of(a: &Annotation) -> (u64, AnnotationStatus, &Option<String>) {
     (a.updated_at, a.status, &a.status_by)
 }
 
-/// The id a colliding annotation gets: its old id (shortened to fit) and a digest of its immutable
-/// content, so every store that meets the collision picks the same one. `attempt` salts the digest
-/// when the id is already taken by something else; it is 0 unless that digest collides.
-fn rekeyed_id(original: &Id, a: &Annotation, attempt: u32) -> Option<Id> {
+/// The `-<16 hex>` tail a colliding annotation's id gets: a digest of its immutable content, so
+/// every store that meets the collision picks the same one. `attempt` salts the digest when the
+/// id is already taken by something else; it is 0 unless that digest collides.
+fn rekey_suffix(a: &Annotation, attempt: u32) -> String {
     let mut bytes = immutable_bytes(a);
     if attempt > 0 {
         bytes.extend_from_slice(&attempt.to_le_bytes());
     }
-    let suffix = format!("-{:016x}", xxh3_64(&bytes));
+    format!("-{:016x}", xxh3_64(&bytes))
+}
+
+/// The id a colliding annotation gets: `root` (shortened to fit) and its re-key suffix.
+pub(crate) fn rekeyed_id(root: &Id, a: &Annotation, attempt: u32) -> Result<Id, IdCollisionUnresolved> {
+    let suffix = rekey_suffix(a, attempt);
     let keep = MAX_ID_LEN - suffix.len();
-    let head: String = original.as_str().chars().take(keep).collect();
-    Id::new(format!("{head}{suffix}")).ok()
+    let head: String = root.as_str().chars().take(keep).collect();
+    Id::new(format!("{head}{suffix}")).map_err(|_| IdCollisionUnresolved { id: root.clone() })
+}
+
+/// The id `a` was minted with: its own re-key suffix, if its id ends in one, stripped off. Re-keyed
+/// ids are always derived from this root, so they do not depend on which merges came before. An id
+/// with no room to spare is left alone: it may have been shortened, so its root is unknowable.
+fn root_id(a: &Annotation, max_rekeys: u32) -> Result<Id, IdCollisionUnresolved> {
+    let keep = MAX_ID_LEN - rekey_suffix(a, 0).len();
+    for attempt in 0..=max_rekeys {
+        let head = a.id.as_str().strip_suffix(rekey_suffix(a, attempt).as_str());
+        if let Some(head) = head.filter(|head| !head.is_empty() && head.len() < keep) {
+            return Id::new(head).map_err(|_| IdCollisionUnresolved { id: a.id.clone() });
+        }
+    }
+    Ok(a.id.clone())
 }
 
 /// Re-keys one colliding annotation at most this many times. Each attempt salts the digest, so
 /// more than a couple means the ids are being forged, not that chance struck.
-const MAX_REKEY_ATTEMPTS: u32 = 8;
+pub(crate) const MAX_REKEY_ATTEMPTS: u32 = 8;
 
 /// Two annotations kept colliding on their id however often one was re-keyed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -408,6 +431,9 @@ fn merge_annotations(
     max_rekeys: u32,
 ) -> Result<Vec<Annotation>, IdCollisionUnresolved> {
     let mut all: Vec<Annotation> = ours.iter().chain(theirs).cloned().collect();
+    for annotation in &mut all {
+        annotation.id = root_id(annotation, max_rekeys)?;
+    }
     // A total order over everything, so the id a collision keeps never depends on argument order.
     all.sort_by_cached_key(|a| {
         (a.created_at, immutable_bytes(a), a.id.clone(), a.updated_at, a.status, a.status_by.clone())
@@ -438,9 +464,7 @@ fn merge_annotations(
                     if attempt >= max_rekeys {
                         return Err(IdCollisionUnresolved { id: original });
                     }
-                    if let Some(to) = rekeyed_id(&original, &annotation, attempt) {
-                        annotation.id = to;
-                    }
+                    annotation.id = rekeyed_id(&original, &annotation, attempt)?;
                     attempt += 1;
                 }
             }
@@ -644,6 +668,27 @@ mod tests {
     }
 
     #[test]
+    fn test_merge_narration_rekey_is_associative_when_a_rekeyed_id_is_taken() {
+        let y = annotation("dup", "from y", 1);
+        let x = annotation("dup", "from x", 3);
+        let forged = annotation(rekeyed_id(&id("dup"), &x, 0).expect("fits").as_str(), "forged", 2);
+        let sides = [annotations_only(vec![y]), annotations_only(vec![x]), annotations_only(vec![forged])];
+        let fold = |order: [usize; 3]| {
+            let first = merge_narration(None, &sides[order[0]], &sides[order[1]]).expect("ids resolve").narration;
+            merge_narration(None, &first, &sides[order[2]]).expect("ids resolve").narration
+        };
+        let expected = fold([0, 1, 2]);
+        assert_eq!(expected.annotations.len(), 3);
+        for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            assert_eq!(fold(order), expected, "order {order:?}");
+        }
+        let rest = merge_narration(None, &sides[1], &sides[2]).expect("ids resolve").narration;
+        assert_eq!(merge_narration(None, &sides[0], &rest).expect("ids resolve").narration, expected);
+        let ids: Vec<&str> = expected.annotations.iter().map(|a| a.id.as_str()).collect();
+        assert!(ids.iter().filter(|raw| raw.len() == "dup-".len() + 16).count() == 2, "{ids:?}");
+    }
+
+    #[test]
     fn test_merge_narration_rekeyed_id_fits_the_id_limit() {
         let long = "x".repeat(MAX_ID_LEN);
         let result = merged(
@@ -758,13 +803,16 @@ mod tests {
     }
 
     fn random_annotations(rng: &mut Prng) -> Vec<Annotation> {
-        const IDS: [&str; 4] = ["a", "b", "c", "d"];
+        // "d-<digest>" is the first re-key of the "d" annotation with text "x" created at 1, so
+        // the pool also meets re-keyed ids.
+        let rekeyed = rekeyed_id(&id("d"), &annotation("d", "x", 1), 0).expect("fits");
+        let ids = ["a", "b", "c", "d", rekeyed.as_str()];
         const TEXTS: [&str; 2] = ["x", "y"];
         const STATUSES: [AnnotationStatus; 3] =
             [AnnotationStatus::Open, AnnotationStatus::Resolved, AnnotationStatus::Dismissed];
         const AUTHORS: [&str; 2] = ["bob", "cy"];
         let mut annotations = Vec::new();
-        for raw in IDS {
+        for raw in ids {
             if rng.below(2) == 0 {
                 continue;
             }

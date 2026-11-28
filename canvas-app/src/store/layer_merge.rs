@@ -4,12 +4,14 @@ use std::cmp::Ordering;
 use std::fmt;
 
 use crate::config::NarrationLimits;
-use crate::narration::{MergeNote, merge_narration, three_way};
+use canvas_core::Id;
+
+use crate::narration::{IdCollisionUnresolved, MergeNote, merge_narration, three_way};
 
 use super::layers::{LayerOrigin, LayerRecord, STORED_ANNOTATIONS_MAX, record_to_json};
 
 /// Why two diverged records of one layer cannot be combined without a person choosing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unmergeable {
     NameDiffers,
     OriginDiffers,
@@ -17,7 +19,9 @@ pub enum Unmergeable {
     /// A draft's changes are its author's work, not derived data, so neither side may win.
     ChangesChangedOnBothSides,
     /// Re-keying a colliding annotation never found a free id.
-    IdCollisionUnresolved,
+    IdCollisionUnresolved {
+        id: Id,
+    },
     /// The merged record would exceed `STORED_ANNOTATIONS_MAX` and could not be read back.
     TooManyAnnotations {
         count: usize,
@@ -32,7 +36,9 @@ impl fmt::Display for Unmergeable {
             Self::OriginDiffers => f.write_str("one side is a branch layer and the other a draft"),
             Self::StateChangedOnBothSides => f.write_str("both sides moved the lifecycle state to different values"),
             Self::ChangesChangedOnBothSides => f.write_str("both sides edited the draft's changes"),
-            Self::IdCollisionUnresolved => f.write_str("two annotations share an id that could not be made unique"),
+            Self::IdCollisionUnresolved { id } => {
+                write!(f, "two annotations share the id {} and it could not be made unique", id.as_str())
+            }
             Self::TooManyAnnotations { count, limit } => {
                 write!(f, "{count} annotations would exceed the stored limit of {limit}")
             }
@@ -119,8 +125,9 @@ pub(super) fn merge_records(
         three_way(base_spec.as_ref(), &ours_spec, &theirs_spec).cloned().unwrap_or_else(|| spec_of(newer));
 
     let base_narration = base.map(|b| &b.narration);
-    let Ok(narration) = merge_narration(base_narration, &ours.narration, &theirs.narration) else {
-        return unmergeable(Unmergeable::IdCollisionUnresolved);
+    let narration = match merge_narration(base_narration, &ours.narration, &theirs.narration) {
+        Ok(narration) => narration,
+        Err(IdCollisionUnresolved { id }) => return unmergeable(Unmergeable::IdCollisionUnresolved { id }),
     };
     let mut notes = narration.notes;
     let count = narration.narration.annotations.len();
@@ -162,7 +169,8 @@ mod tests {
     use super::super::layers::record_from_files;
     use super::*;
     use crate::narration::{
-        Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, Description, Narration,
+        Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, Description, MAX_REKEY_ATTEMPTS,
+        Narration, rekeyed_id,
     };
     use canvas_core::LifecycleState;
 
@@ -297,6 +305,28 @@ mod tests {
         }
         let (lowered, _) = merged(Some(&base), &mine(3, 50), &theirs_changes(6, 30));
         assert_eq!(lowered.version, 7, "equal content at a lower version must not win");
+    }
+
+    #[test]
+    fn test_merge_records_id_collision_refusal_names_the_id() {
+        let first = annotation("dup", 1);
+        let mut second = annotation("dup", 3);
+        second.text = "other".to_owned();
+        let mut ours = record(LayerOrigin::Draft);
+        ours.narration.annotations.push(first);
+        for attempt in 0..=MAX_REKEY_ATTEMPTS {
+            let taken = rekeyed_id(&first_id(), &second, attempt).expect("fits");
+            ours.narration.annotations.push(annotation(taken.as_str(), 2));
+        }
+        let mut theirs = record(LayerOrigin::Draft);
+        theirs.narration.annotations.push(second);
+        let reason = refused(None, &ours, &theirs);
+        assert_eq!(reason, Unmergeable::IdCollisionUnresolved { id: first_id() });
+        assert!(reason.to_string().contains("dup"), "{reason}");
+    }
+
+    fn first_id() -> Id {
+        Id::new("dup").expect("id")
     }
 
     #[test]
