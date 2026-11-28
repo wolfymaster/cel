@@ -89,6 +89,7 @@ pub fn live_repo_app(
     let mut watcher = RepoWatcher::new(project, models, repo_config, SystemClock::new()?)?.with_sync(SyncSettings {
         services,
         config: store_config,
+        narration: config.narration,
         owner,
         branch,
     })?;

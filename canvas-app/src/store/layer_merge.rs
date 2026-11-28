@@ -1,5 +1,4 @@
 //! Combining two records of one layer that both sides advanced.
-#![expect(dead_code, reason = "merging is not yet called when a fetch finds both sides advanced")]
 
 use std::fmt;
 
@@ -10,7 +9,7 @@ use super::layers::{LayerOrigin, LayerRecord, STORED_ANNOTATIONS_MAX, record_to_
 
 /// Why two diverged records of one layer cannot be combined without a person choosing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Unmergeable {
+pub enum Unmergeable {
     NameDiffers,
     OriginDiffers,
     StateChangedOnBothSides,
@@ -40,7 +39,6 @@ impl fmt::Display for Unmergeable {
 /// What `merge_records` made of two diverged records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RecordMerge {
-    /// Boxed: a record is far larger than a refusal.
     /// Boxed: a record is far larger than a refusal.
     Merged {
         record: Box<LayerRecord>,

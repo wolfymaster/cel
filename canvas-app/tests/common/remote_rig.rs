@@ -5,7 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use canvas_app::{GitRepo, ModelStore, Services, StoreConfig, StoreRegistry, StoreSpec};
+use canvas_app::{
+    Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, Description, GitRepo, LayerOrigin,
+    LayerRecord, ModelStore, Services, StoreConfig, StoreRegistry, StoreSpec,
+};
+use canvas_core::{Id, LifecycleState};
 use canvas_extract::{GitConfig, run_git};
 
 use super::fake_store::{FakeRemote, FakeStore};
@@ -36,6 +40,64 @@ pub struct Peer {
     pub config: StoreConfig,
     /// Directories that must outlive the peer.
     pub keep: Vec<tempfile::TempDir>,
+}
+
+impl Peer {
+    /// The draft record `name` as this developer's store reads it (their own, or the one fetched).
+    pub fn draft(&self, name: &str) -> Option<LayerRecord> {
+        self.store.layer_store().expect("layer store").get(name).expect("get")
+    }
+
+    /// Creates the draft record `name`, or stores a new version of it, after `edit` changed it.
+    /// Nothing but `edit` touches the record, so a test controls every timestamp.
+    pub fn edit_draft(&self, name: &str, edit: impl FnOnce(&mut LayerRecord)) {
+        let layers = self.store.layer_store().expect("layer store");
+        let mut record = layers.get(name).expect("get").unwrap_or_else(|| LayerRecord {
+            name: name.to_owned(),
+            origin: LayerOrigin::Draft,
+            state: LifecycleState::Drafting,
+            changes: Default::default(),
+            spec: None,
+            spec_base: None,
+            created_at: 1,
+            updated_at: 1,
+            narration: Default::default(),
+            version: 0,
+        });
+        edit(&mut record);
+        layers.put(record).expect("put");
+    }
+
+    /// The commit the local ref of the draft record `name` points at.
+    pub fn draft_tip(&self, name: &str) -> String {
+        git_in(&self.models_repo, &["rev-parse", &format!("refs/canvas/drafts/{name}")])
+    }
+}
+
+/// An annotation of `author`, open until a test changes it.
+pub fn annotation(id: &str, author: &str, created_at: u64) -> Annotation {
+    Annotation {
+        id: Id::new(id).expect("id"),
+        anchor: Anchor::Layer,
+        kind: AnnotationKind::Note,
+        severity: AnnotationSeverity::Info,
+        status: AnnotationStatus::Open,
+        status_by: None,
+        text: format!("{id} by {author}"),
+        author: author.to_owned(),
+        created_at,
+        updated_at: created_at,
+    }
+}
+
+/// A description written by `author` at `updated_at`.
+pub fn description(author: &str, updated_at: u64) -> Description {
+    Description {
+        text: format!("what it does, by {author}"),
+        author: author.to_owned(),
+        updated_at,
+        changes_digest: "digest".to_owned(),
+    }
 }
 
 fn services(seed: u8) -> (FakeClock, Services) {

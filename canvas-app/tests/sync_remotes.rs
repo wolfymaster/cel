@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use canvas_app::{
-    BranchName, CanvasFiles, ConflictChange, Error, Expected, LayerOrigin, LayerRecord, LockId, LockOperation,
-    LockRequest, ModelAt, PullOutcome, PushOutcome, StateMeta, StoredModel, SyncState, Syncer, WorkingState,
-    WriteRequest,
+    AnnotationStatus, BranchName, CanvasFiles, ConflictChange, DivergedReason, Error, Expected, LayerOrigin,
+    LayerRecord, LockId, LockOperation, LockRequest, MergeNote, ModelAt, NarrationLimits, PullOutcome, PushOutcome,
+    RecordNote, StateMeta, StoredModel, SyncState, Syncer, Unmergeable, WorkingState, WriteRequest,
 };
 use canvas_core::{LifecycleState, deserialize_canvas, serialize_canvas};
 use canvas_rules::EngineRegistry;
-use common::remote_rig::{Peer, World, WorldKind};
+use common::remote_rig::{Peer, World, WorldKind, annotation, description};
 use common::spy_store::SpyStore;
 use common::store_support::{branch, git_in, model_files_with_elements};
 
@@ -31,13 +31,20 @@ fn rows(conflicts: &[canvas_app::ElementConflict]) -> Vec<Row> {
 struct Dev {
     peer: Peer,
     engines: EngineRegistry,
+    narration: NarrationLimits,
     name: &'static str,
     main: BranchName,
 }
 
 impl Dev {
     fn new(peer: Peer, name: &'static str, on: &str) -> Self {
-        Self { peer, engines: EngineRegistry::with_defaults().expect("engines"), name, main: branch(on) }
+        Self {
+            peer,
+            engines: EngineRegistry::with_defaults().expect("engines"),
+            narration: NarrationLimits::default(),
+            name,
+            main: branch(on),
+        }
     }
 
     fn sync(&self) -> Syncer<'_> {
@@ -47,6 +54,7 @@ impl Dev {
             &self.peer.services,
             &self.peer.config,
             &self.engines,
+            &self.narration,
             self.name,
         )
     }
@@ -188,7 +196,8 @@ fn test_fast_forward_never_merges_when_a_local_edit_lands_after_its_check() {
             }
         });
         let engines = EngineRegistry::with_defaults().expect("engines");
-        let syncer = Syncer::new(&racing, &b.peer.project, &b.peer.services, &b.peer.config, &engines, "b");
+        let limits = NarrationLimits::default();
+        let syncer = Syncer::new(&racing, &b.peer.project, &b.peer.services, &b.peer.config, &engines, &limits, "b");
 
         let done = syncer.fast_forward_all().expect("fast forward");
         assert!(done.adopted.is_empty() && done.failed.is_empty(), "{name}: {done:?}");
@@ -534,7 +543,8 @@ fn test_remote_stores_without_a_remote_say_so() {
         .open(&spec, project.clone(), None, config.clone(), services.clone())
         .expect("store");
     let engines = EngineRegistry::new();
-    let sync = Syncer::new(&*store, &project, &services, &config, &engines, "me");
+    let limits = NarrationLimits::default();
+    let sync = Syncer::new(&*store, &project, &services, &config, &engines, &limits, "me");
     let on = branch("main");
     assert!(matches!(sync.pull(&on, false), Err(Error::NoRemote { .. })));
     assert!(matches!(sync.push(&on), Err(Error::NoRemote { .. })));
@@ -742,6 +752,10 @@ fn git_kinds() -> impl Iterator<Item = WorldKind> {
     WorldKind::ALL.into_iter().filter(|kind| kind.is_git())
 }
 
+fn state_clash() -> (String, DivergedReason) {
+    ("drafts/plan".to_owned(), DivergedReason::Unmergeable(Unmergeable::StateChangedOnBothSides))
+}
+
 #[test]
 fn test_remote_layer_records_both_sides_advanced_do_not_block_model_pushes() {
     for kind in git_kinds() {
@@ -757,19 +771,19 @@ fn test_remote_layer_records_both_sides_advanced_do_not_block_model_pushes() {
         b.put_draft("plan", LifecycleState::Proposed);
         b.rename("db", "db by b");
         let first = b.sync().push(&b.main).expect("b pushes its advanced record");
-        assert!(first.diverged_records.is_empty(), "{name}: {first:?}");
+        assert!(first.records.diverged.is_empty(), "{name}: {first:?}");
         a.put_draft("plan", LifecycleState::Approved);
         a.rename("handler", "handler by a");
         assert!(matches!(a.sync().push(&a.main), Err(Error::StalePush { .. })), "{name}");
         let pull = a.sync().pull(&a.main, false).expect("pull");
-        assert_eq!(pull.diverged_records, ["drafts/plan"], "{name}: reported, not overwritten");
+        assert_eq!(pull.records.diverged, [state_clash()], "{name}: reported, not overwritten");
 
         let pushed = a.sync().push(&a.main).expect("the model push goes through");
         assert_eq!(pushed.outcome, PushOutcome::Pushed, "{name}");
-        assert_eq!(pushed.diverged_records, ["drafts/plan"], "{name}");
+        assert_eq!(pushed.records.diverged, [state_clash()], "{name}");
         assert_eq!(a.draft_state("plan"), Some(LifecycleState::Approved), "{name}: a keeps its own");
         let on_remote = b.sync().pull(&b.main, false).expect("b pulls");
-        assert!(on_remote.diverged_records.is_empty(), "{name}");
+        assert!(on_remote.records.diverged.is_empty(), "{name}");
         assert_eq!(b.draft_state("plan"), Some(LifecycleState::Proposed), "{name}: b's record was never overwritten");
     }
 }
@@ -807,7 +821,7 @@ fn test_remote_a_pull_fast_forwards_records_a_teammate_advanced() {
         b.sync().push(&b.main).expect("push");
 
         let pull = a.sync().pull(&a.main, false).expect("pull");
-        assert!(pull.diverged_records.is_empty(), "{name}");
+        assert!(pull.records.diverged.is_empty(), "{name}");
         assert_eq!(a.draft_tip("plan"), b.draft_tip("plan"), "{name}: a's record is b's");
         a.rename("handler", "handler by a");
         assert_eq!(a.sync().push(&a.main).expect("push").outcome, PushOutcome::Pushed, "{name}");
@@ -912,4 +926,154 @@ fn test_remote_a_merge_reports_the_rule_violations_it_introduced() {
     let pull = b.sync().pull(&b.main, false).expect("pull");
     let found: Vec<_> = pull.new_violations.iter().map(|v| v.rule.to_string()).collect();
     assert_eq!(found, ["db-only"], "{pull:?}");
+}
+
+fn ids_of(record: &LayerRecord) -> Vec<&str> {
+    record.narration.annotations.iter().map(|a| a.id.as_str()).collect()
+}
+
+#[test]
+fn test_remote_two_developers_narrating_one_layer_end_with_the_same_merged_record() {
+    for kind in git_kinds() {
+        let name = kind.name();
+        let (_world, a, b) = synced(kind);
+        a.peer.edit_draft("plan", |record| {
+            record.narration.annotations.push(annotation("a1", "a", 10));
+        });
+        a.rename("api", "api by a");
+        a.sync().push(&a.main).expect("push with the record");
+        let first = b.sync().pull(&b.main, false).expect("pull");
+        assert!(first.records.merged.is_empty() && first.records.diverged.is_empty(), "{name}: {first:?}");
+        assert_eq!(ids_of(&b.peer.draft("plan").expect("arrived")), ["a1"], "{name}: b sees a's annotation");
+
+        // Both narrate on: the same annotation gets different statuses, both set the description.
+        a.peer.edit_draft("plan", |record| {
+            record.narration.annotations[0].status = AnnotationStatus::Resolved;
+            record.narration.annotations[0].status_by = Some("a".to_owned());
+            record.narration.annotations[0].updated_at = 50;
+            record.narration.annotations.push(annotation("a2", "a", 20));
+            record.narration.description = Some(description("a", 60));
+        });
+        b.peer.edit_draft("plan", |record| {
+            record.narration.annotations[0].status = AnnotationStatus::Dismissed;
+            record.narration.annotations[0].status_by = Some("b".to_owned());
+            record.narration.annotations[0].updated_at = 70;
+            record.narration.annotations.push(annotation("b2", "b", 30));
+            record.narration.description = Some(description("b", 80));
+        });
+        a.rename("handler", "handler by a");
+        b.rename("db", "db by b");
+        a.sync().push(&a.main).expect("a pushes first");
+        assert!(matches!(b.sync().push(&b.main), Err(Error::StalePush { .. })), "{name}: b is refused as stale");
+
+        let pull = b.sync().pull(&b.main, false).expect("b pulls and merges");
+        assert_eq!(pull.records.merged, ["drafts/plan"], "{name}: {pull:?}");
+        assert!(pull.records.diverged.is_empty(), "{name}: {pull:?}");
+        let superseded = RecordNote {
+            record: "drafts/plan".to_owned(),
+            note: MergeNote::DescriptionSuperseded {
+                kept_author: "b".to_owned(),
+                superseded_author: "a".to_owned(),
+                superseded_updated_at: 60,
+            },
+        };
+        assert_eq!(pull.records.notes, [superseded], "{name}");
+        let parents = git_in(&b.peer.models_repo, &["rev-list", "--parents", "-n", "1", &b.peer.draft_tip("plan")]);
+        assert_eq!(parents.split(' ').count(), 3, "{name}: the merge has both sides as parents");
+        let pushed = b.sync().push(&b.main).expect("b pushes the merged record");
+        assert_eq!(pushed.records_pushed, ["drafts/plan"], "{name}");
+        let pulled = a.sync().pull(&a.main, false).expect("a pulls the merge");
+        assert_eq!(pulled.records.advanced, ["drafts/plan"], "{name}: a fast-forwards to the merge");
+
+        let (ours, theirs) = (a.peer.draft("plan").expect("a"), b.peer.draft("plan").expect("b"));
+        assert_eq!(ours, theirs, "{name}: the same record on both sides");
+        assert_eq!(a.peer.draft_tip("plan"), b.peer.draft_tip("plan"), "{name}: the same commit");
+        assert_eq!(ids_of(&ours), ["a1", "a2", "b2"], "{name}: both new annotations survive");
+        assert_eq!(ours.narration.annotations[0].status, AnnotationStatus::Dismissed, "{name}: the newer status wins");
+        assert_eq!(ours.narration.description, Some(description("b", 80)), "{name}: the newer description wins");
+    }
+}
+
+#[test]
+fn test_remote_status_counts_records_ahead_behind_and_diverged() {
+    for kind in git_kinds() {
+        let name = kind.name();
+        let (_world, a, b) = synced(kind);
+        a.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("a1", "a", 10)));
+        let ahead = a.sync().status(&a.main, false, None).expect("status").records;
+        assert_eq!(
+            (ahead.ahead, ahead.behind, ahead.diverged),
+            (vec!["drafts/plan".to_owned()], vec![], vec![]),
+            "{name}"
+        );
+
+        a.rename("api", "api by a");
+        a.sync().push(&a.main).expect("push");
+        b.sync().pull(&b.main, false).expect("pull");
+        b.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("b1", "b", 11)));
+        b.rename("db", "db by b");
+        b.sync().push(&b.main).expect("push");
+        let behind = a.sync().status(&a.main, true, None).expect("status").records;
+        assert_eq!(
+            (behind.ahead, behind.behind, behind.diverged),
+            (vec![], vec!["drafts/plan".to_owned()], vec![]),
+            "{name}"
+        );
+
+        a.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("a2", "a", 12)));
+        let diverged = a.sync().status(&a.main, false, None).expect("status").records;
+        assert_eq!(
+            (diverged.ahead, diverged.behind, diverged.diverged),
+            (vec![], vec![], vec!["drafts/plan".to_owned()]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn test_remote_an_unreadable_fetched_record_stays_diverged_and_the_others_still_merge() {
+    for kind in git_kinds() {
+        let name = kind.name();
+        let (world, a, b) = synced(kind);
+        a.peer.edit_draft("good", |record| record.narration.annotations.push(annotation("a1", "a", 10)));
+        a.rename("api", "api by a");
+        a.sync().push(&a.main).expect("push");
+        b.sync().pull(&b.main, false).expect("pull");
+        a.peer.edit_draft("good", |record| record.narration.annotations.push(annotation("a2", "a", 20)));
+        b.peer.edit_draft("good", |record| record.narration.annotations.push(annotation("b2", "b", 30)));
+        b.peer.edit_draft("bad", |_| {});
+        a.sync().push(&a.main).expect("a sends the good record");
+
+        // The remote's `bad` is a commit with no record in it.
+        let bare = world.bare_path();
+        let empty = git_in(bare, &["hash-object", "-t", "tree", "-w", "/dev/null"]);
+        let planted = git_in(bare, &["commit-tree", &empty, "-m", "broken"]);
+        git_in(bare, &["update-ref", "refs/canvas/drafts/bad", &planted]);
+
+        let pull = b.sync().pull(&b.main, false).expect("a bad record does not fail the pull");
+        assert_eq!(pull.records.merged, ["drafts/good"], "{name}: {pull:?}");
+        assert!(
+            matches!(pull.records.diverged.as_slice(), [(record, DivergedReason::Unreadable(_))] if record == "drafts/bad"),
+            "{name}: {pull:?}"
+        );
+    }
+}
+
+#[test]
+fn test_remote_a_layer_removed_on_one_side_stays_diverged() {
+    for kind in git_kinds() {
+        let name = kind.name();
+        let (_world, a, b) = synced(kind);
+        a.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("a1", "a", 10)));
+        a.rename("api", "api by a");
+        a.sync().push(&a.main).expect("push");
+        b.sync().pull(&b.main, false).expect("pull");
+        b.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("b1", "b", 11)));
+        b.rename("db", "db by b");
+        b.sync().push(&b.main).expect("push");
+        a.peer.store.layer_store().expect("layers").remove("plan").expect("remove");
+
+        let pull = a.sync().pull(&a.main, false).expect("pull");
+        assert_eq!(pull.records.diverged, [("drafts/plan".to_owned(), DivergedReason::RemovedOnOneSide)], "{name}");
+    }
 }

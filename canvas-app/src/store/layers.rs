@@ -686,6 +686,32 @@ pub(super) fn write_record_commit(repo: &GitRepo, record: &LayerRecord, parents:
     repo.write_commit(&tree, parents, record.updated_at, &message)
 }
 
+/// What `commit` holds for layer `name`.
+fn stored_at(repo: &GitRepo, name: &str, commit: &str) -> Result<Stored, Error> {
+    let files = [RECORD_FILE.to_owned(), SPEC_FILE.to_owned(), TOMBSTONE_FILE.to_owned()];
+    let mut blobs = repo.read_blobs(commit, &files)?;
+    let corrupt = |reason: String| Error::CorruptRecord { layer: name.to_owned(), reason };
+    if let Some(text) = blobs.remove(TOMBSTONE_FILE).flatten() {
+        let version = std::str::from_utf8(&text)
+            .ok()
+            .and_then(|text| text.strip_prefix(TOMBSTONE_HEADER))
+            .and_then(|rest| rest.trim_end().parse().ok())
+            .ok_or_else(|| corrupt(format!("{TOMBSTONE_FILE} does not hold a removed version")))?;
+        return Ok(Stored::Removed { version });
+    }
+    let json = blobs.remove(RECORD_FILE).flatten().ok_or_else(|| corrupt(format!("{RECORD_FILE} is missing")))?;
+    Ok(Stored::Live(Box::new(record_from_files(name, &json, blobs.remove(SPEC_FILE).flatten())?)))
+}
+
+/// The record layer `name` holds at `commit`; `None` when that commit is a tombstone (the layer
+/// was removed there).
+pub(super) fn record_at(repo: &GitRepo, name: &str, commit: &str) -> Result<Option<LayerRecord>, Error> {
+    Ok(match stored_at(repo, name, commit)? {
+        Stored::Live(record) => Some(*record),
+        Stored::Removed { .. } => None,
+    })
+}
+
 /// A `LayerStore` that keeps each layer as a commit in the repository, so layer state survives a
 /// restart and can be shared by pushing the hidden refs (a store with a remote pushes them along with its models).
 ///
@@ -827,21 +853,7 @@ impl GitLayerStore {
         if let Some(stored) = self.cache().get(commit) {
             return Ok(stored.clone());
         }
-        let files = [RECORD_FILE.to_owned(), SPEC_FILE.to_owned(), TOMBSTONE_FILE.to_owned()];
-        let mut blobs = self.repo.read_blobs(commit, &files)?;
-        let corrupt = |reason: String| Error::CorruptRecord { layer: name.to_owned(), reason };
-        let stored = if let Some(text) = blobs.remove(TOMBSTONE_FILE).flatten() {
-            let version = std::str::from_utf8(&text)
-                .ok()
-                .and_then(|text| text.strip_prefix(TOMBSTONE_HEADER))
-                .and_then(|rest| rest.trim_end().parse().ok())
-                .ok_or_else(|| corrupt(format!("{TOMBSTONE_FILE} does not hold a removed version")))?;
-            Stored::Removed { version }
-        } else {
-            let json =
-                blobs.remove(RECORD_FILE).flatten().ok_or_else(|| corrupt(format!("{RECORD_FILE} is missing")))?;
-            Stored::Live(Box::new(record_from_files(name, &json, blobs.remove(SPEC_FILE).flatten())?))
-        };
+        let stored = stored_at(&self.repo, name, commit)?;
         self.cache().insert(commit.to_owned(), stored.clone());
         Ok(stored)
     }

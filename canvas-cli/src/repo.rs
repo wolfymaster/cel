@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use canvas_app::{
     AppConfig, BranchName, CanvasFiles, Describes, Expected, GitRepo, InRepoStore, ModelAt, ModelStore,
-    ProjectIdentity, RepoConfig, Serial, Services, StateMeta, StoreConfig, StoreEnv, StoreRegistry, StoreSpec,
-    WriteRequest, load_store_choice,
+    NarrationLimits, ProjectIdentity, RepoConfig, Serial, Services, StateMeta, StoreConfig, StoreEnv, StoreRegistry,
+    StoreSpec, WriteRequest, load_store_choice,
 };
 use canvas_core::{Model, serialize};
 use canvas_extract::{GitConfig, run_git};
@@ -39,6 +39,7 @@ pub struct Repo {
     services: Services,
     /// Built once; every store and freshness check of this run uses it.
     store_config: StoreConfig,
+    narration: NarrationLimits,
 }
 
 /// The model of the working branch as one read saw it: a write built on it is refused when the
@@ -89,7 +90,8 @@ impl Repo {
         let toplevel = text(probe(&["rev-parse", "--show-toplevel"])?)?;
         let git_dir = text(probe(&["rev-parse", "--absolute-git-dir"])?)?;
         let toplevel = PathBuf::from(toplevel.trim_end());
-        let app = GitRepo::new(&toplevel, &AppConfig::default(), &RepoConfig::default())?;
+        let config = AppConfig::default();
+        let app = GitRepo::new(&toplevel, &config, &RepoConfig::default())?;
         let store = Arc::new(InRepoStore::new(app.clone()));
         Ok(Self {
             toplevel,
@@ -100,6 +102,7 @@ impl Repo {
             branch_override: None,
             services,
             store_config: StoreConfig::default(),
+            narration: config.narration,
         })
     }
 
@@ -149,6 +152,11 @@ impl Repo {
 
     pub fn store_config(&self) -> &StoreConfig {
         &self.store_config
+    }
+
+    /// The limits narration is merged under when records are brought in from a remote.
+    pub fn narration(&self) -> &NarrationLimits {
+        &self.narration
     }
 
     pub fn git_config(&self) -> &GitConfig {

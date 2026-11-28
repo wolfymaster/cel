@@ -1,5 +1,3 @@
-#![expect(dead_code, reason = "merging is not yet called when a fetch finds both sides advanced")]
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;

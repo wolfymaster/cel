@@ -200,6 +200,15 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         let _ = self.events.send(AppEvent { layer, version, change });
     }
 
+    /// Announces that the record of `layer` was brought in from the store's remote. A layer the
+    /// app does not know, or whose record cannot be read, is skipped: the next refresh sorts it
+    /// out, and one such layer must not fail the tick that found the others.
+    pub fn record_arrived(&self, layer: &str) {
+        if let Ok(Some(record)) = self.store.get(layer) {
+            self.emit(Some(&record), AppChange::RecordArrived);
+        }
+    }
+
     /// A fresh element id, strictly increasing within this app. Fails when the injected clock
     /// is out of range or the random part is exhausted.
     pub fn next_id(&self) -> Result<Id, Error> {

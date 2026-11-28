@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use canvas_app::{
     BackendId, BranchName, ContentId, Error, Expected, InMemoryLayerStore, LayerStore, LockId, LockInfo, LockMode,
-    LockRequest, LockVersion, ModelAt, ModelStore, PushReceipt, RecordsReceipt, RemoteState, Revision, StateMeta,
-    StoredModel, WorkingState, WriteRequest, check_canvas_files,
+    LockRequest, LockVersion, ModelAt, ModelStore, NarrationLimits, PushReceipt, RecordStanding, RecordsAdvance,
+    RecordsReceipt, RemoteState, Revision, StateMeta, StoredModel, WorkingState, WriteRequest, check_canvas_files,
 };
 
 #[derive(Clone)]
@@ -283,12 +283,7 @@ impl RemoteState for FakeStore {
         let version = Version { number, files: Arc::clone(&local.files), meta: local.meta.clone() };
         remote.versions.entry(branch.clone()).or_default().push(version.clone());
         self.fetched.lock().unwrap_or_else(PoisonError::into_inner).insert(branch.clone(), version);
-        Ok(PushReceipt {
-            revision: Revision::of_version(number),
-            records_pushed: Vec::new(),
-            diverged_records: Vec::new(),
-            warnings: Vec::new(),
-        })
+        Ok(PushReceipt { revision: Revision::of_version(number), records_pushed: Vec::new(), warnings: Vec::new() })
     }
 
     fn push_records(&self) -> Result<RecordsReceipt, Error> {
@@ -296,9 +291,14 @@ impl RemoteState for FakeStore {
         Ok(RecordsReceipt::default())
     }
 
-    fn advance_records(&self) -> Result<Vec<String>, Error> {
+    fn advance_records(&self, _limits: &NarrationLimits) -> Result<RecordsAdvance, Error> {
         self.remote_handle()?;
-        Ok(Vec::new())
+        Ok(RecordsAdvance::default())
+    }
+
+    fn record_standing(&self) -> Result<RecordStanding, Error> {
+        self.remote_handle()?;
+        Ok(RecordStanding::default())
     }
 
     fn push_delete(&self, branch: &BranchName, expected: &Revision) -> Result<(), Error> {
