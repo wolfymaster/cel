@@ -201,12 +201,13 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     }
 
     /// Announces that the record of `layer` was brought in from the store's remote. A layer the
-    /// app does not know, or whose record cannot be read, is skipped: the next refresh sorts it
-    /// out, and one such layer must not fail the tick that found the others.
-    pub fn record_arrived(&self, layer: &str) {
-        if let Ok(Some(record)) = self.store.get(layer) {
+    /// app does not know is skipped without error (the next refresh sorts it out); a record that
+    /// cannot be read fails, so the caller can report it without failing the others.
+    pub fn record_arrived(&self, layer: &str) -> Result<(), Error> {
+        if let Some(record) = self.store.get(layer)? {
             self.emit(Some(&record), AppChange::RecordArrived);
         }
+        Ok(())
     }
 
     /// A fresh element id, strictly increasing within this app. Fails when the injected clock

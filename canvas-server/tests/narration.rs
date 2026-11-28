@@ -102,7 +102,7 @@ async fn test_narration_banner_and_badges_rerender_when_a_record_arrives() {
     let banner = sse.until(r#"id="narration-banner""#).await;
     assert!(banner.contains("Local words"), "{banner}");
 
-    app.record_arrived("ghost");
+    app.record_arrived("ghost").expect("an unknown layer is not an error");
 
     let mut record = store.get("rel").expect("read").expect("record");
     let mut description = record.narration.description.clone().expect("description");

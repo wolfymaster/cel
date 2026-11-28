@@ -583,8 +583,12 @@ impl<C: Clock> RepoWatcher<C> {
             present.insert(WORKING_TREE_LAYER.to_owned());
         }
         self.prune_orphans(app, &present, &mut report);
-        for layer in &report.records_arrived {
-            app.record_arrived(layer);
+        for layer in report.records_arrived.clone() {
+            if let Err(e) = app.record_arrived(&layer) {
+                report
+                    .warnings
+                    .push(format!("layer {layer}: its arrived record could not be read: {}", redact(&e.to_string())));
+            }
         }
         self.standing = self.stand(&default, &mut report);
         self.last_report = Some(report.clone());
