@@ -1,0 +1,12 @@
+{
+  "code_refs": [],
+  "contract": "The object-store backend: models, state history, explicit per-branch locks and layer records in an S3-compatible bucket under one prefix, written with conditional puts (If-None-Match, If-Match) so a stale push is refused, with a local cache that keeps read_remote offline. Credentials come only from the environment and never appear in errors, logs or output.",
+  "id": "cel-app-object-store",
+  "kind": "store",
+  "name": "Object store",
+  "parent_id": "cel-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}
