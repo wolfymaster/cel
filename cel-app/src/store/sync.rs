@@ -54,6 +54,8 @@ pub struct Status {
     pub conflicts: Vec<ElementConflict>,
     /// Where the layer and draft records stand against the last fetch.
     pub records: RecordStanding,
+    /// Branches the fetch could not bring in, each with why; what was fetched for them earlier is still served.
+    pub branches_failed: Vec<(BranchName, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +90,8 @@ pub struct PullReport {
     pub records: RecordsAdvance,
     /// Why the records could not be brought in at all; the model was pulled regardless.
     pub records_failed: Option<String>,
+    /// Branches the fetch could not bring in, each with why; what was fetched for them earlier is still served.
+    pub branches_failed: Vec<(BranchName, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +106,8 @@ pub struct PushReport {
     pub records_failed: Option<String>,
     /// Things that went wrong after the push landed, which the next fetch repairs.
     pub warnings: Vec<String>,
+    /// Branches the fetch could not bring in, each with why; what was fetched for them earlier is still served.
+    pub branches_failed: Vec<(BranchName, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +142,9 @@ pub struct FastForward {
     pub records_moved: Vec<String>,
     /// Branches that could not be brought in, each with why. The others were still handled.
     pub failed: Vec<(BranchName, Error)>,
+    /// Branches the fetch could not bring in, each with why; what was fetched for them earlier is
+    /// still served.
+    pub branches_failed: Vec<(BranchName, String)>,
 }
 
 impl FastForward {
@@ -295,9 +304,7 @@ impl<'a> Syncer<'a> {
     /// for `Status::freshness`.
     pub fn status(&self, branch: &BranchName, fetch: bool, code_head: Option<&str>) -> Result<Status, Error> {
         let remote = self.remote()?;
-        if fetch {
-            remote.fetch()?;
-        }
+        let branches_failed = if fetch { remote.fetch()?.branches_failed } else { Vec::new() };
         let state = remote.working_state(branch)?;
         let local = self.local(branch)?;
         let theirs = remote.read_remote(branch)?;
@@ -316,6 +323,7 @@ impl<'a> Syncer<'a> {
             lock_mode: remote.lock_mode(),
             conflicts: state.conflicts,
             records: remote.record_standing()?,
+            branches_failed,
         })
     }
 
@@ -339,7 +347,11 @@ impl<'a> Syncer<'a> {
     pub fn fast_forward_all(&self) -> Result<FastForward, Error> {
         let remote = self.remote()?;
         let fetched = remote.fetch()?;
-        let mut done = FastForward { records_moved: fetched.records_moved, ..FastForward::default() };
+        let mut done = FastForward {
+            records_moved: fetched.records_moved,
+            branches_failed: fetched.branches_failed,
+            ..FastForward::default()
+        };
         (done.records, done.records_failed) = self.bring_in_records(remote);
         for branch in remote.remote_branches()? {
             match self.locked(remote, &branch, LockOperation::Pull, || self.fast_forward(remote, &branch)) {
@@ -386,11 +398,11 @@ impl<'a> Syncer<'a> {
     }
 
     fn pull_locked(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
-        remote.fetch()?;
+        let fetched = remote.fetch()?;
         // After the model step, so a pull that fails merges nothing and the next one reports the merges.
         let report = self.pull_model(remote, branch, keep)?;
         let (records, records_failed) = self.bring_in_records(remote);
-        Ok(PullReport { records, records_failed, ..report })
+        Ok(PullReport { records, records_failed, branches_failed: fetched.branches_failed, ..report })
     }
 
     /// Never fails: records are independent of the model, so a record failure is reported beside
@@ -410,6 +422,7 @@ impl<'a> Syncer<'a> {
             new_violations: Vec::new(),
             records: RecordsAdvance::default(),
             records_failed: None,
+            branches_failed: Vec::new(),
         };
         match (self.local(branch)?, remote.read_remote(branch)?) {
             (None, None) if state.tombstone => {
@@ -437,6 +450,7 @@ impl<'a> Syncer<'a> {
                 new_violations: Vec::new(),
                 records: RecordsAdvance::default(),
                 records_failed: None,
+                branches_failed: Vec::new(),
             });
         }
         meta_of(theirs, "the remote model")?;
@@ -453,6 +467,7 @@ impl<'a> Syncer<'a> {
             new_violations: Vec::new(),
             records: RecordsAdvance::default(),
             records_failed: None,
+            branches_failed: Vec::new(),
         })
     }
 
@@ -469,6 +484,7 @@ impl<'a> Syncer<'a> {
             new_violations: Vec::new(),
             records: RecordsAdvance::default(),
             records_failed: None,
+            branches_failed: Vec::new(),
         };
         let Some(pulled) = &state.pulled else {
             return Ok(report(PullOutcome::UpToDate, state.conflicts.clone()));
@@ -560,7 +576,14 @@ impl<'a> Syncer<'a> {
             state,
             &WorkingState { pulled: pulled_now, conflicts: conflicts.clone(), tombstone: false },
         )?;
-        Ok(PullReport { outcome, conflicts, new_violations, records: RecordsAdvance::default(), records_failed: None })
+        Ok(PullReport {
+            outcome,
+            conflicts,
+            new_violations,
+            records: RecordsAdvance::default(),
+            records_failed: None,
+            branches_failed: Vec::new(),
+        })
     }
 
     /// Makes the remote's model of `branch` the local one, if the remote still is at the version
@@ -573,7 +596,7 @@ impl<'a> Syncer<'a> {
     }
 
     fn push_locked(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<PushReport, Error> {
-        remote.fetch()?;
+        let fetched = remote.fetch()?;
         // Records are brought in only once the push is known not to be refused as stale, so a
         // refused push merges nothing and the pull that follows reports the merges. A push that
         // passes this check but loses the lease to a teammate after the merge leaves the merged
@@ -585,6 +608,7 @@ impl<'a> Syncer<'a> {
             records,
             records_failed,
             warnings: Vec::new(),
+            branches_failed: fetched.branches_failed.clone(),
         };
         let state = remote.working_state(branch)?;
         if !state.conflicts.is_empty() {

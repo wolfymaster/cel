@@ -60,6 +60,10 @@ pub struct Fetched {
     /// teammate's draft, whose fetched version is new or moved in this fetch. `advance_records`
     /// never touches them, but a reader of the store sees them change.
     pub records_moved: Vec<String>,
+    /// Branches whose remote state could not be brought in because the store refused it (a damaged
+    /// pointer, a missing or oversize object), each with why. Their previously fetched copy, if
+    /// any, is still served; the other branches were fetched.
+    pub branches_failed: Vec<(BranchName, String)>,
 }
 
 /// Something a merge of record `record` decided that a person may want to know.

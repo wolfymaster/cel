@@ -370,7 +370,7 @@ impl RemoteState for GitModelStore {
             })
             .map(|record| record.name.clone())
             .collect();
-        Ok(Fetched { records_moved })
+        Ok(Fetched { records_moved, ..Fetched::default() })
     }
 
     fn read_remote(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error> {
