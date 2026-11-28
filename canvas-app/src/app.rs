@@ -237,7 +237,8 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             open_annotations: open.clone().count(),
             highest_open_severity: open.map(|annotation| annotation.severity).max(),
             description_stale: record.narration.description.as_ref().map(|description| {
-                // Changes that cannot be encoded match no description, so they count as moved on.
+                // `info` is infallible and the app has no logger: changes that cannot be encoded match no
+                // description, so stale is the safe answer (it asks the author to describe again).
                 changes_digest(&record.changes).map_or(true, |digest| digest != description.changes_digest)
             }),
             created_at: record.created_at,
@@ -713,7 +714,10 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
 
     fn narration_view(&self, record: &LayerRecord) -> Result<NarrationView, Error> {
         let base = self.base();
-        let branch = Self::branch_model(&base, record);
+        let anchored_on_elements =
+            record.narration.annotations.iter().any(|annotation| annotation.anchor != Anchor::Layer);
+        // Materializing the branch costs a compose over every change; layer-level notes need none.
+        let branch = anchored_on_elements.then(|| Self::branch_model(&base, record));
         let current = changes_digest(&record.changes)?;
         let description = record
             .narration
@@ -725,7 +729,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             .annotations
             .iter()
             .map(|annotation| AnnotationView {
-                orphaned: !anchor_resolves(&annotation.anchor, &base, &branch),
+                orphaned: !anchor_resolves(&annotation.anchor, &base, branch.as_ref()),
                 annotation: annotation.clone(),
             })
             .collect();
@@ -782,7 +786,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
                 });
             }
             let base = self.base();
-            if !anchor_resolves(&new.anchor, &base, &Self::branch_model(&base, record)) {
+            if !anchor_resolves(&new.anchor, &base, Some(&Self::branch_model(&base, record))) {
                 return Err(Error::UnknownAnchor { layer: record.name.clone(), anchor: new.anchor.clone() });
             }
             let annotation = Annotation::new(id.clone(), new.clone(), self.clock.now_millis(), limits)?;
@@ -870,11 +874,12 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
 
 /// Whether `anchor` names something drawn for the layer: the layer itself, or an element of the
 /// base or of the layer's branch. An element the layer removes is still in the base.
-fn anchor_resolves(anchor: &Anchor, base: &Model, branch: &Model) -> bool {
+/// `branch` is the layer's own model; it is `None` only when no annotation is anchored on an element.
+fn anchor_resolves(anchor: &Anchor, base: &Model, branch: Option<&Model>) -> bool {
     match anchor {
         Anchor::Layer => true,
-        Anchor::Node(id) => base.nodes.contains_key(id) || branch.nodes.contains_key(id),
-        Anchor::Edge(id) => base.edges.contains_key(id) || branch.edges.contains_key(id),
+        Anchor::Node(id) => base.nodes.contains_key(id) || branch.is_some_and(|b| b.nodes.contains_key(id)),
+        Anchor::Edge(id) => base.edges.contains_key(id) || branch.is_some_and(|b| b.edges.contains_key(id)),
     }
 }
 

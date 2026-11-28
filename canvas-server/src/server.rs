@@ -370,6 +370,7 @@ impl ServerState {
         let shown: Vec<Option<&Id>> = shown.iter().map(Option::as_ref).collect();
         let diagrams = self.app.diagrams(&shown, &view.layers, view.rules)?;
         let badges = badge_notes(&view_scene, &view_world, &narrated);
+        let banner = banner_html(&narrated);
         let overlays = Overlays { selected: view.selected.as_ref(), badges: &badges };
         let mut fragments = render(&view_scene, &drawing, &diagrams, focus, overlays, config, &colours)?;
         let rules = if !view.rules {
@@ -388,9 +389,8 @@ impl ServerState {
         let active: Vec<LayerInput> = view
             .layers
             .iter()
-            .zip(introduced)
-            .enumerate()
-            .map(|(at, (name, violations))| {
+            .zip(introduced.into_iter().zip(narrations))
+            .map(|(name, (violations, narration))| {
                 let unknown = || AppError::UnknownLayer(name.clone());
                 Ok(LayerInput {
                     info: infos.get(name).ok_or_else(unknown)?.clone(),
@@ -399,7 +399,7 @@ impl ServerState {
                     rules,
                     violations,
                     mark: marks.get(name).cloned(),
-                    narration: narrations[at].clone(),
+                    narration,
                 })
             })
             .collect::<Result<_, ViewError>>()?;
@@ -411,7 +411,7 @@ impl ServerState {
             row_limit: view.sidebar_limit,
         };
         fragments.sidebar = sidebar_html(&sidebar_view(&inputs));
-        fragments.banner = banner_html(&narrated);
+        fragments.banner = banner;
         Ok((fragments, drawing))
     }
 
