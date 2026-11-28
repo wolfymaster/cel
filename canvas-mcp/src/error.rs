@@ -130,7 +130,17 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::WorkingStateChanged { .. }
         | AppError::LineageMismatch { .. }
         | AppError::BranchNameClash { .. } => "model_conflict",
-        AppError::NoRemote { .. } | AppError::LocksAtomic { .. } | AppError::UnknownLock(_) => "invalid_value",
+        AppError::NoRemote { .. }
+        | AppError::LocksAtomic { .. }
+        | AppError::UnknownLock(_)
+        | AppError::EmptyNarrationText { .. }
+        | AppError::NarrationTextTooLong { .. }
+        | AppError::NarrationControlChar { .. }
+        | AppError::InvalidAuthor { .. }
+        | AppError::UnknownNarrationWord { .. }
+        | AppError::TooManyAnnotations { .. }
+        | AppError::UnknownAnnotation { .. }
+        | AppError::UnknownAnchor { .. } => "invalid_value",
         AppError::Rules(rules) => rules_code(rules),
         AppError::InvalidConfig(_)
         | AppError::InvalidSource { .. }

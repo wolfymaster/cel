@@ -163,12 +163,22 @@ fn test_create_layer_duplicate_and_bad_name() {
     assert!(matches!(h.app.create_layer("../x"), Err(Error::InvalidLayerName { .. })));
 }
 
+fn narration_config(change: impl FnOnce(&mut canvas_app::NarrationLimits)) -> AppConfig {
+    let mut config = AppConfig::default();
+    change(&mut config.narration);
+    config
+}
+
 #[test]
 fn test_new_rejects_invalid_config() {
     let cases = [
         AppConfig { event_capacity: 0, ..AppConfig::default() },
         AppConfig { search_limit: 0, ..AppConfig::default() },
         AppConfig { git_timeout: std::time::Duration::ZERO, ..AppConfig::default() },
+        narration_config(|l| l.max_description_bytes = 0),
+        narration_config(|l| l.max_annotation_bytes = 0),
+        narration_config(|l| l.max_annotations_per_layer = 0),
+        narration_config(|l| l.max_author_chars = 0),
     ];
     for config in cases {
         let result = App::new(

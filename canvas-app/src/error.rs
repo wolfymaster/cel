@@ -162,6 +162,22 @@ pub enum Error {
     WorkingStateChanged { branch: String },
     #[error("commit {commit} carries unusable model metadata: {reason}")]
     InvalidTrailer { commit: String, reason: String },
+    #[error("{what} text must not be blank")]
+    EmptyNarrationText { what: &'static str },
+    #[error("{what} text is {bytes} bytes, over the limit of {limit}")]
+    NarrationTextTooLong { what: &'static str, bytes: usize, limit: usize },
+    #[error("{what} text holds the control character {character:?}: only newline and tab are allowed")]
+    NarrationControlChar { what: &'static str, character: char },
+    #[error("invalid author {author:?}: {reason}")]
+    InvalidAuthor { author: String, reason: &'static str },
+    #[error("unknown {kind} {value:?}")]
+    UnknownNarrationWord { kind: &'static str, value: String },
+    #[error("layer {layer} already has {limit} annotations")]
+    TooManyAnnotations { layer: String, limit: usize },
+    #[error("layer {layer} has no annotation {id}")]
+    UnknownAnnotation { layer: String, id: canvas_core::Id },
+    #[error("annotation anchor {anchor} is in neither the base nor the branch of layer {layer}")]
+    UnknownAnchor { layer: String, anchor: crate::narration::Anchor },
     #[error("layer store failed")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("fact source failed")]

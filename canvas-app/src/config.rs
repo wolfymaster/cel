@@ -37,6 +37,14 @@ const DEFAULT_WORKTREE_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 /// ends the burst.
 const DEFAULT_WORKTREE_DEBOUNCE: Duration = Duration::from_millis(150);
 const DEFAULT_TORN_READ_RETRY: Duration = Duration::from_millis(100);
+/// A description is a paragraph or two; this leaves room for a page of detail.
+const DEFAULT_MAX_DESCRIPTION_BYTES: usize = 16 * 1024;
+/// An annotation is one finding, a few sentences.
+const DEFAULT_MAX_ANNOTATION_BYTES: usize = 4 * 1024;
+/// Every annotation is stored in the layer's record, so the count bounds the record's size.
+const DEFAULT_MAX_ANNOTATIONS_PER_LAYER: usize = 500;
+/// A name or an agent id, not a sentence.
+const DEFAULT_MAX_AUTHOR_CHARS: usize = 64;
 const DEFAULT_ACTIVITY_WINDOW: Duration = Duration::from_secs(4);
 
 /// Tunables of the app layer. `Default` holds the production values; `App::new` rejects a config
@@ -50,6 +58,8 @@ pub struct AppConfig {
     pub event_capacity: usize,
     /// Most hits `App::search` returns.
     pub search_limit: usize,
+    /// What a description or an annotation may hold.
+    pub narration: NarrationLimits,
 }
 
 impl Default for AppConfig {
@@ -58,6 +68,7 @@ impl Default for AppConfig {
             git_timeout: DEFAULT_GIT_TIMEOUT,
             event_capacity: DEFAULT_EVENT_CAPACITY,
             search_limit: DEFAULT_SEARCH_LIMIT,
+            narration: NarrationLimits::default(),
         }
     }
 }
@@ -78,6 +89,45 @@ impl AppConfig {
         }
         if self.search_limit == 0 {
             return Err(Error::InvalidConfig("search_limit must be greater than zero"));
+        }
+        self.narration.validate()
+    }
+}
+
+/// What narration written by agents may hold, so a layer's record stays small enough to read and
+/// to push however much an agent writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NarrationLimits {
+    /// Longest description, in bytes of UTF-8.
+    pub max_description_bytes: usize,
+    /// Longest annotation text, in bytes of UTF-8.
+    pub max_annotation_bytes: usize,
+    /// Most annotations one layer holds, whatever their status.
+    pub max_annotations_per_layer: usize,
+    /// Longest author, in characters.
+    pub max_author_chars: usize,
+}
+
+impl Default for NarrationLimits {
+    fn default() -> Self {
+        Self {
+            max_description_bytes: DEFAULT_MAX_DESCRIPTION_BYTES,
+            max_annotation_bytes: DEFAULT_MAX_ANNOTATION_BYTES,
+            max_annotations_per_layer: DEFAULT_MAX_ANNOTATIONS_PER_LAYER,
+            max_author_chars: DEFAULT_MAX_AUTHOR_CHARS,
+        }
+    }
+}
+
+impl NarrationLimits {
+    /// Fails when a zero limit would refuse all narration.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.max_description_bytes == 0
+            || self.max_annotation_bytes == 0
+            || self.max_annotations_per_layer == 0
+            || self.max_author_chars == 0
+        {
+            return Err(Error::InvalidConfig("narration limits must be greater than zero"));
         }
         Ok(())
     }
