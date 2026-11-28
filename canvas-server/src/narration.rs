@@ -10,14 +10,18 @@ use std::collections::BTreeMap;
 use canvas_app::{Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, NarrationView};
 use canvas_core::Ref;
 
-use crate::page::{banner_toggle_handler, utc_time_of_day};
+use crate::page::utc_time_of_day;
 use crate::render::esc;
 use crate::scene::{Scene, World};
 
 /// DOM id of the banner, the only element of it the server patches.
 pub const BANNER_ID: &str = "narration-banner";
-/// DOM id of the part of the banner the toggle hides.
-const BANNER_BODY_ID: &str = "banner-body";
+/// DOM id of the part of the banner the toggle hides; the page's toggle button names it in `aria-controls`.
+pub(crate) const BANNER_BODY_ID: &str = "banner-body";
+/// Most open layer-level annotations the banner lists per layer, most severe first; the rest are
+/// counted. The banner sits above the diagram and scrolls within 30vh, so a long list would bury
+/// the layer's description and be resent on every stream patch for nobody to read.
+const BANNER_NOTES_PER_LAYER: usize = 8;
 /// What the stale marker says when hovered.
 const STALE_TITLE: &str = "the layer changed after this was written";
 /// Longest first line of an annotation shown in a tooltip before it is cut.
@@ -61,8 +65,9 @@ fn note_html(annotation: &Annotation) -> String {
 /// One layer's block, or nothing when it has neither a description nor an open layer-level
 /// annotation.
 fn layer_html(layer: &LayerNarration) -> Option<String> {
-    let notes: Vec<&Annotation> =
+    let mut notes: Vec<&Annotation> =
         layer.view.annotations.iter().map(|view| &view.annotation).filter(|a| is_open_layer_note(a)).collect();
+    notes.sort_by_key(|annotation| std::cmp::Reverse(annotation.severity));
     if layer.view.description.is_none() && notes.is_empty() {
         return None;
     }
@@ -81,17 +86,21 @@ fn layer_html(layer: &LayerNarration) -> Option<String> {
         ));
     }
     if !notes.is_empty() {
+        let hidden = notes.len().saturating_sub(BANNER_NOTES_PER_LAYER);
         out.push_str(r#"<ul class="banner-notes">"#);
-        out.extend(notes.into_iter().map(note_html));
+        out.extend(notes.into_iter().take(BANNER_NOTES_PER_LAYER).map(note_html));
         out.push_str("</ul>");
+        if hidden > 0 {
+            out.push_str(&format!(r#"<p class="banner-meta">+{hidden} more</p>"#));
+        }
     }
     out.push_str("</article>");
     Some(out)
 }
 
 /// The whole `#narration-banner` for the active `layers` in toggle order. With nothing to say it
-/// is an empty element, so the banner takes no room. The toggle's state is the page's
-/// `$_bannerHidden` signal, which the server never sees.
+/// is an empty element, so the banner takes no room and the page's static toggle (see `page`) hides
+/// itself. The toggle's state is the page's `$_bannerHidden` signal, which the server never sees.
 pub fn banner_html(layers: &[LayerNarration]) -> String {
     let blocks: String = layers.iter().filter_map(layer_html).collect();
     if blocks.is_empty() {
@@ -100,14 +109,10 @@ pub fn banner_html(layers: &[LayerNarration]) -> String {
     format!(
         concat!(
             r#"<section id="{id}" class="banner" aria-label="Layer descriptions">"#,
-            r#"<button type="button" class="banner-toggle" aria-controls="{body}" "#,
-            r#"data-attr="{{'aria-expanded': $_bannerHidden ? 'false' : 'true'}}" data-on:click="{toggle}" "#,
-            r#"data-text="$_bannerHidden ? 'Show description' : 'Hide description'">Hide description</button>"#,
             r#"<div id="{body}" data-preserve-attr="style" data-show="!$_bannerHidden">{blocks}</div></section>"#,
         ),
         id = BANNER_ID,
         body = BANNER_BODY_ID,
-        toggle = esc(&banner_toggle_handler()),
         blocks = blocks,
     )
 }
@@ -295,11 +300,26 @@ mod tests {
     }
 
     #[test]
-    fn test_banner_html_toggle_follows_the_hidden_signal() {
+    fn test_banner_html_body_follows_the_hidden_signal_and_holds_no_toggle() {
         let view = narration(Some(described("x", false)), Vec::new());
         let html = banner_of(&[("rel", &view)]);
-        assert!(html.contains("$_bannerHidden = !$_bannerHidden"), "{html}");
-        assert!(html.contains(r#"data-show="!$_bannerHidden""#) && html.contains("Show description"), "{html}");
+        assert!(
+            html.contains(&format!(r#"id="{BANNER_BODY_ID}" data-preserve-attr="style" data-show="!$_bannerHidden""#)),
+            "{html}"
+        );
+        assert!(!html.contains("<button"), "the toggle is in the page shell: {html}");
+    }
+
+    #[test]
+    fn test_banner_html_caps_layer_notes_most_severe_first() {
+        let mut views: Vec<_> = (0..BANNER_NOTES_PER_LAYER + 2)
+            .map(|n| viewed(annotation(&format!("i{n}"), Anchor::Layer, AnnotationSeverity::Info, "minor")))
+            .collect();
+        views.push(viewed(annotation("m", Anchor::Layer, AnnotationSeverity::Must, "urgent")));
+        let html = banner_of(&[("rel", &narration(None, views))]);
+        assert_eq!(html.matches(r#"<li class="note"#).count(), BANNER_NOTES_PER_LAYER, "{html}");
+        assert!(html.contains("urgent"), "the most severe survives the cap: {html}");
+        assert!(html.contains(r#"<p class="banner-meta">+3 more</p>"#), "{html}");
     }
 
     #[test]

@@ -128,9 +128,10 @@ const STYLE: &str = r#"
   #selection.pulse { animation: pulse var(--pulse-duration) ease-out 1; }
   @keyframes pulse { from { stroke-width: 14; stroke-opacity: .25; } to { stroke-width: 3; stroke-opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { #selection.pulse { animation: none; } }
-  #banner-slot { flex: none; }
+  #banner-slot { flex: none; display: flex; flex-direction: column; background: #11161d; }
+  #banner-slot:has(#narration-banner:empty) .banner-toggle { display: none; }
   .banner { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 6px 12px; border-bottom: 1px solid #30363d; background: #11161d; }
-  .banner-toggle { background: none; color: #8b949e; border: 0; padding: 0; font: inherit; cursor: pointer; text-decoration: underline; }
+  .banner-toggle { align-self: flex-start; background: none; color: #8b949e; border: 0; padding: 6px 12px 0; font: inherit; cursor: pointer; text-decoration: underline; }
   #banner-body { max-height: 30vh; overflow-y: auto; align-self: stretch; }
   .banner-layer { margin-bottom: 8px; }
   .banner-name { margin: 0; font-size: 13px; }
@@ -217,8 +218,9 @@ const BANNER_STORAGE_KEY: &str = "canvas.bannerHidden";
 fn banner_restore_handler() -> String {
     format!("try {{ $_bannerHidden = localStorage.getItem('{BANNER_STORAGE_KEY}') === 'true' }} catch (_) {{ }}")
 }
-/// Toggles the banner and remembers the choice, saving in the handler for the reason the sidebar does.
-pub(crate) fn banner_toggle_handler() -> String {
+/// Toggles the banner and remembers the choice. Saving here rather than in an effect keeps the
+/// default value from overwriting the stored one before it is restored.
+fn banner_toggle_handler() -> String {
     format!(
         "$_bannerHidden = !$_bannerHidden; try {{ localStorage.setItem('{BANNER_STORAGE_KEY}', String($_bannerHidden)) }} catch (_) {{ }}"
     )
@@ -414,7 +416,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
 <span data-text="'/ ' + [...$_trail, $focus].filter(x => x).join(' / ')"></span></nav>
 <div class="legend"><span><i class="swatch added"></i>added</span><span><i class="swatch modified"></i>modified</span><span><i class="swatch removed"></i>removed</span><span><i class="swatch conflict"></i>conflict</span><span data-show="$rules"><i class="swatch violation-must"></i>must</span><span data-show="$rules"><i class="swatch violation-should"></i>should</span><span data-show="$rules"><i class="swatch violation-glow"></i>glow: violation inside</span><span>glow: changes inside</span></div>
 </header>
-<div id="banner-slot" data-init="{banner_restore}"><div id="narration-banner"></div></div>
+<div id="banner-slot" data-init="{banner_restore}"><button type="button" class="banner-toggle" aria-controls="{banner_body}" data-attr="{{'aria-expanded': $_bannerHidden ? 'false' : 'true'}}" data-on:click="{banner_toggle}" data-text="$_bannerHidden ? 'Show description' : 'Hide description'">Hide description</button><div id="narration-banner"></div></div>
 <main id="workspace">
 <svg id="canvas" data-on:click="{drill}">
 {defs}
@@ -436,6 +438,8 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
         rules_toggle = esc(RULES_HANDLER),
         drill = esc(DRILL_HANDLER),
         banner_restore = esc(&banner_restore_handler()),
+        banner_toggle = esc(&banner_toggle_handler()),
+        banner_body = crate::narration::BANNER_BODY_ID,
         sidebar_restore = esc(&sidebar_restore_handler()),
         sidebar_toggle = esc(&sidebar_toggle_handler()),
         style_id = AREA_STYLE_ID,
@@ -551,8 +555,7 @@ mod tests {
     #[test]
     fn test_page_guards_every_local_storage_access_with_try() {
         let html = page(&[], &BTreeMap::new(), None);
-        // The banner toggle lives in the banner fragment the stream patches in, not in the shell.
-        assert_eq!(html.matches("localStorage").count(), 3, "{html}");
+        assert_eq!(html.matches("localStorage").count(), 4, "{html}");
         let handlers =
             [sidebar_restore_handler(), sidebar_toggle_handler(), banner_restore_handler(), banner_toggle_handler()];
         for handler in handlers {
@@ -562,6 +565,18 @@ mod tests {
         }
         assert!(html.contains(SIDEBAR_STORAGE_KEY) && html.contains(BANNER_STORAGE_KEY));
         assert_ne!(SIDEBAR_STORAGE_KEY, BANNER_STORAGE_KEY);
+    }
+
+    #[test]
+    fn test_page_banner_toggle_is_static_and_hides_with_an_empty_banner() {
+        let html = page(&[], &BTreeMap::new(), None);
+        let slot = html.split(r#"<div id="banner-slot""#).nth(1).expect("slot").split("</div>").next().unwrap();
+        assert!(
+            slot.contains(r#"class="banner-toggle""#) && slot.contains("$_bannerHidden = !$_bannerHidden"),
+            "{slot}"
+        );
+        assert!(slot.contains(r#"aria-controls="banner-body""#), "{slot}");
+        assert!(html.contains("#banner-slot:has(#narration-banner:empty) .banner-toggle { display: none; }"), "{html}");
     }
 
     #[test]
