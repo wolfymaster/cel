@@ -88,7 +88,12 @@ pub struct S3Server {
 impl S3Server {
     /// Serves `bucket` on a free loopback port until dropped.
     pub fn start(bucket: &str) -> io::Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
+        Self::start_on(bucket, 0)
+    }
+
+    /// Serves `bucket` on loopback `port` (0 for a free one) until dropped.
+    pub fn start_on(bucket: &str, port: u16) -> io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", port))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let shared = Arc::new(Shared { bucket: bucket.to_owned(), state: Mutex::new(ServerState::default()) });
