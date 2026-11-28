@@ -199,3 +199,15 @@ fn test_invariants_import_of_a_clashing_name_from_another_source_says_already_im
     assert_eq!(unit.status, UnitStatus::Failed);
     assert!(unit.errors.iter().any(|e| e.contains("already imported (source CLAUDE.md#Commits)")), "{:?}", unit.errors);
 }
+
+#[test]
+fn test_invariants_help_names_only_import() {
+    let repo = Fixture::new();
+    for args in [&["invariants", "--help"][..], &["--help"][..]] {
+        let help = repo.cel(args);
+        assert_eq!(help.code, 0, "{args:?}: {}", help.stderr);
+        let line = help.stdout.lines().find(|line| line.contains("nvariants")).expect("invariants is described");
+        assert!(line.contains("Import the invariants a document states"), "{args:?}: {line}");
+        assert!(!help.stdout.to_lowercase().contains("export invariants"), "{args:?}: {}", help.stdout);
+    }
+}
