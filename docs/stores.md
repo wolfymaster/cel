@@ -455,7 +455,11 @@ version they last shared:
 - Annotations are the union by id. When both sides changed the same annotation, the one with the
   later `updated_at` wins; equal stamps fall back to the status order `open < resolved < dismissed`,
   then `status_by`. Two different annotations that happen to share an id are both kept, the later one
-  re-keyed to `<id>-<16 hex>`, and the output names it.
+  re-keyed to `<id>-<16 hex>`, and the output names it. The original id stays with the annotation
+  created earlier, so changing a status by that id applies to that one. The new id depends only on
+  the annotation itself, so every store ends up with the same ids however the merges were grouped.
+  If no free id can be found (only possible when ids were made up on purpose), the record is not
+  merged: it stays as each side has it and the output names the id that clashed.
 - The description is the later one by `updated_at`. The superseded one is named in the output and
   stays in the record's git history.
 - The lifecycle state, and a draft's changes, are merged only when one side left them alone. If both
@@ -469,8 +473,11 @@ version they last shared:
 - A layer removed on one side and changed on the other, and a record that cannot be read, are left
   as they are and named with the reason. One such record never stops the others.
 
-The merge is written as a commit with both sides as parents, so history keeps both, and it is the
-same commit on every store that merges the same pair. It descends from the remote's version, so it
+The merge is written as a commit with both sides as parents, so history keeps both. A record
+never goes back to a lower version: when one side already holds the whole result at a higher version
+(or both are identical), that side is kept as it is; otherwise the merge is a new version above both,
+so a stale writer is refused. Two stores merging the same pair can therefore end with different
+commits that hold the same content. The merge descends from the remote's version, so it
 is ahead of the remote and the next push sends it, under the usual lease: a teammate's push in
 between makes the record diverge again and the next pull merges again. A record that is still
 diverged never blocks a model push.
