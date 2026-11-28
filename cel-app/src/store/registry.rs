@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::bucket::BucketStore;
 use super::hidden_refs;
 use super::sidecar;
 
@@ -46,6 +47,7 @@ impl StoreRegistry {
             (BackendId::LOCAL_DIR, local_dir_factory as StoreFactory),
             (BackendId::HIDDEN_REFS, hidden_refs_factory as StoreFactory),
             (BackendId::SIDECAR, sidecar_factory as StoreFactory),
+            (BackendId::OBJECT_STORE, object_store_factory as StoreFactory),
         ] {
             // The ids above are distinct constants, so registering cannot clash.
             registry.factories.insert(id.as_str(), factory);
@@ -108,6 +110,20 @@ fn sidecar_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error> {
     Ok(Arc::new(sidecar::open(&ctx.project, &ctx.location, clone, ctx.services.clone())?))
 }
 
+fn object_store_factory(ctx: &StoreContext) -> Result<Arc<dyn ModelStore>, Error> {
+    let working_copy = ctx.working_copy.as_deref().ok_or_else(|| Error::InvalidStoreSpec {
+        input: format!("{}:{}", BackendId::OBJECT_STORE, strip_userinfo(&ctx.location)),
+        reason: "needs a directory for its working copy",
+    })?;
+    Ok(Arc::new(BucketStore::open(
+        &ctx.project,
+        &ctx.location,
+        working_copy,
+        ctx.config.clone(),
+        ctx.services.clone(),
+    )?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,7 +149,7 @@ mod tests {
             .err()
             .unwrap();
         assert!(
-            matches!(&err, Error::UnknownBackend { known, .. } if known == "hidden-refs, in-repo, local-dir, sidecar"),
+            matches!(&err, Error::UnknownBackend { known, .. } if known == "hidden-refs, in-repo, local-dir, object-store, sidecar"),
             "{err}"
         );
     }

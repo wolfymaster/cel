@@ -63,6 +63,11 @@ impl Pause for ThreadPause {
 pub struct ETag(String);
 
 impl ETag {
+    /// An ETag read back from the local cache, where it was stored as the server sent it.
+    pub(super) fn from_cached(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

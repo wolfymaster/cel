@@ -1,0 +1,449 @@
+//! What the object-store backend keeps on this machine besides the local models: the cache of what
+//! the last fetch (or push) saw in the bucket, and the working state of each branch.
+//!
+//! ```text
+//! <root>/fetched/objects/<sha256>          a model file, verified against its name on write and on read
+//! <root>/fetched/pointers/<branch>.json    the pointer a branch had when last seen: its bytes and real ETag
+//! <root>/work/<branch>/<generation>.json   the working state of a branch, one file per change
+//! ```
+//!
+//! `<branch>` is the encoded branch name, as in the bucket's keys. A pointer is written after the
+//! objects it names, so a cache that has a pointer has its model, and a crash in between leaves the
+//! previous pointer in place.
+//!
+//! The working state changes by compare-and-swap without a lock: the state of generation `n` is
+//! the file with the highest number, and a change creates file `n + 1` exclusively, so of two
+//! processes that read generation `n` only one creates `n + 1` and the other finds it taken.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::client::ETag;
+use super::wire::{Digest, Pointer, revision_of};
+use crate::config::{ModelLimits, StoreConfig};
+use crate::error::Error;
+use crate::fsutil::{CreateOutcome, link_new, read_capped, write_atomic};
+use crate::store::git_remote::{working_state_from_text, working_state_to_text};
+use crate::store::local_dir::{decode_branch, encode_branch, io_error, layout_error};
+use crate::store::{BranchName, CelFiles, Revision, StateMeta, WorkingState};
+
+const FETCHED_DIR: &str = "fetched";
+const OBJECTS_DIR: &str = "objects";
+const POINTERS_DIR: &str = "pointers";
+const WORK_DIR: &str = "work";
+const JSON_SUFFIX: &str = ".json";
+const POINTER_FILE_VERSION: u32 = 1;
+/// The cache holds every branch's model: only the user may enter it.
+const DIR_MODE: u32 = 0o700;
+/// A working state or a pointer file is a few kilobytes at most; anything bigger is not ours.
+const MAX_SMALL_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Generations of a working state kept besides the live one.
+const KEPT_GENERATIONS: u64 = 2;
+
+/// The text of a pointer as it sits in the bucket, and the ETag the server gave it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PointerFileWire {
+    etag: String,
+    state: String,
+    version: u32,
+}
+
+/// What a branch's pointer was when the cache last saw it.
+#[derive(Clone, Debug)]
+pub(super) struct CachedPointer {
+    pub(super) etag: ETag,
+    pub(super) pointer: Pointer,
+}
+
+impl CachedPointer {
+    /// The revision of the model, `None` for a deletion marker.
+    pub(super) fn revision(&self) -> Result<Option<Revision>, Error> {
+        match &self.pointer {
+            Pointer::Model(state) => revision_of(state.serial, &self.etag).map(Some),
+            Pointer::Deleted(_) => Ok(None),
+        }
+    }
+
+    pub(super) fn meta(&self) -> Option<StateMeta> {
+        match &self.pointer {
+            Pointer::Model(state) => Some(state.meta()),
+            Pointer::Deleted(_) => None,
+        }
+    }
+}
+
+pub(super) struct Cache {
+    root: PathBuf,
+    store: String,
+    limits: ModelLimits,
+    max_object_bytes: u64,
+    read_attempts: u32,
+}
+
+impl Cache {
+    /// The cache under `root`, which nothing creates until the first write. `store` names the
+    /// bucket in errors.
+    pub(super) fn new(root: &Path, store: &str, config: &StoreConfig) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            store: store.to_owned(),
+            limits: config.model_limits,
+            max_object_bytes: config.object_store.max_object_bytes,
+            read_attempts: config.read_attempts,
+        }
+    }
+
+    pub(super) fn limits(&self) -> &ModelLimits {
+        &self.limits
+    }
+
+    fn objects_dir(&self) -> PathBuf {
+        self.root.join(FETCHED_DIR).join(OBJECTS_DIR)
+    }
+
+    fn pointers_dir(&self) -> PathBuf {
+        self.root.join(FETCHED_DIR).join(POINTERS_DIR)
+    }
+
+    fn pointer_path(&self, branch: &BranchName) -> PathBuf {
+        self.pointers_dir().join(format!("{}{JSON_SUFFIX}", encode_branch(branch)))
+    }
+
+    fn work_dir(&self, branch: &BranchName) -> PathBuf {
+        self.root.join(WORK_DIR).join(encode_branch(branch))
+    }
+
+    /// Creates `dir` and its parents, private to the user.
+    fn ensure_dir(dir: &Path) -> Result<(), Error> {
+        fs::DirBuilder::new().recursive(true).mode(DIR_MODE).create(dir).map_err(io_error(dir))
+    }
+
+    fn corrupt_object(&self, digest: &Digest) -> Error {
+        Error::CorruptStore {
+            store: self.store.clone(),
+            key: format!("objects/{}", digest.as_str()),
+            reason: "does not hash to its name",
+        }
+    }
+
+    /// Keeps `bytes` as the object `digest`. Fails with `CorruptStore` when they do not hash to it:
+    /// nothing is written then.
+    pub(super) fn put_object(&self, digest: &Digest, bytes: &[u8]) -> Result<(), Error> {
+        if Digest::of(bytes) != *digest {
+            return Err(self.corrupt_object(digest));
+        }
+        let dir = self.objects_dir();
+        Self::ensure_dir(&dir)?;
+        write_atomic(&dir.join(digest.as_str()), bytes)
+    }
+
+    /// The text of the object `digest`; `None` when the cache lacks it. Fails with `CorruptStore`
+    /// when what is on disk does not hash to its name.
+    pub(super) fn object(&self, digest: &Digest) -> Result<Option<String>, Error> {
+        let Some(text) = read_capped(&self.objects_dir().join(digest.as_str()), self.max_object_bytes)? else {
+            return Ok(None);
+        };
+        if Digest::of(text.as_bytes()) != *digest {
+            return Err(self.corrupt_object(digest));
+        }
+        Ok(Some(text))
+    }
+
+    /// The pointer of `branch` as last seen; `None` when the cache has never seen one.
+    pub(super) fn pointer(&self, branch: &BranchName) -> Result<Option<CachedPointer>, Error> {
+        let path = self.pointer_path(branch);
+        let Some(text) = read_capped(&path, MAX_SMALL_FILE_BYTES)? else {
+            return Ok(None);
+        };
+        let wire: PointerFileWire = serde_json::from_str(&text).map_err(|e| layout_error(&path, e.to_string()))?;
+        if wire.version != POINTER_FILE_VERSION {
+            return Err(layout_error(&path, "not a version 1 pointer file"));
+        }
+        let pointer = Pointer::parse(wire.state.as_bytes(), &self.limits).map_err(|e| Error::CorruptStore {
+            store: self.store.clone(),
+            key: format!("states/{}{JSON_SUFFIX}", encode_branch(branch)),
+            reason: e.reason(),
+        })?;
+        Ok(Some(CachedPointer { etag: ETag::from_cached(&wire.etag), pointer }))
+    }
+
+    /// Records that `branch`'s pointer holds `state_text` under `etag`.
+    pub(super) fn put_pointer(&self, branch: &BranchName, etag: &ETag, state_text: &str) -> Result<(), Error> {
+        let dir = self.pointers_dir();
+        Self::ensure_dir(&dir)?;
+        let wire = PointerFileWire {
+            etag: etag.as_str().to_owned(),
+            state: state_text.to_owned(),
+            version: POINTER_FILE_VERSION,
+        };
+        let path = self.pointer_path(branch);
+        let text = serde_json::to_string_pretty(&wire).map_err(|e| layout_error(&path, e.to_string()))? + "\n";
+        write_atomic(&path, text.as_bytes())
+    }
+
+    /// Forgets the pointer of `branch`; one that is not there is already forgotten.
+    pub(super) fn drop_pointer(&self, branch: &BranchName) -> Result<(), Error> {
+        let path = self.pointer_path(branch);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_error(&path)(e)),
+        }
+    }
+
+    /// Every branch the cache holds a pointer for, deletion markers included, sorted.
+    pub(super) fn pointer_branches(&self) -> Result<Vec<BranchName>, Error> {
+        let dir = self.pointers_dir();
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io_error(&dir)(e)),
+        };
+        let mut branches = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(io_error(&dir))?;
+            let name = entry.file_name();
+            // Staging files of an interrupted write have other names and are not pointers.
+            let branch = name.to_str().and_then(|name| name.strip_suffix(JSON_SUFFIX)).and_then(decode_branch);
+            branches.extend(branch);
+        }
+        branches.sort();
+        Ok(branches)
+    }
+
+    /// The model `branch`'s cached pointer names, read from the cached objects. `None` for no
+    /// pointer or a deletion marker; a missing object is a cache that needs fetching again.
+    pub(super) fn model_files(&self, branch: &BranchName, pointer: &CachedPointer) -> Result<Option<CelFiles>, Error> {
+        let Pointer::Model(state) = &pointer.pointer else {
+            return Ok(None);
+        };
+        let mut files = CelFiles::new();
+        for (path, digest) in &state.files {
+            let text = self.object(digest)?.ok_or_else(|| {
+                layout_error(
+                    &self.objects_dir().join(digest.as_str()),
+                    format!("the fetched copy of {branch} lacks a file: fetch again"),
+                )
+            })?;
+            files.insert(path.clone(), text);
+        }
+        Ok(Some(files))
+    }
+
+    /// The highest generation of `branch`'s working state and the state it holds; generation 0 and
+    /// the default when none was ever saved.
+    fn latest_state(&self, branch: &BranchName) -> Result<(u64, WorkingState), Error> {
+        let dir = self.work_dir(branch);
+        for _ in 0..self.read_attempts {
+            let Some(generation) = Self::latest_generation(&dir)? else {
+                return Ok((0, WorkingState::default()));
+            };
+            // A newer generation may have pruned this one between the listing and the read.
+            let Some(text) = read_capped(&Self::generation_path(&dir, generation), MAX_SMALL_FILE_BYTES)? else {
+                continue;
+            };
+            return Ok((generation, working_state_from_text(branch, &text)?));
+        }
+        Err(layout_error(&dir, "the working state keeps changing under the reader"))
+    }
+
+    fn generation_path(dir: &Path, generation: u64) -> PathBuf {
+        dir.join(format!("{generation}{JSON_SUFFIX}"))
+    }
+
+    fn latest_generation(dir: &Path) -> Result<Option<u64>, Error> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_error(dir)(e)),
+        };
+        let mut latest = None;
+        for entry in entries {
+            let entry = entry.map_err(io_error(dir))?;
+            let generation =
+                entry.file_name().to_str().and_then(|name| name.strip_suffix(JSON_SUFFIX)?.parse::<u64>().ok());
+            latest = latest.max(generation);
+        }
+        Ok(latest)
+    }
+
+    pub(super) fn working_state(&self, branch: &BranchName) -> Result<WorkingState, Error> {
+        self.latest_state(branch).map(|(_, state)| state)
+    }
+
+    /// Replaces the working state of `branch` with `state` if it still is `expected`. Fails with
+    /// `WorkingStateChanged` when it is not, also when another process saved first.
+    pub(super) fn swap_working_state(
+        &self,
+        branch: &BranchName,
+        expected: &WorkingState,
+        state: &WorkingState,
+    ) -> Result<(), Error> {
+        let changed = || Error::WorkingStateChanged { branch: branch.to_string() };
+        let (generation, held) = self.latest_state(branch)?;
+        if held != *expected {
+            return Err(changed());
+        }
+        let text = working_state_to_text(branch, state)?;
+        let next =
+            generation.checked_add(1).ok_or_else(|| layout_error(&self.work_dir(branch), "generation overflows"))?;
+        if link_new(&Self::generation_path(&self.work_dir(branch), next), text.as_bytes())?
+            == CreateOutcome::AlreadyExists
+        {
+            return Err(changed());
+        }
+        self.prune_generations(branch, next);
+        Ok(())
+    }
+
+    fn prune_generations(&self, branch: &BranchName, live: u64) {
+        let dir = self.work_dir(branch);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let generation =
+                entry.file_name().to_str().and_then(|name| name.strip_suffix(JSON_SUFFIX)?.parse::<u64>().ok());
+            if generation.is_some_and(|generation| generation.saturating_add(KEPT_GENERATIONS) <= live) {
+                // Best effort: an old generation that stays costs a few bytes, and the next save
+                // removes it. Nothing reads one that is not the highest.
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{ConflictChange, ConflictTarget, ElementConflict};
+
+    fn cache() -> (tempfile::TempDir, Cache) {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path(), "s3://b/p", &StoreConfig::default());
+        (dir, cache)
+    }
+
+    fn main() -> BranchName {
+        BranchName::new("main").unwrap()
+    }
+
+    fn conflicted() -> WorkingState {
+        WorkingState {
+            conflicts: vec![ElementConflict {
+                target: "node:api".parse::<ConflictTarget>().unwrap(),
+                ours: ConflictChange::Added,
+                theirs: ConflictChange::Removed,
+            }],
+            ..WorkingState::default()
+        }
+    }
+
+    #[test]
+    fn test_cache_object_round_trips_and_is_verified_both_ways() {
+        let (dir, cache) = cache();
+        let digest = Digest::of(b"hello");
+        assert_eq!(cache.object(&digest).unwrap(), None);
+        cache.put_object(&digest, b"hello").unwrap();
+        assert_eq!(cache.object(&digest).unwrap().as_deref(), Some("hello"));
+
+        let wrong = cache.put_object(&digest, b"other");
+        assert!(
+            matches!(&wrong, Err(Error::CorruptStore { key, .. }) if *key == format!("objects/{digest}", digest = digest.as_str())),
+            "{wrong:?}"
+        );
+
+        fs::write(dir.path().join("fetched/objects").join(digest.as_str()), "tampered").unwrap();
+        let read = cache.object(&digest);
+        assert!(matches!(&read, Err(Error::CorruptStore { reason: "does not hash to its name", .. })), "{read:?}");
+    }
+
+    #[test]
+    fn test_cache_pointer_round_trips_with_its_etag_and_forgets() {
+        let (_dir, cache) = cache();
+        let text = "{\"deleted\":true,\"lineage\":\"0123456789abcdef0123456789abcdef\",\"schema\":\"cel.store-state\",\"serial\":2,\"version\":1}";
+        assert!(cache.pointer(&main()).unwrap().is_none());
+        cache.put_pointer(&main(), &ETag::from_cached("\"e1\""), text).unwrap();
+        let cached = cache.pointer(&main()).unwrap().expect("cached");
+        assert_eq!(cached.etag.as_str(), "\"e1\"");
+        assert!(matches!(cached.pointer, Pointer::Deleted(_)));
+        assert_eq!(cached.revision().unwrap(), None);
+        assert_eq!(cache.pointer_branches().unwrap(), vec![main()]);
+        cache.drop_pointer(&main()).unwrap();
+        cache.drop_pointer(&main()).unwrap();
+        assert!(cache.pointer(&main()).unwrap().is_none());
+        assert!(cache.pointer_branches().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_cache_pointer_with_an_invalid_state_is_corrupt() {
+        let (_dir, cache) = cache();
+        cache.put_pointer(&main(), &ETag::from_cached("\"e\""), "{\"nope\":1}").unwrap();
+        let read = cache.pointer(&main());
+        assert!(matches!(&read, Err(Error::CorruptStore { key, .. }) if key == "states/main.json"), "{read:?}");
+    }
+
+    #[test]
+    fn test_cache_working_state_swaps_only_over_what_was_read() {
+        let (_dir, cache) = cache();
+        let branch = main();
+        assert_eq!(cache.working_state(&branch).unwrap(), WorkingState::default());
+        let state = conflicted();
+        cache.swap_working_state(&branch, &WorkingState::default(), &state).unwrap();
+        assert_eq!(cache.working_state(&branch).unwrap(), state);
+
+        let stale = cache.swap_working_state(
+            &branch,
+            &WorkingState::default(),
+            &WorkingState { tombstone: true, ..WorkingState::default() },
+        );
+        assert!(matches!(stale, Err(Error::WorkingStateChanged { .. })), "{stale:?}");
+        assert_eq!(cache.working_state(&branch).unwrap(), state, "a refused swap changes nothing");
+
+        cache.swap_working_state(&branch, &state, &WorkingState::default()).unwrap();
+        assert_eq!(cache.working_state(&branch).unwrap(), WorkingState::default());
+    }
+
+    #[test]
+    fn test_cache_working_state_has_one_winner_among_racing_swappers() {
+        let (_dir, cache) = cache();
+        let cache = std::sync::Arc::new(cache);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (cache, barrier) = (std::sync::Arc::clone(&cache), std::sync::Arc::clone(&barrier));
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    cache.swap_working_state(&main(), &WorkingState::default(), &conflicted())
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{results:?}");
+        assert!(results.iter().filter(|r| r.is_err()).all(|r| matches!(r, Err(Error::WorkingStateChanged { .. }))));
+    }
+
+    #[test]
+    fn test_cache_working_state_keeps_few_generations() {
+        let (dir, cache) = cache();
+        let mut held = WorkingState::default();
+        for round in 0..6 {
+            let next = WorkingState {
+                tombstone: round % 2 == 0,
+                conflicts: if round % 3 == 0 { conflicted().conflicts } else { Vec::new() },
+                pulled: None,
+            };
+            let next = if next == held { WorkingState { tombstone: !next.tombstone, ..next } } else { next };
+            cache.swap_working_state(&main(), &held, &next).unwrap();
+            held = next;
+        }
+        let kept = fs::read_dir(dir.path().join("work/main")).unwrap().count();
+        assert!(kept <= 3, "{kept} generations kept");
+        assert_eq!(cache.working_state(&main()).unwrap(), held);
+    }
+}

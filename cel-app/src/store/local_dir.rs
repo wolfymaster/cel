@@ -121,12 +121,12 @@ fn meta_from_wire(wire: MetaWire) -> Result<StateMeta, Error> {
     Ok(StateMeta { lineage: wire.lineage.parse::<Lineage>()?, serial: Serial::new(wire.serial)?, describes })
 }
 
-fn encode_branch(branch: &BranchName) -> String {
+pub(super) fn encode_branch(branch: &BranchName) -> String {
     branch.as_str().replace('%', "%25").replace('/', "%2F")
 }
 
 /// The inverse of `encode_branch`; anything it would not have produced is refused.
-fn decode_branch(encoded: &str) -> Option<BranchName> {
+pub(super) fn decode_branch(encoded: &str) -> Option<BranchName> {
     let decoded = encoded.replace("%2F", "/").replace("%25", "%");
     let branch = BranchName::new(&decoded).ok()?;
     (encode_branch(&branch) == encoded).then_some(branch)

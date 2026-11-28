@@ -206,6 +206,21 @@ fn state_from_wire(branch: &BranchName, wire: StateWire) -> Result<WorkingState,
     Ok(WorkingState { pulled, conflicts, tombstone: wire.tombstone })
 }
 
+/// `state` as the text of a state file: one JSON line.
+pub(super) fn working_state_to_text(branch: &BranchName, state: &WorkingState) -> Result<String, Error> {
+    let mut text = serde_json::to_string(&state_to_wire(state))
+        .map_err(|e| Error::InvalidWorkingState { branch: branch.to_string(), reason: e.to_string() })?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// The state a state file's `text` holds. The text is untrusted.
+pub(super) fn working_state_from_text(branch: &BranchName, text: &str) -> Result<WorkingState, Error> {
+    let wire: StateWire = serde_json::from_str(text)
+        .map_err(|e| Error::InvalidWorkingState { branch: branch.to_string(), reason: e.to_string() })?;
+    state_from_wire(branch, wire)
+}
+
 impl GitModelStore {
     fn remote_config(&self) -> Result<&GitRemote, Error> {
         self.remote.as_ref().ok_or_else(|| Error::NoRemote { backend: self.backend().to_string() })
@@ -631,9 +646,7 @@ impl RemoteState for GitModelStore {
                 RefSwap::Conflict => Err(changed()),
             };
         }
-        let mut text = serde_json::to_string(&state_to_wire(state))
-            .map_err(|e| Error::InvalidWorkingState { branch: branch.to_string(), reason: e.to_string() })?;
-        text.push('\n');
+        let text = working_state_to_text(branch, state)?;
         let blob = models.write_blob(text.as_bytes())?;
         let tree = models.write_tree(&[(STATE_FILE, TreeKind::Blob, &blob)])?;
         let commit = models.write_commit(&tree, &[], STATE_COMMIT_MS, &format!("cel state {branch}"))?;

@@ -23,8 +23,8 @@ mod trailers;
 mod types;
 
 pub use bucket::{
-    Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject, BucketReplace, CredentialSource, ETag, EnvLookup,
-    Pause, S3Location, ThreadPause,
+    Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject, BucketReplace, BucketStore, CredentialSource, ETag,
+    EnvLookup, Pause, S3Location, ThreadPause,
 };
 pub use discovery::{LayerBranch, LayerVerdict, layer_branches};
 pub use file_layers::FileLayerStore;
