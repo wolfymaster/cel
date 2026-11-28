@@ -23,6 +23,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::Response;
+use sha2::{Digest as _, Sha256};
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
 
@@ -30,6 +31,8 @@ const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const LAST_MODIFIED_HTTP: &str = "Thu, 01 Jan 2026 00:00:00 GMT";
 const LAST_MODIFIED_XML: &str = "2026-01-01T00:00:00.000Z";
 const DEFAULT_PAGE_SIZE: usize = 1000;
+/// The length of an MD5 digest in hex, which is what an S3 ETag of a single-part upload is.
+const CONTENT_ETAG_HEX_LEN: usize = 32;
 
 struct Stored {
     bytes: Vec<u8>,
@@ -49,6 +52,7 @@ struct Faults {
 
 #[derive(Default)]
 struct ServerState {
+    content_etags: bool,
     objects: BTreeMap<String, Stored>,
     writes: u64,
     faults: Faults,
@@ -176,6 +180,13 @@ impl S3Server {
         self.shared.lock().faults.lost_answers.push(key_prefix.to_owned());
     }
 
+    /// Gives every object the ETag real S3 and R2 give a single-part upload, a hash of its bytes
+    /// (SHA-256 cut to the 32 hex digits of an MD5), instead of one that also counts the writes. Two
+    /// writes of the same bytes then share an ETag, as they do there. Applies to writes from now on.
+    pub fn content_etags(&self) {
+        self.shared.lock().content_etags = true;
+    }
+
     /// Accepts writes whose `If-None-Match` or `If-Match` condition fails, like a server that does
     /// not implement the headers.
     pub fn ignore_conditions(&self, on: bool) {
@@ -230,9 +241,14 @@ impl Drop for S3Server {
 
 fn store(state: &mut ServerState, key: &str, bytes: &[u8]) -> String {
     state.writes += 1;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    let etag = format!("\"{:016x}{:08x}\"", hasher.finish(), state.writes);
+    let etag = if state.content_etags {
+        let hex: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("\"{}\"", &hex[..CONTENT_ETAG_HEX_LEN])
+    } else {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        format!("\"{:016x}{:08x}\"", hasher.finish(), state.writes)
+    };
     state.objects.insert(key.to_owned(), Stored { bytes: bytes.to_vec(), etag: etag.clone() });
     etag
 }

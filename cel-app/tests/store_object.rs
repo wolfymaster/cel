@@ -25,6 +25,13 @@ fn server() -> S3Server {
     S3Server::start(BUCKET).expect("s3 server")
 }
 
+/// A server whose ETags are hashes of the bytes, as real S3 and R2 give them.
+fn content_etag_server() -> S3Server {
+    let server = server();
+    server.content_etags();
+    server
+}
+
 fn meta(lineage: &str, serial: u64) -> StateMeta {
     StateMeta {
         lineage: lineage.parse().expect("lineage"),
@@ -198,12 +205,12 @@ fn test_object_store_a_push_that_does_not_move_the_branch_forward_is_stale() {
     remote(&a).push_delete(&main_branch(), &pushed.revision).expect("delete");
     let marker = server.object(pointer_key());
     assert_ne!(before, marker);
-    let low = save(&a, "low", &meta(LINEAGE, 2));
+    let low = save(&a, "low", &meta(LINEAGE, 1));
     let refused = remote(&a).push(&main_branch(), &low, None);
-    assert!(matches!(refused, Err(Error::StalePush { .. })), "serial not above the marker's: {refused:?}");
+    assert!(matches!(refused, Err(Error::StalePush { .. })), "serial below the marker's: {refused:?}");
     assert_eq!(server.object(pointer_key()), marker, "the marker stays");
-    let above = save(&a, "above", &meta(LINEAGE, 3));
-    remote(&a).push(&main_branch(), &above, None).expect("above the marker's serial");
+    let level = save(&a, "level", &meta(LINEAGE, 2));
+    remote(&a).push(&main_branch(), &level, None).expect("an edit concurrent with the deletion recreates it");
 }
 
 #[test]
@@ -248,8 +255,13 @@ fn test_object_store_fetch_replaces_a_cached_pointer_that_does_not_read() {
 
 #[test]
 fn test_object_store_a_write_that_landed_before_its_answer_was_lost_is_success() {
+    check_a_write_that_landed_before_its_answer_was_lost_is_success(&server);
+    check_a_write_that_landed_before_its_answer_was_lost_is_success(&content_etag_server);
+}
+
+fn check_a_write_that_landed_before_its_answer_was_lost_is_success(make: &dyn Fn() -> S3Server) {
     for lost in [pointer_key().to_owned(), history_key(LINEAGE, 1)] {
-        let server = server();
+        let server = make();
         let a = bucket_peer(&server, 1);
         let local = save(&a, "one", &meta(LINEAGE, 1));
         server.lose_next_answer(&lost);
@@ -259,7 +271,7 @@ fn test_object_store_a_write_that_landed_before_its_answer_was_lost_is_success()
         let theirs = remote(&b).read_remote(&main_branch()).expect("read").expect("model");
         assert_eq!(theirs.revision, receipt.revision, "{lost}: the revision is the one the server holds");
     }
-    let server = server();
+    let server = make();
     let a = bucket_peer(&server, 1);
     let first = save(&a, "one", &meta(LINEAGE, 1));
     let pushed = remote(&a).push(&main_branch(), &first, None).expect("push");
@@ -416,7 +428,12 @@ fn test_object_store_read_remote_at_serves_history_until_it_is_cleared() {
 
 #[test]
 fn test_object_store_deleting_a_model_and_creating_it_again_starts_a_new_lineage() {
-    let server = server();
+    check_deleting_a_model_and_creating_it_again_starts_a_new_lineage(&server);
+    check_deleting_a_model_and_creating_it_again_starts_a_new_lineage(&content_etag_server);
+}
+
+fn check_deleting_a_model_and_creating_it_again_starts_a_new_lineage(make: &dyn Fn() -> S3Server) {
+    let server = make();
     let a = bucket_peer(&server, 1);
     let first = save(&a, "one", &meta(LINEAGE, 1));
     let pushed = remote(&a).push(&main_branch(), &first, None).expect("push");
@@ -470,7 +487,12 @@ fn lock_id(peer: &Peer) -> LockId {
 
 #[test]
 fn test_object_store_locks_are_objects_that_contend_expire_and_are_cleared_by_id() {
-    let server = server();
+    check_locks_are_objects_that_contend_expire_and_are_cleared_by_id(&server);
+    check_locks_are_objects_that_contend_expire_and_are_cleared_by_id(&content_etag_server);
+}
+
+fn check_locks_are_objects_that_contend_expire_and_are_cleared_by_id(make: &dyn Fn() -> S3Server) {
+    let server = make();
     let (a, b) = (bucket_peer(&server, 1), bucket_peer(&server, 11));
     let (id_a, id_b) = (lock_id(&a), lock_id(&b));
     let on = main_branch();
@@ -509,7 +531,12 @@ fn test_object_store_locks_are_objects_that_contend_expire_and_are_cleared_by_id
 
 #[test]
 fn test_object_store_a_lock_that_landed_before_its_answer_was_lost_is_taken() {
-    let server = server();
+    check_a_lock_that_landed_before_its_answer_was_lost_is_taken(&server);
+    check_a_lock_that_landed_before_its_answer_was_lost_is_taken(&content_etag_server);
+}
+
+fn check_a_lock_that_landed_before_its_answer_was_lost_is_taken(make: &dyn Fn() -> S3Server) {
+    let server = make();
     let a = bucket_peer(&server, 1);
     let id = lock_id(&a);
     server.lose_next_answer("models/locks/");

@@ -68,11 +68,13 @@ fn stale_push() -> Error {
 
 /// Whether writing `state` over what the bucket was last seen to hold moves the branch forward:
 /// the same lineage as the version seen with a higher serial, or, over a deletion marker, another
-/// lineage or a serial above the marker's.
+/// lineage or a serial that is not below the marker's. Equal to the marker's is allowed: a model
+/// edited while a teammate deleted it is one serial past the common version, like the marker, and
+/// recreating it must work.
 fn moves_forward(state: &StoreState, seen: Option<&StoreState>, marker: Option<&Deletion>) -> bool {
     match (seen, marker) {
         (Some(seen), _) => state.lineage == seen.lineage && state.serial > seen.serial,
-        (None, Some(marker)) => state.lineage != marker.lineage || state.serial > marker.serial,
+        (None, Some(marker)) => state.lineage != marker.lineage || state.serial >= marker.serial,
         (None, None) => true,
     }
 }
@@ -486,7 +488,7 @@ impl RemoteState for BucketStore {
     /// A write that finds the pointer taken is a stale push, unless it holds exactly the bytes
     /// being written: that is this push having landed in an earlier, interrupted attempt (the
     /// client itself covers an answer lost within one request). A push that would not move the
-    /// branch forward (another lineage, or a serial not above the one seen or the marker's) is
+    /// branch forward (another lineage, a serial not above the one seen, or one below the marker's) is
     /// stale too. The history object only serves as a merge base, so once the pointer has landed
     /// the push has succeeded: a history object that cannot be written, or that holds other bytes,
     /// is a warning. The cache changes after the pointer landed, so a push that fails earlier
