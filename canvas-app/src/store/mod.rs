@@ -6,6 +6,7 @@ mod git_models;
 mod git_remote;
 mod hidden_refs;
 mod in_repo;
+mod layer_merge;
 mod layers;
 mod local_dir;
 mod model_merge;

@@ -1,0 +1,358 @@
+//! Combining two records of one layer that both sides advanced.
+#![expect(dead_code, reason = "merging is not yet called when a fetch finds both sides advanced")]
+
+use std::fmt;
+
+use crate::config::NarrationLimits;
+use crate::narration::{MergeNote, merge_narration, three_way};
+
+use super::layers::{LayerOrigin, LayerRecord, STORED_ANNOTATIONS_MAX, record_to_json};
+
+/// Why two diverged records of one layer cannot be combined without a person choosing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unmergeable {
+    NameDiffers,
+    OriginDiffers,
+    StateChangedOnBothSides,
+    /// A draft's changes are its author's work, not derived data, so neither side may win.
+    ChangesChangedOnBothSides,
+    /// The merged record would exceed `STORED_ANNOTATIONS_MAX` and could not be read back.
+    TooManyAnnotations {
+        count: usize,
+        limit: usize,
+    },
+}
+
+impl fmt::Display for Unmergeable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NameDiffers => f.write_str("the records name different layers"),
+            Self::OriginDiffers => f.write_str("one side is a branch layer and the other a draft"),
+            Self::StateChangedOnBothSides => f.write_str("both sides moved the lifecycle state to different values"),
+            Self::ChangesChangedOnBothSides => f.write_str("both sides edited the draft's changes"),
+            Self::TooManyAnnotations { count, limit } => {
+                write!(f, "{count} annotations would exceed the stored limit of {limit}")
+            }
+        }
+    }
+}
+
+/// What `merge_records` made of two diverged records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RecordMerge {
+    /// Boxed: a record is far larger than a refusal.
+    /// Boxed: a record is far larger than a refusal.
+    Merged {
+        record: Box<LayerRecord>,
+        notes: Vec<MergeNote>,
+    },
+    Unmergeable {
+        reason: Unmergeable,
+    },
+}
+
+/// The side whose record was updated last; equal stamps fall back to the text each would store, so
+/// the choice is the same whichever side is `ours`.
+fn newer_side<'a>(ours: &'a LayerRecord, theirs: &'a LayerRecord) -> &'a LayerRecord {
+    let key = |record: &LayerRecord| (record.updated_at, record_to_json(record).ok());
+    if key(ours) >= key(theirs) { ours } else { theirs }
+}
+
+/// Combines two records of one layer that both moved on from `base` (the last record they share;
+/// `None` when unknown, which makes every difference a change on both sides).
+///
+/// The merge is commutative. Merging a record with itself returns it unchanged; any other merge is
+/// a new write and gets `version` one past the larger input, so the result is accepted on top of
+/// either side. `created_at` is the earlier, `updated_at` the later.
+///
+/// Lifecycle `state` and a draft's `changes` are three-way and refuse when both sides changed them
+/// differently. A branch layer's `changes` and the `spec` with its `spec_base` are derived data the
+/// watcher recomputes, so the newer side's copy wins. Narration is merged by `merge_narration`;
+/// the merge never drops any, and reports `MergeNote::OverLimit` when it ends above
+/// `limits.max_annotations_per_layer`.
+pub(super) fn merge_records(
+    base: Option<&LayerRecord>,
+    ours: &LayerRecord,
+    theirs: &LayerRecord,
+    limits: &NarrationLimits,
+) -> RecordMerge {
+    let unmergeable = |reason| RecordMerge::Unmergeable { reason };
+    if ours.name != theirs.name {
+        return unmergeable(Unmergeable::NameDiffers);
+    }
+    if ours.origin != theirs.origin {
+        return unmergeable(Unmergeable::OriginDiffers);
+    }
+    let Some(&state) = three_way(base.map(|b| &b.state), &ours.state, &theirs.state) else {
+        return unmergeable(Unmergeable::StateChangedOnBothSides);
+    };
+    let newer = newer_side(ours, theirs);
+    let changes = match three_way(base.map(|b| &b.changes), &ours.changes, &theirs.changes) {
+        Some(changes) => changes.clone(),
+        None if ours.origin == LayerOrigin::Branch => newer.changes.clone(),
+        None => return unmergeable(Unmergeable::ChangesChangedOnBothSides),
+    };
+    let spec_of = |record: &LayerRecord| (record.spec.clone(), record.spec_base.clone());
+    let (ours_spec, theirs_spec, base_spec) = (spec_of(ours), spec_of(theirs), base.map(spec_of));
+    let (spec, spec_base) =
+        three_way(base_spec.as_ref(), &ours_spec, &theirs_spec).cloned().unwrap_or_else(|| spec_of(newer));
+
+    let base_narration = base.map(|b| &b.narration);
+    let narration = merge_narration(base_narration, &ours.narration, &theirs.narration);
+    let mut notes = narration.notes;
+    let count = narration.narration.annotations.len();
+    if count > STORED_ANNOTATIONS_MAX {
+        return unmergeable(Unmergeable::TooManyAnnotations { count, limit: STORED_ANNOTATIONS_MAX });
+    }
+    if count > limits.max_annotations_per_layer {
+        notes.push(MergeNote::OverLimit { count, limit: limits.max_annotations_per_layer });
+        notes.sort();
+    }
+
+    let same_content = LayerRecord { version: theirs.version, ..ours.clone() } == *theirs;
+    let version = if same_content { ours.version.max(theirs.version) } else { ours.version.max(theirs.version) + 1 };
+    let record = LayerRecord {
+        name: ours.name.clone(),
+        origin: ours.origin,
+        state,
+        changes,
+        spec,
+        spec_base,
+        created_at: ours.created_at.min(theirs.created_at),
+        updated_at: ours.updated_at.max(theirs.updated_at),
+        narration: narration.narration,
+        version,
+    };
+    RecordMerge::Merged { record: Box::new(record), notes }
+}
+
+#[cfg(test)]
+mod tests {
+    use canvas_core::{Change, ChangeKind, Diff, Id, Ref};
+
+    use super::super::layers::record_from_files;
+    use super::*;
+    use crate::narration::{
+        Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, Description, Narration,
+    };
+    use canvas_core::LifecycleState;
+
+    fn limits() -> NarrationLimits {
+        NarrationLimits::default()
+    }
+
+    fn record(origin: LayerOrigin) -> LayerRecord {
+        LayerRecord {
+            name: "plan".to_owned(),
+            origin,
+            state: LifecycleState::Drafting,
+            changes: Diff::new(),
+            spec: None,
+            spec_base: None,
+            created_at: 10,
+            updated_at: 20,
+            narration: Narration::default(),
+            version: 3,
+        }
+    }
+
+    fn removing(edge: &str) -> Diff {
+        let mut changes = Diff::new();
+        changes.insert(Ref::Edge(Id::new(edge).expect("id")), Change { kind: ChangeKind::Removed, after: None });
+        changes
+    }
+
+    fn annotation(raw_id: &str, created_at: u64) -> Annotation {
+        Annotation {
+            id: Id::new(raw_id).expect("id"),
+            anchor: Anchor::Layer,
+            kind: AnnotationKind::Note,
+            severity: AnnotationSeverity::Info,
+            status: AnnotationStatus::Open,
+            status_by: None,
+            text: format!("text {raw_id}"),
+            author: "ann".to_owned(),
+            created_at,
+            updated_at: created_at,
+        }
+    }
+
+    fn merged(base: Option<&LayerRecord>, ours: &LayerRecord, theirs: &LayerRecord) -> (LayerRecord, Vec<MergeNote>) {
+        let forward = merge_records(base, ours, theirs, &limits());
+        let backward = merge_records(base, theirs, ours, &limits());
+        assert_eq!(forward, backward, "merge must not depend on which side is ours");
+        match forward {
+            RecordMerge::Merged { record, notes } => (*record, notes),
+            RecordMerge::Unmergeable { reason } => panic!("expected a merge, got: {reason}"),
+        }
+    }
+
+    fn refused(base: Option<&LayerRecord>, ours: &LayerRecord, theirs: &LayerRecord) -> Unmergeable {
+        let forward = merge_records(base, ours, theirs, &limits());
+        assert_eq!(forward, merge_records(base, theirs, ours, &limits()));
+        match forward {
+            RecordMerge::Unmergeable { reason } => reason,
+            RecordMerge::Merged { .. } => panic!("expected a refusal"),
+        }
+    }
+
+    #[test]
+    fn test_merge_records_structure_unchanged_combines_narration_and_bumps_version() {
+        let base = record(LayerOrigin::Draft);
+        let mut ours = base.clone();
+        ours.narration.annotations.push(annotation("a", 1));
+        ours.version = 5;
+        let mut theirs = base.clone();
+        theirs.narration.annotations.push(annotation("b", 2));
+        theirs.version = 4;
+        theirs.created_at = 8;
+        theirs.updated_at = 30;
+        let (record, notes) = merged(Some(&base), &ours, &theirs);
+        assert_eq!(record.narration.annotations.len(), 2);
+        assert_eq!((record.created_at, record.updated_at, record.version), (8, 30, 6));
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn test_merge_records_identical_sides_keep_the_larger_version() {
+        let ours = record(LayerOrigin::Draft);
+        let mut theirs = ours.clone();
+        theirs.version = 9;
+        let (record, _) = merged(None, &ours, &theirs);
+        assert_eq!(record, theirs);
+    }
+
+    #[test]
+    fn test_merge_records_is_idempotent_on_its_result() {
+        let base = record(LayerOrigin::Draft);
+        let mut ours = base.clone();
+        ours.narration.annotations.push(annotation("a", 1));
+        let mut theirs = base.clone();
+        theirs.narration.annotations.push(annotation("b", 2));
+        let (first, _) = merged(Some(&base), &ours, &theirs);
+        let (again, _) = merged(Some(&base), &first, &ours);
+        assert_eq!(again.narration, first.narration);
+        assert_eq!(again.version, first.version + 1);
+    }
+
+    #[test]
+    fn test_merge_records_state_table() {
+        let base = record(LayerOrigin::Draft);
+        let with = |state| LayerRecord { state, ..base.clone() };
+        let proposed = with(LifecycleState::Proposed);
+        let approved = with(LifecycleState::Approved);
+        assert_eq!(merged(Some(&base), &proposed, &base).0.state, LifecycleState::Proposed);
+        assert_eq!(merged(Some(&base), &proposed, &proposed).0.state, LifecycleState::Proposed);
+        assert_eq!(refused(Some(&base), &proposed, &approved), Unmergeable::StateChangedOnBothSides);
+        assert_eq!(refused(None, &proposed, &approved), Unmergeable::StateChangedOnBothSides);
+    }
+
+    #[test]
+    fn test_merge_records_refuses_other_names_and_origins() {
+        let draft = record(LayerOrigin::Draft);
+        let branch = record(LayerOrigin::Branch);
+        assert_eq!(refused(None, &draft, &branch), Unmergeable::OriginDiffers);
+        let other = LayerRecord { name: "other".to_owned(), ..draft.clone() };
+        assert_eq!(refused(None, &draft, &other), Unmergeable::NameDiffers);
+    }
+
+    #[test]
+    fn test_merge_records_branch_changes_on_both_sides_take_the_newer() {
+        let base = record(LayerOrigin::Branch);
+        let older = LayerRecord { changes: removing("e1"), updated_at: 21, ..base.clone() };
+        let newer = LayerRecord { changes: removing("e2"), updated_at: 22, ..base.clone() };
+        assert_eq!(merged(Some(&base), &older, &newer).0.changes, removing("e2"));
+        let tied = LayerRecord { changes: removing("e3"), updated_at: 21, ..base.clone() };
+        let first = merged(Some(&base), &older, &tied).0.changes;
+        assert!(first == removing("e1") || first == removing("e3"));
+    }
+
+    #[test]
+    fn test_merge_records_draft_changes_on_both_sides_are_refused() {
+        let base = record(LayerOrigin::Draft);
+        let ours = LayerRecord { changes: removing("e1"), ..base.clone() };
+        let theirs = LayerRecord { changes: removing("e2"), ..base.clone() };
+        assert_eq!(refused(Some(&base), &ours, &theirs), Unmergeable::ChangesChangedOnBothSides);
+        assert_eq!(merged(Some(&base), &ours, &base).0.changes, removing("e1"));
+    }
+
+    #[test]
+    fn test_merge_records_spec_changed_on_both_sides_takes_the_newer_pair() {
+        let base = record(LayerOrigin::Draft);
+        let ours = LayerRecord {
+            spec: Some("ours".to_owned()),
+            spec_base: Some("b1".to_owned()),
+            updated_at: 21,
+            ..base.clone()
+        };
+        let theirs = LayerRecord {
+            spec: Some("theirs".to_owned()),
+            spec_base: Some("b2".to_owned()),
+            updated_at: 22,
+            ..base.clone()
+        };
+        let (record, _) = merged(Some(&base), &ours, &theirs);
+        assert_eq!((record.spec.as_deref(), record.spec_base.as_deref()), (Some("theirs"), Some("b2")));
+        let (kept, _) = merged(Some(&base), &ours, &base);
+        assert_eq!(kept.spec.as_deref(), Some("ours"));
+    }
+
+    fn with_annotations(count: usize) -> LayerRecord {
+        let mut record = record(LayerOrigin::Draft);
+        record.narration.annotations = (0..count).map(|n| annotation(&format!("a{n}"), 1)).collect();
+        record
+    }
+
+    #[test]
+    fn test_merge_records_over_the_agent_limit_still_merges_with_a_note() {
+        let limits = NarrationLimits { max_annotations_per_layer: 2, ..NarrationLimits::default() };
+        let ours = with_annotations(2);
+        let mut theirs = record(LayerOrigin::Draft);
+        theirs.narration.annotations.push(annotation("z", 2));
+        let RecordMerge::Merged { record, notes } = merge_records(None, &ours, &theirs, &limits) else {
+            panic!("expected a merge");
+        };
+        assert_eq!(record.narration.annotations.len(), 3);
+        assert_eq!(notes, vec![MergeNote::OverLimit { count: 3, limit: 2 }]);
+    }
+
+    #[test]
+    fn test_merge_records_over_the_stored_limit_is_refused() {
+        let ours = with_annotations(STORED_ANNOTATIONS_MAX);
+        let mut theirs = record(LayerOrigin::Draft);
+        theirs.narration.annotations.push(annotation("z", 2));
+        assert_eq!(
+            refused(None, &ours, &theirs),
+            Unmergeable::TooManyAnnotations { count: STORED_ANNOTATIONS_MAX + 1, limit: STORED_ANNOTATIONS_MAX }
+        );
+    }
+
+    #[test]
+    fn test_merge_records_result_round_trips_through_the_stored_form() {
+        let mut ours = record(LayerOrigin::Draft);
+        ours.narration.annotations.push(annotation("dup", 1));
+        ours.narration.description = Some(Description {
+            text: "mine".to_owned(),
+            author: "ann".to_owned(),
+            updated_at: 4,
+            changes_digest: "xxh3:0".to_owned(),
+        });
+        let mut theirs = record(LayerOrigin::Draft);
+        let mut clash = annotation("dup", 2);
+        clash.text = "other".to_owned();
+        theirs.narration.annotations.push(clash);
+        let (record, _) = merged(None, &ours, &theirs);
+        let json = record_to_json(&record).expect("encode");
+        let back = record_from_files(&record.name, json.as_bytes(), None).expect("decode");
+        assert_eq!(back, record);
+        assert_eq!(back.narration.annotations.len(), 2);
+    }
+
+    #[test]
+    fn test_merge_records_without_narration_stays_a_version_1_record() {
+        let ours = LayerRecord { state: LifecycleState::Proposed, ..record(LayerOrigin::Draft) };
+        let (record, _) = merged(Some(&record(LayerOrigin::Draft)), &ours, &record(LayerOrigin::Draft));
+        let json = record_to_json(&record).expect("encode");
+        assert!(json.contains("\"version\": 1,"), "{json}");
+    }
+}

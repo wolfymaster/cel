@@ -484,7 +484,7 @@ fn narration_to_wire(narration: &Narration) -> (Option<DescriptionV1>, Vec<Annot
 /// record cannot make a reader allocate without bound.
 const STORED_TEXT_MAX_BYTES: usize = 1 << 20;
 /// Most annotations a stored record may hold; see `STORED_TEXT_MAX_BYTES`.
-const STORED_ANNOTATIONS_MAX: usize = 10_000;
+pub(super) const STORED_ANNOTATIONS_MAX: usize = 10_000;
 /// Longest author a stored record may name, in characters; see `STORED_TEXT_MAX_BYTES`.
 const STORED_AUTHOR_MAX_CHARS: usize = 256;
 

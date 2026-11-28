@@ -1,3 +1,5 @@
+#![expect(dead_code, reason = "merging is not yet called when a fetch finds both sides advanced")]
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
@@ -525,7 +527,8 @@ mod tests {
         use AnnotationStatus::{Dismissed, Open, Resolved};
         let a = annotation("a", "one", 1);
         let b = annotation("b", "two", 2);
-        let cases: Vec<(&str, Vec<Annotation>, Vec<Annotation>, Vec<(&str, AnnotationStatus)>)> = vec![
+        type Case = (&'static str, Vec<Annotation>, Vec<Annotation>, Vec<(&'static str, AnnotationStatus)>);
+        let cases: Vec<Case> = vec![
             ("both empty", vec![], vec![], vec![]),
             ("disjoint adds union", vec![a.clone()], vec![b.clone()], vec![("a", Open), ("b", Open)]),
             (
@@ -620,14 +623,9 @@ mod tests {
         let base = description("base", "ann", 1);
         let theirs_text = description("theirs", "bob", 5);
         let ours_text = description("ours", "cy", 7);
-        let cases: Vec<(
-            &str,
-            Option<Description>,
-            Option<Description>,
-            Option<Description>,
-            Option<Description>,
-            bool,
-        )> = vec![
+        type Case =
+            (&'static str, Option<Description>, Option<Description>, Option<Description>, Option<Description>, bool);
+        let cases: Vec<Case> = vec![
             ("neither changed", Some(base.clone()), Some(base.clone()), Some(base.clone()), Some(base.clone()), false),
             (
                 "only theirs changed",
