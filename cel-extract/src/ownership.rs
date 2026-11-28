@@ -12,12 +12,20 @@ use crate::extraction::Extraction;
 /// A ref owns a module when its path is the module, a source file of a package-level module, a
 /// directory the module sits under, or a glob the module matches (`*` stays inside one directory).
 /// A ref whose glob does not compile owns nothing; the code-ref check already reports it.
+///
+/// A diagram does not name every file, but every file sits near something it does name. A
+/// module no ref owns therefore has a *home*: the nodes whose refs anchor in the nearest
+/// enclosing directory (a ref to a file anchors in that file's directory, a glob in its
+/// literal directory prefix, a directory ref in itself). Refs anchored at the repository
+/// root are ignored, or every file would have a home.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ownership {
     /// Every module of the extraction, with the nodes that own it; empty when unowned.
     owners: BTreeMap<String, BTreeSet<Id>>,
     /// Source file to owning module, for the files of package-level modules.
     sources: BTreeMap<String, String>,
+    /// Non-root directory to the nodes with a ref anchored in it.
+    anchors: BTreeMap<String, BTreeSet<Id>>,
 }
 
 const GLOB_CHARS: [char; 4] = ['*', '?', '[', '{'];
@@ -40,14 +48,18 @@ impl Ownership {
         let universe: BTreeSet<String> = extraction.modules.iter().cloned().chain(extra_paths).collect();
         let mut owners: BTreeMap<String, BTreeSet<Id>> =
             universe.iter().map(|p| (p.clone(), BTreeSet::new())).collect();
+        let mut anchors: BTreeMap<String, BTreeSet<Id>> = BTreeMap::new();
         for (node, code_ref) in refs {
             for path in paths_named(&universe, &extraction.sources, &code_ref.path) {
                 if let Some(set) = owners.get_mut(&path) {
                     set.insert(node.clone());
                 }
             }
+            if let Some(dir) = anchor_dir(&universe, &extraction.sources, &code_ref.path) {
+                anchors.entry(dir).or_default().insert(node.clone());
+            }
         }
-        Self { owners, sources: extraction.sources.clone() }
+        Self { owners, sources: extraction.sources.clone(), anchors }
     }
 
     /// The nodes owning `path`, a module or a source file of one; empty when unowned or unknown.
@@ -60,6 +72,48 @@ impl Ownership {
     pub fn unowned(&self) -> impl Iterator<Item = &str> {
         self.owners.iter().filter(|(_, nodes)| nodes.is_empty()).map(|(module, _)| module.as_str())
     }
+
+    /// The nodes nearest to `path`: those anchored in its closest enclosing directory that has
+    /// any. Empty when no directory above it is anchored. Says nothing about direct ownership,
+    /// see [`Ownership::owners_of`].
+    pub fn home_of(&self, path: &str) -> Vec<Id> {
+        let mut dir = path;
+        while let Some((parent, _)) = dir.rsplit_once('/') {
+            if let Some(nodes) = self.anchors.get(parent) {
+                return nodes.iter().cloned().collect();
+            }
+            dir = parent;
+        }
+        Vec::new()
+    }
+
+    /// Modules that no node owns and no node is near: the code the diagram has no place for.
+    pub fn homeless(&self) -> impl Iterator<Item = &str> {
+        self.unowned().filter(|module| self.home_of(module).is_empty())
+    }
+}
+
+/// The directory a ref anchors in, or `None` at the repository root: a file's directory, the
+/// literal directory prefix of a glob, or the directory a ref names itself.
+fn anchor_dir(universe: &BTreeSet<String>, sources: &BTreeMap<String, String>, path: &str) -> Option<String> {
+    let path = path.trim_end_matches('/');
+    let dir = if path.contains(GLOB_CHARS) {
+        let literal = path.split(GLOB_CHARS).next().unwrap_or_default();
+        literal.rsplit_once('/').map_or("", |(dir, _)| dir)
+    } else if universe.contains(path) || sources.contains_key(path) || !names_a_directory(universe, path) {
+        path.rsplit_once('/').map_or("", |(dir, _)| dir)
+    } else {
+        path
+    };
+    (!dir.is_empty()).then(|| dir.to_string())
+}
+
+/// Whether a ref path that is not itself a member names a directory. It does when members sit
+/// under it; otherwise the last segment decides, so a file that was renamed or deleted (a name
+/// with an extension) still anchors in its directory.
+fn names_a_directory(universe: &BTreeSet<String>, path: &str) -> bool {
+    let prefix = format!("{path}/");
+    universe.iter().any(|member| member.starts_with(&prefix)) || !path.rsplit('/').next().unwrap_or(path).contains('.')
 }
 
 /// The members of `universe` a ref path names: the path itself, the module owning that source
@@ -194,6 +248,52 @@ mod tests {
         let ownership = Ownership::build_covering(&ex, extra, [(&node, &doc)]);
         assert_eq!(ownership.owners_of("docs/guide.md").collect::<Vec<_>>(), [&node]);
         assert_eq!(unowned(&ownership), ["Cargo.lock", "src/a.ts"]);
+    }
+
+    #[test]
+    fn test_ownership_home_is_the_nearest_enclosing_anchor() {
+        struct Case {
+            name: &'static str,
+            refs: &'static [(&'static str, &'static str)],
+            file: &'static str,
+            home: &'static [&'static str],
+        }
+        let case = |name, refs, file, home| Case { name, refs, file, home };
+        let cases = [
+            case("sibling file", &[("a", "src/x.ts")], "src/y.ts", &["a"]),
+            case("nearer anchor wins", &[("a", "src/x.ts"), ("b", "src/deep/z.ts")], "src/deep/q.ts", &["b"]),
+            case("falls back to a farther anchor", &[("a", "src/x.ts")], "src/deep/q.ts", &["a"]),
+            case("ties keep every node", &[("a", "src/x.ts"), ("b", "src/w.ts")], "src/y.ts", &["a", "b"]),
+            case("a glob anchors in its literal prefix", &[("a", "src/**/*.go")], "src/q.ts", &["a"]),
+            case("a directory ref anchors in itself", &[("a", "src/deep")], "src/deep/sub/q.ts", &["a"]),
+            case("a root-level ref anchors nothing", &[("a", "Cargo.toml")], "src/q.ts", &[]),
+            case(
+                "a ref to a vanished file still anchors in its directory",
+                &[("a", "src/gone.ts")],
+                "src/q.ts",
+                &["a"],
+            ),
+            case("a ref to a vanished directory anchors in itself", &[("a", "src/gone")], "src/gone/q.ts", &["a"]),
+            case("an anchor elsewhere is no home", &[("a", "lib/x.ts")], "src/q.ts", &[]),
+            case("a sibling directory is not an ancestor", &[("a", "srcx/x.ts")], "src/q.ts", &[]),
+        ];
+        for Case { name, refs, file, home } in cases {
+            let ex = extraction(&[file, "src/x.ts", "src/w.ts", "src/deep/z.ts", "lib/x.ts", "srcx/x.ts"], &[]);
+            let nodes: Vec<(Id, CodeRef)> = refs.iter().map(|(n, p)| (id(n), code_ref(p, ""))).collect();
+            let ownership = Ownership::build(&ex, nodes.iter().map(|(n, r)| (n, r)));
+            let want: Vec<Id> = home.iter().map(|n| id(n)).collect();
+            assert_eq!(ownership.home_of(file), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn test_ownership_homeless_skips_modules_with_a_home() {
+        let ex = extraction(&["src/a.ts", "src/b.ts", "far/c.ts"], &[]);
+        let node = id("n");
+        let r = code_ref("src/a.ts", "");
+        let ownership = Ownership::build(&ex, [(&node, &r)]);
+        assert_eq!(unowned(&ownership), ["far/c.ts", "src/b.ts"]);
+        assert_eq!(ownership.homeless().collect::<Vec<_>>(), ["far/c.ts"]);
     }
 
     #[test]
