@@ -1,6 +1,11 @@
 mod common;
 
-use canvas_app::{Anchor, AnnotationKind, AnnotationSeverity, NewAnnotation};
+use std::sync::Arc;
+
+use canvas_app::{
+    Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, AppConfig, InMemoryLayerStore,
+    LayerStore, NewAnnotation,
+};
 use common::*;
 use serde_json::json;
 
@@ -84,4 +89,42 @@ async fn test_narration_sidebar_lists_annotations_escaped_and_updates_on_status_
     app.set_annotation_status("rel", &added.id, canvas_app::AnnotationStatus::Resolved, "bob").expect("resolve");
     let patched = sse.until("resolved by bob").await;
     assert!(patched.contains(r#"id="sidebar-body""#), "{patched}");
+}
+
+#[tokio::test]
+async fn test_narration_banner_and_badges_rerender_when_a_record_arrives() {
+    let store = Arc::new(InMemoryLayerStore::new());
+    let app = app_over_store(store.clone(), AppConfig::default());
+    app.create_layer("rel").expect("layer");
+    app.set_layer_description("rel", "Local words", "agent-1").expect("description");
+    let served = serve(app.clone()).await;
+    let mut sse = SseReader::open(&served, json!({"layers": ["rel"], "focus": ""})).await;
+    let banner = sse.until(r#"id="narration-banner""#).await;
+    assert!(banner.contains("Local words"), "{banner}");
+
+    app.record_arrived("ghost");
+
+    let mut record = store.get("rel").expect("read").expect("record");
+    let mut description = record.narration.description.clone().expect("description");
+    description.text = "Words from the remote".to_owned();
+    record.narration.description = Some(description);
+    record.narration.annotations.push(Annotation {
+        id: id("remote-note"),
+        anchor: Anchor::Node(id("db")),
+        kind: AnnotationKind::Risk,
+        severity: AnnotationSeverity::Must,
+        status: AnnotationStatus::Open,
+        status_by: None,
+        text: "remote risk".to_owned(),
+        author: "teammate".to_owned(),
+        created_at: 1,
+        updated_at: 1,
+    });
+    store.put(record).expect("write behind the app's back");
+    app.record_arrived("rel");
+
+    let patched = sse.until("Words from the remote").await;
+    assert!(patched.contains(r#"id="narration-banner""#), "{patched}");
+    let badge = sse.until(r#"id="n-db""#).await;
+    assert!(badge.contains("badge-must") && badge.contains("must risk: remote risk"), "{badge}");
 }
