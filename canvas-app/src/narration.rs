@@ -813,4 +813,25 @@ mod tests {
             assert_eq!(regrouped.narration, expected, "round {round}: grouping");
         }
     }
+
+    #[test]
+    fn test_merge_narration_random_merges_are_commutative_and_idempotent() {
+        let mut rng = Prng(0xC0FF_EE15_BADD_CAFE);
+        for round in 0..300 {
+            let base = narration(random_description(&mut rng), vec![]);
+            let side = |rng: &mut Prng| {
+                let description = if rng.below(2) == 0 { base.description.clone() } else { random_description(rng) };
+                narration(description, random_annotations(rng))
+            };
+            let (a, b) = (side(&mut rng), side(&mut rng));
+            let forward = merge_narration(Some(&base), &a, &b).expect("ids resolve");
+            let backward = merge_narration(Some(&base), &b, &a).expect("ids resolve");
+            assert_eq!(forward, backward, "round {round}: order");
+            let result = forward.narration;
+            for (name, other) in [("a", &a), ("b", &b), ("itself", &result)] {
+                let again = merge_narration(Some(&base), &result, other).expect("ids resolve");
+                assert_eq!(again.narration, result, "round {round}: merging again with {name}");
+            }
+        }
+    }
 }

@@ -404,4 +404,68 @@ mod tests {
         let json = record_to_json(&record).expect("encode");
         assert!(json.contains("\"version\": 1,"), "{json}");
     }
+
+    struct Prng(u64);
+
+    impl Prng {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % bound
+        }
+    }
+
+    fn random_side(rng: &mut Prng, base: &LayerRecord) -> LayerRecord {
+        const STATES: [LifecycleState; 3] =
+            [LifecycleState::Drafting, LifecycleState::Proposed, LifecycleState::Approved];
+        let mut side = base.clone();
+        side.version = 3 + rng.below(3);
+        side.updated_at = 20 + rng.below(3);
+        if rng.below(4) == 0 {
+            side.state = STATES[rng.below(3) as usize];
+        }
+        if rng.below(4) == 0 {
+            side.changes = removing(["e1", "e2"][rng.below(2) as usize]);
+        }
+        for raw in ["a", "b", "c"] {
+            if rng.below(2) == 0 {
+                let mut annotation = annotation(raw, 1 + rng.below(2));
+                annotation.text = ["x", "y"][rng.below(2) as usize].to_owned();
+                side.narration.annotations.push(annotation);
+            }
+        }
+        side
+    }
+
+    fn outcome(merge: RecordMerge, ours: &LayerRecord, theirs: &LayerRecord) -> Result<LayerRecord, Unmergeable> {
+        match merge {
+            RecordMerge::Unmergeable { reason } => Err(reason),
+            other => Ok(resolved(other, ours, theirs).0),
+        }
+    }
+
+    #[test]
+    fn test_merge_records_random_merges_are_commutative_and_idempotent() {
+        let mut rng = Prng(0xDEAD_BEEF_F00D_1234);
+        for round in 0..300 {
+            let origin = if rng.below(2) == 0 { LayerOrigin::Draft } else { LayerOrigin::Branch };
+            let base = record(origin);
+            let (a, b) = (random_side(&mut rng, &base), random_side(&mut rng, &base));
+            let forward = outcome(merge_records(Some(&base), &a, &b, &limits()), &a, &b);
+            let backward = outcome(merge_records(Some(&base), &b, &a, &limits()), &b, &a);
+            assert_eq!(forward, backward, "round {round}: order");
+            let Ok(result) = forward else {
+                continue;
+            };
+            for other in [&a, &b] {
+                let ours_again = merge_records(Some(&base), &result, other, &limits());
+                assert!(!matches!(ours_again, RecordMerge::Merged { .. }), "round {round}: bumped again");
+                assert_eq!(outcome(ours_again, &result, other), Ok(result.clone()), "round {round}: ours");
+                let theirs_again = merge_records(Some(&base), other, &result, &limits());
+                assert!(!matches!(theirs_again, RecordMerge::Merged { .. }), "round {round}: bumped again");
+                assert_eq!(outcome(theirs_again, other, &result), Ok(result.clone()), "round {round}: theirs");
+            }
+        }
+    }
 }
