@@ -28,6 +28,8 @@ use s3_server::S3Server;
 
 const BUCKET: &str = "cel-models";
 const KEY_ID: &str = "AKIADISTINCTIVEKEYID";
+/// The server process signs with its own key id, so the bucket's log tells its requests from the publisher's.
+const SERVER_KEY_ID: &str = "AKIASERVERPROCESSKEY";
 const SECRET: &str = "distinctive-secret-access-key";
 /// Seconds between the served project's fetches.
 const FETCH_SECONDS: &str = "1";
@@ -129,7 +131,13 @@ impl ServerProcess {
     fn start(project: &Path, spec: &str, extra: &[&str]) -> Self {
         let port = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
         let home = tempfile::tempdir().expect("temp dir");
-        let child = Command::new(env!("CARGO_BIN_EXE_cel-server"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cel-server"));
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("AWS_") {
+                command.env_remove(&name);
+            }
+        }
+        let child = command
             .args(["--bind", &format!("127.0.0.1:{port}"), "--poll-interval", "1", "--project"])
             .arg(project)
             .args(["--store", spec])
@@ -137,7 +145,7 @@ impl ServerProcess {
             .env("HOME", home.path())
             .env("XDG_CONFIG_HOME", home.path())
             .env("XDG_DATA_HOME", home.path())
-            .env("AWS_ACCESS_KEY_ID", KEY_ID)
+            .env("AWS_ACCESS_KEY_ID", SERVER_KEY_ID)
             .env("AWS_SECRET_ACCESS_KEY", SECRET)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -194,12 +202,21 @@ async fn test_object_store_server_header_names_the_store_and_a_fetch_brings_in_a
 
     let page = server.page().await.expect("page");
     assert!(page.contains("in sync"), "the header says how the store stands: {page}");
-    let state_writes = bucket
-        .requests()
+    let by_server = |signing: &s3_server::Signing| {
+        signing.authorization.as_deref().is_some_and(|header| header.contains(SERVER_KEY_ID))
+    };
+    let (requests, signings) = (bucket.requests(), bucket.signings());
+    assert_eq!(requests.len(), signings.len());
+    let server_requests: Vec<&String> =
+        requests.iter().zip(&signings).filter(|(_, signing)| by_server(signing)).map(|(request, _)| request).collect();
+    assert!(server_requests.iter().any(|request| request.starts_with("GET ")), "the server did read: {requests:?}");
+    // A fetch takes the branch lock, and the first write probes the conditions; nothing else is written.
+    let unexpected: Vec<&&String> = server_requests
         .iter()
-        .filter(|request| request.starts_with(&format!("PUT /{BUCKET}/models/states/")))
-        .count();
-    assert_eq!(state_writes, 4, "the server pushed nothing: a pointer and a history entry for each of two branches");
+        .filter(|request| !request.starts_with("GET ") && !request.starts_with("HEAD "))
+        .filter(|request| ["probe/", "locks/"].iter().all(|dir| !request.contains(&format!("/{BUCKET}/models/{dir}"))))
+        .collect();
+    assert!(unexpected.is_empty(), "the server pushed nothing: {unexpected:?}");
 }
 
 #[tokio::test]
