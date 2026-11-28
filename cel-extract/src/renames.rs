@@ -46,8 +46,10 @@ impl GitRenames {
     }
 }
 
-impl RenameSource for GitRenames {
-    fn renames(&self, from_rev: &str, to_rev: &str) -> Result<Vec<Rename>, Error> {
+impl GitRenames {
+    /// Every file that differs between the two revisions, renames detected. Fails with
+    /// `InvalidRev` before running git when a revision could be read as an option.
+    pub fn changes(&self, from_rev: &str, to_rev: &str) -> Result<Vec<NameStatus>, Error> {
         // A leading '-' would be read by git as an option.
         for rev in [from_rev, to_rev] {
             if rev.is_empty() || rev.starts_with('-') || rev.chars().any(char::is_control) {
@@ -57,8 +59,14 @@ impl RenameSource for GitRenames {
         let rename_limit = format!("diff.renameLimit={}", self.config.rename_limit);
         let args = ["-c", &rename_limit, "diff", "-M", "--name-status", "-z", "--no-ext-diff", from_rev, to_rev, "--"];
         let stdout = run_git(&self.repo, &args, &self.config)?;
-        let entries = parse_name_status(&stdout)?;
-        Ok(entries
+        parse_name_status(&stdout)
+    }
+}
+
+impl RenameSource for GitRenames {
+    fn renames(&self, from_rev: &str, to_rev: &str) -> Result<Vec<Rename>, Error> {
+        Ok(self
+            .changes(from_rev, to_rev)?
             .into_iter()
             .filter_map(|entry| match entry {
                 NameStatus::Renamed(rename) => Some(rename),

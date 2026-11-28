@@ -25,11 +25,24 @@ const GLOB_CHARS: [char; 4] = ['*', '?', '[', '{'];
 impl Ownership {
     /// Resolves every `(node, ref)` pair against the extraction's modules.
     pub fn build<'a>(extraction: &Extraction, refs: impl IntoIterator<Item = (&'a Id, &'a CodeRef)>) -> Self {
+        Self::build_covering(extraction, std::iter::empty::<String>(), refs)
+    }
+
+    /// Like [`Ownership::build`], and also resolves `extra_paths`: files the extractor does not
+    /// turn into modules (markdown a node describes, configuration) whose owners a caller still
+    /// wants. They are matched like modules and show up in [`Ownership::unowned`] when no ref
+    /// reaches them.
+    pub fn build_covering<'a>(
+        extraction: &Extraction,
+        extra_paths: impl IntoIterator<Item = String>,
+        refs: impl IntoIterator<Item = (&'a Id, &'a CodeRef)>,
+    ) -> Self {
+        let universe: BTreeSet<String> = extraction.modules.iter().cloned().chain(extra_paths).collect();
         let mut owners: BTreeMap<String, BTreeSet<Id>> =
-            extraction.modules.iter().map(|m| (m.clone(), BTreeSet::new())).collect();
+            universe.iter().map(|p| (p.clone(), BTreeSet::new())).collect();
         for (node, code_ref) in refs {
-            for module in modules_named(extraction, &code_ref.path) {
-                if let Some(set) = owners.get_mut(&module) {
+            for path in paths_named(&universe, &extraction.sources, &code_ref.path) {
+                if let Some(set) = owners.get_mut(&path) {
                     set.insert(node.clone());
                 }
             }
@@ -49,16 +62,17 @@ impl Ownership {
     }
 }
 
-/// The modules a ref path names, in the order the extraction lists them.
-fn modules_named(extraction: &Extraction, path: &str) -> Vec<String> {
+/// The members of `universe` a ref path names: the path itself, the module owning that source
+/// file, the members under that directory, or the members a glob matches.
+fn paths_named(universe: &BTreeSet<String>, sources: &BTreeMap<String, String>, path: &str) -> Vec<String> {
     let path = path.trim_end_matches('/');
     if path.is_empty() {
         return Vec::new();
     }
-    if extraction.modules.iter().any(|m| m == path) {
+    if universe.contains(path) {
         return vec![path.to_string()];
     }
-    if let Some(owner) = extraction.sources.get(path) {
+    if let Some(owner) = sources.get(path) {
         return vec![owner.clone()];
     }
     if path.contains(GLOB_CHARS) {
@@ -66,10 +80,10 @@ fn modules_named(extraction: &Extraction, path: &str) -> Vec<String> {
             return Vec::new();
         };
         let matcher = glob.compile_matcher();
-        return extraction.modules.iter().filter(|m| matcher.is_match(m.as_str())).cloned().collect();
+        return universe.iter().filter(|m| matcher.is_match(m.as_str())).cloned().collect();
     }
     let prefix = format!("{path}/");
-    extraction.modules.iter().filter(|m| m.starts_with(&prefix)).cloned().collect()
+    universe.iter().filter(|m| m.starts_with(&prefix)).cloned().collect()
 }
 
 #[cfg(test)]
@@ -169,6 +183,17 @@ mod tests {
         let r = code_ref("src", "");
         let ownership = Ownership::build(&ex, [(&node, &r)]);
         assert_eq!(unowned(&ownership), ["srcx/b.ts"]);
+    }
+
+    #[test]
+    fn test_ownership_covering_resolves_files_that_are_not_modules() {
+        let ex = extraction(&["src/a.ts"], &[]);
+        let node = id("n");
+        let doc = code_ref("docs", "");
+        let extra = ["docs/guide.md".to_string(), "Cargo.lock".to_string()];
+        let ownership = Ownership::build_covering(&ex, extra, [(&node, &doc)]);
+        assert_eq!(ownership.owners_of("docs/guide.md").collect::<Vec<_>>(), [&node]);
+        assert_eq!(unowned(&ownership), ["Cargo.lock", "src/a.ts"]);
     }
 
     #[test]
