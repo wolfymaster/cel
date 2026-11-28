@@ -76,7 +76,8 @@ impl SymbolEdit {
         }
     }
 
-    fn label(&self) -> String {
+    /// `~ name 3-8 (edited 5)`: what happened to the symbol, where it sits and which of its lines changed.
+    pub fn label(&self) -> String {
         let head = match &self.change {
             SymbolChangeKind::Added => format!("+ {}", self.name),
             SymbolChangeKind::Removed => format!("- {}", self.name),
@@ -117,7 +118,8 @@ pub struct FileChange {
 }
 
 impl FileChange {
-    fn label(&self) -> String {
+    /// `M path`, `R old -> new` or `A path (nearby)`: the status letter git uses and where the file is.
+    pub fn label(&self) -> String {
         let near = if self.home { " (nearby)" } else { "" };
         match &self.from {
             Some(from) => format!("{} {from} -> {}{near}", self.status.letter(), self.path),
@@ -125,14 +127,17 @@ impl FileChange {
         }
     }
 
-    /// The file line, its changed line ranges, then one indented line per changed symbol.
+    /// What changed inside the file, one line each: the changed line ranges, then every symbol.
+    pub fn detail_lines(&self) -> Vec<String> {
+        let lines = (!self.hunks.is_empty()).then(|| format!("lines {}", hunks_label(&self.hunks)));
+        lines.into_iter().chain(self.symbols.iter().map(SymbolEdit::label)).collect()
+    }
+
+    /// The file line followed by its detail lines, indented.
     fn render(&self, text: &mut String) {
         let _ = writeln!(text, "  {}", self.label());
-        if !self.hunks.is_empty() {
-            let _ = writeln!(text, "      lines {}", hunks_label(&self.hunks));
-        }
-        for symbol in &self.symbols {
-            let _ = writeln!(text, "      {}", symbol.label());
+        for line in self.detail_lines() {
+            let _ = writeln!(text, "      {line}");
         }
     }
 
