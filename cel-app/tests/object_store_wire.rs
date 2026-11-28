@@ -464,6 +464,17 @@ fn test_wire_the_probe_passes_when_an_answer_is_lost() {
 }
 
 #[test]
+fn test_wire_a_policy_without_delete_on_the_probe_still_lets_the_first_write_through() {
+    let rig = rig();
+    rig.server.fail_deletes("models/probe/", 403);
+    created(rig.bucket.create("a", b"1").unwrap());
+    let keys = rig.server.keys();
+    assert!(keys.iter().any(|key| key.starts_with("models/probe/")), "the scratch object stays: {keys:?}");
+    created(rig.bucket.create("b", b"2").unwrap());
+    assert!(rig.server.object("models/b").is_some());
+}
+
+#[test]
 fn test_wire_every_request_is_signed_with_the_key_and_the_session_token() {
     let rig = rig();
     created(rig.bucket.create("k", b"v").unwrap());

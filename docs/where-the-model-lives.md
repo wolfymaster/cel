@@ -199,13 +199,13 @@ Shared remote storage without a git repository: the model lives in a bucket, and
 ### What the key may do
 
 cel lists, reads and writes objects under the prefix you choose. It never deletes anything from the
-model; the one exception is a short-lived test object under `probe/`, which cel writes and removes
+model; the one exception is a short-lived test object under `probe/`, which cel writes and, when it may, removes
 the first time it writes to a bucket, to check that the service honours conditional writes. So the
 policy allows:
 
 - listing the bucket, limited to your prefix;
 - reading and writing objects under the prefix;
-- deleting objects under `<prefix>/probe/` only.
+- optionally, deleting objects under `<prefix>/probe/` only.
 
 A policy for AWS S3 (replace `my-bucket` and `models/team-a`; with no prefix, drop the `Condition`
 and the `/models/team-a` part of the resources):
@@ -234,8 +234,8 @@ and the `/models/team-a` part of the resources):
 }
 ```
 
-Without the delete, the first push stops with an authentication error, because cel cannot clean up its
-test object and will not write on a service it could not test. MinIO accepts the same kind of policy.
+The delete statement is optional. Without it cel still writes, and one small test object is left under
+`probe/` each time a cel process writes to the bucket for the first time; remove them whenever you like. MinIO accepts the same kind of policy.
 R2 manages access with API tokens instead: give the token read and write access to this bucket
 (R2's own permission model decides whether it can be narrowed further).
 

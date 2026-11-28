@@ -50,7 +50,7 @@ states/<branch>.json                                       the pointer: the curr
 states/<branch>/<lineage>-<serial>.json                    one immutable state per saved version: the history a merge reads its base from
 locks/<branch>.json                                        the lock on a branch
 records/<kind>/<layer>/v<20 digits>/record.json            one immutable version of a layer record
-probe/<token>                                              scratch object of the conditions probe, removed right after
+probe/<token>                                              scratch object of the conditions probe, removed right after when the policy allows
 ```
 
 `<kind>` in a record key is `layers` for a branch layer's record and `drafts` for a draft's.
@@ -195,11 +195,14 @@ time), with six requests:
 3. replace it with `If-Match` on an ETag it does not have (must be refused);
 4. read it back (must still have the ETag of step 1);
 5. replace it with `If-Match` on its real ETag (must succeed);
-6. delete it.
+6. delete it (best effort, see below).
 
 Any other outcome is `ConditionsIgnored` and nothing is written. A server that answers `501` or
-"not supported" to a conditional write is the same error. The `DELETE` is the one a bucket policy
-must allow on `probe/*`; if the delete fails (`403`), the probe fails, and so does the first write.
+"not supported" to a conditional write is the same error. The `DELETE` is optional: a bucket policy
+may allow it on `probe/*`, and when it is refused (`401`/`403`) the probe still passes, because the
+conditions were honoured, and the scratch object stays. Without the delete one small `probe/` object
+is left per client process that writes. Any other failure of the delete (an unavailable server) fails
+the probe, and so the first write.
 Reads, listings and local commands never probe.
 
 ### Lost answers

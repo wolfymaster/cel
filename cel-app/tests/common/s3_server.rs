@@ -43,6 +43,7 @@ struct Stored {
 struct Faults {
     next: Option<(u16, usize)>,
     by_prefix: Vec<(String, u16)>,
+    delete_by_prefix: Vec<(String, u16)>,
     ignore_conditions: bool,
     missing_if_match_status: Option<u16>,
     delay: Duration,
@@ -179,6 +180,11 @@ impl S3Server {
         self.shared.lock().faults.by_prefix.push((key_prefix.to_owned(), status));
     }
 
+    /// Answers every `DELETE` on a key starting with `key_prefix` with `status`; other methods pass.
+    pub fn fail_deletes(&self, key_prefix: &str, status: u16) {
+        self.shared.lock().faults.delete_by_prefix.push((key_prefix.to_owned(), status));
+    }
+
     /// Applies the next successful write to a key starting with `key_prefix`, then answers 500: the
     /// write landed and the client never learns it.
     pub fn lose_next_answer(&self, key_prefix: &str) {
@@ -304,6 +310,12 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         let delay = state.faults.delay;
         let by_prefix =
             state.faults.by_prefix.iter().find(|(prefix, _)| subject.starts_with(prefix)).map(|(_, status)| *status);
+        let by_prefix = by_prefix.or_else(|| {
+            (parts.method == Method::DELETE)
+                .then(|| state.faults.delete_by_prefix.iter().find(|(prefix, _)| subject.starts_with(prefix)))
+                .flatten()
+                .map(|(_, status)| *status)
+        });
         let next = match state.faults.next {
             Some((status, times)) if times > 0 => {
                 state.faults.next = Some((status, times - 1));

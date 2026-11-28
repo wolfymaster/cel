@@ -347,8 +347,9 @@ impl Bucket {
     /// Checks that the server honours `If-None-Match: *` and `If-Match`, once per client: it
     /// creates `probe/<token>`, creates it again (must be refused), replaces it against an ETag
     /// it does not have (must be refused), reads it (must be untouched), replaces it against its
-    /// real ETag (must succeed) and removes it: six requests, the first time only. A server that
-    /// accepts a write it should refuse would let two writers both win, and one that refuses a
+    /// real ETag (must succeed) and removes it: six requests, the first time only. A refused removal
+    /// (`StoreAuth`, `StoreRefused`) leaves the scratch object behind and does not fail the probe.
+    /// A server that accepts a write it should refuse would let two writers both win, and one that refuses a
     /// matching `If-Match` could never update anything, so `ConditionsIgnored` is returned and
     /// nothing may be written.
     pub fn probe(&self) -> Result<(), Error> {
@@ -361,7 +362,12 @@ impl Bucket {
         // The probe's verdict matters more than whether its leftover object could be removed.
         let cleanup = self.remove(&key);
         outcome?;
-        cleanup?;
+        // A policy that withholds `DELETE` leaves one scratch object behind; the conditions were
+        // honoured all the same, and stores never delete otherwise.
+        match cleanup {
+            Ok(()) | Err(Error::StoreAuth { .. } | Error::StoreRefused { .. }) => {}
+            Err(e) => return Err(e),
+        }
         *honoured = true;
         Ok(())
     }

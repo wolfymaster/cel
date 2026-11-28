@@ -138,7 +138,7 @@ the options of the location (`endpoint`, `region`, `path_style`, `allow_http`, `
   cel (see [Locks](#locks)).
 - **Conditional writes.** A push is safe because the bucket refuses a write whose condition fails.
   The first time it writes, cel checks that the service really does (a short test object under
-  `probe/`, which it deletes) and refuses a service that ignores the conditions, so no write is
+  `probe/`, which it deletes when the bucket allows) and refuses a service that ignores the conditions, so no write is
   made.
 - **Credentials** come from the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and the
   other variables listed in the protocol), never from a spec or a config file. The client is built
