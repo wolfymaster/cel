@@ -149,6 +149,17 @@ fn test_check_unowned_module_warns_for_code_no_node_covers() {
 }
 
 #[test]
+fn test_check_a_file_beside_a_covered_one_has_a_home_and_is_not_flagged() {
+    let repo = repo_with_sources();
+    repo.write("src/b.ts", "export const B = 1;\n").write("src/deep/c.ts", "export const C = 1;\n");
+    repo.node("n1", "module", None, &[("src/a.ts", "login")]);
+    repo.commit("model");
+    let run = repo.cel(&["check", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert_eq!(unowned_subjects(&run), ["lib"], "src/b.ts and src/deep/c.ts sit under src/a.ts: {}", run.stdout);
+}
+
+#[test]
 fn test_check_unowned_module_respects_the_manifest_extract_scope() {
     let repo = repo_with_sources();
     repo.node("n1", "module", None, &[("src/a.ts", "")]);

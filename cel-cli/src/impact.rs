@@ -114,13 +114,18 @@ pub struct FileChange {
     /// contents git does not diff.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hunks: Vec<Hunk>,
+    /// No node's refs name this file; it is listed under the nodes nearest to it, which anchor
+    /// in the closest enclosing directory that has any.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
 }
 
 impl FileChange {
     fn label(&self) -> String {
+        let near = if self.home { " (nearby)" } else { "" };
         match &self.from {
-            Some(from) => format!("{} {from} -> {}", self.status.letter(), self.path),
-            None => format!("{} {}", self.status.letter(), self.path),
+            Some(from) => format!("{} {from} -> {}{near}", self.status.letter(), self.path),
+            None => format!("{} {}{near}", self.status.letter(), self.path),
         }
     }
 
@@ -166,7 +171,8 @@ fn hunks_label(hunks: &[Hunk]) -> String {
 
 impl From<NameStatus> for FileChange {
     fn from(status: NameStatus) -> Self {
-        let plain = |path, status| FileChange { path, status, from: None, symbols: Vec::new(), hunks: Vec::new() };
+        let plain =
+            |path, status| FileChange { path, status, from: None, symbols: Vec::new(), hunks: Vec::new(), home: false };
         match status {
             NameStatus::Added(path) => plain(path, ChangeStatus::Added),
             NameStatus::Modified(path) => plain(path, ChangeStatus::Modified),
@@ -178,6 +184,7 @@ impl From<NameStatus> for FileChange {
                 from: Some(rename.from),
                 symbols: Vec::new(),
                 hunks: Vec::new(),
+                home: false,
             },
             NameStatus::Copied { from, to, .. } => FileChange {
                 path: to,
@@ -185,6 +192,7 @@ impl From<NameStatus> for FileChange {
                 from: Some(from),
                 symbols: Vec::new(),
                 hunks: Vec::new(),
+                home: false,
             },
         }
     }
@@ -252,6 +260,10 @@ impl Side {
     fn owners(&self, path: &str) -> Vec<Id> {
         self.ownership.owners_of(path).cloned().collect()
     }
+
+    fn home(&self, path: &str) -> Vec<Id> {
+        self.ownership.home_of(path)
+    }
 }
 
 /// The model committed at a revision, with what its manifest says about scope and the base.
@@ -308,27 +320,39 @@ pub fn impact_revisions(
     let mut touched: BTreeMap<Id, Vec<FileChange>> = BTreeMap::new();
     let mut unmapped: Vec<FileChange> = Vec::new();
     let mut base_names: BTreeMap<Id, String> = BTreeMap::new();
-    for change in &changes {
-        let mut owners = match change.status {
-            ChangeStatus::Deleted => Vec::new(),
-            _ => head_side.owners(&change.path),
+    // Who a change belongs to, best claim first: a node naming the file in the head, one naming it
+    // in the base (a deleted file, where a renamed one came from), then the nodes nearest to it in
+    // the head and in the base.
+    let deleted = |change: &FileChange| change.status == ChangeStatus::Deleted;
+    let attribute = |change: &FileChange| -> (Vec<Id>, bool) {
+        let in_head = |lookup: &dyn Fn(&Side, &str) -> Vec<Id>| match deleted(change) {
+            true => Vec::new(),
+            false => lookup(&head_side, &change.path),
         };
-        if owners.is_empty() {
-            owners = change.base_path().map(|path| base_side.owners(path)).unwrap_or_default();
-            for owner in &owners {
-                if let Some(node) = base_model.nodes.get(owner) {
-                    base_names.entry(owner.clone()).or_insert_with(|| node.name.clone());
-                }
-            }
+        let in_base = |lookup: &dyn Fn(&Side, &str) -> Vec<Id>| {
+            change.base_path().map(|path| lookup(&base_side, path)).unwrap_or_default()
+        };
+        let direct = [in_head(&Side::owners), in_base(&Side::owners)];
+        if let Some(owners) = direct.into_iter().find(|owners| !owners.is_empty()) {
+            return (owners, false);
         }
+        let near = [in_head(&Side::home), in_base(&Side::home)];
+        (near.into_iter().find(|owners| !owners.is_empty()).unwrap_or_default(), true)
+    };
+    for change in &changes {
+        let (owners, home) = attribute(change);
         if owners.is_empty() {
             if scope.allows(&change.path) {
                 unmapped.push(change.clone());
             }
             continue;
         }
+        let file = FileChange { home, ..change.clone() };
         for owner in owners {
-            touched.entry(owner).or_default().push(change.clone());
+            if let Some(node) = base_model.nodes.get(&owner) {
+                base_names.entry(owner.clone()).or_insert_with(|| node.name.clone());
+            }
+            touched.entry(owner).or_default().push(file.clone());
         }
     }
 

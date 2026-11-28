@@ -50,10 +50,12 @@ itself is rejected. Without a config file, `curate` exits 2 naming the file it l
 
 - `check [--json]`: format, vocabulary, container bounds, invariant rules and code references at
   `HEAD`.
-  It also warns about every extracted module inside the manifest's `extract` scope that no
-  node's code refs cover (rule `unowned-module`), so code the model forgot to mention shows up. A
-  ref covers a module when it names the file, a directory above it or a glob matching it,
-  whatever symbol it carries; exclude what should not be described in `extract.exclude`.
+  It also warns about every extracted module inside the manifest's `extract` scope that the
+  model has no place for (rule `unowned-module`). A ref covers a module when it names the file, a
+  directory above it or a glob matching it, whatever symbol it carries. A module no ref covers
+  still has a home, the nodes whose refs sit in the closest enclosing directory that has any
+  (refs to files at the repository root do not count), and is not reported; only a module with
+  neither is. Exclude what should not be described in `extract.exclude`.
 - `check --ci`: on top of that, every file in `.cel/` must be exactly what cel itself would write
   (sorted keys, two-space indent, a final newline), so a hand edit or a stray reformat fails and
   names the file (rule `not-canonical`). It works from the checked-out files only and never
@@ -69,8 +71,9 @@ itself is rejected. Without a config file, `curate` exits 2 naming the file it l
 - `impact REF [REF] [--json]`: the nodes a code change touches. Each file that differs between
   the two refs (one ref: against the default branch) is looked up in the model at the newer ref
   through the same coverage rule as `unowned-module`; a deleted file, or the old path of a renamed
-  one, is looked up in the model at the older ref. Changed files inside the `extract` scope that
-  no node covers are listed as unmapped. Under each file it lists the changed line ranges (one
+  one, is looked up in the model at the older ref. A file no node names is listed under its home
+  nodes and marked `(nearby)`. Changed files inside the `extract` scope with no home at all are
+  listed as unmapped. Under each file it lists the changed line ranges (one
   `git diff` per file; `del 12-14` marks lines that were removed outright, and a file that only
   moved has none) and the symbols whose declaration
   was added, removed, changed or renamed, each with the lines it spans and, for an edited symbol,

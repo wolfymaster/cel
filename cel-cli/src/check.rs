@@ -65,7 +65,8 @@ pub enum RuleId {
     CodeRefUnresolved,
     /// Code refs that could not be checked at all.
     CodeRefsUnchecked,
-    /// An extracted module, in the manifest's extract scope, that no node's code refs reach.
+    /// An extracted module, in the manifest's extract scope, that no node's code refs reach and
+    /// no node's refs sit above: the diagram has no home for it.
     UnownedModule,
     /// A `.cel/` file that differs from what the canonical serializer writes (`--ci` only).
     NotCanonical,
@@ -422,14 +423,14 @@ pub(crate) fn unowned_module_issues(
     let scoped_packages: BTreeSet<&str> =
         extraction.sources.iter().filter(|(file, _)| scope.allows(file)).map(|(_, module)| module.as_str()).collect();
     Ok(ownership
-        .unowned()
+        .homeless()
         .filter(|module| scope.allows(module) || scoped_packages.contains(module))
         .map(|module| {
             issue(
                 RuleId::UnownedModule,
                 Severity::Warning,
                 Some(module.to_string()),
-                format!("no node's code refs cover {module}"),
+                format!("no node's code refs cover {module} or sit in a directory above it"),
             )
         })
         .collect())

@@ -7,7 +7,9 @@ const BILLING: &str =
     "export function charge(cents: number): number {\n  return cents * 2;\n}\nexport const FEE = 3;\n";
 
 /// `main` holds the model and the code; `feat` edits, adds, renames and deletes files without
-/// touching the model, so every owner comes from the unchanged node refs.
+/// touching the model, so every owner comes from the unchanged node refs. `src/misc.ts` and
+/// `src/new.ts` are named by no node but sit in `src` beside files that are; `ops/tool.ts` has no
+/// node anywhere near it.
 fn repo_with_a_feature_branch() -> Fixture {
     let repo = Fixture::new();
     repo.write("src/auth.ts", "export function login(): void {}\n")
@@ -15,6 +17,7 @@ fn repo_with_a_feature_branch() -> Fixture {
         .write("src/legacy.ts", "export const OLD = 1;\n")
         .write("src/misc.ts", "export const M = 1;\n")
         .write("docs/guide.md", "# Guide\n")
+        .write("ops/tool.ts", "export const T = 1;\n")
         .write("notes.txt", "scratch\n");
     repo.commit("code");
     repo.init_cel();
@@ -28,6 +31,7 @@ fn repo_with_a_feature_branch() -> Fixture {
         .write("src/new.ts", "export const N = 1;\n")
         .write("src/misc.ts", "export const M = 2;\n")
         .write("docs/guide.md", "# Guide\n\nMore.\n")
+        .write("ops/tool.ts", "export const T = 2;\n")
         .write("notes.txt", "scratch 2\n");
     std::fs::remove_file(repo.path().join("src/legacy.ts")).unwrap();
     repo.git(&["mv", "src/billing.ts", "src/payments.ts"]);
@@ -40,9 +44,13 @@ fn files(node: &Value) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| match f["from"].as_str() {
-            Some(from) => format!("{} {from} -> {}", f["status"].as_str().unwrap(), f["path"].as_str().unwrap()),
-            None => format!("{} {}", f["status"].as_str().unwrap(), f["path"].as_str().unwrap()),
+        .map(|f| {
+            let near = if f["home"] == true { " (nearby)" } else { "" };
+            let (status, path) = (f["status"].as_str().unwrap(), f["path"].as_str().unwrap());
+            match f["from"].as_str() {
+                Some(from) => format!("{status} {from} -> {path}{near}"),
+                None => format!("{status} {path}{near}"),
+            }
         })
         .collect()
 }
@@ -57,17 +65,24 @@ fn test_impact_maps_changed_files_to_nodes_and_lists_the_unmapped() {
     let nodes: Vec<(String, Vec<String>)> =
         got["nodes"].as_array().unwrap().iter().map(|n| (n["node"].as_str().unwrap().to_string(), files(n))).collect();
     let want: Vec<(String, Vec<String>)> = [
-        ("node:auth", vec!["modified src/auth.ts"]),
-        ("node:billing", vec!["renamed src/billing.ts -> src/payments.ts"]),
+        ("node:auth", vec!["modified src/auth.ts", "modified src/misc.ts (nearby)", "added src/new.ts (nearby)"]),
+        (
+            "node:billing",
+            vec![
+                "modified src/misc.ts (nearby)",
+                "added src/new.ts (nearby)",
+                "renamed src/billing.ts -> src/payments.ts",
+            ],
+        ),
         ("node:docs", vec!["modified docs/guide.md"]),
-        ("node:legacy", vec!["deleted src/legacy.ts"]),
+        ("node:legacy", vec!["deleted src/legacy.ts", "modified src/misc.ts (nearby)", "added src/new.ts (nearby)"]),
     ]
     .into_iter()
     .map(|(node, files)| (node.to_string(), files.into_iter().map(String::from).collect()))
     .collect();
     assert_eq!(nodes, want, "{}", run.stdout);
     let unmapped: Vec<&str> = got["unmapped"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
-    assert_eq!(unmapped, ["src/misc.ts", "src/new.ts"], "notes.txt is outside the extract scope: {}", run.stdout);
+    assert_eq!(unmapped, ["ops/tool.ts"], "notes.txt is outside the extract scope: {}", run.stdout);
 }
 
 #[test]
@@ -95,13 +110,14 @@ fn test_impact_text_names_nodes_files_and_unmapped_files() {
     let run = repo.cel(&["impact", "main", "feat"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     for line in [
-        "main..feat: 4 nodes touched, 2 unmapped files",
+        "main..feat: 4 nodes touched, 1 unmapped files",
         "node:auth",
         "  M src/auth.ts",
+        "  M src/misc.ts (nearby)",
         "  R src/billing.ts -> src/payments.ts",
         "  D src/legacy.ts",
         "unmapped (no node covers these):",
-        "  A src/new.ts",
+        "  M ops/tool.ts",
     ] {
         assert!(run.stdout.contains(line), "missing {line:?} in:\n{}", run.stdout);
     }
@@ -146,6 +162,7 @@ fn test_impact_lists_the_symbols_that_changed_in_each_file() {
         ("src/legacy.ts", vec!["removed OLD"]),
         ("src/misc.ts", vec!["changed M"]),
         ("src/new.ts", vec!["added N"]),
+        ("ops/tool.ts", vec!["changed T"]),
     ]
     .into_iter()
     .map(|(path, symbols)| (path.to_string(), symbols.into_iter().map(String::from).collect()))
@@ -186,6 +203,7 @@ fn test_impact_lists_the_changed_line_ranges_of_each_file() {
         ("src/legacy.ts", vec!["1,1>0,0"]),
         ("src/misc.ts", vec!["1,1>1,1"]),
         ("src/new.ts", vec!["0,0>1,1"]),
+        ("ops/tool.ts", vec!["1,1>1,1"]),
     ]
     .into_iter()
     .map(|(path, hunks)| (path.to_string(), hunks.into_iter().map(String::from).collect()))
@@ -208,7 +226,7 @@ fn test_impact_paths_with_glob_characters_are_literal() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     let got = run.json();
     assert_eq!(hunks_by_path(&got).get("src/[id].ts"), Some(&vec!["1,1>1,1".to_string()]), "{}", run.stdout);
-    assert_eq!(got["nodes"][0]["files"].as_array().unwrap().len(), 1, "{}", run.stdout);
+    assert_eq!(files(&got["nodes"][0]), ["modified src/[id].ts", "modified src/i.ts (nearby)"], "{}", run.stdout);
 }
 
 #[test]
@@ -231,7 +249,7 @@ fn test_impact_text_shows_symbols_under_their_file() {
     for block in [
         "  M src/auth.ts\n      lines 1\n      ~ login 1 (edited 1)\n",
         "  D src/legacy.ts\n      lines del 1\n      - OLD 1\n",
-        "  A src/new.ts\n      lines 1\n      + N 1\n",
+        "  A src/new.ts (nearby)\n      lines 1\n      + N 1\n",
     ] {
         assert!(run.stdout.contains(block), "missing {block:?} in:\n{}", run.stdout);
     }
