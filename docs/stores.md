@@ -167,6 +167,53 @@ or `store` (the store's own place from the table above). `git` is accepted as an
 reach teammates when `canvas push` sends them (see below); with in-repo, push the refs yourself with
 `git push origin 'refs/canvas/layers/*' 'refs/canvas/drafts/*'`.
 
+#### The record file
+
+A record is `record.json` (canonical JSON, schema `canvas.layer-record`) plus, when the layer has
+one, its spec. Fields: `schema`, `version`, `name`, `origin` (`branch` or `draft`), `state`,
+`spec_base`, `created_at`, `updated_at`, `record_version` (the optimistic-lock counter), `changes`
+(the layer's structural diff against the base), and the narration fields below.
+
+`version` is the format version. A record without narration is version 1 and is written exactly
+as it always was. A record with a description or annotations is version 2; a build that only knows
+version 1 reports such a record as unsupported instead of reading it as corrupt. A version 1 record
+that carries narration fields is corrupt. Narration changes neither `updated_at` nor the
+layer's spec.
+
+Narration fields (both omitted when empty):
+
+- `description`: `{text, author, updated_at, changes_digest}`. `changes_digest` is an `xxh3:` digest
+  of the layer's `changes` as written in the record, taken when the text was written. The
+  description is **stale** once the layer's current changes digest differently. The digest is fixed
+  for a record format version; a format change makes every description stale once.
+- `annotations`: a list in the order added, each `{id, anchor, kind, severity, status, status_by,
+  text, author, created_at, updated_at}`. `anchor` is `{"type": "layer"}`, `{"type": "node", "id"}`
+  or `{"type": "edge", "id"}`. `kind` is `gap`, `risk`, `question`, `decision` or `note`;
+  `severity` is `info`, `should` or `must`; `status` is `open`, `resolved` or `dismissed`.
+  `status_by` is omitted until the status first changes; `updated_at` moves with it. Ids are unique
+  within the layer.
+
+An annotation is **orphaned** when its element anchor names an element that is in neither the base
+model nor the layer's branch model. This is computed when the narration is read and is never stored;
+a node the layer removes is not orphaned, because the base still has it.
+
+Limits when an agent writes (`NarrationLimits` in the app configuration; defaults): description
+16 KiB, annotation text 4 KiB, 500 annotations per layer, author 64 characters, and 3 attempts for
+a write that loses a race with a structural write of the same layer. Text must not be blank and may
+not contain control characters other than newline and tab; an author is one line.
+
+A record is read from a store anyone may have pushed to, so reading checks it again: the same content
+rules, unique annotation ids, and hard caps well above the write limits (1 MiB per description or
+annotation text, 10,000 annotations, 256 characters per author or `status_by`). A record over a cap
+or breaking a rule is corrupt and named as such, so a layer saved under looser limits still loads
+and a hostile record cannot make a reader allocate without bound.
+
+Narration travels with the rest of the record: `canvas export` and `canvas import` copy whole
+records, so it moves between stores, and importing a record that differs from the stored one only by
+its narration is refused without `--replace`. Push, pull and fetch send and bring in whole records
+too; a record both sides changed is kept as each side has it and never merged, so two people's
+annotations on one layer are not combined.
+
 ## What a stored model carries
 
 Stores other than in-repo keep a small amount of metadata with each version of each branch's model:

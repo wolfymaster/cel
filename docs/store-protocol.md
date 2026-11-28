@@ -163,6 +163,9 @@ embedded:
 }
 ```
 
+The other fields, including `version` 1 or 2 and the optional `description` and `annotations` of a
+narrated record, are described under [Layer records](stores.md#layer-records) in the stores guide.
+
 The spec is an ordinary object, `objects/<sha256>`, uploaded first and idempotently, so writing a
 record is one conditional write: a writer based on version `n` creates `v<n+1>/record.json` with
 `If-None-Match: *`. A `412` means another writer won, and the loser sees the stale-record error. A
