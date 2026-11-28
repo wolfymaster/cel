@@ -123,6 +123,13 @@ mod tests {
     }
 
     #[test]
+    fn test_next_separate_entropy_at_one_instant_never_collides() {
+        let (mut first, _) = generator(1_469_918_176_385, CountingEntropy(0));
+        let (mut second, _) = generator(1_469_918_176_385, CountingEntropy(1));
+        assert_ne!(next_str(&mut first), next_str(&mut second));
+    }
+
+    #[test]
     fn test_next_later_millisecond_draws_fresh_entropy() {
         let (mut generator, time) = generator(1_469_918_176_385, CountingEntropy(0));
         let first = next_str(&mut generator);
