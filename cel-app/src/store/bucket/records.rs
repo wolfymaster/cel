@@ -6,10 +6,20 @@
 //! ```
 //!
 //! `<kind>` is `layers` for a branch layer's record and `drafts` for a draft's, `<layer>` the
-//! layer name with `/` as `%2F`. A writer based on the highest version `n` creates `v<n+1>` with
+//! layer name with `/` as `%2F`, and `<n>` the version as exactly 20 digits (`v00000000000000000003`),
+//! so that the lexical order of the keys is the numeric order of the versions; a key with any
+//! other width is not a record. A writer based on the highest version `n` creates `v<n+1>` with
 //! `If-None-Match`; one that finds it taken lost the race and sends nothing, and its record is
 //! merged with the winner's after the next fetch. A removal is a version too (a tombstone), so a
 //! record that was removed is never mistaken for one that was never there.
+//!
+//! Every fetch lists all of `records/` recursively, so its cost grows with the number of versions
+//! ever written until an operator prunes old versions. Only the newest version of each record is
+//! ever read.
+//!
+//! Only a draft's removal is sent. A branch layer's record is retired locally by the watcher when
+//! its branch goes away, which is one developer's housekeeping and not a decision about the
+//! teammates' copies: the bucket keeps its record as the seed of any branch layer started from it.
 //!
 //! The version numbers of the bucket and of the local `FileLayerStore` are independent counters.
 //! What ties a local record to the bucket is its `Mark`: the bucket version it last matched, the
@@ -42,19 +52,22 @@ use crate::store::remote::{DivergedReason, RecordNote, RecordStanding, RecordsAd
 const RECORDS_DIR: &str = "records/";
 const RECORD_FILE: &str = "record.json";
 const VERSION_PREFIX: &str = "v";
+/// `u64::MAX` has 20 digits.
+const VERSION_DIGITS: usize = 20;
 
 fn record_key(kind: RecordKind, layer: &str, version: u64) -> String {
-    format!("{RECORDS_DIR}{}/{}/{VERSION_PREFIX}{version}/{RECORD_FILE}", kind.dir(), encode_name(layer))
+    let version = format!("{VERSION_PREFIX}{version:0VERSION_DIGITS$}");
+    format!("{RECORDS_DIR}{}/{}/{version}/{RECORD_FILE}", kind.dir(), encode_name(layer))
 }
 
-/// The record a key like `records/drafts/plan/v3/record.json` names; `None` for any other key.
+/// The record a key like `records/drafts/plan/v00000000000000000003/record.json` names; `None` for any other key.
 fn parse_record_key(key: &str) -> Option<(RecordKind, String, u64)> {
     let mut parts = key.strip_prefix(RECORDS_DIR)?.split('/');
     let kind = RecordKind::from_dir(parts.next()?)?;
     let layer = decode_name(parts.next()?).ok()?;
     let version_part = parts.next()?;
     let version = version_part.strip_prefix(VERSION_PREFIX)?.parse::<u64>().ok().filter(|version| *version > 0)?;
-    let canonical = version_part == format!("{VERSION_PREFIX}{version}");
+    let canonical = version_part == format!("{VERSION_PREFIX}{version:0VERSION_DIGITS$}");
     (canonical && parts.next()? == RECORD_FILE && parts.next().is_none()).then_some((kind, layer, version))
 }
 
@@ -667,26 +680,31 @@ mod tests {
 
     #[test]
     fn test_record_key_round_trips_and_refuses_strangers() {
-        assert_eq!(record_key(RecordKind::Draft, "a/b", 3), "records/drafts/a%2Fb/v3/record.json");
+        assert_eq!(record_key(RecordKind::Draft, "a/b", 3), "records/drafts/a%2Fb/v00000000000000000003/record.json");
         assert_eq!(
-            parse_record_key("records/drafts/a%2Fb/v3/record.json"),
+            parse_record_key("records/drafts/a%2Fb/v00000000000000000003/record.json"),
             Some((RecordKind::Draft, "a/b".to_owned(), 3))
         );
         assert_eq!(
-            parse_record_key("records/layers/plan/v10/record.json"),
-            Some((RecordKind::Layer, "plan".to_owned(), 10))
+            parse_record_key(&record_key(RecordKind::Layer, "plan", u64::MAX)),
+            Some((RecordKind::Layer, "plan".to_owned(), u64::MAX))
         );
         for bad in [
             "records/other/plan/v1/record.json",
             "records/drafts/plan/v0/record.json",
-            "records/drafts/plan/v01/record.json",
+            "records/drafts/plan/v3/record.json",
+            "records/drafts/plan/v0000000000000000003/record.json",
+            "records/drafts/plan/v000000000000000000003/record.json",
+            "records/drafts/plan/v00000000000000000000/record.json",
+            "records/drafts/plan/v0000000000000000000a/record.json",
+            "records/drafts/plan/v+0000000000000000003/record.json",
             "records/drafts/plan/v-1/record.json",
-            "records/drafts/plan/v1/spec.md",
-            "records/drafts/plan/v1/record.json/extra",
-            "records/drafts/plan/v1",
-            "records/drafts/a/b/v1/record.json",
-            "records/drafts/a%2fb/v1/record.json",
-            "records/drafts/.hidden/v1/record.json",
+            "records/drafts/plan/v00000000000000000001/spec.md",
+            "records/drafts/plan/v00000000000000000001/record.json/extra",
+            "records/drafts/plan/v00000000000000000001",
+            "records/drafts/a/b/v00000000000000000001/record.json",
+            "records/drafts/a%2fb/v00000000000000000001/record.json",
+            "records/drafts/.hidden/v00000000000000000001/record.json",
             "states/plan.json",
         ] {
             assert_eq!(parse_record_key(bad), None, "{bad}");

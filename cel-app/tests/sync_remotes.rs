@@ -499,7 +499,7 @@ fn test_remote_layer_records_arrive_after_a_pull() {
         } else {
             a.put_draft("feature", LifecycleState::Drafting);
             a.sync().push(&a.main).expect("push");
-            assert!(bucket_has(&world, "records/drafts/feature/v1/record.json"), "{}", kind.name());
+            assert!(bucket_has(&world, &record_key("drafts", "feature", 1)), "{}", kind.name());
             b.sync().pull(&b.main, false).expect("pull");
             assert_eq!(b.draft_state("feature"), Some(LifecycleState::Drafting), "{}", kind.name());
         }
@@ -777,6 +777,11 @@ fn record_kinds() -> impl Iterator<Item = WorldKind> {
     WorldKind::ALL.into_iter().filter(|kind| kind.shares_records())
 }
 
+/// The key of version `version` of a record, as the object store lays it out.
+fn record_key(kind: &str, layer: &str, version: u64) -> String {
+    format!("records/{kind}/{layer}/v{version:020}/record.json")
+}
+
 /// Whether the object-store `world` holds `key` (relative to its prefix).
 fn bucket_has(world: &World, key: &str) -> bool {
     world.s3().object(&format!("{BUCKET_PREFIX}/{key}")).is_some()
@@ -845,7 +850,7 @@ fn test_remote_a_push_sends_records_even_when_the_model_is_in_sync() {
         if kind.is_git() {
             assert!(git_in(world.bare_path(), &["for-each-ref", "refs/cel/drafts/plan"]).contains("plan"), "{name}");
         } else {
-            assert!(bucket_has(&world, "records/drafts/plan/v1/record.json"), "{name}");
+            assert!(bucket_has(&world, &record_key("drafts", "plan", 1)), "{name}");
         }
 
         let again = a.sync().push(&a.main).expect("push again");
@@ -885,7 +890,7 @@ fn test_remote_a_record_the_remote_dropped_is_not_sent_again() {
             if kind.is_git() {
                 git_in(world.bare_path(), &["for-each-ref", &format!("refs/cel/drafts/{record}")]).contains(record)
             } else {
-                bucket_has(&world, &format!("records/drafts/{record}/v1/record.json"))
+                bucket_has(&world, &record_key("drafts", record, 1))
             }
         };
         a.put_draft("plan", LifecycleState::Drafting);
@@ -1196,9 +1201,8 @@ fn test_remote_an_unreadable_fetched_record_stays_diverged_and_the_others_still_
             let planted = git_in(bare, &["commit-tree", &empty, "-m", "broken"]);
             git_in(bare, &["update-ref", "refs/cel/drafts/bad", &planted]);
         } else {
-            world
-                .s3()
-                .put_object(&format!("{BUCKET_PREFIX}/records/drafts/bad/v1/record.json"), b"{\"not\": \"a record\"}");
+            let key = format!("{BUCKET_PREFIX}/{}", record_key("drafts", "bad", 1));
+            world.s3().put_object(&key, b"{\"not\": \"a record\"}");
         }
 
         let pull = b.sync().pull(&b.main, false).expect("a bad record does not fail the pull");
@@ -1248,15 +1252,15 @@ fn test_remote_two_writers_racing_on_one_record_version_leave_one_winner_and_a_r
         let lost = b_remote.push_records().expect("a lost race is not a failure");
         assert!(lost.pushed.is_empty(), "{name}: {lost:?}");
         assert_eq!(lost.warnings.len(), 1, "{name}: {lost:?}");
-        assert!(bucket_has(&world, "records/drafts/plan/v2/record.json"), "{name}");
-        assert!(!bucket_has(&world, "records/drafts/plan/v3/record.json"), "{name}: the loser wrote nothing");
+        assert!(bucket_has(&world, &record_key("drafts", "plan", 2)), "{name}");
+        assert!(!bucket_has(&world, &record_key("drafts", "plan", 3)), "{name}: the loser wrote nothing");
         assert_eq!(b_remote.record_standing().expect("standing").ahead, ["drafts/plan"], "{name}: still waiting");
 
         // After the next fetch the loser merges with the winner and sends the result above both.
         let pull = b.sync().pull(&b.main, false).expect("pull");
         assert_eq!(pull.records.merged, ["drafts/plan"], "{name}: {pull:?}");
         assert_eq!(b.sync().push(&b.main).expect("push").records_pushed, ["drafts/plan"], "{name}");
-        assert!(bucket_has(&world, "records/drafts/plan/v3/record.json"), "{name}");
+        assert!(bucket_has(&world, &record_key("drafts", "plan", 3)), "{name}");
         a.sync().pull(&a.main, false).expect("pull");
         assert_same_draft(kind, &a, &b, "plan");
         assert_eq!(ids_of(&a.peer.draft("plan").expect("plan")), ["a1", "a2", "b2"], "{name}");
@@ -1270,7 +1274,7 @@ fn test_remote_a_fetched_branch_record_seeds_a_layer_and_is_never_pruned_into_a_
     let branch_record = LayerRecord { origin: LayerOrigin::Branch, ..fresh_record("feat") };
     layers.put(branch_record).expect("a's branch layer");
     a.sync().push(&a.main).expect("push");
-    assert!(bucket_has(&world, "records/layers/feat/v1/record.json"));
+    assert!(bucket_has(&world, &record_key("layers", "feat", 1)));
 
     b.sync().pull(&b.main, false).expect("pull");
     let theirs = b.peer.store.layer_store().expect("layers");
@@ -1285,7 +1289,7 @@ fn test_remote_a_fetched_branch_record_seeds_a_layer_and_is_never_pruned_into_a_
     b.rename("db", "db by b");
     let pushed = b.sync().push(&b.main).expect("push");
     assert!(pushed.records_pushed.is_empty(), "{pushed:?}");
-    assert!(!bucket_has(&world, "records/layers/feat/v2/record.json"), "nothing was removed in the bucket");
+    assert!(!bucket_has(&world, &record_key("layers", "feat", 2)), "nothing was removed in the bucket");
 
     // The watcher on a retires its layer: that is not a removal the bucket is told about.
     layers.remove_branch("feat").expect("retire");
@@ -1293,7 +1297,7 @@ fn test_remote_a_fetched_branch_record_seeds_a_layer_and_is_never_pruned_into_a_
     assert!(again.records.diverged.is_empty(), "{again:?}");
     let sent = a.peer.store.remote().expect("remote").push_records().expect("send");
     assert!(sent.pushed.is_empty() && sent.warnings.is_empty(), "{sent:?}");
-    assert!(!bucket_has(&world, "records/layers/feat/v2/record.json"));
+    assert!(!bucket_has(&world, &record_key("layers", "feat", 2)));
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
