@@ -16,7 +16,8 @@ fn run() -> Result<(), String> {
         return Err(USAGE.to_owned());
     };
     let port: u16 = port.parse().map_err(|_| format!("{port:?} is not a port number; {USAGE}"))?;
-    let server = s3_server::S3Server::start_on(&bucket, port).map_err(|e| format!("cannot start on port {port}: {e}"))?;
+    let server =
+        s3_server::S3Server::start_on(&bucket, port).map_err(|e| format!("cannot start on port {port}: {e}"))?;
     println!("serving bucket {bucket} at {}", server.endpoint());
     loop {
         std::thread::park();
