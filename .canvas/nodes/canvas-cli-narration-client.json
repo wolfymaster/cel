@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-cli/src/narrate.rs",
+      "symbol": "Connection"
+    }
+  ],
+  "contract": "describe, annotate, annotations and annotation resolve, dismiss or reopen: clients of a running server's narration tools over MCP, with exit codes 0, 1 (refused) and 2 (unreachable or bad usage).",
+  "id": "canvas-cli-narration-client",
+  "kind": "module",
+  "name": "Narration client",
+  "parent_id": "canvas-cli-cli",
+  "tags": [
+    "area:cli",
+    "level:2"
+  ]
+}

@@ -9,7 +9,7 @@
       "symbol": "CanvasMcp"
     }
   ],
-  "contract": "The tools, their argument schemas and the lifecycle-aware tool list.",
+  "contract": "The tools, their argument schemas and the lifecycle-aware tool list, including the narration tools set_layer_description, annotate, list_annotations and resolve_annotation, which work on a layer in any state.",
   "id": "canvas-mcp-tool-router",
   "kind": "module",
   "name": "Tool router",

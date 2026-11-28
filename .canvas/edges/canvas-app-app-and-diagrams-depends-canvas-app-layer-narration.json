@@ -1,0 +1,7 @@
+{
+  "from": "canvas-app-app-and-diagrams",
+  "id": "canvas-app-app-and-diagrams-depends-canvas-app-layer-narration",
+  "kind": "depends",
+  "label": "",
+  "to": "canvas-app-layer-narration"
+}

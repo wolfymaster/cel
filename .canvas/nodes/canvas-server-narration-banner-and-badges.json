@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-server/src/narration.rs",
+      "symbol": "banner_html"
+    }
+  ],
+  "contract": "The banner of each toggled layer's description and layer-level annotations, and the severity-coloured count badges on drawn nodes and edges. Agent text is escaped.",
+  "id": "canvas-server-narration-banner-and-badges",
+  "kind": "module",
+  "name": "Narration banner and badges",
+  "parent_id": "canvas-server-server-and-page",
+  "tags": [
+    "area:server",
+    "level:2"
+  ]
+}
