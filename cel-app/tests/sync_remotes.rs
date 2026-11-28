@@ -913,11 +913,30 @@ fn test_remote_a_teammate_push_after_the_fetch_is_a_stale_push_on_a_bucket() {
     b.rename("db", "db by b");
     remote.fetch().expect("fetch");
     let seen = remote.read_remote(&b.main).expect("read").expect("remote model");
-    a.rename("api", "api by a");
-    a.sync().push(&a.main).expect("the teammate's push lands after b's fetch");
 
-    let refused = remote.push(&b.main, &b.model().expect("model"), Some(&seen.revision));
-    assert!(matches!(refused, Err(Error::StalePush { .. })), "{refused:?}");
+    // The teammate's push lands after b's push has fetched and looked at the remote, before it writes.
+    a.rename("api", "api by a");
+    let teammate_store = Arc::clone(&a.peer.store);
+    let teammate_model = a.model().expect("model");
+    let teammate_main = a.main.clone();
+    let teammate_expected = seen.revision.clone();
+    let teammate: Mutex<Option<()>> = Mutex::new(Some(()));
+    let racing = SpyStore::new(Arc::clone(&b.peer.store), move |at| {
+        if matches!(at, ModelAt::Working { .. }) && teammate.lock().expect("lock").take().is_some() {
+            teammate_store
+                .remote()
+                .expect("remote")
+                .push(&teammate_main, &teammate_model, Some(&teammate_expected))
+                .expect("the teammate's push lands");
+        }
+    });
+    let syncer = Syncer::new(&racing, &b.peer.project, &b.peer.services, &b.peer.config, &b.engines, &b.narration, "b");
+
+    let refused = syncer.push(&b.main);
+    assert!(
+        matches!(&refused, Err(Error::StalePush { pulled_serial: Some(_), remote_serial: None })),
+        "the lost race carries the serial b pulled: {refused:?}"
+    );
     let still = remote.read_remote(&b.main).expect("read").expect("remote model");
     assert_eq!(still.revision, seen.revision, "a refused push leaves the cache as it was");
     b.sync().pull(&b.main, false).expect("pull");
