@@ -1,5 +1,6 @@
 //! Combining two records of one layer that both sides advanced.
 
+use std::cmp::Ordering;
 use std::fmt;
 
 use crate::config::NarrationLimits;
@@ -39,9 +40,19 @@ impl fmt::Display for Unmergeable {
     }
 }
 
-/// What `merge_records` made of two diverged records.
+/// What `merge_records` made of two diverged records. Notes are what the narration merge decided,
+/// whichever way the records come out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RecordMerge {
+    /// The fetched record already holds the whole result, so the local ref can move to it.
+    TakeTheirs {
+        notes: Vec<MergeNote>,
+    },
+    /// The local record already holds the whole result, so it stays as it is, without a version
+    /// bump; the histories still have to be joined for it to be sendable.
+    KeepOurs {
+        notes: Vec<MergeNote>,
+    },
     /// Boxed: a record is far larger than a refusal.
     Merged {
         record: Box<LayerRecord>,
@@ -55,16 +66,24 @@ pub(super) enum RecordMerge {
 /// The side whose record was updated last; equal stamps fall back to the text each would store, so
 /// the choice is the same whichever side is `ours`.
 fn newer_side<'a>(ours: &'a LayerRecord, theirs: &'a LayerRecord) -> &'a LayerRecord {
-    let key = |record: &LayerRecord| (record.updated_at, record_to_json(record).ok());
-    if key(ours) >= key(theirs) { ours } else { theirs }
+    match ours.updated_at.cmp(&theirs.updated_at) {
+        Ordering::Greater => ours,
+        Ordering::Less => theirs,
+        Ordering::Equal => {
+            let text = |record: &LayerRecord| record_to_json(record).ok();
+            if text(ours) >= text(theirs) { ours } else { theirs }
+        }
+    }
 }
 
 /// Combines two records of one layer that both moved on from `base` (the last record they share;
-/// `None` when unknown, which makes every difference a change on both sides).
+/// `None` when unknown, which makes every difference in state, changes and spec a change on both
+/// sides, and reads the narration as having had none).
 ///
-/// The merge is commutative. Merging a record with itself returns it unchanged; any other merge is
-/// a new write and gets `version` one past the larger input, so the result is accepted on top of
-/// either side. `created_at` is the earlier, `updated_at` the later.
+/// The merge is commutative. When one side already holds the whole result (compared without
+/// `version`) the answer is that side, `TakeTheirs` before `KeepOurs`, and the larger `version`
+/// wins between two sides that only differ in it; any other merge is a new write and gets `version`
+/// one past the larger input, so the result is accepted on top of either side. `created_at` is the earlier, `updated_at` the later.
 ///
 /// Lifecycle `state` and a draft's `changes` are three-way and refuse when both sides changed them
 /// differently. A branch layer's `changes` and the `spec` with its `spec_base` are derived data the
@@ -112,9 +131,7 @@ pub(super) fn merge_records(
         notes.sort();
     }
 
-    let same_content = LayerRecord { version: theirs.version, ..ours.clone() } == *theirs;
-    let version = if same_content { ours.version.max(theirs.version) } else { ours.version.max(theirs.version) + 1 };
-    let record = LayerRecord {
+    let merged = LayerRecord {
         name: ours.name.clone(),
         origin: ours.origin,
         state,
@@ -124,9 +141,18 @@ pub(super) fn merge_records(
         created_at: ours.created_at.min(theirs.created_at),
         updated_at: ours.updated_at.max(theirs.updated_at),
         narration: narration.narration,
-        version,
+        version: ours.version.max(theirs.version),
     };
-    RecordMerge::Merged { record: Box::new(record), notes }
+    let holds = |side: &LayerRecord| LayerRecord { version: side.version, ..merged.clone() } == *side;
+    match (holds(ours), holds(theirs)) {
+        (true, true) if ours.version > theirs.version => RecordMerge::KeepOurs { notes },
+        (_, true) => RecordMerge::TakeTheirs { notes },
+        (true, false) => RecordMerge::KeepOurs { notes },
+        (false, false) => {
+            let version = merged.version + 1;
+            RecordMerge::Merged { record: Box::new(LayerRecord { version, ..merged }), notes }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -180,14 +206,21 @@ mod tests {
         }
     }
 
-    fn merged(base: Option<&LayerRecord>, ours: &LayerRecord, theirs: &LayerRecord) -> (LayerRecord, Vec<MergeNote>) {
-        let forward = merge_records(base, ours, theirs, &limits());
-        let backward = merge_records(base, theirs, ours, &limits());
-        assert_eq!(forward, backward, "merge must not depend on which side is ours");
-        match forward {
+    /// The record a merge leaves behind, whichever of the two it is.
+    fn resolved(merge: RecordMerge, ours: &LayerRecord, theirs: &LayerRecord) -> (LayerRecord, Vec<MergeNote>) {
+        match merge {
             RecordMerge::Merged { record, notes } => (*record, notes),
+            RecordMerge::TakeTheirs { notes } => (theirs.clone(), notes),
+            RecordMerge::KeepOurs { notes } => (ours.clone(), notes),
             RecordMerge::Unmergeable { reason } => panic!("expected a merge, got: {reason}"),
         }
+    }
+
+    fn merged(base: Option<&LayerRecord>, ours: &LayerRecord, theirs: &LayerRecord) -> (LayerRecord, Vec<MergeNote>) {
+        let forward = resolved(merge_records(base, ours, theirs, &limits()), ours, theirs);
+        let backward = resolved(merge_records(base, theirs, ours, &limits()), theirs, ours);
+        assert_eq!(forward, backward, "merge must not depend on which side is ours");
+        forward
     }
 
     fn refused(base: Option<&LayerRecord>, ours: &LayerRecord, theirs: &LayerRecord) -> Unmergeable {
@@ -195,7 +228,7 @@ mod tests {
         assert_eq!(forward, merge_records(base, theirs, ours, &limits()));
         match forward {
             RecordMerge::Unmergeable { reason } => reason,
-            RecordMerge::Merged { .. } => panic!("expected a refusal"),
+            _ => panic!("expected a refusal"),
         }
     }
 
@@ -226,6 +259,20 @@ mod tests {
     }
 
     #[test]
+    fn test_merge_records_when_one_side_holds_the_result_it_is_kept_without_a_new_write() {
+        let base = record(LayerOrigin::Draft);
+        let mut ours = base.clone();
+        ours.narration.annotations.push(annotation("a", 1));
+        let mut theirs = base.clone();
+        theirs.narration.annotations.push(annotation("b", 2));
+        let (first, _) = merged(Some(&base), &ours, &theirs);
+        assert_eq!(merge_records(Some(&base), &first, &ours, &limits()), RecordMerge::KeepOurs { notes: Vec::new() });
+        assert_eq!(merge_records(Some(&base), &ours, &first, &limits()), RecordMerge::TakeTheirs { notes: Vec::new() });
+        let (again, _) = merged(Some(&base), &first, &ours);
+        assert_eq!(again, first, "no version bump");
+    }
+
+    #[test]
     fn test_merge_records_is_idempotent_on_its_result() {
         let base = record(LayerOrigin::Draft);
         let mut ours = base.clone();
@@ -234,8 +281,7 @@ mod tests {
         theirs.narration.annotations.push(annotation("b", 2));
         let (first, _) = merged(Some(&base), &ours, &theirs);
         let (again, _) = merged(Some(&base), &first, &ours);
-        assert_eq!(again.narration, first.narration);
-        assert_eq!(again.version, first.version + 1);
+        assert_eq!(again, first);
     }
 
     #[test]

@@ -32,6 +32,7 @@ use crate::namespace::{
     CANVAS_DRAFTS_PREFIX, CANVAS_LAYERS_PREFIX, CANVAS_STATE_PREFIX, remote_drafts_prefix, remote_layers_prefix,
     remote_models_prefix,
 };
+use crate::narration::MergeNote;
 use crate::repo::{GitRepo, RefEdit, RefSwap, TreeHash, TreeKind};
 
 const STATE_FILE: &str = "state.json";
@@ -102,6 +103,8 @@ impl Record {
 /// What became of a record both sides changed.
 enum Combined {
     Merged(Vec<RecordNote>),
+    /// The local ref moved to the fetched record, which already held the whole result.
+    Advanced(Vec<RecordNote>),
     /// A write landed on the local ref meanwhile; the next tick starts again from what is there.
     Skipped,
     Left(DivergedReason),
@@ -327,7 +330,15 @@ impl GitModelStore {
             None => None,
         };
         let (merged, notes) = match merge_records(base.as_ref(), &ours, &theirs_record, limits) {
-            RecordMerge::Merged { record, notes } => (record, notes),
+            RecordMerge::TakeTheirs { notes } => {
+                let edit = RefEdit::Set { refname: &record.local_ref, new: theirs, expected: Some(local) };
+                if models.transact(&[edit])? != RefSwap::Done {
+                    return Ok(Combined::Skipped);
+                }
+                return Ok(Combined::Advanced(Self::record_notes(record, notes)));
+            }
+            RecordMerge::KeepOurs { notes } => (ours, notes),
+            RecordMerge::Merged { record, notes } => (*record, notes),
             RecordMerge::Unmergeable { reason } => return Ok(Combined::Left(DivergedReason::Unmergeable(reason))),
         };
         // Sorted, so two stores merging the same pair write the same commit.
@@ -338,7 +349,11 @@ impl GitModelStore {
         if models.transact(&[edit])? != RefSwap::Done {
             return Ok(Combined::Skipped);
         }
-        Ok(Combined::Merged(notes.into_iter().map(|note| RecordNote { record: record.name.clone(), note }).collect()))
+        Ok(Combined::Merged(Self::record_notes(record, notes)))
+    }
+
+    fn record_notes(record: &Record, notes: Vec<MergeNote>) -> Vec<RecordNote> {
+        notes.into_iter().map(|note| RecordNote { record: record.name.clone(), note }).collect()
     }
 
     /// Moves the tracking refs of `sent` to what was pushed and returns their names. A failure to
@@ -516,6 +531,10 @@ impl RemoteState for GitModelStore {
                         Combined::Merged(notes) => {
                             done.notes.extend(notes);
                             done.merged.push(record.name);
+                        }
+                        Combined::Advanced(notes) => {
+                            done.notes.extend(notes);
+                            done.advanced.push(record.name);
                         }
                         Combined::Skipped => {}
                         Combined::Left(reason) => done.diverged.push((record.name, reason)),

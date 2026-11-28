@@ -1259,8 +1259,8 @@ impl<C: Clock> RepoWatcher<C> {
         self.fast_forward_store(report);
     }
 
-    /// Brings in what the store's remote changed where that needs no merge: never merges, never
-    /// writes conflicts, never pushes. Whatever it cannot do (a diverged branch) is left for
+    /// Brings in what the store's remote changed where that needs no model merge: never merges a
+    /// model, never writes conflicts, never pushes. Whatever it cannot do (a diverged branch) is left for
     /// `canvas pull`, and shows in `sync_status`.
     fn fast_forward_store(&mut self, report: &mut RefreshReport) {
         let Some(sync) = &self.sync else {
