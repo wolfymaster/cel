@@ -229,10 +229,42 @@ fn test_impact_text_shows_symbols_under_their_file() {
     let repo = repo_with_a_feature_branch();
     let run = repo.cel(&["impact", "main", "feat"]);
     for block in [
-        "  M src/auth.ts\n      lines 1\n      ~ login\n",
-        "  D src/legacy.ts\n      lines del 1\n      - OLD\n",
-        "  A src/new.ts\n      lines 1\n      + N\n",
+        "  M src/auth.ts\n      lines 1\n      ~ login 1 (edited 1)\n",
+        "  D src/legacy.ts\n      lines del 1\n      - OLD 1\n",
+        "  A src/new.ts\n      lines 1\n      + N 1\n",
     ] {
         assert!(run.stdout.contains(block), "missing {block:?} in:\n{}", run.stdout);
     }
+}
+
+const BIG_BEFORE: &str = "export const A = 1;\n\nexport function big(): number {\n  const a = 1;\n  const b = 2;\n  const c = 3;\n  return a + b + c;\n}\n";
+
+#[test]
+fn test_impact_points_at_the_edited_lines_inside_a_symbol() {
+    let repo = Fixture::new();
+    repo.write("src/big.ts", BIG_BEFORE);
+    repo.commit("code");
+    repo.init_cel();
+    repo.node("big", "module", None, &[("src/big.ts", "")]);
+    repo.commit("model");
+    repo.git(&["switch", "-q", "-c", "feat"]);
+    repo.write("src/big.ts", &BIG_BEFORE.replace("const b = 2;", "const b = 20;"));
+    repo.commit("edit one line");
+    let run = repo.cel(&["impact", "main", "feat", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let symbols = run.json()["nodes"][0]["files"][0]["symbols"].clone();
+    assert_eq!(
+        symbols,
+        json!([{
+            "name": "big",
+            "kind": "function",
+            "change": "changed",
+            "lines": { "start": 3, "end": 8 },
+            "edited": [{ "start": 5, "end": 5 }],
+        }]),
+        "A is untouched and not listed; only line 5 of big's lines 3-8 is edited: {}",
+        run.stdout
+    );
+    let text = repo.cel(&["impact", "main", "feat"]);
+    assert!(text.stdout.contains("      ~ big 3-8 (edited 5)\n"), "{}", text.stdout);
 }

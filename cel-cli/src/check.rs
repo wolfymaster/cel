@@ -721,6 +721,7 @@ mod tests {
             kind: cel_extract::SymbolKind::Function,
             file: Some("svc/store/db.go".into()),
             body_hash: 1,
+            lines: None,
             local_name: None,
         };
         let resolver = Resolver {

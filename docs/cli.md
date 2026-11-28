@@ -73,7 +73,9 @@ itself is rejected. Without a config file, `curate` exits 2 naming the file it l
   no node covers are listed as unmapped. Under each file it lists the changed line ranges (one
   `git diff` per file; `del 12-14` marks lines that were removed outright, and a file that only
   moved has none) and the symbols whose declaration
-  was added, removed, changed or renamed (a file that only moved lists none); this reads the code
+  was added, removed, changed or renamed, each with the lines it spans and, for an edited symbol,
+  the lines inside it that changed (`~ big 3-8 (edited 5)`; a deletion inside a symbol has no
+  line left to point at, so it is not listed). A file that only moved lists no symbols. This reads the code
   at both refs, so it takes as long as two extractions. A moved Go package or Rust module
   directory is not followed: its symbols read as removed from the old place and added to the new
   one. It exits 0 whenever the comparison ran.

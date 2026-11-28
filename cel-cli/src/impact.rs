@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 
 use cel_core::{Id, Model, deserialize_cel};
 use cel_extract::{
-    Extraction, GitRenames, Hunk, NameStatus, Ownership, Registry, SymbolChange, SymbolChangeKind, SymbolKind,
-    diff_symbols,
+    Extraction, GitRenames, Hunk, LineRange, NameStatus, Ownership, Registry, SymbolChange, SymbolChangeKind,
+    SymbolKind, diff_symbols,
 };
 use serde::Serialize;
 
@@ -42,29 +42,60 @@ impl ChangeStatus {
     }
 }
 
-/// A symbol of a changed file whose declaration differs between the two revisions.
+/// A symbol of a changed file whose declaration differs between the two revisions. `lines` is
+/// where the declaration sits (in the older file for a removed symbol) and `edited` the parts of it
+/// the hunks touch. A pure deletion inside a symbol leaves no line to point at, so it is not listed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SymbolEdit {
     pub name: String,
     pub kind: SymbolKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<LineRange>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edited: Vec<LineRange>,
     #[serde(flatten)]
     pub change: SymbolChangeKind,
 }
 
-impl From<&SymbolChange> for SymbolEdit {
-    fn from(change: &SymbolChange) -> Self {
-        Self { name: change.name.clone(), kind: change.kind, change: change.change.clone() }
+impl SymbolEdit {
+    /// `hunks` are those of the file holding the symbol.
+    fn of(change: &SymbolChange, hunks: &[Hunk]) -> Self {
+        let removed = change.change == SymbolChangeKind::Removed;
+        let edited = change.lines.map_or_else(Vec::new, |span| {
+            hunks
+                .iter()
+                .filter_map(|h| if removed { h.old_lines() } else { h.new_lines() })
+                .filter(|r| r.overlaps(span))
+                .map(|r| LineRange { start: r.start.max(span.start), end: r.end.min(span.end) })
+                .collect()
+        });
+        Self {
+            name: change.name.clone(),
+            kind: change.kind,
+            lines: change.lines,
+            edited,
+            change: change.change.clone(),
+        }
     }
 }
 
 impl SymbolEdit {
     fn label(&self) -> String {
-        match &self.change {
+        let head = match &self.change {
             SymbolChangeKind::Added => format!("+ {}", self.name),
             SymbolChangeKind::Removed => format!("- {}", self.name),
             SymbolChangeKind::Changed => format!("~ {}", self.name),
             SymbolChangeKind::Renamed { from } => format!("r {from} -> {}", self.name),
+        };
+        let Some(lines) = self.lines else {
+            return head;
+        };
+        let edits_shown = matches!(self.change, SymbolChangeKind::Changed | SymbolChangeKind::Renamed { .. });
+        if !edits_shown || self.edited.is_empty() {
+            return format!("{head} {}", range_label(lines));
         }
+        let edited: Vec<String> = self.edited.iter().map(|r| range_label(*r)).collect();
+        format!("{head} {} (edited {})", range_label(lines), edited.join(", "))
     }
 }
 
@@ -115,9 +146,13 @@ impl FileChange {
     }
 }
 
+fn range_label(range: LineRange) -> String {
+    if range.start == range.end { range.start.to_string() } else { format!("{}-{}", range.start, range.end) }
+}
+
 /// `3-5, 9, del 12-14`: the lines written, then the lines a pure deletion removed.
 fn hunks_label(hunks: &[Hunk]) -> String {
-    let span = |start: u32, end: u32| if start == end { start.to_string() } else { format!("{start}-{end}") };
+    let span = |start: u32, end: u32| range_label(LineRange { start, end });
     hunks
         .iter()
         .filter_map(|h| match (h.new_lines(), h.old_lines()) {
@@ -305,7 +340,8 @@ pub fn impact_revisions(
         .collect();
     let symbol_changes = diff_symbols(&base_side.extraction, &head_side.extraction, &moved);
     let attach = |file: &mut FileChange| {
-        file.symbols = symbol_changes.iter().filter(|s| s.is_in_file(&file.path)).map(SymbolEdit::from).collect();
+        let symbols = symbol_changes.iter().filter(|s| s.is_in_file(&file.path));
+        file.symbols = symbols.map(|s| SymbolEdit::of(s, &file.hunks)).collect();
     };
 
     unmapped.sort_by(|a, b| a.path.cmp(&b.path));
