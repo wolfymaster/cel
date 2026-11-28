@@ -113,3 +113,52 @@ fn test_impact_unknown_revision_fails_to_run() {
     let run = repo.cel(&["impact", "main", "no-such-branch"]);
     assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
 }
+
+type SymbolsByPath = std::collections::BTreeMap<String, Vec<String>>;
+
+/// Each changed file's path with the compact `change name` strings of its symbols, across nodes
+/// and unmapped files.
+fn symbols_by_path(got: &Value) -> SymbolsByPath {
+    let in_nodes = got["nodes"].as_array().unwrap().iter().flat_map(|n| n["files"].as_array().unwrap());
+    in_nodes
+        .chain(got["unmapped"].as_array().unwrap())
+        .map(|f| {
+            let symbols = f["symbols"].as_array().map_or_else(Vec::new, |symbols| {
+                symbols
+                    .iter()
+                    .map(|s| format!("{} {}", s["change"].as_str().unwrap(), s["name"].as_str().unwrap()))
+                    .collect()
+            });
+            (f["path"].as_str().unwrap().to_string(), symbols)
+        })
+        .collect()
+}
+
+#[test]
+fn test_impact_lists_the_symbols_that_changed_in_each_file() {
+    let repo = repo_with_a_feature_branch();
+    let run = repo.cel(&["impact", "main", "feat", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let want: SymbolsByPath = [
+        ("src/auth.ts", vec!["changed login"]),
+        ("src/payments.ts", vec![]),
+        ("docs/guide.md", vec![]),
+        ("src/legacy.ts", vec!["removed OLD"]),
+        ("src/misc.ts", vec!["changed M"]),
+        ("src/new.ts", vec!["added N"]),
+    ]
+    .into_iter()
+    .map(|(path, symbols)| (path.to_string(), symbols.into_iter().map(String::from).collect()))
+    .collect();
+    assert_eq!(symbols_by_path(&run.json()), want, "{}", run.stdout);
+}
+
+#[test]
+fn test_impact_text_shows_symbols_under_their_file() {
+    let repo = repo_with_a_feature_branch();
+    let run = repo.cel(&["impact", "main", "feat"]);
+    for block in ["  M src/auth.ts\n      ~ login\n", "  D src/legacy.ts\n      - OLD\n", "  A src/new.ts\n      + N\n"]
+    {
+        assert!(run.stdout.contains(block), "missing {block:?} in:\n{}", run.stdout);
+    }
+}

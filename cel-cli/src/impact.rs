@@ -1,11 +1,13 @@
 //! `cel impact`: which nodes of the model a code change touches, found through the files the
-//! change edits, and which changed files no node covers.
+//! change edits, which symbols changed in those files, and which changed files no node covers.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use cel_core::{Id, Model, deserialize_cel};
-use cel_extract::{GitRenames, NameStatus, Ownership, Registry};
+use cel_extract::{
+    Extraction, GitRenames, NameStatus, Ownership, Registry, SymbolChange, SymbolChangeKind, SymbolKind, diff_symbols,
+};
 use serde::Serialize;
 
 use crate::error::Error;
@@ -39,13 +41,43 @@ impl ChangeStatus {
     }
 }
 
-/// One changed file. `from` is the old path of a rename or copy.
+/// A symbol of a changed file whose declaration differs between the two revisions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SymbolEdit {
+    pub name: String,
+    pub kind: SymbolKind,
+    #[serde(flatten)]
+    pub change: SymbolChangeKind,
+}
+
+impl From<&SymbolChange> for SymbolEdit {
+    fn from(change: &SymbolChange) -> Self {
+        Self { name: change.name.clone(), kind: change.kind, change: change.change.clone() }
+    }
+}
+
+impl SymbolEdit {
+    fn label(&self) -> String {
+        match &self.change {
+            SymbolChangeKind::Added => format!("+ {}", self.name),
+            SymbolChangeKind::Removed => format!("- {}", self.name),
+            SymbolChangeKind::Changed => format!("~ {}", self.name),
+            SymbolChangeKind::Renamed { from } => format!("r {from} -> {}", self.name),
+        }
+    }
+}
+
+/// One changed file. `from` is the old path of a rename or copy. `symbols` lists the symbols the
+/// extractors see change in it; it stays empty for files they do not read and for a file that
+/// only moved.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FileChange {
     pub path: String,
     pub status: ChangeStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<SymbolEdit>,
 }
 
 impl FileChange {
@@ -53,6 +85,14 @@ impl FileChange {
         match &self.from {
             Some(from) => format!("{} {from} -> {}", self.status.letter(), self.path),
             None => format!("{} {}", self.status.letter(), self.path),
+        }
+    }
+
+    /// The file line followed by one indented line per changed symbol.
+    fn render(&self, text: &mut String) {
+        let _ = writeln!(text, "  {}", self.label());
+        for symbol in &self.symbols {
+            let _ = writeln!(text, "      {}", symbol.label());
         }
     }
 
@@ -69,17 +109,20 @@ impl FileChange {
 
 impl From<NameStatus> for FileChange {
     fn from(status: NameStatus) -> Self {
-        let plain = |path, status| FileChange { path, status, from: None };
+        let plain = |path, status| FileChange { path, status, from: None, symbols: Vec::new() };
         match status {
             NameStatus::Added(path) => plain(path, ChangeStatus::Added),
             NameStatus::Modified(path) => plain(path, ChangeStatus::Modified),
             NameStatus::Deleted(path) => plain(path, ChangeStatus::Deleted),
             NameStatus::TypeChanged(path) => plain(path, ChangeStatus::TypeChanged),
-            NameStatus::Renamed(rename) => {
-                FileChange { path: rename.to, status: ChangeStatus::Renamed, from: Some(rename.from) }
-            }
+            NameStatus::Renamed(rename) => FileChange {
+                path: rename.to,
+                status: ChangeStatus::Renamed,
+                from: Some(rename.from),
+                symbols: Vec::new(),
+            },
             NameStatus::Copied { from, to, .. } => {
-                FileChange { path: to, status: ChangeStatus::Copied, from: Some(from) }
+                FileChange { path: to, status: ChangeStatus::Copied, from: Some(from), symbols: Vec::new() }
             }
         }
     }
@@ -116,21 +159,22 @@ impl ImpactReport {
         for node in &self.nodes {
             let _ = writeln!(text, "\n{} {}", node.node, node.name);
             for file in &node.files {
-                let _ = writeln!(text, "  {}", file.label());
+                file.render(&mut text);
             }
         }
         if !self.unmapped.is_empty() {
             text.push_str("\nunmapped (no node covers these):\n");
             for file in &self.unmapped {
-                let _ = writeln!(text, "  {}", file.label());
+                file.render(&mut text);
             }
         }
         text
     }
 }
 
-/// The owners of paths at one revision.
+/// The code at one revision and who owns its files.
 struct Side {
+    extraction: Extraction,
     ownership: Ownership,
 }
 
@@ -139,7 +183,8 @@ impl Side {
     fn at(repo: &Repo, rev: &str, model: &Model, paths: Vec<String>, reporter: &Reporter) -> Result<Self, Error> {
         let extraction = extract_at(repo, rev, &Registry::standard(), reporter)?;
         let refs = model.nodes.values().flat_map(|n| n.code_refs.iter().map(move |r| (&n.id, r)));
-        Ok(Self { ownership: Ownership::build_covering(&extraction, paths, refs) })
+        let ownership = Ownership::build_covering(&extraction, paths, refs);
+        Ok(Self { extraction, ownership })
     }
 
     fn owners(&self, path: &str) -> Vec<Id> {
@@ -188,39 +233,31 @@ pub fn impact_revisions(
         .map(FileChange::from)
         .collect();
 
+    if changes.is_empty() {
+        return Ok(ImpactReport { base: base_name, head: head.to_string(), nodes: Vec::new(), unmapped: Vec::new() });
+    }
+    let base_model = model_at(repo, &base_name)?.map_or_else(Model::new, |loaded| loaded.model);
+    let head_paths = changes.iter().filter(|c| c.status != ChangeStatus::Deleted).map(|c| c.path.clone()).collect();
+    let base_paths = changes.iter().filter_map(FileChange::base_path).map(str::to_string).collect();
+    let head_side = Side::at(repo, head, &head_model, head_paths, reporter)?;
+    let base_side = Side::at(repo, &base_name, &base_model, base_paths, reporter)?;
+
     let mut touched: BTreeMap<Id, Vec<FileChange>> = BTreeMap::new();
-    let mut at_base: Vec<&FileChange> = Vec::new();
-    let head_paths: Vec<String> =
-        changes.iter().filter(|c| c.status != ChangeStatus::Deleted).map(|c| c.path.clone()).collect();
-    let head_side =
-        if head_paths.is_empty() { None } else { Some(Side::at(repo, head, &head_model, head_paths, reporter)?) };
+    let mut unmapped: Vec<FileChange> = Vec::new();
+    let mut base_names: BTreeMap<Id, String> = BTreeMap::new();
     for change in &changes {
-        let owners =
-            head_side.as_ref().filter(|_| change.status != ChangeStatus::Deleted).map(|s| s.owners(&change.path));
-        match owners {
-            Some(owners) if !owners.is_empty() => {
-                for owner in owners {
-                    touched.entry(owner).or_default().push(change.clone());
+        let mut owners = match change.status {
+            ChangeStatus::Deleted => Vec::new(),
+            _ => head_side.owners(&change.path),
+        };
+        if owners.is_empty() {
+            owners = change.base_path().map(|path| base_side.owners(path)).unwrap_or_default();
+            for owner in &owners {
+                if let Some(node) = base_model.nodes.get(owner) {
+                    base_names.entry(owner.clone()).or_insert_with(|| node.name.clone());
                 }
             }
-            _ => at_base.push(change),
         }
-    }
-
-    let mut unmapped: Vec<FileChange> = Vec::new();
-    let base_lookups: Vec<String> = at_base.iter().filter_map(|c| c.base_path()).map(str::to_string).collect();
-    let base_model =
-        if base_lookups.is_empty() { None } else { model_at(repo, &base_name)?.map(|loaded| loaded.model) };
-    let base_side = match &base_model {
-        Some(model) => Some(Side::at(repo, &base_name, model, base_lookups, reporter)?),
-        None => None,
-    };
-    let mut names: BTreeMap<Id, String> = BTreeMap::new();
-    for change in at_base {
-        let owners = match (&base_side, change.base_path()) {
-            (Some(side), Some(path)) => side.owners(path),
-            _ => Vec::new(),
-        };
         if owners.is_empty() {
             if scope.allows(&change.path) {
                 unmapped.push(change.clone());
@@ -228,20 +265,34 @@ pub fn impact_revisions(
             continue;
         }
         for owner in owners {
-            if let Some(node) = base_model.as_ref().and_then(|m| m.nodes.get(&owner)) {
-                names.entry(owner.clone()).or_insert_with(|| node.name.clone());
-            }
             touched.entry(owner).or_default().push(change.clone());
         }
     }
 
+    // Only a one-file module that git reports as renamed can be followed across the move.
+    let moved: BTreeMap<String, String> = changes
+        .iter()
+        .filter(|c| c.status == ChangeStatus::Renamed)
+        .filter_map(|c| Some((c.from.clone()?, c.path.clone())))
+        .collect();
+    let symbol_changes = diff_symbols(&base_side.extraction, &head_side.extraction, &moved);
+    let attach = |file: &mut FileChange| {
+        file.symbols = symbol_changes.iter().filter(|s| s.is_in_file(&file.path)).map(SymbolEdit::from).collect();
+    };
+
     unmapped.sort_by(|a, b| a.path.cmp(&b.path));
+    unmapped.iter_mut().for_each(attach);
     let nodes = touched
         .into_iter()
         .map(|(id, mut files)| {
             files.sort_by(|a, b| a.path.cmp(&b.path));
-            let name =
-                head_model.nodes.get(&id).map(|n| n.name.clone()).or_else(|| names.remove(&id)).unwrap_or_default();
+            files.iter_mut().for_each(attach);
+            let name = head_model
+                .nodes
+                .get(&id)
+                .map(|n| n.name.clone())
+                .or_else(|| base_names.remove(&id))
+                .unwrap_or_default();
             NodeImpact { node: format!("node:{id}"), name, files }
         })
         .collect();

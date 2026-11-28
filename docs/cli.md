@@ -70,7 +70,11 @@ itself is rejected. Without a config file, `curate` exits 2 naming the file it l
   the two refs (one ref: against the default branch) is looked up in the model at the newer ref
   through the same coverage rule as `unowned-module`; a deleted file, or the old path of a renamed
   one, is looked up in the model at the older ref. Changed files inside the `extract` scope that
-  no node covers are listed as unmapped. It exits 0 whenever the comparison ran.
+  no node covers are listed as unmapped. Under each file it lists the symbols whose declaration
+  was added, removed, changed or renamed (a file that only moved lists none); this reads the code
+  at both refs, so it takes as long as two extractions. A moved Go package or Rust module
+  directory is not followed: its symbols read as removed from the old place and added to the new
+  one. It exits 0 whenever the comparison ran.
 - `sync [--apply]`: re-resolves code references after the default branch moved; `--apply`
   rewrites the refs that moved to exactly one place.
 - `schema [--kind manifest|node|edge|machine|ops|rule]`: the JSON Schemas of the format.
