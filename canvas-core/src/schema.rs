@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::statechart::Statechart;
 
 /// Longest id accepted; ids become file names, so the bound keeps paths portable.
-pub(crate) const MAX_ID_LEN: usize = 64;
+pub const MAX_ID_LEN: usize = 64;
 
 /// Names Windows refuses as a file stem in any case, so an id that matches one could not be
 /// checked out there.

@@ -40,7 +40,9 @@ pub use rules::{
     CHECK_MANUAL, CHECK_RULE_PREFIX, Check, Clause, EngineId, RULE_FORMAT, RuleDef, RuleName, RuleSeverity, RuleSpec,
     UNKNOWN_NODE_VIOLATION, UNKNOWN_RULE_VIOLATION,
 };
-pub use schema::{CodeRef, Edge, EdgePatch, Element, Id, Issue, Kind, Model, Node, NodePatch, Ref, STATECHART_KIND};
+pub use schema::{
+    CodeRef, Edge, EdgePatch, Element, Id, Issue, Kind, MAX_ID_LEN, Model, Node, NodePatch, Ref, STATECHART_KIND,
+};
 pub use schemas::format_schemas;
 pub use serialize::{
     Canvas, GUIDE_PATH, Loaded, MANIFEST_PATH, RULES_PATH, Warning, canonical, deserialize, deserialize_canvas,
