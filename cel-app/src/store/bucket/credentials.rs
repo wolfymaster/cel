@@ -98,13 +98,15 @@ impl Credentials {
 mod tests {
     use super::*;
 
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+
     fn lookup(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
         move |name| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| OsString::from(value))
     }
 
     #[test]
     fn test_credentials_pick_the_first_complete_source() {
-        let table: [(&'static [(&str, &str)], Option<&str>); 10] = [
+        let table: [Case; 10] = [
             (&[("AWS_ACCESS_KEY_ID", "k"), ("AWS_SECRET_ACCESS_KEY", "s")], Some("Static")),
             (&[("AWS_ACCESS_KEY_ID", "k"), ("AWS_SECRET_ACCESS_KEY", "s"), ("AWS_SESSION_TOKEN", "t")], Some("Static")),
             (&[("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/creds")], Some("ContainerRelative")),

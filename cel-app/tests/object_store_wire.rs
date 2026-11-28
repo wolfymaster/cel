@@ -17,7 +17,7 @@ const SECRET: &str = "distinctive/secret+access.key.value";
 const TOKEN: &str = "distinctive-session-token-value";
 
 /// Records every pause instead of sleeping.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Pauses(Mutex<Vec<Duration>>);
 
 impl Pauses {
@@ -256,10 +256,10 @@ fn test_wire_the_probe_runs_once_and_leaves_nothing_behind() {
 #[test]
 fn test_wire_a_missing_credential_is_a_startup_error_naming_the_variables() {
     let server = S3Server::start(BUCKET).unwrap();
-    let table: [&dyn Fn(&str) -> Option<OsString>; 2] =
-        [&|_| None, &|name| (name == "AWS_ACCESS_KEY_ID").then(|| KEY_ID.into())];
-    for env in table {
-        let error = open_with(&server.endpoint(), quick_config(), env).err().expect("must not open");
+    let nothing = |_: &str| None;
+    let only_key_id = |name: &str| (name == "AWS_ACCESS_KEY_ID").then(|| OsString::from(KEY_ID));
+    for env in [&nothing as &dyn Fn(&str) -> Option<OsString>, &only_key_id] {
+        let error = open_with(&server.endpoint(), quick_config(), env).expect_err("must not open");
         assert!(matches!(error, Error::MissingCredentials { .. }), "{error}");
         let text = error.to_string();
         assert!(text.contains("AWS_ACCESS_KEY_ID") && text.contains("AWS_SECRET_ACCESS_KEY"), "{text}");
@@ -291,8 +291,7 @@ fn test_wire_the_environment_supplies_the_endpoint_the_spec_leaves_out() {
 
     let strict: S3Location = format!("s3://{BUCKET}/models?path_style=true").parse().unwrap();
     let error = Bucket::open(&strict, &quick_config(), Services::system().unwrap(), &env, Arc::new(Pauses::default()))
-        .err()
-        .expect("an http endpoint needs allow_http");
+        .expect_err("an http endpoint needs allow_http");
     assert!(matches!(error, Error::InvalidStoreSpec { .. }), "{error}");
 }
 
