@@ -13,6 +13,7 @@ mod go;
 mod hashing;
 mod idmap;
 mod language;
+mod ownership;
 mod reconcile;
 mod renames;
 mod resolve;
@@ -37,6 +38,7 @@ pub use idmap::{CounterIds, ElementKey, IdMap, IdSource};
 pub use language::{
     ConfigWarning, Configured, Extracted, Language, LanguageSpec, ManifestName, ManifestScope, Registry,
 };
+pub use ownership::Ownership;
 pub use reconcile::{EventKind, IdEdge, ReconcileEvent, Reconciled, reconcile};
 pub use renames::{GitRenames, NameStatus, Rename, RenameSource, parse_name_status};
 pub use resolve::{Resolution, ResolveConfig, UnresolvedReason};
