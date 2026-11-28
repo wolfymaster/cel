@@ -15,6 +15,8 @@ pub enum Unmergeable {
     StateChangedOnBothSides,
     /// A draft's changes are its author's work, not derived data, so neither side may win.
     ChangesChangedOnBothSides,
+    /// Re-keying a colliding annotation never found a free id.
+    IdCollisionUnresolved,
     /// The merged record would exceed `STORED_ANNOTATIONS_MAX` and could not be read back.
     TooManyAnnotations {
         count: usize,
@@ -29,6 +31,7 @@ impl fmt::Display for Unmergeable {
             Self::OriginDiffers => f.write_str("one side is a branch layer and the other a draft"),
             Self::StateChangedOnBothSides => f.write_str("both sides moved the lifecycle state to different values"),
             Self::ChangesChangedOnBothSides => f.write_str("both sides edited the draft's changes"),
+            Self::IdCollisionUnresolved => f.write_str("two annotations share an id that could not be made unique"),
             Self::TooManyAnnotations { count, limit } => {
                 write!(f, "{count} annotations would exceed the stored limit of {limit}")
             }
@@ -96,7 +99,9 @@ pub(super) fn merge_records(
         three_way(base_spec.as_ref(), &ours_spec, &theirs_spec).cloned().unwrap_or_else(|| spec_of(newer));
 
     let base_narration = base.map(|b| &b.narration);
-    let narration = merge_narration(base_narration, &ours.narration, &theirs.narration);
+    let Ok(narration) = merge_narration(base_narration, &ours.narration, &theirs.narration) else {
+        return unmergeable(Unmergeable::IdCollisionUnresolved);
+    };
     let mut notes = narration.notes;
     let count = narration.narration.annotations.len();
     if count > STORED_ANNOTATIONS_MAX {

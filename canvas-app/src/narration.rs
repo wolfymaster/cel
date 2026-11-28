@@ -304,14 +304,20 @@ pub(crate) fn three_way<'a, T: PartialEq>(base: Option<&T>, ours: &'a T, theirs:
 ///
 /// Commutative and idempotent: swapping `ours` and `theirs`, or merging a result again with either
 /// input, gives the same narration. Annotations come out ordered by `(created_at, id)`.
-pub(crate) fn merge_narration(base: Option<&Narration>, ours: &Narration, theirs: &Narration) -> NarrationMerge {
+///
+/// Refuses with `IdCollisionUnresolved` when re-keying a colliding annotation never finds a free id.
+pub(crate) fn merge_narration(
+    base: Option<&Narration>,
+    ours: &Narration,
+    theirs: &Narration,
+) -> Result<NarrationMerge, IdCollisionUnresolved> {
     let mut notes = Vec::new();
-    let annotations = merge_annotations(&ours.annotations, &theirs.annotations, &mut notes);
+    let annotations = merge_annotations(&ours.annotations, &theirs.annotations, &mut notes, MAX_REKEY_ATTEMPTS)?;
     let no_description = None;
     let base_description = base.map_or(&no_description, |narration| &narration.description);
     let description = merge_description(base_description, &ours.description, &theirs.description, &mut notes);
     notes.sort();
-    NarrationMerge { narration: Narration { description, annotations }, notes }
+    Ok(NarrationMerge { narration: Narration { description, annotations }, notes })
 }
 
 fn merge_description(
@@ -385,7 +391,22 @@ fn rekeyed_id(original: &Id, a: &Annotation, attempt: u32) -> Option<Id> {
     Id::new(format!("{head}{suffix}")).ok()
 }
 
-fn merge_annotations(ours: &[Annotation], theirs: &[Annotation], notes: &mut Vec<MergeNote>) -> Vec<Annotation> {
+/// Re-keys one colliding annotation at most this many times. Each attempt salts the digest, so
+/// more than a couple means the ids are being forged, not that chance struck.
+const MAX_REKEY_ATTEMPTS: u32 = 8;
+
+/// Two annotations kept colliding on their id however often one was re-keyed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IdCollisionUnresolved {
+    pub id: Id,
+}
+
+fn merge_annotations(
+    ours: &[Annotation],
+    theirs: &[Annotation],
+    notes: &mut Vec<MergeNote>,
+    max_rekeys: u32,
+) -> Result<Vec<Annotation>, IdCollisionUnresolved> {
     let mut all: Vec<Annotation> = ours.iter().chain(theirs).cloned().collect();
     // A total order over everything, so the id a collision keeps never depends on argument order.
     all.sort_by_cached_key(|a| {
@@ -401,6 +422,9 @@ fn merge_annotations(ours: &[Annotation], theirs: &[Annotation], notes: &mut Vec
                 .map(|taken| same_annotation(taken, &annotation).then(|| moment_of(&annotation) > moment_of(taken)));
             match slot {
                 None => {
+                    if annotation.id != original {
+                        notes.push(MergeNote::AnnotationRekeyed { from: original, to: annotation.id.clone() });
+                    }
                     merged.insert(annotation.id.clone(), annotation);
                     break;
                 }
@@ -411,10 +435,10 @@ fn merge_annotations(ours: &[Annotation], theirs: &[Annotation], notes: &mut Vec
                     break;
                 }
                 Some(None) => {
+                    if attempt >= max_rekeys {
+                        return Err(IdCollisionUnresolved { id: original });
+                    }
                     if let Some(to) = rekeyed_id(&original, &annotation, attempt) {
-                        if attempt == 0 {
-                            notes.push(MergeNote::AnnotationRekeyed { from: original.clone(), to: to.clone() });
-                        }
                         annotation.id = to;
                     }
                     attempt += 1;
@@ -424,7 +448,7 @@ fn merge_annotations(ours: &[Annotation], theirs: &[Annotation], notes: &mut Vec
     }
     let mut annotations: Vec<Annotation> = merged.into_values().collect();
     annotations.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-    annotations
+    Ok(annotations)
 }
 
 #[cfg(test)]
@@ -507,11 +531,14 @@ mod tests {
     }
 
     fn merged(base: Option<&Narration>, ours: &Narration, theirs: &Narration) -> NarrationMerge {
-        let forward = merge_narration(base, ours, theirs);
-        let backward = merge_narration(base, theirs, ours);
+        let forward = merge_narration(base, ours, theirs).expect("ids resolve");
+        let backward = merge_narration(base, theirs, ours).expect("ids resolve");
         assert_eq!(forward, backward, "merge must not depend on which side is ours");
-        assert_eq!(merge_narration(base, &forward.narration, ours).narration, forward.narration);
-        assert_eq!(merge_narration(base, &forward.narration, theirs).narration, forward.narration);
+        assert_eq!(merge_narration(base, &forward.narration, ours).expect("ids resolve").narration, forward.narration);
+        assert_eq!(
+            merge_narration(base, &forward.narration, theirs).expect("ids resolve").narration,
+            forward.narration
+        );
         forward
     }
 
@@ -582,6 +609,18 @@ mod tests {
         let theirs = annotations_only(vec![moved(a, AnnotationStatus::Resolved, "cy", 5)]);
         let result = merged(None, &ours, &theirs);
         assert_eq!(result.narration.annotations[0].status_by.as_deref(), Some("cy"));
+    }
+
+    #[test]
+    fn test_merge_annotations_refuses_when_rekeying_runs_out_of_attempts() {
+        let ours = [annotation("dup", "from ann", 1)];
+        let theirs = [annotation("dup", "from bob", 2)];
+        let mut notes = Vec::new();
+        let refused = merge_annotations(&ours, &theirs, &mut notes, 0);
+        assert_eq!(refused, Err(IdCollisionUnresolved { id: id("dup") }));
+        assert!(notes.is_empty(), "no rekey is announced when none landed: {notes:?}");
+        assert!(merge_annotations(&ours, &theirs, &mut notes, 1).is_ok());
+        assert_eq!(notes.len(), 1);
     }
 
     #[test]
@@ -761,7 +800,7 @@ mod tests {
             let fold = |order: [usize; 3]| {
                 let mut acc = sides[order[0]].clone();
                 for next in &order[1..] {
-                    acc = merge_narration(Some(&base), &acc, &sides[*next]).narration;
+                    acc = merge_narration(Some(&base), &acc, &sides[*next]).expect("ids resolve").narration;
                 }
                 acc
             };
@@ -769,8 +808,8 @@ mod tests {
             for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
                 assert_eq!(fold(order), expected, "round {round}, order {order:?}");
             }
-            let regrouped =
-                merge_narration(Some(&base), &sides[0], &merge_narration(Some(&base), &sides[1], &sides[2]).narration);
+            let rest = merge_narration(Some(&base), &sides[1], &sides[2]).expect("ids resolve").narration;
+            let regrouped = merge_narration(Some(&base), &sides[0], &rest).expect("ids resolve");
             assert_eq!(regrouped.narration, expected, "round {round}: grouping");
         }
     }
