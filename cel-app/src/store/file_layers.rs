@@ -29,11 +29,11 @@ use super::layers::{
     LayerListing, LayerOrigin, LayerRecord, LayerStore, Pruned, RECORD_FILE, SPEC_FILE, check_expected,
     record_from_files, record_to_json, validate_layer_name,
 };
-use super::local_dir::{io_error, layout_error, plain_dir};
+use super::local_dir::plain_dir;
 use super::services::Services;
 use crate::config::StoreConfig;
 use crate::error::Error;
-use crate::fsutil::{commit_files, read_capped, write_atomic};
+use crate::fsutil::{commit_files, io_error, layout_error, read_capped, write_atomic};
 
 const VERSION_PREFIX: &str = "v";
 const STAGE_PREFIX: &str = ".stage-";
@@ -45,13 +45,13 @@ const CREATE_ATTEMPTS: u32 = 3;
 /// directory just before a write still finds the version it chose.
 const KEPT_VERSIONS: u64 = 2;
 
-fn encode_name(name: &str) -> String {
+pub(super) fn encode_name(name: &str) -> String {
     name.replace('/', "%2F")
 }
 
 /// The layer name a directory called `encoded` holds; anything `encode_name` would not produce is
 /// refused.
-fn decode_name(encoded: &str) -> Result<String, Error> {
+pub(super) fn decode_name(encoded: &str) -> Result<String, Error> {
     let name = encoded.replace("%2F", "/");
     validate_layer_name(&name)?;
     if encode_name(&name) != encoded {
@@ -292,6 +292,10 @@ impl LayerStore for FileLayerStore {
     fn remove(&self, name: &str) -> Result<LayerRecord, Error> {
         let record = self.read_named(name)?.ok_or_else(|| Error::UnknownLayer(name.to_owned()))?;
         self.delete_layer(&record, |_| false)
+    }
+
+    fn remove_seen(&self, seen: &LayerRecord) -> Result<LayerRecord, Error> {
+        self.delete_layer(seen, |moved| moved.origin != seen.origin)
     }
 
     fn remove_branch(&self, name: &str) -> Result<LayerRecord, Error> {

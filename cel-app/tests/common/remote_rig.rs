@@ -2,17 +2,20 @@
 //! entropy, all pointed at the same place. Remotes are local bare repositories, so nothing here
 //! touches a network.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use cel_app::{
     Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, Description, GitRepo, LayerOrigin,
-    LayerRecord, ModelStore, Services, StoreConfig, StoreRegistry, StoreSpec,
+    LayerRecord, ModelStore, Pause, Services, StoreConfig, StoreRegistry, StoreSpec,
 };
 use cel_core::{Id, LifecycleState};
 use cel_extract::{GitConfig, run_git};
 
 use super::fake_store::{FakeRemote, FakeStore};
+use super::s3_server::S3Server;
 use super::store_support::{git_in, scratch_git};
 use super::{CountingEntropy, FakeClock};
 
@@ -139,6 +142,68 @@ pub fn git_peer_named(kind: GitKind, remote: &Path, name: &str, seed: u8) -> Pee
     Peer { store, project, project_dir: path, clock, services, models_repo, config: StoreConfig::default(), keep }
 }
 
+/// The prefix `bucket_peer` keeps its keys under.
+pub const BUCKET_PREFIX: &str = "models";
+
+/// The bucket every object-store world serves.
+pub const BUCKET: &str = "cel-test-bucket";
+
+/// Credentials for the in-process S3 server, which checks none.
+pub fn fake_credentials(name: &str) -> Option<OsString> {
+    match name {
+        "AWS_ACCESS_KEY_ID" => Some("AKIATESTKEYID".into()),
+        "AWS_SECRET_ACCESS_KEY" => Some("test-secret-access-key".into()),
+        _ => None,
+    }
+}
+
+/// Never sleeps, so a retried request costs no time.
+#[derive(Debug)]
+pub struct NoPause;
+
+impl Pause for NoPause {
+    fn pause(&self, _duration: Duration) {}
+}
+
+/// The spec of a store in `server`'s bucket under `prefix`.
+pub fn bucket_spec(server: &S3Server, prefix: &str) -> StoreSpec {
+    format!(
+        "object-store:s3://{}/{prefix}?endpoint={}&allow_http=true&path_style=true&region=us-east-1",
+        server.bucket(),
+        server.endpoint()
+    )
+    .parse()
+    .expect("bucket spec")
+}
+
+/// A developer on the bucket served by `server`.
+pub fn bucket_peer(server: &S3Server, seed: u8) -> Peer {
+    let (project_dir, project) = scratch_git();
+    let (clock, services) = services(seed);
+    let services = services.with_env(fake_credentials).with_pause(Arc::new(NoPause));
+    let working = tempfile::tempdir().expect("temp dir");
+    let store = StoreRegistry::builtin()
+        .open(
+            &bucket_spec(server, BUCKET_PREFIX),
+            project.clone(),
+            Some(working.path().join("copy")),
+            StoreConfig::default(),
+            services.clone(),
+        )
+        .expect("store");
+    let path = project_dir.path().to_path_buf();
+    Peer {
+        store,
+        project,
+        project_dir: path.clone(),
+        clock,
+        services,
+        models_repo: path,
+        config: StoreConfig::default(),
+        keep: vec![project_dir, working],
+    }
+}
+
 /// A developer on the in-memory remote.
 fn fake_peer(remote: &Arc<FakeRemote>, seed: u8) -> Peer {
     let (project_dir, project) = scratch_git();
@@ -162,27 +227,36 @@ pub enum WorldKind {
     Fake,
     HiddenRefs,
     Sidecar,
+    ObjectStore,
 }
 
 impl WorldKind {
-    pub const ALL: [WorldKind; 3] = [WorldKind::Fake, WorldKind::HiddenRefs, WorldKind::Sidecar];
+    pub const ALL: [WorldKind; 4] =
+        [WorldKind::Fake, WorldKind::HiddenRefs, WorldKind::Sidecar, WorldKind::ObjectStore];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Fake => "fake",
             Self::HiddenRefs => "hidden-refs",
             Self::Sidecar => "sidecar",
+            Self::ObjectStore => "object-store",
         }
     }
 
     /// Whether the remote keeps locks of its own (and `force-unlock` has something to clear).
     pub fn explicit_locks(self) -> bool {
-        self == Self::Fake
+        matches!(self, Self::Fake | Self::ObjectStore)
     }
 
-    /// Whether the remote shares layer records and can refuse a branch name that clashes.
+    /// Whether the remote carries layer and draft records between developers.
+    pub fn shares_records(self) -> bool {
+        matches!(self, Self::HiddenRefs | Self::Sidecar | Self::ObjectStore)
+    }
+
+    /// Whether the remote is a git repository: it refuses a branch name that clashes with another,
+    /// and its records are commits a test can inspect with git.
     pub fn is_git(self) -> bool {
-        self != Self::Fake
+        matches!(self, Self::HiddenRefs | Self::Sidecar)
     }
 }
 
@@ -191,12 +265,19 @@ pub struct World {
     pub kind: WorldKind,
     fake: Arc<FakeRemote>,
     bare: tempfile::TempDir,
+    s3: Option<S3Server>,
     seeds: std::cell::Cell<u8>,
 }
 
 impl World {
     pub fn new(kind: WorldKind) -> Self {
-        Self { kind, fake: FakeRemote::new(), bare: bare_remote(), seeds: std::cell::Cell::new(1) }
+        let s3 = (kind == WorldKind::ObjectStore).then(|| S3Server::start(BUCKET).expect("s3 server"));
+        Self { kind, fake: FakeRemote::new(), bare: bare_remote(), s3, seeds: std::cell::Cell::new(1) }
+    }
+
+    /// The S3 server of a `WorldKind::ObjectStore` world, for tests that reach into the bucket.
+    pub fn s3(&self) -> &S3Server {
+        self.s3.as_ref().expect("an object-store world")
     }
 
     /// The in-memory remote of a `WorldKind::Fake` world, for tests that reach into it.
@@ -216,6 +297,7 @@ impl World {
             WorldKind::Fake => fake_peer(&self.fake, seed),
             WorldKind::HiddenRefs => git_peer(GitKind::HiddenRefs, self.bare.path(), seed),
             WorldKind::Sidecar => git_peer(GitKind::Sidecar, self.bare.path(), seed),
+            WorldKind::ObjectStore => bucket_peer(self.s3(), seed),
         }
     }
 }

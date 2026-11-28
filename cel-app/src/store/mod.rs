@@ -1,5 +1,7 @@
 //! Where models and layer records are kept.
 
+mod branch_key;
+mod bucket;
 mod discovery;
 mod file_layers;
 mod git_models;
@@ -20,7 +22,12 @@ mod staleness;
 mod sync;
 mod trailers;
 mod types;
+mod working_state;
 
+pub use bucket::{
+    Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject, BucketReplace, BucketStore, CredentialSource, ETag,
+    EnvLookup, Pause, S3Location, ThreadPause,
+};
 pub use discovery::{LayerBranch, LayerVerdict, layer_branches};
 pub use file_layers::FileLayerStore;
 pub use git_models::GitModelStore;

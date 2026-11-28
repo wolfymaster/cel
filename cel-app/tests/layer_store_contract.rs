@@ -11,11 +11,14 @@ use cel_app::{
     StoreConfig,
 };
 use cel_core::{LifecycleState, diff};
+use common::remote_rig::{self, BUCKET};
+use common::s3_server::S3Server;
 use common::*;
 
 /// A place that keeps layer records, and a way to open another handle onto the same place.
 struct Place {
-    _dir: tempfile::TempDir,
+    /// What must outlive the handles: the directory, or the bucket's server and working copy.
+    _keep: Box<dyn std::any::Any>,
     open: Box<dyn Fn() -> Arc<dyn LayerStore>>,
 }
 
@@ -30,7 +33,7 @@ fn git_place() -> Place {
         let repo = GitRepo::new(&path, &AppConfig::default(), &RepoConfig::default()).expect("repo");
         Arc::new(GitLayerStore::new(repo)) as Arc<dyn LayerStore>
     });
-    Place { _dir: dir, open }
+    Place { _keep: Box::new(dir), open }
 }
 
 fn file_place() -> Place {
@@ -40,10 +43,19 @@ fn file_place() -> Place {
         Arc::new(FileLayerStore::new(path.clone(), &StoreConfig::default(), Services::system().expect("services")))
             as Arc<dyn LayerStore>
     });
-    Place { _dir: dir, open }
+    Place { _keep: Box::new(dir), open }
 }
 
-const PLACES: [(&str, Make); 2] = [("git", git_place), ("file", file_place)];
+/// The layer store of an object-store developer, whose records live next to the bucket's cache.
+fn bucket_place() -> Place {
+    let server = S3Server::start(BUCKET).expect("s3 server");
+    let peer = remote_rig::bucket_peer(&server, 1);
+    let store = Arc::clone(&peer.store);
+    let open = Box::new(move || store.layer_store().expect("layer store"));
+    Place { _keep: Box::new((server, peer)), open }
+}
+
+const PLACES: [(&str, Make); 3] = [("git", git_place), ("file", file_place), ("bucket", bucket_place)];
 
 fn fresh(name: &str) -> LayerRecord {
     LayerRecord {
@@ -325,6 +337,33 @@ fn test_layer_store_remove_branch_never_takes_a_draft_that_took_the_name() {
         store.put(fresh("x")).expect("a draft takes the name");
         assert!(matches!(store.remove_branch("x"), Err(Error::LayerExists(_))), "{label}");
         assert_eq!(store.get("x").expect(label).map(|r| r.origin), Some(LayerOrigin::Draft), "{label}");
+    }
+}
+
+#[test]
+fn test_layer_store_remove_seen_removes_only_the_record_it_saw() {
+    for (label, make) in PLACES {
+        let place = make();
+        let store = (place.open)();
+        let seen = store.put(fresh("x")).expect(label);
+        let newer = store.put(seen.clone()).expect(label);
+        let stale = store.remove_seen(&seen);
+        assert!(matches!(stale, Err(Error::StaleVersion { .. })), "{label}: {stale:?}");
+        assert_eq!(store.get("x").expect(label), Some(newer.clone()), "{label}");
+        assert!(
+            matches!(
+                store.remove_seen(&LayerRecord { name: "none".into(), ..newer.clone() }),
+                Err(Error::UnknownLayer(_))
+            ),
+            "{label}"
+        );
+
+        let as_branch = LayerRecord { origin: LayerOrigin::Branch, ..newer.clone() };
+        assert!(matches!(store.remove_seen(&as_branch), Err(Error::LayerExists(_))), "{label}");
+        assert_eq!(store.get("x").expect(label), Some(newer.clone()), "{label}");
+
+        assert_eq!(store.remove_seen(&newer).expect(label), newer, "{label}");
+        assert!(store.get("x").expect(label).is_none(), "{label}");
     }
 }
 

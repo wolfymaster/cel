@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::branch_key::{decode_branch, encode_branch};
 use super::file_layers::FileLayerStore;
 use super::layers::LayerStore;
 use super::model_store::{ModelStore, check_cel_files};
@@ -35,7 +36,7 @@ use super::types::{
 };
 use crate::config::StoreConfig;
 use crate::error::Error;
-use crate::fsutil::{CreateOutcome, commit_files, link_new, read_capped, write_atomic};
+use crate::fsutil::{CreateOutcome, commit_files, io_error, layout_error, link_new, read_capped, write_atomic};
 use crate::repo::GitRepo;
 use crate::source::read_cel_dir;
 
@@ -119,26 +120,6 @@ fn meta_from_wire(wire: MetaWire) -> Result<StateMeta, Error> {
         None => None,
     };
     Ok(StateMeta { lineage: wire.lineage.parse::<Lineage>()?, serial: Serial::new(wire.serial)?, describes })
-}
-
-fn encode_branch(branch: &BranchName) -> String {
-    branch.as_str().replace('%', "%25").replace('/', "%2F")
-}
-
-/// The inverse of `encode_branch`; anything it would not have produced is refused.
-fn decode_branch(encoded: &str) -> Option<BranchName> {
-    let decoded = encoded.replace("%2F", "/").replace("%25", "%");
-    let branch = BranchName::new(&decoded).ok()?;
-    (encode_branch(&branch) == encoded).then_some(branch)
-}
-
-pub(super) fn layout_error(path: &Path, reason: impl Into<String>) -> Error {
-    Error::StoreLayout { path: path.display().to_string(), reason: reason.into() }
-}
-
-pub(super) fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> Error {
-    let path = path.display().to_string();
-    move |source| Error::Io { path, source }
 }
 
 fn read_state_file(path: &Path) -> Result<Option<String>, Error> {
@@ -576,17 +557,5 @@ mod tests {
         drop(taken);
         let left: Vec<_> = fs::read_dir(dir.path().join(LOCKS_DIR)).expect("locks").collect();
         assert!(left.is_empty(), "{left:?}");
-    }
-
-    #[test]
-    fn test_branch_encoding_round_trips_and_refuses_strangers() {
-        for name in ["main", "feature/x", "a/b/c", "v1.2"] {
-            let branch = BranchName::new(name).unwrap();
-            assert_eq!(decode_branch(&encode_branch(&branch)), Some(branch), "{name}");
-        }
-        assert_eq!(encode_branch(&BranchName::new("a/b").unwrap()), "a%2Fb");
-        for bad in ["a/b", "a%2fb", "a%zz", "%252F", "", ".hidden", "a%25b"] {
-            assert_eq!(decode_branch(bad), None, "{bad:?}");
-        }
     }
 }

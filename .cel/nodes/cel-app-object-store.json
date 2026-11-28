@@ -1,0 +1,33 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/store/bucket/client.rs",
+      "symbol": "Bucket"
+    },
+    {
+      "path": "cel-app/src/store/bucket/spec.rs",
+      "symbol": "S3Location"
+    },
+    {
+      "path": "cel-app/src/config.rs",
+      "symbol": "ObjectStoreConfig"
+    },
+    {
+      "path": "cel-app/src/store/bucket/client.rs",
+      "symbol": "Pause"
+    },
+    {
+      "path": "cel-app/src/store/bucket/store.rs",
+      "symbol": "BucketStore"
+    }
+  ],
+  "contract": "The object-store backend: models, state history, per-branch locks and layer records in an S3-compatible bucket under one prefix, where the state pointer is the only compare-and-swap (If-None-Match, If-Match) and nothing is deleted but a conditions probe's scratch object; a lost answer is read back, a server that ignores the conditions is refused, and a branch whose objects are bad is reported without stopping the rest of a fetch. Credentials come only from the environment and never appear in errors, logs or output.",
+  "id": "cel-app-object-store",
+  "kind": "store",
+  "name": "Object store",
+  "parent_id": "cel-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}

@@ -46,6 +46,8 @@ impl BackendId {
     pub const HIDDEN_REFS: BackendId = BackendId("hidden-refs");
     /// The model lives in a separate git repository.
     pub const SIDECAR: BackendId = BackendId("sidecar");
+    /// The model lives in an S3-compatible bucket.
+    pub const OBJECT_STORE: BackendId = BackendId("object-store");
 
     /// An id for a backend that is not built in (a test double, a plugin).
     pub const fn new(id: &'static str) -> Self {
@@ -118,7 +120,8 @@ impl FromStr for StoreSpec {
     type Err = Error;
 
     fn from_str(input: &str) -> Result<Self, Error> {
-        let invalid = |reason: &'static str| Error::InvalidStoreSpec { input: strip_userinfo(input), reason };
+        let echoed = input.split_once('?').map_or(input, |(head, _)| head);
+        let invalid = |reason: &'static str| Error::InvalidStoreSpec { input: strip_userinfo(echoed), reason };
         if input.chars().any(char::is_control) {
             return Err(invalid("must not contain control characters"));
         }
@@ -762,6 +765,16 @@ mod tests {
         }
         for secret in ["sidecar:https://u:pw@h/r", "sidecar:ssh://git:hunter2@h:22/r"] {
             assert!(matches!(secret.parse::<StoreSpec>(), Err(Error::SecretInLocation)), "{secret}");
+        }
+    }
+
+    #[test]
+    fn test_store_spec_errors_never_echo_the_query() {
+        let table =
+            ["Bad:s3://b?endpoint=https://hunter2.example.com", "bad name:s3://b/p?token=hunter2", "x\n?k=hunter2"];
+        for input in table {
+            let text = input.parse::<StoreSpec>().unwrap_err().to_string();
+            assert!(!text.contains("hunter2"), "{text}");
         }
     }
 

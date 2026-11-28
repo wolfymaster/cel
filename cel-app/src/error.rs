@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io;
 use std::time::Duration;
 
@@ -182,10 +183,62 @@ pub enum Error {
     UnknownAnnotation { layer: String, id: cel_core::Id },
     #[error("annotation anchor {anchor} is in neither the base nor the branch of layer {layer}")]
     UnknownAnchor { layer: String, anchor: crate::narration::Anchor },
+    #[error(
+        "no credentials for {store}: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (and AWS_SESSION_TOKEN for \
+         temporary keys), or AWS_CONTAINER_CREDENTIALS_RELATIVE_URI, or AWS_WEB_IDENTITY_TOKEN_FILE with AWS_ROLE_ARN, \
+         or add credentials=instance to the store location"
+    )]
+    MissingCredentials { store: String },
+    #[error("{store} refused the credentials (HTTP {status}): check the access key, its permissions and the bucket")]
+    StoreAuth { store: String, status: u16 },
+    #[error("{store} is unavailable: {operation} did not succeed after {attempts} tries")]
+    StoreUnavailable { store: String, operation: StoreOperation, attempts: u32 },
+    #[error("the client runtime of {store} failed")]
+    ClientRuntime {
+        store: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("the environment variable {name} is set but is not valid UTF-8")]
+    EnvNotUnicode { name: &'static str },
+    #[error("{store} holds {key:?}, which is over the limit of {limit} bytes: refusing to read it")]
+    ObjectTooLarge { store: String, key: String, limit: u64 },
+    #[error("{store} refused the request (HTTP {status})")]
+    StoreRefused { store: String, status: u16 },
+    #[error("{store} is damaged at {key:?}: {reason}")]
+    CorruptStore { store: String, key: String, reason: &'static str },
+    #[error("{store} cannot encode {key:?}: {reason}")]
+    StoreEncoding { store: String, key: String, reason: &'static str },
+    #[error("{store} ignores conditional writes (If-None-Match, If-Match): it cannot hold a model safely")]
+    ConditionsIgnored { store: String },
     #[error("layer store failed")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("fact source failed")]
     Facts(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// What a bucket client was doing when its retries ran out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreOperation {
+    Get,
+    Put,
+    List,
+    Remove,
+    TakeLock,
+    ClearLock,
+}
+
+impl fmt::Display for StoreOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Get => "get",
+            Self::Put => "put",
+            Self::List => "list",
+            Self::Remove => "remove",
+            Self::TakeLock => "take the lock",
+            Self::ClearLock => "clear the lock",
+        })
+    }
 }
 
 fn show_serial(serial: &Option<u64>) -> String {

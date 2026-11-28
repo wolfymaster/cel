@@ -15,6 +15,8 @@ use cel_app::{
 };
 use cel_extract::{GitConfig, run_git};
 use common::fake_store::FakeStore;
+use common::remote_rig::{NoPause, bucket_spec, fake_credentials};
+use common::s3_server::S3Server;
 use common::store_support::{branch, model_files, model_files_with_elements, scratch_git};
 
 const NOW_MS: u64 = 1_700_000_000_000;
@@ -39,6 +41,8 @@ struct Rig {
     /// The directory a file-backed store keeps its model in, for planting hostile files.
     dir: Option<PathBuf>,
     _keep: Vec<tempfile::TempDir>,
+    /// The S3 server of an object-store rig.
+    _server: Option<S3Server>,
 }
 
 struct Backend {
@@ -49,7 +53,7 @@ struct Backend {
 
 fn make_in_repo() -> Rig {
     let (dir, repo) = scratch_git();
-    Rig { store: Arc::new(InRepoStore::new(repo)), home: branch("main"), dir: None, _keep: vec![dir] }
+    Rig { store: Arc::new(InRepoStore::new(repo)), home: branch("main"), dir: None, _keep: vec![dir], _server: None }
 }
 
 fn make_local_dir() -> Rig {
@@ -59,7 +63,7 @@ fn make_local_dir() -> Rig {
     let store = LocalDirStore::new(&repo, &location, StoreConfig::default(), Services::system().expect("services"))
         .expect("store");
     let dir = Some(store_dir.path().to_path_buf());
-    Rig { store: Arc::new(store), home: branch("main"), dir, _keep: vec![project_dir, store_dir] }
+    Rig { store: Arc::new(store), home: branch("main"), dir, _keep: vec![project_dir, store_dir], _server: None }
 }
 
 fn make_hidden_refs() -> Rig {
@@ -68,7 +72,7 @@ fn make_hidden_refs() -> Rig {
     let store = StoreRegistry::builtin()
         .open(&spec, repo, None, StoreConfig::default(), Services::system().expect("services"))
         .expect("store");
-    Rig { store, home: branch("main"), dir: None, _keep: vec![project_dir] }
+    Rig { store, home: branch("main"), dir: None, _keep: vec![project_dir], _server: None }
 }
 
 fn make_sidecar() -> Rig {
@@ -81,11 +85,28 @@ fn make_sidecar() -> Rig {
     let store = StoreRegistry::builtin()
         .open(&spec, repo, Some(working_copy), StoreConfig::default(), Services::system().expect("services"))
         .expect("store");
-    Rig { store, home: branch("main"), dir: None, _keep: vec![project_dir, remote, clones] }
+    Rig { store, home: branch("main"), dir: None, _keep: vec![project_dir, remote, clones], _server: None }
 }
 
 fn make_fake() -> Rig {
-    Rig { store: Arc::new(FakeStore::new()), home: branch("main"), dir: None, _keep: Vec::new() }
+    Rig { store: Arc::new(FakeStore::new()), home: branch("main"), dir: None, _keep: Vec::new(), _server: None }
+}
+
+fn make_object_store() -> Rig {
+    let (project_dir, repo) = scratch_git();
+    let server = S3Server::start("conformance").expect("s3 server");
+    let working = tempfile::tempdir().expect("temp dir");
+    let services = Services::system().expect("services").with_env(fake_credentials).with_pause(Arc::new(NoPause));
+    let store = StoreRegistry::builtin()
+        .open(
+            &bucket_spec(&server, "models"),
+            repo,
+            Some(working.path().join("copy")),
+            StoreConfig::default(),
+            services,
+        )
+        .expect("store");
+    Rig { store, home: branch("main"), dir: None, _keep: vec![project_dir, working], _server: Some(server) }
 }
 
 fn backends() -> Vec<Backend> {
@@ -109,6 +130,11 @@ fn backends() -> Vec<Backend> {
             name: "sidecar",
             caps: Capabilities { multi_branch: true, keeps_meta: true, keeps_history: true, git_content: true },
             make: make_sidecar,
+        },
+        Backend {
+            name: "object-store",
+            caps: Capabilities { multi_branch: true, keeps_meta: true, keeps_history: true, git_content: false },
+            make: make_object_store,
         },
         Backend {
             name: "fake",

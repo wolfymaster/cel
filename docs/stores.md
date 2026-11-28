@@ -8,7 +8,7 @@ cannot have them) can still be described, and a team can share a model through a
 shares code.
 
 This page is the reference for developers and operators. [store-protocol.md](store-protocol.md)
-specifies the wire protocol an object-store backend speaks; none of the four backends below uses it.
+specifies the wire protocol the object-store backend speaks; it is the only backend below that uses it.
 
 ## Project and store are separate
 
@@ -33,6 +33,7 @@ root, in canonical form. A model moves between stores unchanged (see
 | in-repo | `in-repo` | the project's `.cel/`, committed with the code | the project's own branches |
 | hidden-refs | `hidden-refs` or `hidden-refs:<remote>` | hidden git refs inside the project's repository | the named remote of the project |
 | sidecar | `sidecar:<location>` | a separate git repository | that repository |
+| object-store | `object-store:s3://<bucket>[/<prefix>][?<options>]` | an S3-compatible bucket (AWS S3, Cloudflare R2, MinIO) | that bucket |
 | local-dir | `local-dir:<directory>` | a directory on disk | nothing: it is local to the machine |
 
 A store spec is `<backend>:<location>`, split at the first `:`. A backend id uses only `a-z`, `0-9`
@@ -118,6 +119,47 @@ The `clone` setting is only honoured from `stores.toml`. A project's committed `
 set it, because a hostile checkout must not be able to choose where on your machine a repository is
 created.
 
+### object-store
+
+The model is kept in a bucket of an S3-compatible service, under one prefix, and the project's
+repository is not touched. Use it when a team has no git repository to spare for the models, or
+wants CI to read them with an ordinary bucket credential. The wire protocol, the bucket's layout and
+the options of the location (`endpoint`, `region`, `path_style`, `allow_http`, `credentials`) are in
+[store-protocol.md](store-protocol.md); a setup walkthrough is in
+[where-the-model-lives.md](where-the-model-lives.md).
+
+- It has a remote, like hidden-refs and sidecar: you edit a local copy and share it with `cel pull`
+  and `cel push`. The local copy lives under `$XDG_DATA_HOME/cel/object-stores/<key>` (default
+  `~/.local/share/cel/object-stores/<key>`), one directory per project and location. It holds your
+  models, the layer records, a cache of what the bucket held when last fetched, and the bookkeeping
+  of pulls. Nothing exists on disk until the first write.
+- **Locks are explicit**: one lock object per branch, taken by every pull and push and released
+  afterwards. Releasing writes the lock back as released; nothing in the bucket is ever deleted by
+  cel (see [Locks](#locks)).
+- **Conditional writes.** A push is safe because the bucket refuses a write whose condition fails.
+  The first time it writes, cel checks that the service really does (a short test object under
+  `probe/`, which it deletes when the bucket allows) and refuses a service that ignores the conditions, so no write is
+  made.
+- **Credentials** come from the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and the
+  other variables listed in the protocol), never from a spec or a config file. The client is built
+  when the bucket is first reached, so commands that stay local, such as `cel check --ci`, need none.
+- **CI**: `cel pull --branch "$BRANCH"` then `cel check --ci --rules --branch "$BRANCH"`, with the
+  credential as a CI secret. A pull takes the branch lock, so the credential needs write access to
+  the prefix.
+- **Layer records travel**: a push sends the records that are ahead, a pull brings the others in,
+  and records both sides changed are merged as with the git stores. Differences from them: the
+  bucket keeps one immutable object per record version, and the removal of a **branch layer's**
+  record is never sent (only a draft's is); the bucket's copy stays as the seed of any branch layer
+  started from it. A draft a teammate removes is removed for everyone, but a record that
+  merely disappears from the bucket (someone pruned it, a lifecycle rule expired it) is not a
+  removal: whoever still has it sends it again.
+- **What it costs**: every fetch lists all record versions ever written, and cel never deletes
+  anything from the bucket. Prune old versions and unreferenced objects yourself when the listing
+  gets long.
+- A bucket model that is damaged (an object that does not hash to its name, a state that does not
+  load) makes `pull` and `status --fetch` report that branch as one the fetch could not bring in;
+  the other branches are fetched normally.
+
 ### local-dir
 
 The model is a directory outside the project, with no git in it. Use it for a private model of a
@@ -159,12 +201,13 @@ store, so they travel with the model:
 | in-repo | the project's git: `refs/cel/layers/<branch>`, `refs/cel/drafts/<name>` |
 | hidden-refs | the project's git, the same refs |
 | sidecar | the working copy's git, the same refs |
+| object-store | the bucket: `records/<kind>/<layer>/v<n>/record.json` (`layers` or `drafts`), one object per version |
 | local-dir | `<dir>/layers/` as above |
 
 `cel serve --layer-store` takes `memory` (kept in the server's memory, lost on restart; the default)
 or `store` (the store's own place from the table above). `git` is accepted as another spelling of
 `store`. Choosing `store` does not make the server push anything. With hidden-refs and sidecar, records
-reach teammates when `cel push` sends them (see below); with in-repo, push the refs yourself with
+reach teammates when `cel push` sends them (see below), and so do they with object-store; with in-repo, push the refs yourself with
 `git push origin 'refs/cel/layers/*' 'refs/cel/drafts/*'`.
 
 #### The record file
@@ -329,7 +372,7 @@ nothing.
 
 ## The local copy and remote state
 
-A store with a remote (hidden-refs with a remote name, and sidecar) works like a version-controlled
+A store with a remote (hidden-refs with a remote name, sidecar and object-store) works like a version-controlled
 file: you edit a **local copy**, and `pull` and `push` move it to and from the **remote**. Editing
 (curate, apply, the app) never needs the network; it writes the local copy only.
 
@@ -341,6 +384,9 @@ matched the remote:
   must find on the remote;
 - the open **conflicts**, until they are resolved;
 - a **tombstone**, when the model was deleted here (see [Deletes](#deletes)).
+
+The object-store keeps the same bookkeeping in files of its local copy (`work/<branch>/`), since it
+has no git refs.
 
 The state is read as untrusted text: bad versions, too many conflicts (more than 10,000), control
 characters in a target and oversized files are refused.
@@ -449,7 +495,8 @@ Resolve in one of two ways:
 
 Layer and draft records ride along with the model. A push sends the records that are new or ahead of
 the remote's; a pull brings the remote's records in when yours are behind. A record the remote
-dropped, which you did not touch since, is not sent back.
+dropped, which you did not touch since, is not sent back (a bucket is different: a record that
+vanishes from it is sent again by whoever still has it).
 
 A record both sides advanced since they last matched is **merged** by the pull (or by the push, once
 it knows the push is not refused as stale; the server's fetch tick does it too), starting from the
@@ -507,16 +554,17 @@ How two people (or two processes) are kept from overwriting each other depends o
 - **Atomic.** Git stores. The push is a compare-and-swap on a ref: it names the version it expects and
   the remote refuses it if someone else moved the ref. The update itself is the lock, so there is
   never a lock to hold, show or clear. `cel force-unlock` says so and exits 1.
-- **Explicit.** A backend that cannot swap atomically (the one [store-protocol.md](store-protocol.md)
-  specifies, and the in-memory remote of the test suite) keeps a lock object per branch with an owner, an operation
+- **Explicit.** A backend that cannot swap atomically (the object-store, specified in
+  [store-protocol.md](store-protocol.md), and the in-memory remote of the test suite) keeps a lock object per branch with an owner, an operation
   (`pull` or `push`), a creation time and an expiry (five minutes by default). Pull and push take it
   first and release it afterwards. An expired lock is taken over only if it still carries the version
   that was seen expired, so two takeovers cannot both win. `cel status` shows a live lock with its
   id; `cel force-unlock <ID>` removes it, whoever holds it.
 
-The shipped backends are atomic (hidden-refs, sidecar) or have no remote (local-dir, in-repo), so
-`cel force-unlock` always reports that there is nothing to clear, or that the store has no
-remote. The local-dir store's short per-write lock is internal to the store and is not shown by
+With the object-store the lock is a small object in the bucket. Letting go of it, whether by the
+holder or by `cel force-unlock`, writes it back marked as released; it is never deleted. For the
+git stores (hidden-refs, sidecar) and the stores with no remote (local-dir, in-repo)
+`cel force-unlock` reports that there is nothing to clear, or that the store has no remote. The local-dir store's short per-write lock is internal to the store and is not shown by
 `status`.
 
 ### Deletes
@@ -596,10 +644,13 @@ A CI checkout differs from a developer's in three ways that matter to stores:
   branch name (everything except in-repo) cannot guess one, and fails with "HEAD is detached ... pass
   --branch <name>". Pass the branch the pipeline is about: `cel check --ci --branch "$BRANCH"`.
   With `--branch`, the code head used for staleness is the head of that local branch, which must exist.
-- **No model yet.** With hidden-refs and sidecar the model is not in the checkout, so a fresh clone
+- **No model yet.** With hidden-refs, sidecar and object-store the model is not in the checkout, so a fresh clone
   has none. `cel check --ci` is offline by design (it never fetches), so run `cel pull
   --branch "$BRANCH"` first. For hidden-refs that fetches from the named remote; for a sidecar it
-  creates the working copy and fetches the sidecar, so the job needs read access to it.
+  creates the working copy and fetches the sidecar, so the job needs read access to it. For an
+  object-store it fetches from the bucket, so the job needs the bucket credential in its environment
+  (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, as CI secrets); a pull takes the branch lock, so
+  that credential must be allowed to write under the prefix.
 - **Shallow clones.** A shallow clone cannot say whether a model's commit is in history, so staleness
   is reported as Shallow. Fetch the full history (for example `fetch-depth: 0`) when you want the
   answer.
@@ -666,6 +717,9 @@ backend, goes through the same loader as a working tree and is held to limits:
 
 Transport:
 
+- The object-store refuses a service that ignores conditional writes, a bucket name or prefix
+  outside the S3 naming rules, and any object it reads that is over its size limit or does not
+  hash to its name.
 - Git runs with a protocol allowlist for fetch and push: `https`, `ssh`, `git` and `file` are allowed;
   `http`, `ext` and everything else are not, whatever your own git configuration says.
 - Refspecs are spelled out on the command line, so your git configuration is neither read for
@@ -685,12 +739,16 @@ Credentials are never part of configuration and cel never stores, prints or logs
   `core.sshCommand`, and the environment of the process. In CI, give the job a deploy key or a token
   through git's usual means.
 - A user name in a URL is allowed in a spec, and is dropped from anything cel shows.
+- The object-store takes its credential from the process environment only (the `AWS_*` variables
+  listed in [store-protocol.md](store-protocol.md#credentials)), sends it only in signed requests
+  over `https` (plain `http` only to a loopback address, for tests), and never writes it to disk, a
+  log, an error or the bucket. Give a CI job the credential as a secret.
 
 ## Limits
 
 - One model per project branch; a branch name must be a valid name (above). A detached `HEAD` works
   only with in-repo, or with `--branch`.
-- Remote state exists for hidden-refs with a remote and for sidecar. local-dir has no remote;
+- Remote state exists for hidden-refs with a remote, for sidecar and for object-store. local-dir has no remote;
   `pull`, `push` and `status` on a store without one fail with "the store has no remote".
 - Conflict resolution is per pull (`--theirs`) or by hand (export, edit, import `--replace`); there is
   no per-element choice.

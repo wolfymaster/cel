@@ -58,7 +58,7 @@ pub struct Cli {
     pub project: Option<PathBuf>,
 
     /// Where the model is kept, as `<backend>:<location>` (in-repo, local-dir, hidden-refs,
-    /// sidecar), instead of what the configuration files choose. Only with --project. A password in
+    /// sidecar, object-store), instead of what the configuration files choose. Only with --project. A password in
     /// the location is refused.
     #[arg(long, value_name = "SPEC", conflicts_with = "base")]
     pub store: Option<String>,

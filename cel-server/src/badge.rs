@@ -147,6 +147,12 @@ mod tests {
                 "https://host.example/team/models.git",
                 vec!["pw", "user"],
             ),
+            (
+                "object-store with its query",
+                "s3://models/team?endpoint=https://host.example&region=auto",
+                "s3://models/team",
+                vec!["endpoint", "region", "host.example"],
+            ),
         ];
         for (name, location, shown, hidden) in table {
             let html = StoreBadge::new("sidecar", location, standing(None, None, None), Some(&home)).html();

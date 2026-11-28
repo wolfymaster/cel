@@ -362,11 +362,12 @@ a layer of that model. While you work on a task:
 | `local-dir:<path>` | a directory of versioned copies | nothing | none |
 | `hidden-refs:origin` | `refs/cel/models/<branch>` in the project's repository | `cel.toml`, if committed | `cel push` / `cel pull` |
 | `sidecar:<url>` | a separate git repository | nothing | `cel push` / `cel pull` |
+| `object-store:s3://<bucket>/<prefix>` | an S3-compatible bucket (S3, R2, MinIO) | nothing | `cel push` / `cel pull` |
 
 The store comes from `--store`, else the project's committed `cel.toml` (`cel backend set
 --committed`), else your `~/.config/cel/stores.toml` (`cel backend set`), else the project's own
-`.cel/`. `cel export` and `cel import` move a model between stores. An object-store backend over
-HTTP is designed ([docs/store-protocol.md](docs/store-protocol.md)) but not built. Step-by-step
+`.cel/`. `cel export` and `cel import` move a model between stores. The object-store backend keeps
+the model in an S3-compatible bucket ([docs/store-protocol.md](docs/store-protocol.md)). Step-by-step
 recipes for every store, two developers sharing one, conflicts and CI are in
 [docs/where-the-model-lives.md](docs/where-the-model-lives.md); the reference is
 [docs/stores.md](docs/stores.md).
@@ -428,14 +429,14 @@ TypeScript and Rust prototypes and their write-ups.
 - [docs/mcp.md](docs/mcp.md): connecting agents, the tools and their errors.
 - [docs/where-the-model-lives.md](docs/where-the-model-lives.md): setting up each store.
 - [docs/stores.md](docs/stores.md): the store reference.
-- [docs/store-protocol.md](docs/store-protocol.md): the designed object-store protocol.
+- [docs/store-protocol.md](docs/store-protocol.md): the object-store protocol.
 
 ## Status and limits
 
 cel is early and unreleased; formats carry version numbers but may still change.
 
 - The page is tested over HTTP and SSE, not in a real browser; no browser automation runs.
-- The object-store backend is a protocol on paper only.
+- The object-store backend is tested against a local test server, not against AWS S3, R2 or MinIO.
 - Code is extracted for TypeScript, Go and Rust; other languages can be described, but their code
   refs resolve only as paths and text.
 

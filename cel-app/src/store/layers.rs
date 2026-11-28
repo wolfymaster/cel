@@ -132,6 +132,12 @@ pub trait LayerStore: Send + Sync {
     /// Deletes the record named `name` and returns it. Fails with `UnknownLayer` when there is none.
     fn remove(&self, name: &str) -> Result<LayerRecord, Error>;
 
+    /// Deletes the record `seen` names if the stored one still has its version and origin, and
+    /// returns it. Fails with `UnknownLayer` when there is none, `StaleVersion` when the stored
+    /// version differs and `LayerExists` when the origin does; a refused removal changes nothing.
+    /// For a caller that decided from a read and must not delete a write that landed since.
+    fn remove_seen(&self, seen: &LayerRecord) -> Result<LayerRecord, Error>;
+
     /// `remove` for a `Branch` record only: fails with `LayerExists` and removes nothing when the
     /// record is a `Draft`, whichever it was when the caller last looked. For the watcher, which
     /// must never delete a draft that took a branch's name in the meantime.
@@ -195,6 +201,18 @@ impl LayerStore for InMemoryLayerStore {
     fn remove(&self, name: &str) -> Result<LayerRecord, Error> {
         let mut records = self.records.write().unwrap_or_else(PoisonError::into_inner);
         records.remove(name).ok_or_else(|| Error::UnknownLayer(name.to_owned()))
+    }
+
+    fn remove_seen(&self, seen: &LayerRecord) -> Result<LayerRecord, Error> {
+        let mut records = self.records.write().unwrap_or_else(PoisonError::into_inner);
+        match records.get(&seen.name) {
+            None => Err(Error::UnknownLayer(seen.name.clone())),
+            Some(found) if found.origin != seen.origin => Err(Error::LayerExists(seen.name.clone())),
+            Some(found) if found.version != seen.version => {
+                Err(Error::StaleVersion { name: seen.name.clone(), expected: seen.version, actual: found.version })
+            }
+            Some(_) => records.remove(&seen.name).ok_or_else(|| Error::UnknownLayer(seen.name.clone())),
+        }
     }
 
     fn remove_branch(&self, name: &str) -> Result<LayerRecord, Error> {
@@ -904,7 +922,12 @@ impl GitLayerStore {
     /// Tombstones the layer `name` and returns its record; with `only` set, a record of another
     /// origin is refused with `LayerExists`. The swap is on the ref's commit, so a record that
     /// changed since it was read (even into a draft) is not removed.
-    fn remove_matching(&self, name: &str, only: Option<LayerOrigin>) -> Result<LayerRecord, Error> {
+    fn remove_matching(
+        &self,
+        name: &str,
+        only: Option<LayerOrigin>,
+        version: Option<u64>,
+    ) -> Result<LayerRecord, Error> {
         let Some(tip) = self.tip(name)? else {
             return Err(Error::UnknownLayer(name.to_owned()));
         };
@@ -913,6 +936,9 @@ impl GitLayerStore {
         };
         if only.is_some_and(|origin| origin != record.origin) {
             return Err(Error::LayerExists(name.to_owned()));
+        }
+        if let Some(expected) = version.filter(|expected| *expected != record.version) {
+            return Err(Error::StaleVersion { name: name.to_owned(), expected, actual: record.version });
         }
         let text = format!("{TOMBSTONE_HEADER}{}\n", record.version);
         let blob = self.repo.write_blob(text.as_bytes())?;
@@ -1029,11 +1055,15 @@ impl LayerStore for GitLayerStore {
     }
 
     fn remove(&self, name: &str) -> Result<LayerRecord, Error> {
-        self.remove_matching(name, None)
+        self.remove_matching(name, None, None)
+    }
+
+    fn remove_seen(&self, seen: &LayerRecord) -> Result<LayerRecord, Error> {
+        self.remove_matching(&seen.name, Some(seen.origin), Some(seen.version))
     }
 
     fn remove_branch(&self, name: &str) -> Result<LayerRecord, Error> {
-        self.remove_matching(name, Some(LayerOrigin::Branch))
+        self.remove_matching(name, Some(LayerOrigin::Branch), None)
     }
 
     fn branch_layers(&self) -> Result<BTreeSet<String>, Error> {

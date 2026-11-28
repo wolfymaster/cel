@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use cel_app::{
 };
 use cel_core::{LifecycleState, deserialize_cel, serialize_cel};
 use cel_rules::EngineRegistry;
-use common::remote_rig::{Peer, World, WorldKind, annotation, description};
+use common::remote_rig::{BUCKET_PREFIX, Peer, World, WorldKind, annotation, description};
 use common::spy_store::SpyStore;
 use common::store_support::{branch, git_in, model_files_with_elements};
 
@@ -483,18 +484,26 @@ fn test_remote_locks_contend_expire_and_can_be_forced() {
 
 #[test]
 fn test_remote_layer_records_arrive_after_a_pull() {
-    for kind in WorldKind::ALL.into_iter().filter(|kind| kind.is_git()) {
+    for kind in record_kinds() {
         let world = World::new(kind);
         let (a, b) = (Dev::new(world.peer(), "a", "main"), Dev::new(world.peer(), "b", "main"));
         a.init("guide");
-        let repo = &a.peer.models_repo;
-        let tree = git_in(repo, &["hash-object", "-t", "tree", "-w", "--stdin", "--literally"]);
-        let record = git_in(repo, &["commit-tree", &tree, "-m", "record"]);
-        git_in(repo, &["update-ref", "refs/cel/layers/feature", &record]);
-        a.sync().push(&a.main).expect("push");
-        b.sync().pull(&b.main, false).expect("pull");
-        let arrived = git_in(&b.peer.models_repo, &["rev-parse", "refs/cel/remotes/origin/layers/feature"]);
-        assert_eq!(arrived, record, "{}", kind.name());
+        if kind.is_git() {
+            let repo = &a.peer.models_repo;
+            let tree = git_in(repo, &["hash-object", "-t", "tree", "-w", "--stdin", "--literally"]);
+            let record = git_in(repo, &["commit-tree", &tree, "-m", "record"]);
+            git_in(repo, &["update-ref", "refs/cel/layers/feature", &record]);
+            a.sync().push(&a.main).expect("push");
+            b.sync().pull(&b.main, false).expect("pull");
+            let arrived = git_in(&b.peer.models_repo, &["rev-parse", "refs/cel/remotes/origin/layers/feature"]);
+            assert_eq!(arrived, record, "{}", kind.name());
+        } else {
+            a.put_draft("feature", LifecycleState::Drafting);
+            a.sync().push(&a.main).expect("push");
+            assert!(bucket_has(&world, &record_key("drafts", "feature", 1)), "{}", kind.name());
+            b.sync().pull(&b.main, false).expect("pull");
+            assert_eq!(b.draft_state("feature"), Some(LifecycleState::Drafting), "{}", kind.name());
+        }
     }
 }
 
@@ -612,7 +621,25 @@ fn test_remote_an_edge_into_a_node_the_other_side_removed_keeps_the_node_as_a_co
 
 #[test]
 fn test_remote_a_pruned_base_makes_one_sided_elements_conflicts() {
-    let world = World::new(WorldKind::Fake);
+    for kind in [WorldKind::Fake, WorldKind::ObjectStore] {
+        pruned_base_makes_one_sided_elements_conflicts(kind);
+    }
+}
+
+/// Clears the history of `branch` out of the remote, as an operator who prunes would.
+fn prune_history(world: &World, branch: &BranchName) {
+    match world.kind {
+        WorldKind::Fake => world.fake_remote().prune_history(branch),
+        WorldKind::ObjectStore => {
+            let cleared = world.s3().remove_prefix(&format!("models/states/{branch}/"));
+            assert!(cleared > 0, "the bucket held history to prune");
+        }
+        other => panic!("{other:?} keeps its history in git"),
+    }
+}
+
+fn pruned_base_makes_one_sided_elements_conflicts(kind: WorldKind) {
+    let world = World::new(kind);
     let (a, b) = (Dev::new(world.peer(), "a", "main"), Dev::new(world.peer(), "b", "main"));
     a.init("guide");
     a.edit(|cel| {
@@ -624,7 +651,7 @@ fn test_remote_a_pruned_base_makes_one_sided_elements_conflicts() {
     remove_cache(&b);
     a.rename("api", "api by a");
     a.sync().push(&a.main).expect("push");
-    world.fake_remote().prune_history(&a.main);
+    prune_history(&world, &a.main);
 
     let pull = b.sync().pull(&b.main, false).expect("pull without a base");
     let found = rows(&pull.conflicts);
@@ -747,13 +774,41 @@ fn git_kinds() -> impl Iterator<Item = WorldKind> {
     WorldKind::ALL.into_iter().filter(|kind| kind.is_git())
 }
 
+fn record_kinds() -> impl Iterator<Item = WorldKind> {
+    WorldKind::ALL.into_iter().filter(|kind| kind.shares_records())
+}
+
+/// The key of version `version` of a record, as the object store lays it out.
+fn record_key(kind: &str, layer: &str, version: u64) -> String {
+    format!("records/{kind}/{layer}/v{version:020}/record.json")
+}
+
+/// Whether the object-store `world` holds `key` (relative to its prefix).
+fn bucket_has(world: &World, key: &str) -> bool {
+    world.s3().object(&format!("{BUCKET_PREFIX}/{key}")).is_some()
+}
+
+/// The record without its local version counter, which a store numbers for itself.
+fn content_of(record: Option<LayerRecord>) -> Option<LayerRecord> {
+    record.map(|record| LayerRecord { version: 0, ..record })
+}
+
+/// The draft `name` is the very same record on both developers' stores: for git the same commit,
+/// for the others the same record whatever each store numbered its version.
+fn assert_same_draft(kind: WorldKind, a: &Dev, b: &Dev, name: &str) {
+    assert_eq!(content_of(a.peer.draft(name)), content_of(b.peer.draft(name)), "{}: the same record", kind.name());
+    if kind.is_git() {
+        assert_eq!(a.draft_tip(name), b.draft_tip(name), "{}: the same commit", kind.name());
+    }
+}
+
 fn state_clash() -> (String, DivergedReason) {
     ("drafts/plan".to_owned(), DivergedReason::Unmergeable(Unmergeable::StateChangedOnBothSides))
 }
 
 #[test]
 fn test_remote_layer_records_both_sides_advanced_do_not_block_model_pushes() {
-    for kind in git_kinds() {
+    for kind in record_kinds() {
         let name = kind.name();
         let (_world, a, b) = synced(kind);
         a.put_draft("plan", LifecycleState::Drafting);
@@ -785,7 +840,7 @@ fn test_remote_layer_records_both_sides_advanced_do_not_block_model_pushes() {
 
 #[test]
 fn test_remote_a_push_sends_records_even_when_the_model_is_in_sync() {
-    for kind in git_kinds() {
+    for kind in record_kinds() {
         let name = kind.name();
         let (world, a, b) = synced(kind);
         a.put_draft("plan", LifecycleState::Drafting);
@@ -793,7 +848,11 @@ fn test_remote_a_push_sends_records_even_when_the_model_is_in_sync() {
         let pushed = a.sync().push(&a.main).expect("push");
         assert_eq!(pushed.outcome, PushOutcome::UpToDate, "{name}");
         assert_eq!(pushed.records_pushed, ["drafts/plan"], "{name}");
-        assert!(git_in(world.bare_path(), &["for-each-ref", "refs/cel/drafts/plan"]).contains("plan"), "{name}");
+        if kind.is_git() {
+            assert!(git_in(world.bare_path(), &["for-each-ref", "refs/cel/drafts/plan"]).contains("plan"), "{name}");
+        } else {
+            assert!(bucket_has(&world, &record_key("drafts", "plan", 1)), "{name}");
+        }
 
         let again = a.sync().push(&a.main).expect("push again");
         assert!(again.records_pushed.is_empty(), "{name}: nothing left to send");
@@ -804,7 +863,7 @@ fn test_remote_a_push_sends_records_even_when_the_model_is_in_sync() {
 
 #[test]
 fn test_remote_a_pull_fast_forwards_records_a_teammate_advanced() {
-    for kind in git_kinds() {
+    for kind in record_kinds() {
         let name = kind.name();
         let (_world, a, b) = synced(kind);
         a.put_draft("plan", LifecycleState::Drafting);
@@ -817,31 +876,77 @@ fn test_remote_a_pull_fast_forwards_records_a_teammate_advanced() {
 
         let pull = a.sync().pull(&a.main, false).expect("pull");
         assert!(pull.records.diverged.is_empty(), "{name}");
-        assert_eq!(a.draft_tip("plan"), b.draft_tip("plan"), "{name}: a's record is b's");
+        assert_same_draft(kind, &a, &b, "plan");
         a.rename("handler", "handler by a");
         assert_eq!(a.sync().push(&a.main).expect("push").outcome, PushOutcome::Pushed, "{name}");
     }
 }
 
 #[test]
-fn test_remote_a_record_the_remote_dropped_is_not_sent_again() {
+fn test_remote_a_record_the_git_remote_dropped_is_not_sent_again() {
     for kind in git_kinds() {
         let name = kind.name();
         let (world, a, _b) = synced(kind);
+        let on_remote = |record: &str| {
+            git_in(world.bare_path(), &["for-each-ref", &format!("refs/cel/drafts/{record}")]).contains(record)
+        };
         a.put_draft("plan", LifecycleState::Drafting);
         a.put_draft("kept", LifecycleState::Drafting);
         a.rename("api", "api by a");
         a.sync().push(&a.main).expect("push");
-        let bare = world.bare_path();
-        assert!(git_in(bare, &["for-each-ref", "refs/cel/drafts/plan"]).contains("plan"), "{name}");
-        git_in(bare, &["update-ref", "-d", "refs/cel/drafts/plan"]);
+        assert!(on_remote("plan"), "{name}");
+        git_in(world.bare_path(), &["update-ref", "-d", "refs/cel/drafts/plan"]);
 
         a.rename("db", "db by a");
         a.sync().push(&a.main).expect("push");
-        assert!(git_in(bare, &["for-each-ref", "refs/cel/drafts/plan"]).is_empty(), "{name}: not recreated");
-        assert!(git_in(bare, &["for-each-ref", "refs/cel/drafts/kept"]).contains("kept"), "{name}");
+        assert!(!on_remote("plan"), "{name}: not recreated");
+        assert!(on_remote("kept"), "{name}");
         assert_eq!(a.draft_state("plan"), None, "{name}: the dropped record is gone here too");
         assert_eq!(a.draft_state("kept"), Some(LifecycleState::Drafting), "{name}");
+    }
+}
+
+#[test]
+fn test_remote_a_record_that_vanished_from_the_bucket_is_kept_and_sent_again_above_its_old_version() {
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    a.put_draft("plan", LifecycleState::Drafting);
+    a.rename("api", "api by a");
+    a.sync().push(&a.main).expect("push");
+    assert!(bucket_has(&world, &record_key("drafts", "plan", 1)));
+    let prefix = format!("{BUCKET_PREFIX}/records/drafts/plan/");
+    assert_eq!(world.s3().remove_prefix(&prefix), 1);
+
+    a.rename("db", "db by a");
+    a.sync().push(&a.main).expect("push");
+    assert_eq!(a.draft_state("plan"), Some(LifecycleState::Drafting), "absence is not a removal");
+    assert!(bucket_has(&world, &record_key("drafts", "plan", 2)), "sent again above the version it had");
+    assert!(!bucket_has(&world, &record_key("drafts", "plan", 1)));
+
+    b.sync().pull(&b.main, false).expect("pull");
+    assert_eq!(b.draft_state("plan"), Some(LifecycleState::Drafting), "a teammate gets it back");
+}
+
+#[test]
+fn test_remote_a_record_a_teammate_removed_is_removed_here_and_not_sent_again() {
+    for kind in record_kinds() {
+        let name = kind.name();
+        let (_world, a, b) = synced(kind);
+        a.put_draft("plan", LifecycleState::Drafting);
+        a.put_draft("kept", LifecycleState::Drafting);
+        a.sync().push(&a.main).expect("push");
+        b.sync().pull(&b.main, false).expect("pull");
+        b.peer.store.layer_store().expect("layers").remove("plan").expect("b removes the draft");
+        let removal = b.sync().push(&b.main).expect("push the removal");
+        assert_eq!(removal.records_pushed, ["drafts/plan"], "{name}");
+
+        let pull = a.sync().pull(&a.main, false).expect("pull");
+        assert!(pull.records.diverged.is_empty(), "{name}: {pull:?}");
+        assert_eq!(a.draft_state("plan"), None, "{name}: the removal arrived");
+        assert_eq!(a.draft_state("kept"), Some(LifecycleState::Drafting), "{name}");
+        let again = a.sync().push(&a.main).expect("push");
+        assert!(again.records_pushed.is_empty(), "{name}: the removed record is not sent back");
+        let status = a.sync().status(&a.main, false, None).expect("status").records;
+        assert_eq!((status.ahead, status.behind, status.diverged), (vec![], vec![], vec![]), "{name}");
     }
 }
 
@@ -865,7 +970,13 @@ fn test_remote_working_state_is_saved_only_over_what_was_read() {
 
 #[test]
 fn test_remote_a_lock_is_released_and_taken_over_only_at_the_version_seen() {
-    let (_world, a, b) = synced(WorldKind::Fake);
+    for kind in [WorldKind::Fake, WorldKind::ObjectStore] {
+        lock_is_released_and_taken_over_only_at_the_version_seen(kind);
+    }
+}
+
+fn lock_is_released_and_taken_over_only_at_the_version_seen(kind: WorldKind) {
+    let (_world, a, b) = synced(kind);
     let remote = a.peer.store.remote().expect("remote");
     let ttl = Duration::from_secs(60);
     let id_a: LockId = a.peer.services.lineage().to_string().parse().expect("id");
@@ -880,6 +991,57 @@ fn test_remote_a_lock_is_released_and_taken_over_only_at_the_version_seen() {
     assert_eq!(remote.current_lock(&a.main).expect("lock"), Some(second.clone()));
     remote.release(&second).expect("b releases");
     assert_eq!(remote.current_lock(&a.main).expect("lock"), None);
+}
+
+#[test]
+fn test_remote_a_teammate_push_after_the_fetch_is_a_stale_push_on_a_bucket() {
+    let (_world, a, b) = synced(WorldKind::ObjectStore);
+    let remote = b.peer.store.remote().expect("remote");
+    b.rename("db", "db by b");
+    remote.fetch().expect("fetch");
+    let seen = remote.read_remote(&b.main).expect("read").expect("remote model");
+
+    // The teammate's push lands after b's push has fetched and looked at the remote, before it writes.
+    a.rename("api", "api by a");
+    let teammate_store = Arc::clone(&a.peer.store);
+    let teammate_model = a.model().expect("model");
+    let teammate_main = a.main.clone();
+    let teammate_expected = seen.revision.clone();
+    let teammate: Mutex<Option<()>> = Mutex::new(Some(()));
+    let racing = SpyStore::new(Arc::clone(&b.peer.store), move |at| {
+        if matches!(at, ModelAt::Working { .. }) && teammate.lock().expect("lock").take().is_some() {
+            teammate_store
+                .remote()
+                .expect("remote")
+                .push(&teammate_main, &teammate_model, Some(&teammate_expected))
+                .expect("the teammate's push lands");
+        }
+    });
+    let syncer = Syncer::new(&racing, &b.peer.project, &b.peer.services, &b.peer.config, &b.engines, &b.narration, "b");
+
+    let refused = syncer.push(&b.main);
+    assert!(
+        matches!(&refused, Err(Error::StalePush { pulled_serial: Some(_), remote_serial: None })),
+        "the lost race carries the serial b pulled: {refused:?}"
+    );
+    let still = remote.read_remote(&b.main).expect("read").expect("remote model");
+    assert_eq!(still.revision, seen.revision, "a refused push leaves the cache as it was");
+    b.sync().pull(&b.main, false).expect("pull");
+    assert_eq!(b.sync().push(&b.main).expect("then push").outcome, PushOutcome::Pushed);
+}
+
+#[test]
+fn test_remote_a_pull_and_a_status_report_a_branch_the_bucket_refused() {
+    let (world, _a, b) = synced(WorldKind::ObjectStore);
+    world.s3().put_object("models/states/main.json", b"not a state");
+    let before = b.model().expect("model").content;
+
+    let pull = b.sync().pull(&b.main, false).expect("a refused branch does not fail the pull");
+    assert!(matches!(pull.branches_unfetched.as_slice(), [(failed, _)] if *failed == b.main), "{pull:?}");
+    assert_eq!(pull.outcome, PullOutcome::UpToDate, "the last fetched copy is what the pull compares with");
+    let status = b.sync().status(&b.main, true, None).expect("status");
+    assert!(matches!(status.branches_unfetched.as_slice(), [(failed, _)] if *failed == b.main), "{status:?}");
+    assert_eq!(b.model().expect("model").content, before);
 }
 
 const DB_ONLY_RULE: &str = r#"{
@@ -929,7 +1091,7 @@ fn ids_of(record: &LayerRecord) -> Vec<&str> {
 
 #[test]
 fn test_remote_two_developers_narrating_one_layer_end_with_the_same_merged_record() {
-    for kind in git_kinds() {
+    for kind in record_kinds() {
         let name = kind.name();
         let (_world, a, b) = synced(kind);
         a.peer.edit_draft("plan", |record| {
@@ -973,16 +1135,21 @@ fn test_remote_two_developers_narrating_one_layer_end_with_the_same_merged_recor
             },
         };
         assert_eq!(pull.records.notes, [superseded], "{name}");
-        let parents = git_in(&b.peer.models_repo, &["rev-list", "--parents", "-n", "1", &b.peer.draft_tip("plan")]);
-        assert_eq!(parents.split(' ').count(), 3, "{name}: the merge has both sides as parents");
+        if kind.is_git() {
+            let tip = b.peer.draft_tip("plan");
+            let parents = git_in(&b.peer.models_repo, &["rev-list", "--parents", "-n", "1", &tip]);
+            assert_eq!(parents.split(' ').count(), 3, "{name}: the merge has both sides as parents");
+        } else {
+            let status = b.sync().status(&b.main, false, None).expect("status").records;
+            assert_eq!(status.ahead, ["drafts/plan"], "{name}: the merged record waits to be sent");
+        }
         let pushed = b.sync().push(&b.main).expect("b pushes the merged record");
         assert_eq!(pushed.records_pushed, ["drafts/plan"], "{name}");
         let pulled = a.sync().pull(&a.main, false).expect("a pulls the merge");
         assert_eq!(pulled.records.advanced, ["drafts/plan"], "{name}: a fast-forwards to the merge");
 
-        let (ours, theirs) = (a.peer.draft("plan").expect("a"), b.peer.draft("plan").expect("b"));
-        assert_eq!(ours, theirs, "{name}: the same record on both sides");
-        assert_eq!(a.peer.draft_tip("plan"), b.peer.draft_tip("plan"), "{name}: the same commit");
+        let ours = a.peer.draft("plan").expect("a");
+        assert_same_draft(kind, &a, &b, "plan");
         assert_eq!(ids_of(&ours), ["a1", "a2", "b2"], "{name}: both new annotations survive");
         assert_eq!(ours.narration.annotations[0].status, AnnotationStatus::Dismissed, "{name}: the newer status wins");
         assert_eq!(ours.narration.description, Some(description("b", 80)), "{name}: the newer description wins");
@@ -991,7 +1158,7 @@ fn test_remote_two_developers_narrating_one_layer_end_with_the_same_merged_recor
 
 #[test]
 fn test_remote_status_counts_records_ahead_behind_and_diverged() {
-    for kind in git_kinds() {
+    for kind in record_kinds() {
         let name = kind.name();
         let (_world, a, b) = synced(kind);
         a.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("a1", "a", 10)));
@@ -1027,7 +1194,7 @@ fn test_remote_status_counts_records_ahead_behind_and_diverged() {
 
 #[test]
 fn test_remote_an_unreadable_fetched_record_stays_diverged_and_the_others_still_merge() {
-    for kind in git_kinds() {
+    for kind in record_kinds() {
         let name = kind.name();
         let (world, a, b) = synced(kind);
         a.peer.edit_draft("good", |record| record.narration.annotations.push(annotation("a1", "a", 10)));
@@ -1039,11 +1206,16 @@ fn test_remote_an_unreadable_fetched_record_stays_diverged_and_the_others_still_
         b.peer.edit_draft("bad", |_| {});
         a.sync().push(&a.main).expect("a sends the good record");
 
-        // The remote's `bad` is a commit with no record in it.
-        let bare = world.bare_path();
-        let empty = git_in(bare, &["hash-object", "-t", "tree", "-w", "/dev/null"]);
-        let planted = git_in(bare, &["commit-tree", &empty, "-m", "broken"]);
-        git_in(bare, &["update-ref", "refs/cel/drafts/bad", &planted]);
+        // The remote's `bad` holds no record.
+        if kind.is_git() {
+            let bare = world.bare_path();
+            let empty = git_in(bare, &["hash-object", "-t", "tree", "-w", "/dev/null"]);
+            let planted = git_in(bare, &["commit-tree", &empty, "-m", "broken"]);
+            git_in(bare, &["update-ref", "refs/cel/drafts/bad", &planted]);
+        } else {
+            let key = format!("{BUCKET_PREFIX}/{}", record_key("drafts", "bad", 1));
+            world.s3().put_object(&key, b"{\"not\": \"a record\"}");
+        }
 
         let pull = b.sync().pull(&b.main, false).expect("a bad record does not fail the pull");
         assert_eq!(pull.records.merged, ["drafts/good"], "{name}: {pull:?}");
@@ -1056,7 +1228,7 @@ fn test_remote_an_unreadable_fetched_record_stays_diverged_and_the_others_still_
 
 #[test]
 fn test_remote_a_layer_removed_on_one_side_stays_diverged() {
-    for kind in git_kinds() {
+    for kind in record_kinds() {
         let name = kind.name();
         let (_world, a, b) = synced(kind);
         a.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("a1", "a", 10)));
@@ -1071,6 +1243,116 @@ fn test_remote_a_layer_removed_on_one_side_stays_diverged() {
         let pull = a.sync().pull(&a.main, false).expect("pull");
         assert_eq!(pull.records.diverged, [("drafts/plan".to_owned(), DivergedReason::RemovedOnOneSide)], "{name}");
     }
+}
+
+#[test]
+fn test_remote_two_writers_racing_on_one_record_version_leave_one_winner_and_a_retry_after_the_fetch() {
+    let name = WorldKind::ObjectStore.name();
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    a.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("a1", "a", 10)));
+    a.sync().push(&a.main).expect("push");
+    b.sync().pull(&b.main, false).expect("pull");
+
+    // Both advance the record from version 1 and send without looking at the bucket first.
+    a.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("a2", "a", 20)));
+    b.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("b2", "b", 30)));
+    let a_remote = a.peer.store.remote().expect("remote");
+    let b_remote = b.peer.store.remote().expect("remote");
+    assert_eq!(a_remote.push_records().expect("a sends").pushed, ["drafts/plan"], "{name}");
+    let lost = b_remote.push_records().expect("a lost race is not a failure");
+    assert!(lost.pushed.is_empty(), "{name}: {lost:?}");
+    assert_eq!(lost.warnings.len(), 1, "{name}: {lost:?}");
+    assert!(bucket_has(&world, &record_key("drafts", "plan", 2)), "{name}");
+    assert!(!bucket_has(&world, &record_key("drafts", "plan", 3)), "{name}: the loser wrote nothing");
+    assert_eq!(b_remote.record_standing().expect("standing").ahead, ["drafts/plan"], "{name}: still waiting");
+
+    // After the next fetch the loser merges with the winner and sends the result above both.
+    let pull = b.sync().pull(&b.main, false).expect("pull");
+    assert_eq!(pull.records.merged, ["drafts/plan"], "{name}: {pull:?}");
+    assert_eq!(b.sync().push(&b.main).expect("push").records_pushed, ["drafts/plan"], "{name}");
+    assert!(bucket_has(&world, &record_key("drafts", "plan", 3)), "{name}");
+    a.sync().pull(&a.main, false).expect("pull");
+    assert_same_draft(WorldKind::ObjectStore, &a, &b, "plan");
+    assert_eq!(ids_of(&a.peer.draft("plan").expect("plan")), ["a1", "a2", "b2"], "{name}");
+}
+
+#[test]
+fn test_remote_a_fetched_branch_record_seeds_a_layer_and_is_never_pruned_into_a_removal() {
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    let layers = a.peer.store.layer_store().expect("layers");
+    let branch_record = LayerRecord { origin: LayerOrigin::Branch, ..fresh_record("feat") };
+    layers.put(branch_record).expect("a's branch layer");
+    a.sync().push(&a.main).expect("push");
+    assert!(bucket_has(&world, &record_key("layers", "feat", 1)));
+
+    b.sync().pull(&b.main, false).expect("pull");
+    let theirs = b.peer.store.layer_store().expect("layers");
+    assert!(theirs.get("feat").expect("get").is_none(), "a fetched branch record is not a layer here");
+    assert!(theirs.list().expect("list").records.is_empty());
+    let seed = theirs.seed_from_remote("feat").expect("seed").expect("the fetched record seeds the layer");
+    assert_eq!((seed.name.as_str(), seed.origin), ("feat", LayerOrigin::Branch));
+    assert!(theirs.seed_from_remote("other").expect("seed").is_none());
+
+    let pruned = theirs.prune_orphans(&Default::default()).expect("prune");
+    assert!(pruned.removed.is_empty() && pruned.failed.is_empty(), "{pruned:?}");
+    b.rename("db", "db by b");
+    let pushed = b.sync().push(&b.main).expect("push");
+    assert!(pushed.records_pushed.is_empty(), "{pushed:?}");
+    assert!(!bucket_has(&world, &record_key("layers", "feat", 2)), "nothing was removed in the bucket");
+
+    // The watcher on a retires its layer: that is not a removal the bucket is told about.
+    layers.remove_branch("feat").expect("retire");
+    let again = a.sync().pull(&a.main, false).expect("pull");
+    assert!(again.records.diverged.is_empty(), "{again:?}");
+    let sent = a.peer.store.remote().expect("remote").push_records().expect("send");
+    assert!(sent.pushed.is_empty() && sent.warnings.is_empty(), "{sent:?}");
+    assert!(!bucket_has(&world, &record_key("layers", "feat", 2)));
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn fresh_record(name: &str) -> LayerRecord {
+    LayerRecord {
+        name: name.to_owned(),
+        origin: LayerOrigin::Draft,
+        state: LifecycleState::Drafting,
+        changes: Default::default(),
+        spec: Some("# Spec\n".to_owned()),
+        spec_base: Some("xxh3:0000000000000001".to_owned()),
+        created_at: 1,
+        updated_at: 1,
+        narration: Default::default(),
+        version: 0,
+    }
+}
+
+#[test]
+fn test_remote_a_spec_travels_as_an_object_and_a_bucket_without_it_holds_the_record_back_until_it_is_restored() {
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    a.peer.store.layer_store().expect("layers").put(fresh_record("plan")).expect("put");
+    a.sync().push(&a.main).expect("push");
+    let spec_key = format!("objects/{}", sha256_hex(b"# Spec\n"));
+    assert!(bucket_has(&world, &spec_key), "the spec is its own object");
+
+    b.sync().pull(&b.main, false).expect("pull");
+    assert_eq!(b.peer.draft("plan").expect("arrived").spec.as_deref(), Some("# Spec\n"));
+
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    a.peer.store.layer_store().expect("layers").put(fresh_record("plan")).expect("put");
+    a.sync().push(&a.main).expect("push");
+    let spec_key = format!("{BUCKET_PREFIX}/objects/{}", sha256_hex(b"# Spec\n"));
+    world.s3().remove_prefix(&spec_key);
+    let pull = b.sync().pull(&b.main, false).expect("pull");
+    assert!(b.peer.draft("plan").is_none(), "{pull:?}");
+    assert!(matches!(pull.records_unfetched.as_slice(), [(record, _)] if record == "drafts/plan"), "{pull:?}");
+
+    world.s3().put_object(&spec_key, b"# Spec\n");
+    let pull = b.sync().pull(&b.main, false).expect("pull");
+    assert!(pull.records_unfetched.is_empty(), "the next fetch tries the version again: {pull:?}");
+    assert_eq!(b.peer.draft("plan").expect("arrived").spec.as_deref(), Some("# Spec\n"));
 }
 
 /// Two synced peers where `a` has a model change to send and `b` holds a draft `bad` whose fetched
@@ -1120,7 +1402,7 @@ fn test_pull_a_record_that_fails_is_reported_and_the_model_still_adopts() {
 
 #[test]
 fn test_pull_a_failed_model_step_merges_no_records_and_the_next_pull_reports_them() {
-    for kind in git_kinds() {
+    for kind in record_kinds() {
         let name = kind.name();
         let (_world, a, b) = synced(kind);
         a.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("a1", "a", 10)));
@@ -1181,4 +1463,226 @@ fn test_remote_a_deletion_push_reports_the_deletion_and_a_records_failure() {
     let pushed = b.sync().push(&b.main).expect("the deletion goes through");
     assert_eq!(pushed.outcome, PushOutcome::Deleted);
     assert!(pushed.records_failed.is_some(), "{pushed:?}");
+}
+
+/// The directory of a bucket peer's own copy: its local records, marks and fetched cache.
+fn working_copy(peer: &Peer) -> PathBuf {
+    peer.keep[1].path().join("copy")
+}
+
+/// The files `record.json` the local store of `peer` holds for the layer `name`.
+fn local_record_files(peer: &Peer, name: &str) -> Vec<PathBuf> {
+    let layer_dir = working_copy(peer).join("local/layers").join(name);
+    std::fs::read_dir(&layer_dir)
+        .expect("layer dir")
+        .map(|version| version.expect("entry").path().join("record.json"))
+        .filter(|path| path.exists())
+        .collect()
+}
+
+fn bucket_keys_under(world: &World, prefix: &str) -> Vec<String> {
+    let whole = format!("{BUCKET_PREFIX}/{prefix}");
+    world.s3().keys().into_iter().filter(|key| key.starts_with(&whole)).collect()
+}
+
+fn annotated(id: &str, author: &str, created_at: u64) -> impl FnOnce(&mut LayerRecord) {
+    let note = annotation(id, author, created_at);
+    move |record| record.narration.annotations.push(note)
+}
+
+#[test]
+fn test_remote_a_damaged_local_draft_is_never_sent_as_a_removal() {
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    a.peer.edit_draft("plan", annotated("a1", "a", 10));
+    a.sync().push(&a.main).expect("push");
+    b.sync().pull(&b.main, false).expect("pull");
+    assert!(b.peer.draft("plan").is_some());
+    let before = bucket_keys_under(&world, "records/drafts/plan/");
+
+    for file in local_record_files(&b.peer, "plan") {
+        std::fs::write(file, "not a record").expect("damage");
+    }
+    b.rename("db", "db by b");
+    let pushed = b.sync().push(&b.main).expect("push");
+
+    assert!(pushed.records_pushed.is_empty(), "{pushed:?}");
+    assert_eq!(bucket_keys_under(&world, "records/drafts/plan/"), before, "nothing was sent for the draft");
+    let status = b.sync().status(&b.main, false, None).expect("status");
+    assert_eq!(status.records.diverged, ["drafts/plan"], "{status:?}");
+    let pull = b.sync().pull(&b.main, false).expect("pull");
+    assert!(
+        matches!(pull.records.diverged.as_slice(), [(record, DivergedReason::Unreadable(_))] if record == "drafts/plan"),
+        "{pull:?}"
+    );
+    a.sync().pull(&a.main, false).expect("pull");
+    assert!(a.peer.draft("plan").is_some(), "a teammate keeps the draft");
+}
+
+#[test]
+fn test_remote_a_spec_that_cannot_be_fetched_keeps_the_record_out_and_a_later_fetch_brings_it() {
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    a.peer.store.layer_store().expect("layers").put(fresh_record("plan")).expect("put");
+    a.sync().push(&a.main).expect("push");
+    let spec_key = format!("{BUCKET_PREFIX}/objects/{}", sha256_hex(b"# Spec\n"));
+    world.s3().fail_prefix(&spec_key, 403);
+
+    let pull = b.sync().pull(&b.main, false).expect("a record that cannot be fetched does not fail the pull");
+    assert!(matches!(pull.records_unfetched.as_slice(), [(record, _)] if record == "drafts/plan"), "{pull:?}");
+    assert!(b.peer.draft("plan").is_none());
+    let status = b.sync().status(&b.main, true, None).expect("status");
+    assert_eq!(status.records_unfetched.len(), 1, "{status:?}");
+
+    world.s3().clear_faults();
+    let pull = b.sync().pull(&b.main, false).expect("pull");
+    assert!(pull.records_unfetched.is_empty(), "{pull:?}");
+    assert_eq!(b.peer.draft("plan").expect("arrived").spec.as_deref(), Some("# Spec\n"));
+}
+
+#[test]
+fn test_remote_a_damaged_mark_stops_only_its_own_record() {
+    let (_world, a, b) = synced(WorldKind::ObjectStore);
+    a.peer.edit_draft("plan", annotated("a1", "a", 10));
+    a.peer.edit_draft("other", annotated("a1", "a", 10));
+    a.sync().push(&a.main).expect("push");
+    b.sync().pull(&b.main, false).expect("pull");
+    std::fs::write(working_copy(&b.peer).join("records/drafts/plan.json"), "garbage").expect("damage the mark");
+
+    a.peer.edit_draft("other", annotated("a2", "a", 20));
+    a.sync().push(&a.main).expect("push");
+    b.peer.edit_draft("plan", annotated("b1", "b", 30));
+    let pull = b.sync().pull(&b.main, false).expect("a damaged mark does not fail the pull");
+
+    assert!(
+        matches!(pull.records.diverged.as_slice(), [(record, DivergedReason::Unreadable(_))] if record == "drafts/plan"),
+        "{pull:?}"
+    );
+    assert_eq!(pull.records.advanced, ["drafts/other"], "{pull:?}");
+    assert_eq!(b.peer.draft("other").expect("other").narration.annotations.len(), 2);
+    let sent = b.sync().push(&b.main).expect("push");
+    assert!(sent.records_pushed.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn test_remote_a_record_the_bucket_lost_and_got_again_is_taken_by_a_teammate_holding_a_higher_version() {
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    for (id, at) in [("a1", 10), ("a2", 20)] {
+        a.peer.edit_draft("plan", annotated(id, "a", at));
+        a.sync().push(&a.main).expect("push");
+    }
+    b.sync().pull(&b.main, false).expect("pull");
+    assert!(bucket_has(&world, &record_key("drafts", "plan", 2)));
+
+    world.s3().remove_prefix(&format!("{BUCKET_PREFIX}/records/drafts/plan/"));
+    a.peer.edit_draft("plan", annotated("a3", "a", 30));
+    a.sync().push(&a.main).expect("push");
+    assert_eq!(
+        bucket_keys_under(&world, "records/drafts/plan/"),
+        [format!("{BUCKET_PREFIX}/{}", record_key("drafts", "plan", 3))],
+        "versions never go backwards"
+    );
+
+    b.sync().pull(&b.main, false).expect("pull");
+    assert_eq!(b.peer.draft("plan").expect("plan").narration.annotations.len(), 3, "b took the resent record");
+}
+
+#[test]
+fn test_remote_a_wiped_fetch_cache_never_deletes_a_local_draft() {
+    let (_world, a, b) = synced(WorldKind::ObjectStore);
+    a.peer.edit_draft("plan", annotated("a1", "a", 10));
+    a.sync().push(&a.main).expect("push");
+    b.sync().pull(&b.main, false).expect("pull");
+
+    std::fs::remove_dir_all(working_copy(&b.peer).join("fetched/records")).expect("wipe the cache");
+    let remote = b.peer.store.remote().expect("remote");
+    let advanced = remote.advance_records(&NarrationLimits::default()).expect("advance");
+
+    assert!(advanced.advanced.is_empty() && advanced.diverged.is_empty(), "{advanced:?}");
+    assert!(b.peer.draft("plan").is_some(), "a cache that lost a record is not a record the bucket dropped");
+    assert!(remote.record_standing().expect("standing").behind.is_empty());
+}
+
+#[test]
+fn test_remote_drafts_the_bucket_dropped_are_kept_and_stand_ahead_to_be_sent_again() {
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    for name in ["gone", "kept"] {
+        a.peer.edit_draft(name, annotated("a1", "a", 10));
+    }
+    a.sync().push(&a.main).expect("push");
+    b.sync().pull(&b.main, false).expect("pull");
+    b.peer.edit_draft("kept", annotated("b1", "b", 20));
+
+    world.s3().remove_prefix(&format!("{BUCKET_PREFIX}/records/drafts/"));
+    b.sync().pull(&b.main, false).expect("pull");
+
+    assert!(b.peer.draft("gone").is_some(), "unchanged here, dropped there, still not a removal");
+    assert!(b.peer.draft("kept").is_some(), "changed here, so news");
+    let status = b.sync().status(&b.main, false, None).expect("status");
+    assert_eq!(status.records.ahead, ["drafts/gone", "drafts/kept"], "{status:?}");
+    let pushed = b.sync().push(&b.main).expect("push");
+    assert_eq!(pushed.records_pushed, ["drafts/gone", "drafts/kept"], "{pushed:?}");
+}
+
+#[test]
+fn test_remote_a_send_that_landed_before_the_mark_was_written_is_not_a_lost_race() {
+    let (world, a, _b) = synced(WorldKind::ObjectStore);
+    a.peer.edit_draft("plan", annotated("a1", "a", 10));
+    a.sync().push(&a.main).expect("push");
+    std::fs::remove_file(working_copy(&a.peer).join("records/drafts/plan.json")).expect("lose the mark");
+    std::fs::remove_dir_all(working_copy(&a.peer).join("fetched/records")).expect("lose the fetched copy");
+
+    let sent = a.peer.store.remote().expect("remote").push_records().expect("send");
+    assert_eq!(sent.pushed, ["drafts/plan"], "{sent:?}");
+    assert!(sent.warnings.is_empty(), "{sent:?}");
+    assert_eq!(bucket_keys_under(&world, "records/drafts/plan/").len(), 1);
+
+    std::fs::remove_file(working_copy(&a.peer).join("records/drafts/plan.json")).expect("lose the mark again");
+    let pull = a.sync().pull(&a.main, false).expect("pull");
+    assert!(pull.records.diverged.is_empty() && pull.records.merged.is_empty(), "{pull:?}");
+    let status = a.sync().status(&a.main, false, None).expect("status");
+    assert!(status.records.ahead.is_empty() && status.records.diverged.is_empty(), "{status:?}");
+}
+
+#[test]
+fn test_remote_a_record_is_judged_by_content_not_by_the_two_local_counters() {
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    b.peer.edit_draft("plan", annotated("n1", "x", 10));
+    b.peer.edit_draft("plan", |_| {});
+    a.peer.edit_draft("plan", annotated("n1", "x", 10));
+    a.peer.edit_draft("plan", annotated("n2", "x", 11));
+    a.sync().push(&a.main).expect("push");
+    let body = world.s3().object(&format!("{BUCKET_PREFIX}/{}", record_key("drafts", "plan", 1))).expect("body");
+    assert!(String::from_utf8(body).expect("utf8").contains("\"record_version\": 0"), "no local counter is sent");
+
+    let pull = b.sync().pull(&b.main, false).expect("pull");
+    assert!(pull.records.merged.is_empty(), "{pull:?}");
+    assert_eq!(pull.records.advanced, ["drafts/plan"], "{pull:?}");
+    let status = b.sync().status(&b.main, false, None).expect("status");
+    assert!(status.records.ahead.is_empty(), "b holds what the bucket holds: {status:?}");
+}
+
+#[test]
+fn test_remote_a_draft_whose_name_a_branch_layer_holds_is_reported_not_skipped() {
+    let (_world, a, b) = synced(WorldKind::ObjectStore);
+    a.peer.edit_draft("feat", annotated("a1", "a", 10));
+    a.sync().push(&a.main).expect("push");
+    let layers = b.peer.store.layer_store().expect("layers");
+    layers.put(LayerRecord { origin: LayerOrigin::Branch, ..fresh_record("feat") }).expect("branch layer");
+
+    let pull = b.sync().pull(&b.main, false).expect("pull");
+    assert_eq!(pull.records.diverged, [("drafts/feat".to_owned(), DivergedReason::NameTaken)], "{pull:?}");
+    assert_eq!(layers.get("feat").expect("get").expect("kept").origin, LayerOrigin::Branch);
+}
+
+#[test]
+fn test_remote_a_version_that_is_not_utf8_is_reported_with_that_reason() {
+    let (world, _a, b) = synced(WorldKind::ObjectStore);
+    let key = format!("{BUCKET_PREFIX}/{}", record_key("drafts", "odd", 1));
+    world.s3().put_object(&key, &[0xff, 0xfe]);
+
+    let pull = b.sync().pull(&b.main, false).expect("pull");
+    assert!(
+        matches!(pull.records.diverged.as_slice(), [(record, DivergedReason::Unreadable(why))]
+            if record == "drafts/odd" && why.contains("UTF-8")),
+        "{pull:?}"
+    );
 }

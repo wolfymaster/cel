@@ -37,6 +37,9 @@ pub enum DivergedReason {
     RemovedOnOneSide,
     /// A version of the record could not be read; carries what the read said.
     Unreadable(String),
+    /// A branch layer of this store holds the name of a draft that exists only on the remote, so
+    /// the draft cannot be brought in.
+    NameTaken,
     /// The repository could not answer for the record; carries what it said. The record is left as
     /// it is and the next advance tries again.
     Failed(String),
@@ -48,6 +51,7 @@ impl fmt::Display for DivergedReason {
             Self::Unmergeable(reason) => reason.fmt(f),
             Self::RemovedOnOneSide => f.write_str("one side removed the layer"),
             Self::Unreadable(reason) => write!(f, "a version could not be read: {reason}"),
+            Self::NameTaken => f.write_str("a branch layer here has the name of the remote's draft"),
             Self::Failed(reason) => write!(f, "the repository failed on it: {reason}"),
         }
     }
@@ -57,9 +61,18 @@ impl fmt::Display for DivergedReason {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fetched {
     /// Records (`layers/<name>` or `drafts/<name>`) held only as fetched copies, such as a
-    /// teammate's draft, whose fetched version is new or moved in this fetch. `advance_records`
-    /// never touches them, but a reader of the store sees them change.
+    /// teammate's draft, whose fetched version is new or moved in this fetch. A store that reads
+    /// fetched copies in place (git) leaves them to `advance_records`; one that keeps its reads
+    /// local (the object store) writes a draft it holds only as a fetched copy into its local
+    /// records when it advances them, and lists that record in `RecordsAdvance::advanced`.
     pub records_moved: Vec<String>,
+    /// Branches whose remote state could not be brought in because the store refused it (a damaged
+    /// pointer, a missing or oversize object), each with why. Their previously fetched copy, if
+    /// any, is still served; the other branches were fetched.
+    pub branches_unfetched: Vec<(BranchName, String)>,
+    /// Records (`layers/<name>` or `drafts/<name>`) whose newest version could not be fetched,
+    /// each with why. The copy fetched before is still served; the other records were fetched.
+    pub records_unfetched: Vec<(String, String)>,
 }
 
 /// Something a merge of record `record` decided that a person may want to know.

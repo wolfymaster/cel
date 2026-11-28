@@ -23,8 +23,9 @@ pub struct Cli {
     pub project: Option<PathBuf>,
     /// Keep the model in <backend>:<location>, for example local-dir:/path/to/models; the code is
     /// still read from the project. Backends: in-repo, local-dir, hidden-refs (location: empty, or
-    /// the name of a remote that will share the models) and sidecar (location: the path or URL of
-    /// the sidecar repository).
+    /// the name of a remote that will share the models), sidecar (location: the path or URL of
+    /// the sidecar repository) and object-store (location: s3://bucket/prefix, optionally with
+    /// ?endpoint=..&region=..; credentials come from the AWS_* environment variables).
     // A string, parsed by `run`: clap echoes a value it rejects, and a rejected spec may hold a password.
     #[arg(long, global = true, value_name = "SPEC")]
     pub store: Option<String>,
@@ -57,7 +58,7 @@ pub enum Command {
     /// serializer writes (sorted keys, 2-space indent, trailing newline), with none missing or
     /// extra; each difference is an error naming the file (rule not-canonical). --ci works offline
     /// on the working tree and HEAD only: it never fetches or contacts a remote. With a store that
-    /// keeps the model outside the checkout (hidden-refs, sidecar) a fresh CI checkout has no
+    /// keeps the model outside the checkout (hidden-refs, sidecar, object-store) a fresh CI checkout has no
     /// model yet: run `cel pull` first (and give --branch, since CI checkouts are detached).
     ///
     /// Exit status: 0 when nothing is at error severity (warnings are allowed); 1 otherwise, and
@@ -136,7 +137,7 @@ pub enum Command {
     },
     /// Bring the remote's changes into this branch's model, merging when both sides changed.
     ///
-    /// Only for a store with a remote (hidden-refs with a remote name, sidecar). Edits of
+    /// Only for a store with a remote (hidden-refs with a remote name, sidecar, object-store). Edits of
     /// different elements merge; when both sides changed the same element the pull keeps your
     /// version, records the conflict and exits 1, and a push stays blocked until the conflict is
     /// resolved: pull --theirs takes the remote's version of every conflicted element, or export
@@ -197,7 +198,8 @@ pub enum BackendCommand {
 
 #[derive(Debug, Args)]
 pub struct BackendSetArgs {
-    /// <backend>:<location>, for example sidecar:git@host:team/models.git.
+    /// <backend>:<location>, for example sidecar:git@host:team/models.git or
+    /// object-store:s3://bucket/models?endpoint=https://host.
     pub spec: String,
     /// Write the project's cel.toml instead of the user's stores.toml.
     #[arg(long)]
