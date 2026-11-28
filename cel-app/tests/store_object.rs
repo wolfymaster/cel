@@ -427,6 +427,20 @@ fn test_object_store_read_remote_at_serves_history_until_it_is_cleared() {
 }
 
 #[test]
+fn test_object_store_read_remote_at_refuses_the_pointers_serial_under_another_etag() {
+    let server = server();
+    let a = bucket_peer(&server, 1);
+    let first = save(&a, "one", &meta(LINEAGE, 1));
+    let pushed = remote(&a).push(&main_branch(), &first, None).expect("push");
+    let at_current = remote(&a).read_remote_at(&main_branch(), &pushed.revision).expect("read");
+    assert_eq!(at_current.expect("the current version").files, first.files);
+
+    let (serial, _) = pushed.revision.as_str().split_once('-').expect("serial and hash");
+    let other_etag: Revision = format!("{serial}-0123456789abcdef").parse().expect("revision");
+    assert!(remote(&a).read_remote_at(&main_branch(), &other_etag).expect("read").is_none());
+}
+
+#[test]
 fn test_object_store_deleting_a_model_and_creating_it_again_starts_a_new_lineage() {
     check_deleting_a_model_and_creating_it_again_starts_a_new_lineage(&server);
     check_deleting_a_model_and_creating_it_again_starts_a_new_lineage(&content_etag_server);

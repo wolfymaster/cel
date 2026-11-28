@@ -943,6 +943,20 @@ fn test_remote_a_teammate_push_after_the_fetch_is_a_stale_push_on_a_bucket() {
     assert_eq!(b.sync().push(&b.main).expect("then push").outcome, PushOutcome::Pushed);
 }
 
+#[test]
+fn test_remote_a_pull_and_a_status_report_a_branch_the_bucket_refused() {
+    let (world, _a, b) = synced(WorldKind::ObjectStore);
+    world.s3().put_object("models/states/main.json", b"not a state");
+    let before = b.model().expect("model").content;
+
+    let pull = b.sync().pull(&b.main, false).expect("a refused branch does not fail the pull");
+    assert!(matches!(pull.branches_failed.as_slice(), [(failed, _)] if *failed == b.main), "{pull:?}");
+    assert_eq!(pull.outcome, PullOutcome::UpToDate, "the last fetched copy is what the pull compares with");
+    let status = b.sync().status(&b.main, true, None).expect("status");
+    assert!(matches!(status.branches_failed.as_slice(), [(failed, _)] if *failed == b.main), "{status:?}");
+    assert_eq!(b.model().expect("model").content, before);
+}
+
 const DB_ONLY_RULE: &str = r#"{
   "engine": "predicate", "format": 1, "name": "db-only", "severity": "must",
   "message": "edge into a database store starts outside svc-db",
