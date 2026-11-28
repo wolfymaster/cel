@@ -340,6 +340,33 @@ fn test_layer_store_remove_branch_never_takes_a_draft_that_took_the_name() {
     }
 }
 
+#[test]
+fn test_layer_store_remove_seen_removes_only_the_record_it_saw() {
+    for (label, make) in PLACES {
+        let place = make();
+        let store = (place.open)();
+        let seen = store.put(fresh("x")).expect(label);
+        let newer = store.put(seen.clone()).expect(label);
+        let stale = store.remove_seen(&seen);
+        assert!(matches!(stale, Err(Error::StaleVersion { .. })), "{label}: {stale:?}");
+        assert_eq!(store.get("x").expect(label), Some(newer.clone()), "{label}");
+        assert!(
+            matches!(
+                store.remove_seen(&LayerRecord { name: "none".into(), ..newer.clone() }),
+                Err(Error::UnknownLayer(_))
+            ),
+            "{label}"
+        );
+
+        let as_branch = LayerRecord { origin: LayerOrigin::Branch, ..newer.clone() };
+        assert!(matches!(store.remove_seen(&as_branch), Err(Error::LayerExists(_))), "{label}");
+        assert_eq!(store.get("x").expect(label), Some(newer.clone()), "{label}");
+
+        assert_eq!(store.remove_seen(&newer).expect(label), newer, "{label}");
+        assert!(store.get("x").expect(label).is_none(), "{label}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn test_file_layer_store_refuses_planted_links_and_odd_entries() {

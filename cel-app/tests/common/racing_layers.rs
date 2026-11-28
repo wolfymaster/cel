@@ -71,6 +71,10 @@ impl LayerStore for RacingLayers {
         self.inner.remove(name)
     }
 
+    fn remove_seen(&self, seen: &LayerRecord) -> Result<LayerRecord, Error> {
+        self.inner.remove_seen(seen)
+    }
+
     fn remove_branch(&self, name: &str) -> Result<LayerRecord, Error> {
         self.inner.remove_branch(name)
     }

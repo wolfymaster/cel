@@ -597,6 +597,10 @@ impl LayerStore for BucketLayerStore {
         self.local.remove(name)
     }
 
+    fn remove_seen(&self, seen: &LayerRecord) -> Result<LayerRecord, Error> {
+        self.local.remove_seen(seen)
+    }
+
     fn remove_branch(&self, name: &str) -> Result<LayerRecord, Error> {
         self.local.remove_branch(name)
     }

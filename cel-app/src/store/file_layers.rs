@@ -294,6 +294,10 @@ impl LayerStore for FileLayerStore {
         self.delete_layer(&record, |_| false)
     }
 
+    fn remove_seen(&self, seen: &LayerRecord) -> Result<LayerRecord, Error> {
+        self.delete_layer(seen, |moved| moved.origin != seen.origin)
+    }
+
     fn remove_branch(&self, name: &str) -> Result<LayerRecord, Error> {
         let record = self.read_named(name)?.ok_or_else(|| Error::UnknownLayer(name.to_owned()))?;
         if record.origin == LayerOrigin::Draft {
