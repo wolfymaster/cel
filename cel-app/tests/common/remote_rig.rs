@@ -142,6 +142,9 @@ pub fn git_peer_named(kind: GitKind, remote: &Path, name: &str, seed: u8) -> Pee
     Peer { store, project, project_dir: path, clock, services, models_repo, config: StoreConfig::default(), keep }
 }
 
+/// The prefix `bucket_peer` keeps its keys under.
+pub const BUCKET_PREFIX: &str = "models";
+
 /// The bucket every object-store world serves.
 pub const BUCKET: &str = "cel-test-bucket";
 
@@ -181,7 +184,7 @@ pub fn bucket_peer(server: &S3Server, seed: u8) -> Peer {
     let working = tempfile::tempdir().expect("temp dir");
     let store = StoreRegistry::builtin()
         .open(
-            &bucket_spec(server, "models"),
+            &bucket_spec(server, BUCKET_PREFIX),
             project.clone(),
             Some(working.path().join("copy")),
             StoreConfig::default(),
@@ -245,7 +248,13 @@ impl WorldKind {
         matches!(self, Self::Fake | Self::ObjectStore)
     }
 
-    /// Whether the remote shares layer records and can refuse a branch name that clashes.
+    /// Whether the remote carries layer and draft records between developers.
+    pub fn shares_records(self) -> bool {
+        matches!(self, Self::HiddenRefs | Self::Sidecar | Self::ObjectStore)
+    }
+
+    /// Whether the remote is a git repository: it refuses a branch name that clashes with another,
+    /// and its records are commits a test can inspect with git.
     pub fn is_git(self) -> bool {
         matches!(self, Self::HiddenRefs | Self::Sidecar)
     }
