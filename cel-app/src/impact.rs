@@ -241,13 +241,14 @@ impl ImpactReport {
 /// What to compare. `base` and `head` are git revisions of the code; each model says which nodes
 /// exist and where their code refs point at that side (the same model on both sides is fine, as
 /// when a live diagram is the only model there is). `in_scope` decides which changed paths a
-/// diagram is expected to account for, so files like lockfiles are not reported as unmapped.
+/// diagram is expected to account for, so files like lockfiles are not reported as unmapped; without
+/// one, those are the files some registered language extractor reads.
 pub struct ImpactRequest<'a> {
     pub base: &'a str,
     pub head: &'a str,
     pub base_model: &'a Model,
     pub head_model: &'a Model,
-    pub in_scope: &'a dyn Fn(&str) -> bool,
+    pub in_scope: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 /// The report and what reading the code skipped along the way.
@@ -292,17 +293,24 @@ impl Side {
 /// path of a renamed one that no node covers any more, is looked up in the base model.
 pub fn impact(repo: &GitRepo, request: &ImpactRequest<'_>) -> Result<ImpactOutcome, Error> {
     let ImpactRequest { base, head, base_model, head_model, in_scope } = request;
+    for rev in [base, head] {
+        repo.resolve_commit(rev).map_err(|error| match error {
+            Error::GitFailed { .. } => Error::UnknownRevision { rev: rev.to_string() },
+            other => other,
+        })?;
+    }
     let git = GitRenames::with_config(repo.toplevel(), repo.git_config().clone());
+    let registry = Registry::standard();
+    let in_scope = |path: &str| match in_scope {
+        Some(in_scope) => in_scope(path),
+        None => registry.specs().iter().any(|spec| spec.reads_source(path)),
+    };
     let mut changes: Vec<FileChange> = git.changes(base, head)?.into_iter().map(FileChange::from).collect();
     let mut warnings = Vec::new();
-    let finish = |report| Ok(ImpactOutcome { report, warnings: Vec::new() });
     if changes.is_empty() {
-        return finish(ImpactReport {
-            base: base.to_string(),
-            head: head.to_string(),
-            nodes: Vec::new(),
-            unmapped: Vec::new(),
-        });
+        let report =
+            ImpactReport { base: base.to_string(), head: head.to_string(), nodes: Vec::new(), unmapped: Vec::new() };
+        return Ok(ImpactOutcome { report, warnings });
     }
     for change in &mut changes {
         let paths: Vec<&str> = change.from.iter().map(String::as_str).chain([change.path.as_str()]).collect();

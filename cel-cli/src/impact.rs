@@ -46,8 +46,13 @@ pub fn impact_revisions(
     };
     let base_model = model_at(repo, &base_name)?.map_or_else(Model::new, |loaded| loaded.model);
     let in_scope = |path: &str| scope.allows(path);
-    let request =
-        ImpactRequest { base: &base_name, head, base_model: &base_model, head_model: &head_model, in_scope: &in_scope };
+    let request = ImpactRequest {
+        base: &base_name,
+        head,
+        base_model: &base_model,
+        head_model: &head_model,
+        in_scope: Some(&in_scope),
+    };
     let outcome = impact(repo.cel_repo(), &request)?;
     for warning in &outcome.warnings {
         reporter.warn(warning);

@@ -75,6 +75,8 @@ pub enum Error {
     NoDefaultBranch,
     #[error("revision {rev:?} must not be empty or start with '-'")]
     InvalidRev { rev: String },
+    #[error("revision {rev:?} does not name a commit")]
+    UnknownRevision { rev: String },
     #[error("path {path:?} {reason}")]
     InvalidPath { path: String, reason: &'static str },
     #[error("default branch names itself through manifests in a cycle: {0}")]
