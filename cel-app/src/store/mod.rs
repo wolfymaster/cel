@@ -1,5 +1,6 @@
 //! Where models and layer records are kept.
 
+mod bucket;
 mod discovery;
 mod file_layers;
 mod git_models;
@@ -21,6 +22,7 @@ mod sync;
 mod trailers;
 mod types;
 
+pub use bucket::{CredentialSource, S3Location};
 pub use discovery::{LayerBranch, LayerVerdict, layer_branches};
 pub use file_layers::FileLayerStore;
 pub use git_models::GitModelStore;

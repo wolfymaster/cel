@@ -46,6 +46,8 @@ impl BackendId {
     pub const HIDDEN_REFS: BackendId = BackendId("hidden-refs");
     /// The model lives in a separate git repository.
     pub const SIDECAR: BackendId = BackendId("sidecar");
+    /// The model lives in an S3-compatible bucket.
+    pub const OBJECT_STORE: BackendId = BackendId("object-store");
 
     /// An id for a backend that is not built in (a test double, a plugin).
     pub const fn new(id: &'static str) -> Self {
