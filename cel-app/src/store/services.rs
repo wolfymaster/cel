@@ -38,6 +38,13 @@ impl Services {
         Lineage::from_entropy(&mut *self.entropy.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// A uniformly random word, for jittering retry pauses.
+    pub(crate) fn random_u64(&self) -> u64 {
+        let mut bytes = [0u8; 8];
+        self.entropy.lock().unwrap_or_else(PoisonError::into_inner).fill(&mut bytes);
+        u64::from_le_bytes(bytes)
+    }
+
     /// 32 lowercase hex digits nobody else draws: tells one holder of a lock from another.
     pub(crate) fn token(&self) -> String {
         let mut bytes = [0u8; TOKEN_BYTES];

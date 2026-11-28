@@ -22,7 +22,10 @@ mod sync;
 mod trailers;
 mod types;
 
-pub use bucket::{CredentialSource, S3Location};
+pub use bucket::{
+    Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject, BucketReplace, CredentialSource, ETag, EnvLookup,
+    Pause, S3Location, ThreadPause,
+};
 pub use discovery::{LayerBranch, LayerVerdict, layer_branches};
 pub use file_layers::FileLayerStore;
 pub use git_models::GitModelStore;

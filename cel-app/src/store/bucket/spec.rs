@@ -227,7 +227,7 @@ fn parse_bool(value: &str) -> Result<bool, &'static str> {
     }
 }
 
-fn validate_region(value: &str) -> Result<String, &'static str> {
+pub(super) fn validate_region(value: &str) -> Result<String, &'static str> {
     let valid = !value.is_empty()
         && value.len() <= MAX_REGION_LEN
         && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
