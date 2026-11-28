@@ -179,7 +179,7 @@ record again writes a version above the tombstone. Versions and the objects they
 never deleted by a client; clearing old ones is the operator's maintenance.
 
 Records are not read or written on the model's compare-and-swap path: they travel with a push and
-arrive with a pull, and a record that both sides advanced is kept on both sides, as with git stores.
+arrive with a pull, and a record that both sides advanced is merged by the client, as with git stores.
 
 ## Mapping to the remote-state interface
 
@@ -196,14 +196,18 @@ What a client does for each operation of `RemoteState` (see `canvas-app/src/stor
 | `push_delete` | `DELETE states/<branch>.json` with `If-Match`; the history stays. |
 | `working_state`, `set_working_state` | none: the local bookkeeping (pulled revision, content and serial, open conflicts, tombstone) is never uploaded. |
 | `push_records` | for each record that is new or ahead of what was fetched, create its next version. Sends nothing, and makes no request, when no record is ahead. |
-| `advance_records` | none: brings each local record level with a fetched one that is ahead of it. |
+| `advance_records` | brings each local record level with a fetched one that is ahead of it, and merges a record both advanced (see [Layer records](#layer-records)): the merged record is written as the next version above both, as one conditional write with `If-None-Match: *` like any record write. A `412` means another writer won; the record is skipped and the next fetch retries. |
+| `record_standing` | none: the local records that are ahead, behind or both advanced, from the local bookkeeping and the fetched cache. |
 | `acquire`, `release`, `current_lock`, `force_unlock` | the lock operations under [Locks](#locks). |
 
 A record is **ahead** when its local version has no counterpart on the remote, **behind** when the
 fetched version is above the local one, and **both advanced** when the local record changed since
 the version the client last matched and the remote has a newer version too. A client keeps, per
-record, the version it last matched; a record both advanced is left alone on both sides and named
-in the output, as git stores do.
+record, the version it last matched. A record both advanced is merged from that version, which is the
+base: the version directories are the history, so the client reads `v<matched>/record.json` as the
+common ancestor and the two newer versions as the sides. The merge is the one git stores do. A record
+that cannot be merged (a lifecycle state changed on both sides, a removed record, an unreadable
+version) is left alone on both sides and named in the output with the reason.
 
 ## Errors
 
