@@ -1,8 +1,9 @@
-//! Small filesystem helpers shared by the commands that write.
+//! Atomic file writes shared by every writer of model files.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
@@ -43,12 +44,12 @@ fn remove_temps(temps: &[(PathBuf, PathBuf)]) {
 /// undo the renames before it. Missing parent directories are created.
 pub fn commit_files(writes: &[(PathBuf, Vec<u8>)], removals: &[PathBuf]) -> Result<(), Error> {
     let io_error = |path: &Path| {
-        let path = path.to_path_buf();
+        let path = path.display().to_string();
         move |source| Error::Io { path, source }
     };
     for (path, _) in writes {
         let dir = path.parent().ok_or_else(|| Error::Io {
-            path: path.clone(),
+            path: path.display().to_string(),
             source: io::Error::other("path has no parent directory"),
         })?;
         fs::create_dir_all(dir).map_err(io_error(dir))?;
@@ -61,14 +62,20 @@ pub fn commit_files(writes: &[(PathBuf, Vec<u8>)], removals: &[PathBuf]) -> Resu
         });
         if let Err(source) = result {
             remove_temps(&staged);
-            return Err(Error::Io { path: path.clone(), source });
+            return Err(Error::Io { path: path.display().to_string(), source });
         }
     }
     for (index, (temp, path)) in staged.iter().enumerate() {
         if let Err(source) = fs::rename(temp, path) {
             remove_temps(&staged[index..]);
-            return Err(Error::Io { path: path.clone(), source });
+            return Err(Error::Io { path: path.display().to_string(), source });
         }
+    }
+    // A rename is only durable once the directory entry is: without this a crash can lose a
+    // write that was already reported as done.
+    let dirs: BTreeSet<&Path> = writes.iter().filter_map(|(path, _)| path.parent()).collect();
+    for dir in dirs {
+        fs::File::open(dir).and_then(|handle| handle.sync_all()).map_err(io_error(dir))?;
     }
     for path in removals {
         fs::remove_file(path).map_err(io_error(path))?;
@@ -82,18 +89,73 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     commit_files(&[(path.to_path_buf(), bytes.to_vec())], &[])
 }
 
-/// Creates `path` with `bytes` and fails with `Error::AlreadyExists` when anything is already
-/// there, atomically, so two racing initialisations cannot both win. Creates missing parent
-/// directories.
-pub fn write_new(path: &Path, display: &str, bytes: &[u8]) -> Result<(), Error> {
-    let io = |source| Error::Io { path: path.to_path_buf(), source };
+/// What `create_new` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreateOutcome {
+    Created,
+    /// Something (a file, a directory or a symlink) was already at the path; it is untouched.
+    AlreadyExists,
+}
+
+/// Creates `path` with `bytes` unless anything is already there, atomically, so two racing
+/// creators cannot both win. Creates missing parent directories.
+pub fn create_new(path: &Path, bytes: &[u8]) -> Result<CreateOutcome, Error> {
+    let io = |source| Error::Io { path: path.display().to_string(), source };
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(io)?;
     }
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| {
-        if e.kind() == io::ErrorKind::AlreadyExists { Error::AlreadyExists(display.to_string()) } else { io(e) }
+    match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => file.write_all(bytes).map(|()| CreateOutcome::Created).map_err(io),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(CreateOutcome::AlreadyExists),
+        Err(e) => Err(io(e)),
+    }
+}
+
+/// Creates `path` holding all of `bytes` or not at all: the content is staged in a temporary
+/// sibling and hard-linked into place, which fails when `path` exists. Unlike `create_new`, no
+/// reader can see the file half written, which is what a lock file holding its own expiry needs.
+pub fn link_new(path: &Path, bytes: &[u8]) -> Result<CreateOutcome, Error> {
+    let io = |source| Error::Io { path: path.display().to_string(), source };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(io)?;
+    }
+    let (temp, mut file) = create_temp(path).map_err(io)?;
+    let staged = file.write_all(bytes).and_then(|()| file.sync_all()).and_then(|()| fs::hard_link(&temp, path));
+    let removed = fs::remove_file(&temp);
+    match staged {
+        Ok(()) => removed.map(|()| CreateOutcome::Created).map_err(io),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            removed.map(|()| CreateOutcome::AlreadyExists).map_err(io)
+        }
+        Err(e) => Err(io(e)),
+    }
+}
+
+/// The text of the file at `path`, or `None` when it does not exist. Refuses a symlink or any
+/// other non-regular file, a file over `max_bytes` and one that is not UTF-8, all as
+/// `StoreLayout`: this reads files other people can plant.
+pub fn read_capped(path: &Path, max_bytes: u64) -> Result<Option<String>, Error> {
+    let refuse = |reason: &str| Error::StoreLayout { path: path.display().to_string(), reason: reason.to_owned() };
+    let io = |source| Error::Io { path: path.display().to_string(), source };
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
+    if !meta.is_file() {
+        return Err(refuse("not a regular file"));
+    }
+    let mut text = String::new();
+    fs::File::open(path).and_then(|file| file.take(max_bytes + 1).read_to_string(&mut text)).map_err(|e| {
+        match e.kind() {
+            io::ErrorKind::InvalidData => refuse("not valid UTF-8"),
+            _ => io(e),
+        }
     })?;
-    file.write_all(bytes).map_err(io)
+    if text.len() as u64 > max_bytes {
+        return Err(refuse("larger than allowed"));
+    }
+    Ok(Some(text))
 }
 
 #[cfg(test)]
@@ -138,6 +200,42 @@ mod tests {
         let writes = vec![(dir.path().join("a"), b"1".to_vec()), (dir.path().join("blocked"), b"2".to_vec())];
         assert!(commit_files(&writes, &[]).is_err());
         assert_eq!(names(dir.path()), ["a", "blocked"], "no temporary files are left");
+    }
+
+    #[test]
+    fn test_create_new_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("sub/t");
+        assert_eq!(create_new(&target, b"one").unwrap(), CreateOutcome::Created);
+        assert_eq!(create_new(&target, b"two").unwrap(), CreateOutcome::AlreadyExists);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "one");
+    }
+
+    #[test]
+    fn test_link_new_never_overwrites_and_leaves_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("lock");
+        assert_eq!(link_new(&target, b"one").unwrap(), CreateOutcome::Created);
+        assert_eq!(link_new(&target, b"two").unwrap(), CreateOutcome::AlreadyExists);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "one");
+        assert_eq!(names(dir.path()), ["lock"]);
+    }
+
+    #[test]
+    fn test_read_capped_refuses_what_it_should_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        assert_eq!(read_capped(&file, 8).unwrap(), None);
+        fs::write(&file, "12345678").unwrap();
+        assert_eq!(read_capped(&file, 8).unwrap().as_deref(), Some("12345678"));
+        fs::write(&file, "123456789").unwrap();
+        assert!(matches!(read_capped(&file, 8), Err(Error::StoreLayout { .. })));
+        fs::write(&file, [0xff, 0xfe]).unwrap();
+        assert!(matches!(read_capped(&file, 8), Err(Error::StoreLayout { .. })));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(matches!(read_capped(&link, 8), Err(Error::StoreLayout { .. })));
+        assert!(matches!(read_capped(dir.path(), 8), Err(Error::StoreLayout { .. })));
     }
 
     #[test]

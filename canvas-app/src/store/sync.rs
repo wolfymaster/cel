@@ -1,0 +1,706 @@
+//! Keeping a branch's local model and its remote in step: status, pull, push and the locks and
+//! bookkeeping around them.
+//!
+//! Local reads and edits never need the network. A model is "pulled" when it last matched the
+//! remote's: `WorkingState::pulled` remembers that version, so what changed on each side since is
+//! known without a history. A pull merges the two sides from that common version, a push goes
+//! through only when the remote still is at it, and a conflict stops a push until it is resolved.
+
+use canvas_rules::{EngineRegistry, Violation};
+
+use super::model_merge::{Keep, merge_models, take_theirs};
+use super::remote::RemoteState;
+use super::staleness::{Freshness, freshness};
+use super::types::{
+    BranchName, CanvasFiles, ElementConflict, Expected, LockId, LockInfo, LockMode, LockOperation, LockRequest,
+    ModelAt, Pulled, Revision, StateMeta, StoredModel, WorkingState, WriteRequest,
+};
+use crate::config::StoreConfig;
+use crate::error::Error;
+use crate::repo::GitRepo;
+use crate::store::{ModelStore, Services};
+
+/// How a branch's local model stands against the remote's, as of the last fetch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncState {
+    InSync,
+    /// Only the local side changed since they last matched.
+    Ahead,
+    /// Only the remote side changed.
+    Behind,
+    /// Both changed, or they were never matched and differ.
+    Diverged,
+    /// The remote has no such model and never did.
+    LocalOnly,
+    /// Only the remote has the model.
+    RemoteOnly,
+    /// Neither side has a model of the branch, as far as the last fetch saw: nothing was pulled or
+    /// written yet, or the remote was never fetched.
+    NotStored,
+}
+
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub sync: SyncState,
+    /// How the model relates to the code it describes; `None` when it says nothing about code or
+    /// no code head was given.
+    pub freshness: Option<Freshness>,
+    /// A live lock on the branch; never one that ran out.
+    pub lock: Option<LockInfo>,
+    pub lock_mode: LockMode,
+    /// Conflicts a pull left unresolved.
+    pub conflicts: Vec<ElementConflict>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PullOutcome {
+    /// Nothing to bring in.
+    UpToDate,
+    /// The remote's model became the local one: the local side had no changes of its own.
+    Adopted,
+    /// Both sides changed and were merged; unresolved conflicts are in the report.
+    Merged,
+    /// The remote deleted the model and the local copy had no changes: it was removed too.
+    Deleted,
+    /// The remote deleted the model but the local copy has changes, so it stays, as a local-only
+    /// model.
+    KeptLocal,
+    /// The model was deleted here and the remote still has the version that was deleted: it stays
+    /// deleted, and the next push removes it from the remote.
+    StaysDeleted,
+    /// The model was deleted here but the remote changed it meanwhile: the remote's version came
+    /// back. An edit is never discarded by a deletion it did not see.
+    Restored,
+}
+
+#[derive(Clone, Debug)]
+pub struct PullReport {
+    pub outcome: PullOutcome,
+    /// Everything left unresolved on the branch after the pull.
+    pub conflicts: Vec<ElementConflict>,
+    /// Rule violations the merge introduced.
+    pub new_violations: Vec<Violation>,
+    /// Layer and draft records both sides advanced since they last matched: they are left as they
+    /// are here and were not overwritten there.
+    pub diverged_records: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PushReport {
+    pub outcome: PushOutcome,
+    /// Layer and draft records that were sent: with the model, or alone when the model was
+    /// already in sync.
+    pub records_pushed: Vec<String>,
+    /// Layer and draft records both sides advanced: they did not travel with the model.
+    pub diverged_records: Vec<String>,
+    /// Things that went wrong after the push landed, which the next fetch repairs.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushOutcome {
+    Pushed,
+    /// The remote already has this model.
+    UpToDate,
+    /// The model was deleted here, and now on the remote too.
+    Deleted,
+}
+
+/// What `Syncer::delete` left to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deletion {
+    /// The model is gone here and nothing else changes: it was never pulled or pushed, or the store
+    /// has no remote.
+    LocalOnly,
+    /// The model is gone here and the deletion is recorded: the next push deletes the remote's copy.
+    PushPending,
+}
+
+/// What `Syncer::fast_forward_all` did.
+#[derive(Debug, Default)]
+pub struct FastForward {
+    /// Branches whose model was brought in from the remote.
+    pub adopted: Vec<BranchName>,
+    /// Branches that could not be brought in, each with why. The others were still handled.
+    pub failed: Vec<(BranchName, Error)>,
+}
+
+/// Everything a sync command needs, borrowed for the length of one command.
+pub struct Syncer<'a> {
+    store: &'a dyn ModelStore,
+    project: &'a GitRepo,
+    services: &'a Services,
+    config: &'a StoreConfig,
+    engines: &'a EngineRegistry,
+    /// Who takes the locks; shown to anyone who finds one.
+    owner: &'a str,
+}
+
+fn meta_of(model: &StoredModel, which: &str) -> Result<StateMeta, Error> {
+    model.meta.clone().ok_or_else(|| Error::InvalidStoreValue {
+        kind: "model metadata",
+        value: which.to_owned(),
+        reason: "a model that is synced carries its lineage and serial",
+    })
+}
+
+fn pulled_of(model: &StoredModel, which: &str) -> Result<Pulled, Error> {
+    let meta = meta_of(model, which)?;
+    Ok(Pulled { revision: model.revision.clone(), content: model.content.clone(), serial: meta.serial })
+}
+
+/// `error` as the caller sees it: a push that lost a race says which serial it started from; the
+/// remote's own serial moved after the last fetch and is not known.
+fn lost_race(error: Error, pulled_serial: Option<u64>) -> Error {
+    match error {
+        Error::StalePush { .. } => Error::StalePush { pulled_serial, remote_serial: None },
+        other => other,
+    }
+}
+
+/// The state a pair of models is in, given what was pulled last. Pure: no store is asked.
+fn classify(local: Option<&StoredModel>, remote: Option<&StoredModel>, state: &WorkingState) -> SyncState {
+    let pulled = state.pulled.as_ref();
+    match (local, remote) {
+        (None, None) => SyncState::NotStored,
+        (Some(l), None) => match pulled {
+            None => SyncState::LocalOnly,
+            Some(p) if l.content == p.content => SyncState::Behind,
+            Some(_) => SyncState::Diverged,
+        },
+        (None, Some(r)) if state.tombstone => match pulled {
+            Some(p) if p.revision == r.revision => SyncState::Ahead,
+            _ => SyncState::Diverged,
+        },
+        (None, Some(_)) => SyncState::RemoteOnly,
+        (Some(l), Some(r)) if l.content == r.content => SyncState::InSync,
+        (Some(l), Some(r)) => match pulled {
+            None => SyncState::Diverged,
+            Some(p) => match (l.content != p.content, r.content != p.content) {
+                (false, false) => SyncState::InSync,
+                (true, false) => SyncState::Ahead,
+                (false, true) => SyncState::Behind,
+                (true, true) => SyncState::Diverged,
+            },
+        },
+    }
+}
+
+impl<'a> Syncer<'a> {
+    pub fn new(
+        store: &'a dyn ModelStore,
+        project: &'a GitRepo,
+        services: &'a Services,
+        config: &'a StoreConfig,
+        engines: &'a EngineRegistry,
+        owner: &'a str,
+    ) -> Self {
+        Self { store, project, services, config, engines, owner }
+    }
+
+    fn remote(&self) -> Result<&'a dyn RemoteState, Error> {
+        self.store.remote().ok_or_else(|| Error::NoRemote { backend: self.store.backend().to_string() })
+    }
+
+    fn local(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error> {
+        self.store.read(&ModelAt::Working { branch })
+    }
+
+    /// Runs `work` holding the lock on `branch` when the remote has explicit locks, and releases it
+    /// afterwards, whatever `work` did. When `work` failed, a failure to release is not reported
+    /// over it: the lock runs out by itself.
+    fn locked<T>(
+        &self,
+        remote: &dyn RemoteState,
+        branch: &BranchName,
+        operation: LockOperation,
+        work: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let id: LockId = self.services.token().parse()?;
+        let request = LockRequest {
+            id: &id,
+            branch,
+            owner: self.owner,
+            operation,
+            now_ms: self.services.now_millis(),
+            ttl: self.config.lock_ttl,
+        };
+        let held = remote.acquire(&request)?;
+        let result = work();
+        let Some(held) = held else {
+            return result;
+        };
+        match (result, remote.release(&held)) {
+            (Ok(value), Ok(())) => Ok(value),
+            (Ok(_), Err(released)) => Err(released),
+            (Err(failed), _) => Err(failed),
+        }
+    }
+
+    fn write_local(
+        &self,
+        branch: &BranchName,
+        model: &StoredModel,
+        files: &CanvasFiles,
+        meta: &StateMeta,
+        merged_from: Option<&Revision>,
+    ) -> Result<Revision, Error> {
+        let expected = Expected::At(model.revision.clone());
+        self.write_expecting(branch, files, meta, &expected, merged_from)
+    }
+
+    fn write_expecting(
+        &self,
+        branch: &BranchName,
+        files: &CanvasFiles,
+        meta: &StateMeta,
+        expected: &Expected,
+        merged_from: Option<&Revision>,
+    ) -> Result<Revision, Error> {
+        self.store.write(&WriteRequest {
+            branch,
+            files,
+            meta: Some(meta),
+            expected,
+            merged_from,
+            when_ms: self.services.now_millis(),
+        })
+    }
+
+    /// How `branch` stands against the remote. Offline unless `fetch`: then the remote is
+    /// fetched first. `code_head` (a full commit id) is the head of the code the model describes,
+    /// for `Status::freshness`.
+    pub fn status(&self, branch: &BranchName, fetch: bool, code_head: Option<&str>) -> Result<Status, Error> {
+        let remote = self.remote()?;
+        if fetch {
+            remote.fetch()?;
+        }
+        let state = remote.working_state(branch)?;
+        let local = self.local(branch)?;
+        let theirs = remote.read_remote(branch)?;
+        let sync = classify(local.as_ref(), theirs.as_ref(), &state);
+        let now = self.services.now_millis();
+        let lock = remote.current_lock(branch)?.filter(|lock| lock.expires_ms > now);
+        let describes = local.as_ref().and_then(|l| l.meta.as_ref()).and_then(|m| m.describes.as_ref());
+        let freshness = match (describes, code_head) {
+            (Some(describes), Some(head)) => Some(freshness(self.project, describes, head, self.config)?),
+            _ => None,
+        };
+        Ok(Status { sync, freshness, lock, lock_mode: remote.lock_mode(), conflicts: state.conflicts })
+    }
+
+    /// Brings the remote's changes into the local model of `branch`: adopts them when the local
+    /// side has none of its own, merges when both changed. A conflict keeps the local value and is
+    /// recorded; with `take_theirs` the remote's value wins instead, for the conflicts of this
+    /// pull and for any an earlier pull left. Nothing is overwritten silently: a conflicted
+    /// value survives in the version it came from.
+    pub fn pull(&self, branch: &BranchName, take_theirs: bool) -> Result<PullReport, Error> {
+        let remote = self.remote()?;
+        let keep = if take_theirs { Keep::Theirs } else { Keep::Ours };
+        self.locked(remote, branch, LockOperation::Pull, || self.pull_locked(remote, branch, keep))
+    }
+
+    /// Fetches, then brings in the remote's model of every branch where nothing local needs
+    /// merging: the local model is exactly what was last pulled (or absent), and the remote's moved
+    /// on. Never merges, never records conflicts, never pushes; a branch both sides changed is
+    /// left as it is for `pull`. One branch failing does not stop the others (`FastForward::failed`).
+    /// Fails when the remote cannot be fetched.
+    pub fn fast_forward_all(&self) -> Result<FastForward, Error> {
+        let remote = self.remote()?;
+        remote.fetch()?;
+        remote.advance_records()?;
+        let mut done = FastForward::default();
+        for branch in remote.remote_branches()? {
+            match self.locked(remote, &branch, LockOperation::Pull, || self.fast_forward(remote, &branch)) {
+                Ok(true) => done.adopted.push(branch),
+                Ok(false) => {}
+                Err(failed) => done.failed.push((branch, failed)),
+            }
+        }
+        Ok(done)
+    }
+
+    /// Acts only on what it saw: the local model it read, the remote's it read. If a local edit lands
+    /// in between, the adopt or delete finds the local revision moved and the branch is skipped
+    /// until the next tick; nothing is merged here, whatever happens.
+    fn fast_forward(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<bool, Error> {
+        let state = remote.working_state(branch)?;
+        let local = self.local(branch)?;
+        let theirs = remote.read_remote(branch)?;
+        let sync = classify(local.as_ref(), theirs.as_ref(), &state);
+        let adopted = match (sync, local.as_ref(), theirs.as_ref()) {
+            (SyncState::RemoteOnly, None, Some(theirs)) => remote.adopt(branch, None).map(|_| Some(theirs)),
+            (SyncState::Behind, Some(local), Some(theirs)) => {
+                remote.adopt(branch, Some(&local.revision)).map(|_| Some(theirs))
+            }
+            (SyncState::Behind, Some(local), None) => {
+                self.store.delete(branch, &local.revision, self.services.now_millis()).map(|()| None)
+            }
+            _ => return Ok(false),
+        };
+        let settled = adopted.and_then(|theirs| {
+            let pulled = theirs.map(|theirs| pulled_of(theirs, "the remote model")).transpose()?;
+            remote.set_working_state(branch, &state, &WorkingState { pulled, ..state.clone() })
+        });
+        match settled {
+            Ok(()) => Ok(true),
+            Err(
+                Error::StaleModel { .. }
+                | Error::ModelExists(_)
+                | Error::NoStoredModel { .. }
+                | Error::WorkingStateChanged { .. },
+            ) => Ok(false),
+            Err(failed) => Err(failed),
+        }
+    }
+
+    fn pull_locked(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
+        remote.fetch()?;
+        let diverged_records = remote.advance_records()?;
+        Ok(PullReport { diverged_records, ..self.pull_model(remote, branch, keep)? })
+    }
+
+    fn pull_model(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
+        let state = remote.working_state(branch)?;
+        let report = |outcome| PullReport {
+            outcome,
+            conflicts: state.conflicts.clone(),
+            new_violations: Vec::new(),
+            diverged_records: Vec::new(),
+        };
+        match (self.local(branch)?, remote.read_remote(branch)?) {
+            (None, None) if state.tombstone => {
+                remote.set_working_state(branch, &state, &WorkingState::default())?;
+                Ok(report(PullOutcome::StaysDeleted))
+            }
+            (None, None) => Err(Error::NoStoredModel { branch: branch.to_string() }),
+            (None, Some(theirs)) => self.pull_absent(remote, branch, &state, &theirs),
+            (Some(local), None) => self.pull_deleted_remote(remote, branch, &state, &local),
+            (Some(local), Some(theirs)) => self.pull_both(remote, branch, &state, &local, &theirs, keep),
+        }
+    }
+
+    fn pull_absent(
+        &self,
+        remote: &dyn RemoteState,
+        branch: &BranchName,
+        state: &WorkingState,
+        theirs: &StoredModel,
+    ) -> Result<PullReport, Error> {
+        if state.tombstone && state.pulled.as_ref().is_some_and(|p| p.revision == theirs.revision) {
+            return Ok(PullReport {
+                outcome: PullOutcome::StaysDeleted,
+                conflicts: Vec::new(),
+                new_violations: Vec::new(),
+                diverged_records: Vec::new(),
+            });
+        }
+        meta_of(theirs, "the remote model")?;
+        remote.adopt(branch, None)?;
+        remote.set_working_state(
+            branch,
+            state,
+            &WorkingState { pulled: Some(pulled_of(theirs, "the remote model")?), ..WorkingState::default() },
+        )?;
+        let outcome = if state.tombstone { PullOutcome::Restored } else { PullOutcome::Adopted };
+        Ok(PullReport { outcome, conflicts: Vec::new(), new_violations: Vec::new(), diverged_records: Vec::new() })
+    }
+
+    fn pull_deleted_remote(
+        &self,
+        remote: &dyn RemoteState,
+        branch: &BranchName,
+        state: &WorkingState,
+        local: &StoredModel,
+    ) -> Result<PullReport, Error> {
+        let report = |outcome, conflicts| PullReport {
+            outcome,
+            conflicts,
+            new_violations: Vec::new(),
+            diverged_records: Vec::new(),
+        };
+        let Some(pulled) = &state.pulled else {
+            return Ok(report(PullOutcome::UpToDate, state.conflicts.clone()));
+        };
+        if local.content == pulled.content {
+            self.store.delete(branch, &local.revision, self.services.now_millis())?;
+            remote.set_working_state(branch, state, &WorkingState::default())?;
+            return Ok(report(PullOutcome::Deleted, Vec::new()));
+        }
+        let kept = WorkingState { pulled: None, ..state.clone() };
+        remote.set_working_state(branch, state, &kept)?;
+        Ok(report(PullOutcome::KeptLocal, kept.conflicts))
+    }
+
+    fn pull_both(
+        &self,
+        remote: &dyn RemoteState,
+        branch: &BranchName,
+        state: &WorkingState,
+        local: &StoredModel,
+        theirs: &StoredModel,
+        keep: Keep,
+    ) -> Result<PullReport, Error> {
+        let (ours_meta, theirs_meta) = (meta_of(local, "the local model")?, meta_of(theirs, "the remote model")?);
+        if ours_meta.lineage != theirs_meta.lineage {
+            return Err(Error::LineageMismatch { branch: branch.to_string() });
+        }
+        let pulled = state.pulled.as_ref();
+        let local_changed = pulled.is_none_or(|p| p.content != local.content);
+        let remote_changed = pulled.is_none_or(|p| p.content != theirs.content);
+        let wants_theirs = keep == Keep::Theirs;
+        let mut outcome = PullOutcome::UpToDate;
+        let mut new_violations = Vec::new();
+        // What the model is after this pull, and what is still unresolved.
+        let mut files: CanvasFiles = (*local.files).clone();
+        let mut conflicts = state.conflicts.clone();
+        // A merge ran: its result has to outrank both sides' serials, even when it changed nothing
+        // here, or the next push would be refused as stale forever.
+        let mut merged = false;
+
+        if remote_changed && local.content != theirs.content {
+            if local_changed {
+                let base = match pulled {
+                    Some(p) => remote.read_remote_at(branch, &p.revision)?,
+                    None => None,
+                };
+                let merge =
+                    merge_models(base.as_ref().map(|b| &*b.files), &local.files, &theirs.files, keep, self.engines)?;
+                files = merge.files;
+                conflicts.retain(|old| merge.conflicts.iter().all(|new| new.target != old.target));
+                conflicts.extend(merge.conflicts);
+                new_violations = merge.new_violations;
+                outcome = PullOutcome::Merged;
+                merged = true;
+            } else {
+                files = (*theirs.files).clone();
+                outcome = PullOutcome::Adopted;
+            }
+        }
+        if wants_theirs && !conflicts.is_empty() {
+            let taken = take_theirs(&files, &theirs.files, &conflicts)?;
+            files = taken.files;
+            conflicts = taken.unresolved;
+            merged = true;
+            if outcome == PullOutcome::UpToDate {
+                outcome = PullOutcome::Merged;
+            }
+        }
+
+        if files == *theirs.files {
+            // The local model is the remote's, however it got there: take that very version, serial
+            // included, so both sides name the same revision and neither outranks the other.
+            if local.content != theirs.content || local.meta != theirs.meta {
+                remote.adopt(branch, Some(&local.revision))?;
+            }
+        } else if merged && (files != *local.files || remote_changed) {
+            let serial = ours_meta.serial.max(theirs_meta.serial).next()?;
+            let meta = StateMeta { serial, ..ours_meta.clone() };
+            let merged_from = remote_changed.then_some(&theirs.revision);
+            self.write_local(branch, local, &files, &meta, merged_from)?;
+        }
+        let pulled_now = if remote_changed || local.content == theirs.content {
+            Some(pulled_of(theirs, "the remote model")?)
+        } else {
+            state.pulled.clone()
+        };
+        remote.set_working_state(
+            branch,
+            state,
+            &WorkingState { pulled: pulled_now, conflicts: conflicts.clone(), tombstone: false },
+        )?;
+        Ok(PullReport { outcome, conflicts, new_violations, diverged_records: Vec::new() })
+    }
+
+    /// Makes the remote's model of `branch` the local one, if the remote still is at the version
+    /// that was last pulled. Fails with `UnresolvedConflicts` while a pull's conflicts are open,
+    /// `StalePush` when the remote moved on or the model was never pulled, and `LineageMismatch`
+    /// for a remote model of another history. A model deleted here is deleted on the remote.
+    pub fn push(&self, branch: &BranchName) -> Result<PushReport, Error> {
+        let remote = self.remote()?;
+        self.locked(remote, branch, LockOperation::Push, || self.push_locked(remote, branch))
+    }
+
+    fn push_locked(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<PushReport, Error> {
+        remote.fetch()?;
+        let diverged_records = remote.advance_records()?;
+        let outcome = |outcome| PushReport {
+            outcome,
+            records_pushed: Vec::new(),
+            diverged_records: diverged_records.clone(),
+            warnings: Vec::new(),
+        };
+        let state = remote.working_state(branch)?;
+        if !state.conflicts.is_empty() {
+            return Err(Error::UnresolvedConflicts { branch: branch.to_string(), count: state.conflicts.len() });
+        }
+        let theirs = remote.read_remote(branch)?;
+        let Some(local) = self.local(branch)? else {
+            return self.push_deletion(remote, branch, &state, theirs.as_ref()).map(outcome);
+        };
+        let ours_meta = meta_of(&local, "the local model")?;
+        let pulled_serial = state.pulled.as_ref().map(|p| p.serial.get());
+        let expected = match &theirs {
+            None if state.pulled.is_some() => {
+                return Err(Error::StalePush { pulled_serial, remote_serial: None });
+            }
+            None => None,
+            Some(theirs) => {
+                let theirs_meta = meta_of(theirs, "the remote model")?;
+                if ours_meta.lineage != theirs_meta.lineage {
+                    return Err(Error::LineageMismatch { branch: branch.to_string() });
+                }
+                if theirs.content == local.content {
+                    let settled =
+                        WorkingState { pulled: Some(pulled_of(theirs, "the remote model")?), ..state.clone() };
+                    remote.set_working_state(branch, &state, &settled)?;
+                    // The model is in sync, but records written since may not be.
+                    let records = remote.push_records()?;
+                    return Ok(PushReport {
+                        records_pushed: records.pushed,
+                        diverged_records: records.diverged_records,
+                        warnings: records.warnings,
+                        ..outcome(PushOutcome::UpToDate)
+                    });
+                }
+                let at_pulled = state.pulled.as_ref().is_some_and(|p| p.revision == theirs.revision);
+                if !at_pulled || ours_meta.serial <= theirs_meta.serial {
+                    return Err(Error::StalePush { pulled_serial, remote_serial: Some(theirs_meta.serial.get()) });
+                }
+                Some(theirs.revision.clone())
+            }
+        };
+        let pushed = remote.push(branch, &local, expected.as_ref()).map_err(|e| lost_race(e, pulled_serial))?;
+        let pulled = Pulled { revision: pushed.revision, content: local.content.clone(), serial: ours_meta.serial };
+        remote.set_working_state(branch, &state, &WorkingState { pulled: Some(pulled), ..WorkingState::default() })?;
+        Ok(PushReport {
+            warnings: pushed.warnings,
+            records_pushed: pushed.records_pushed,
+            diverged_records: pushed.diverged_records,
+            ..outcome(PushOutcome::Pushed)
+        })
+    }
+
+    fn push_deletion(
+        &self,
+        remote: &dyn RemoteState,
+        branch: &BranchName,
+        state: &WorkingState,
+        theirs: Option<&StoredModel>,
+    ) -> Result<PushOutcome, Error> {
+        match (theirs, &state.pulled) {
+            (None, _) if state.tombstone => {}
+            (Some(theirs), Some(pulled)) if state.tombstone && theirs.revision == pulled.revision => {
+                let pulled_serial = Some(pulled.serial.get());
+                remote.push_delete(branch, &theirs.revision).map_err(|e| lost_race(e, pulled_serial))?;
+            }
+            (Some(theirs), _) if state.tombstone => {
+                let serial = theirs.meta.as_ref().map(|m| m.serial.get());
+                return Err(Error::StalePush {
+                    pulled_serial: state.pulled.as_ref().map(|p| p.serial.get()),
+                    remote_serial: serial,
+                });
+            }
+            _ => return Err(Error::NoStoredModel { branch: branch.to_string() }),
+        }
+        remote.set_working_state(branch, state, &WorkingState::default())?;
+        Ok(PushOutcome::Deleted)
+    }
+
+    /// Deletes the local model of `branch`. When it was pulled from or pushed to the remote, the
+    /// deletion is recorded, so the next fetch does not bring the model back and the next push
+    /// deletes the remote's copy; a model that never was is deleted locally and nothing else.
+    /// Fails with `UnresolvedConflicts` while a pull's conflicts are open: deleting would drop what
+    /// is still to be decided.
+    pub fn delete(&self, branch: &BranchName) -> Result<Deletion, Error> {
+        let local = self.local(branch)?.ok_or_else(|| Error::NoStoredModel { branch: branch.to_string() })?;
+        let now = self.services.now_millis();
+        let Some(remote) = self.store.remote() else {
+            self.store.delete(branch, &local.revision, now)?;
+            return Ok(Deletion::LocalOnly);
+        };
+        let before = remote.working_state(branch)?;
+        if !before.conflicts.is_empty() {
+            return Err(Error::UnresolvedConflicts { branch: branch.to_string(), count: before.conflicts.len() });
+        }
+        // A model that was never pulled or pushed says nothing about what is on the remote: a
+        // tombstone against the remote's current model would delete a teammate's work.
+        let Some(pulled) = before.pulled.clone() else {
+            self.store.delete(branch, &local.revision, now)?;
+            return Ok(Deletion::LocalOnly);
+        };
+        let tombstoned = WorkingState { pulled: Some(pulled), conflicts: Vec::new(), tombstone: true };
+        remote.set_working_state(branch, &before, &tombstoned)?;
+        if let Err(failed) = self.store.delete(branch, &local.revision, now) {
+            remote.set_working_state(branch, &tombstoned, &before)?;
+            return Err(failed);
+        }
+        Ok(Deletion::PushPending)
+    }
+
+    /// Marks every open conflict of `branch` resolved, for when the model was edited or imported
+    /// to settle them, and returns how many there were.
+    pub fn resolve(&self, branch: &BranchName) -> Result<usize, Error> {
+        let remote = self.remote()?;
+        let before = remote.working_state(branch)?;
+        let count = before.conflicts.len();
+        remote.set_working_state(branch, &before, &WorkingState { conflicts: Vec::new(), ..before.clone() })?;
+        Ok(count)
+    }
+
+    /// Clears the lock `id` whoever holds it. Fails with `LocksAtomic` for a store whose updates
+    /// are atomic, so there is nothing to clear.
+    pub fn force_unlock(&self, id: &LockId) -> Result<LockInfo, Error> {
+        self.remote()?.force_unlock(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{ContentId, Lineage, Serial};
+
+    fn model(content: &str, revision: u64) -> StoredModel {
+        StoredModel {
+            files: Default::default(),
+            content: content.parse::<ContentId>().expect("content id"),
+            revision: Revision::of_version(revision),
+            meta: Some(StateMeta {
+                lineage: "0123456789abcdef0123456789abcdef".parse::<Lineage>().expect("lineage"),
+                serial: Serial::FIRST,
+                describes: None,
+            }),
+        }
+    }
+
+    fn state(content: &str, revision: u64, tombstone: bool) -> WorkingState {
+        let pulled = Pulled {
+            revision: Revision::of_version(revision),
+            content: content.parse().expect("content id"),
+            serial: Serial::FIRST,
+        };
+        WorkingState { pulled: Some(pulled), conflicts: Vec::new(), tombstone }
+    }
+
+    #[test]
+    fn test_classify_sync_states() {
+        let none = WorkingState::default();
+        let table = [
+            ("nothing anywhere", None, None, none.clone(), SyncState::NotStored),
+            ("local only", Some(model("a", 1)), None, none.clone(), SyncState::LocalOnly),
+            ("remote only", None, Some(model("a", 1)), none.clone(), SyncState::RemoteOnly),
+            ("same content", Some(model("a", 1)), Some(model("a", 2)), none.clone(), SyncState::InSync),
+            ("never matched, differ", Some(model("a", 1)), Some(model("b", 2)), none, SyncState::Diverged),
+            ("local edited", Some(model("b", 2)), Some(model("a", 1)), state("a", 1, false), SyncState::Ahead),
+            ("remote edited", Some(model("a", 1)), Some(model("b", 2)), state("a", 1, false), SyncState::Behind),
+            ("both edited", Some(model("c", 3)), Some(model("b", 2)), state("a", 1, false), SyncState::Diverged),
+            ("remote deleted, local clean", Some(model("a", 1)), None, state("a", 1, false), SyncState::Behind),
+            ("remote deleted, local edited", Some(model("b", 2)), None, state("a", 1, false), SyncState::Diverged),
+            ("deleted here, remote same", None, Some(model("a", 1)), state("a", 1, true), SyncState::Ahead),
+            ("deleted here, remote moved", None, Some(model("b", 2)), state("a", 1, true), SyncState::Diverged),
+        ];
+        for (name, local, remote, state, expected) in table {
+            assert_eq!(classify(local.as_ref(), remote.as_ref(), &state), expected, "{name}");
+        }
+    }
+}

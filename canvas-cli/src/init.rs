@@ -10,7 +10,6 @@ use canvas_core::{
 
 use crate::error::Error;
 use crate::facts::{EXTENSIONS, Language, RepoFacts};
-use crate::fsutil::write_new;
 use crate::repo::Repo;
 use crate::report::Reporter;
 
@@ -104,11 +103,10 @@ pub fn default_manifest(facts: &RepoFacts) -> Result<Manifest, Error> {
     Ok(Manifest::new(project, vocabulary, Conventions::default(), extract)?)
 }
 
-/// Writes `.canvas/canvas.json` and `.canvas/guide.md`, refusing to touch either when it
-/// exists. Returns the repo-relative paths written, sorted. An empty model has no element files,
+/// Writes `.canvas/canvas.json` and `.canvas/guide.md` to the model store, refusing to touch
+/// either when it exists. Returns the repo-relative paths written, sorted. An empty model has no element files,
 /// and git does not track empty directories, so no `nodes/` or `edges/` is created.
 pub fn init(repo: &Repo, facts: &RepoFacts) -> Result<Vec<String>, Error> {
-    repo.require_plain_canvas_dir()?;
     let canvas = Canvas {
         manifest: Some(default_manifest(facts)?),
         guide: Some(GUIDE_TEMPLATE.to_string()),
@@ -116,14 +114,7 @@ pub fn init(repo: &Repo, facts: &RepoFacts) -> Result<Vec<String>, Error> {
         rules: BTreeMap::new(),
     };
     let files = serialize_canvas(&canvas)?;
-    for path in files.keys() {
-        if std::fs::symlink_metadata(repo.toplevel().join(path)).is_ok() {
-            return Err(Error::AlreadyExists(path.clone()));
-        }
-    }
-    for (path, text) in &files {
-        write_new(&repo.toplevel().join(path), path, text.as_bytes())?;
-    }
+    repo.create_canvas(&files)?;
     Ok(files.into_keys().collect())
 }
 

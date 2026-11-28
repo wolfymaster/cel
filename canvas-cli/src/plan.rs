@@ -289,7 +289,7 @@ pub fn plan_path(repo: &Repo) -> PathBuf {
 pub fn store_plan(repo: &Repo, plan: &Plan) -> Result<PathBuf, Error> {
     let path = plan_path(repo);
     let text = format!("{}\n", serde_json::to_string_pretty(plan)?);
-    crate::fsutil::write_atomic(&path, text.as_bytes())?;
+    canvas_app::write_atomic(&path, text.as_bytes())?;
     Ok(path)
 }
 

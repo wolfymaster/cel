@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use canvas_app::{LayerInfo, WorktreeMark};
 
+use crate::badge::StoreBadge;
 use crate::layout::Bounds;
 use crate::render::{AREA_STYLE_ID, EXTENT_ID, Fragments, SELECTION_ID, esc};
 use crate::sidebar::SIDEBAR_ROW_CAP;
@@ -16,6 +17,9 @@ const STYLE: &str = r#"
   body { margin: 0; overflow: hidden; display: flex; flex-direction: column; background: #0d1117; color: #c9d1d9; font: 13px system-ui, sans-serif; }
   header { flex: none; display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #30363d; }
   #layers { display: flex; gap: 6px; align-items: center; }
+  #store { color: #8b949e; }
+  #store b { color: #f85149; }
+  #store small { display: inline-block; max-width: 24em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
   .layer, #crumbs button { background: #161b22; color: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   .layer.active { border-color: #58a6ff; background: #1f2d3d; }
   .layer .order { color: #58a6ff; font-weight: 700; margin-right: 4px; }
@@ -339,7 +343,7 @@ pub fn layers_panel(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>
 }
 
 /// The whole page. Every loaded layer starts toggled on, in name order.
-pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>) -> String {
+pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store: Option<&StoreBadge>) -> String {
     let signals = serde_json::json!({
         "layers": layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         "focus": "",
@@ -358,6 +362,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>) -> Str
 <body data-signals="{signals}" data-effect="{effect}">
 <header>
 {panel}
+{store}
 <button id="rules-toggle" data-class="{{active: $rules}}" data-on:click="{rules_toggle}">Rules</button><span id="rule-problems"></span>
 <nav id="crumbs"><button data-attr="{{disabled: $focus === ''}}" data-on:click="{back}">Back</button>
 <span data-text="'/ ' + [...$_trail, $focus].filter(x => x).join(' / ')"></span></nav>
@@ -379,6 +384,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>) -> Str
         signals = esc(&signals.to_string()),
         effect = esc(&stream_effect()),
         panel = layers_panel(layers, marks),
+        store = store.map(StoreBadge::html).unwrap_or_default(),
         back = esc(BACK_HANDLER),
         rules_toggle = esc(RULES_HANDLER),
         drill = esc(DRILL_HANDLER),
@@ -410,7 +416,7 @@ mod tests {
 
     #[test]
     fn test_page_lists_one_toggle_per_layer() {
-        let html = page(&layers(&["rel/1.0", "exp"]), &BTreeMap::new());
+        let html = page(&layers(&["rel/1.0", "exp"]), &BTreeMap::new(), None);
         assert_eq!(html.matches(r#"class="layer""#).count(), 2);
         assert!(html.contains("$layers.includes(&quot;rel/1.0&quot;)"));
         assert!(html.contains("0 changes"));
@@ -427,8 +433,24 @@ mod tests {
     }
 
     #[test]
+    fn test_page_header_shows_the_store_escaped_and_with_a_short_location() {
+        use canvas_app::StoreStanding;
+
+        let hostile = r#"</header><script>alert(1)</script>"#;
+        let home = std::path::Path::new("/home/wolfy");
+        let badge = StoreBadge::new(hostile, "/home/wolfy/code/team/models", StoreStanding::default(), Some(home));
+        let html = page(&[], &BTreeMap::new(), Some(&badge));
+        assert!(!html.contains("<script>alert(1)"), "{html}");
+        assert!(html.contains("&lt;/header&gt;&lt;script&gt;"), "{html}");
+        assert!(html.contains("team/models") && !html.contains("/home/wolfy"), "last two segments only: {html}");
+        let header = &html[html.find("<header>").expect("header")..html.find("</header>").expect("end")];
+        assert!(header.contains(r#"id="store""#), "{header}");
+        assert!(!page(&[], &BTreeMap::new(), None).contains(r#"id="store""#), "no store, no indicator");
+    }
+
+    #[test]
     fn test_page_preselects_every_layer_in_name_order() {
-        let html = page(&layers(&["b", "a"]), &BTreeMap::new());
+        let html = page(&layers(&["b", "a"]), &BTreeMap::new(), None);
         assert!(html.contains("&quot;layers&quot;:[&quot;a&quot;,&quot;b&quot;]"), "{html}");
     }
 
@@ -441,7 +463,7 @@ mod tests {
 
     #[test]
     fn test_page_has_a_rules_toggle_on_by_default_that_reopens_the_stream() {
-        let html = page(&[], &BTreeMap::new());
+        let html = page(&[], &BTreeMap::new(), None);
         assert!(html.contains(r#"id="rules-toggle""#) && html.contains("$rules = !$rules"));
         assert!(html.contains("&quot;rules&quot;:true"), "{html}");
         assert!(html.contains("$layers; $focus; $rules; $selected; $sidebarLimit; @get"), "{html}");
@@ -454,7 +476,7 @@ mod tests {
 
     #[test]
     fn test_page_starts_with_no_selection_and_the_first_page_of_sidebar_rows() {
-        let html = page(&[], &BTreeMap::new());
+        let html = page(&[], &BTreeMap::new(), None);
         for signal in [
             "&quot;selected&quot;:&quot;&quot;",
             "&quot;sidebarLimit&quot;:400",
@@ -467,7 +489,7 @@ mod tests {
 
     #[test]
     fn test_page_has_a_collapsible_sidebar_with_one_scroller() {
-        let html = page(&[], &BTreeMap::new());
+        let html = page(&[], &BTreeMap::new(), None);
         let toggle =
             html.split(r#"<button id="sidebar-toggle""#).nth(1).expect("toggle").split("</button>").next().unwrap();
         assert!(toggle.contains(r#"aria-controls="sidebar-scroll""#) && toggle.contains("aria-expanded"), "{toggle}");
@@ -480,7 +502,7 @@ mod tests {
 
     #[test]
     fn test_page_guards_every_local_storage_access_with_try() {
-        let html = page(&[], &BTreeMap::new());
+        let html = page(&[], &BTreeMap::new(), None);
         assert_eq!(html.matches("localStorage").count(), 2, "{html}");
         for handler in [sidebar_restore_handler(), sidebar_toggle_handler()] {
             assert!(handler.starts_with("$_sidebarCollapsed = ") || handler.starts_with("try {"), "{handler}");
@@ -497,7 +519,7 @@ mod tests {
 
     #[test]
     fn test_page_swallows_the_click_that_ends_a_pan_and_listens_for_reveal_requests() {
-        let html = page(&[], &BTreeMap::new());
+        let html = page(&[], &BTreeMap::new(), None);
         assert!(html.contains("const PAN_CLICK_SLOP"), "{html}");
         assert!(
             html.contains(r#"svg.addEventListener("click""#)
@@ -509,7 +531,7 @@ mod tests {
 
     #[test]
     fn test_page_stream_effect_raises_the_retry_limit() {
-        assert!(page(&[], &BTreeMap::new()).contains("retryMaxCount: 1000"));
+        assert!(page(&[], &BTreeMap::new(), None).contains("retryMaxCount: 1000"));
     }
 
     fn mark(active: bool, uncommitted: bool, invalid: Option<&str>) -> WorktreeMark {
@@ -548,7 +570,7 @@ mod tests {
 
     #[test]
     fn test_page_activity_pulse_respects_reduced_motion() {
-        let html = page(&[], &BTreeMap::new());
+        let html = page(&[], &BTreeMap::new(), None);
         assert!(html.contains(".layer.activity { animation: activity"), "{html}");
         assert!(html.contains("@media (prefers-reduced-motion: reduce) { .layer.activity { animation: none;"));
     }

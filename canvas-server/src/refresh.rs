@@ -2,6 +2,7 @@
 //! step with the repository until shutdown.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use canvas_core::Manifest;
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
+use crate::badge::StoreBadge;
 use crate::render::area_slug;
 use crate::runtime::ServerError;
 use crate::server::ServerState;
@@ -42,6 +44,13 @@ pub fn apply_manifest(state: &ServerState, manifest: Option<&Manifest>) {
     }
 }
 
+/// Shows the watcher's store and how it stands in the page header.
+pub fn publish_store_badge(state: &ServerState, watcher: &RepoWatcher<SystemClock>, home: Option<&Path>) {
+    let store = watcher.store();
+    let badge = StoreBadge::new(&store.backend().to_string(), store.location(), watcher.sync_status().clone(), home);
+    state.set_store_badge(Some(badge));
+}
+
 /// Logs what a refresh did: changes at info, anything unusable at warn. Quiet when nothing happened.
 pub fn log_report(report: &RefreshReport) {
     if report.base_changed || !report.added.is_empty() || !report.updated.is_empty() || !report.retired.is_empty() {
@@ -52,6 +61,9 @@ pub fn log_report(report: &RefreshReport) {
             retired = ?report.retired,
             "repository refreshed"
         );
+    }
+    if !report.fast_forwarded.is_empty() {
+        tracing::info!(fast_forwarded = ?report.fast_forwarded, "models brought in from the store's remote");
     }
     if !report.pruned.is_empty() {
         tracing::info!(pruned = ?report.pruned, "layer records of deleted branches removed");
@@ -82,6 +94,7 @@ pub async fn poll(
     mut watcher: RepoWatcher<SystemClock>,
     state: ServerState,
     period: Duration,
+    home: Option<PathBuf>,
     shutdown: CancellationToken,
 ) -> Result<(), ServerError> {
     let cancel = watcher.cancel_handle();
@@ -117,6 +130,7 @@ pub async fn poll(
         match result {
             Ok(Some(report)) => {
                 apply_manifest(&state, watcher.manifest());
+                publish_store_badge(&state, &watcher, home.as_deref());
                 log_report(&report);
             }
             Ok(None) => {}

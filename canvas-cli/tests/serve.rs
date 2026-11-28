@@ -5,7 +5,7 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::Fixture;
+use common::{Fixture, canvas_in, ts_repo};
 
 const STARTUP_DEADLINE: Duration = Duration::from_secs(30);
 const EXIT_DEADLINE: Duration = Duration::from_secs(20);
@@ -110,4 +110,31 @@ fn test_serve_without_a_default_branch_fails_to_start() {
     repo.commit("code");
     let run = repo.canvas(&["serve", "--bind", &format!("127.0.0.1:{}", free_port())]);
     assert_eq!(run.code, 2, "{}", run.stderr);
+}
+
+#[test]
+fn test_serve_over_a_chosen_store_shows_it_in_the_header() {
+    let repo = ts_repo();
+    let models = tempfile::tempdir().expect("temp dir");
+    let spec = format!("local-dir:{}", models.path().display());
+    let init = canvas_in(repo.path(), &["--store", &spec, "init"]);
+    assert_eq!(init.code, 0, "{}", init.stderr);
+    assert!(!repo.path().join(".canvas").exists(), "the model went to the store");
+
+    let home = tempfile::tempdir().expect("temp dir");
+    let port = free_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_canvas"))
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("XDG_DATA_HOME", home.path())
+        .args(["--store", &spec, "serve", "--bind", &format!("127.0.0.1:{port}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn canvas serve");
+    let response = wait_until_serving(&mut child, port);
+    assert!(response.contains(r#"<span id="store""#) && response.contains("local-dir"), "{response}");
+    signal(&child, "TERM");
+    assert_eq!(wait_for_exit(&mut child).code(), Some(0));
 }

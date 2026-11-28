@@ -2,11 +2,12 @@
 
 use std::time::Duration;
 
+use canvas_app::StoreEnv;
 use canvas_server::{Cli as ServerCli, ServerConfig};
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::cli::ServeArgs;
+use crate::cli::{Cli, ServeArgs};
 use crate::error::Error;
 use crate::repo::Repo;
 use crate::report::Reporter;
@@ -17,11 +18,19 @@ const SERVER_PROGRAM: &str = "canvas serve";
 /// stopped; every git call has its own deadline, so this only bounds a stuck one.
 const RUNTIME_EXIT_GRACE: Duration = Duration::from_secs(5);
 
-/// The server configuration for `args` over `repo`. The options are handed to the server's own
-/// command line parser and validation, so defaults and bounds live in one place.
-pub fn server_config(repo: &Repo, args: &ServeArgs) -> Result<ServerConfig, Error> {
+/// The server configuration for `args` over `repo`, with the store the command line chose
+/// (`--repo` keeps the model in the project's own `.canvas/`; otherwise `--store`, the project's
+/// canvas.toml or the user's stores.toml decide, as for every command). The options are handed to
+/// the server's own command line parser and validation, so defaults and bounds live in one place.
+pub fn server_config(repo: &Repo, cli: &Cli, args: &ServeArgs, env: &StoreEnv) -> Result<ServerConfig, Error> {
+    let project_flag = if cli.repo.is_some() { "--repo" } else { "--project" };
     let mut argv: Vec<String> =
-        vec![SERVER_PROGRAM.to_string(), "--repo".to_string(), repo.toplevel().display().to_string()];
+        vec![SERVER_PROGRAM.to_string(), project_flag.to_string(), repo.toplevel().display().to_string()];
+    for (flag, value) in [("--store", &cli.store), ("--branch", &cli.branch)] {
+        if let Some(value) = value {
+            argv.extend([flag.to_string(), value.clone()]);
+        }
+    }
     for (flag, value) in [
         ("--bind", &args.bind),
         ("--poll-interval", &args.poll_interval),
@@ -42,8 +51,8 @@ pub fn server_config(repo: &Repo, args: &ServeArgs) -> Result<ServerConfig, Erro
             argv.push(flag.to_string());
         }
     }
-    let cli = ServerCli::try_parse_from(argv).map_err(|e| Error::Usage(e.to_string()))?;
-    Ok(ServerConfig::try_from(cli)?)
+    let server_cli = ServerCli::try_parse_from(argv).map_err(|e| Error::Usage(e.to_string()))?;
+    Ok(ServerConfig::from_cli(server_cli, env.clone())?)
 }
 
 /// Serves until SIGINT or SIGTERM, then shuts down gracefully.

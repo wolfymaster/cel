@@ -8,7 +8,7 @@ use std::sync::{Arc, Barrier};
 
 use canvas_app::{
     AppConfig, CANVAS_FETCH_REFSPECS, Error, GitLayerStore, GitRepo, LayerOrigin, LayerRecord, LayerStore,
-    LayerStoreKind, RepoConfig, RetireReason, live_repo_app, validate_layer_name,
+    LayerStoreKind, RepoConfig, RetireReason, validate_layer_name,
 };
 use canvas_core::{LifecycleEvent, LifecycleState, Model, Op, diff};
 use common::*;
@@ -106,7 +106,7 @@ impl Repo {
 }
 
 fn git_config() -> RepoConfig {
-    RepoConfig { layer_store: LayerStoreKind::Git, ..RepoConfig::default() }
+    RepoConfig { layer_store: LayerStoreKind::Store, ..RepoConfig::default() }
 }
 
 fn branch_record(name: &str) -> LayerRecord {
@@ -558,7 +558,7 @@ fn test_live_repo_app_layer_state_survives_a_restart() {
     repo.branch_with_node("feature", "cache");
     let config = git_config;
 
-    let (app, _watcher) = live_repo_app(repo.path(), config(), AppConfig::default()).expect("start");
+    let (app, _watcher) = live_in_repo(repo.path(), config(), AppConfig::default()).expect("start");
     assert_eq!(app.layer("feature").expect("layer").state, LifecycleState::Drafting);
     app.create_layer("my-idea").expect("draft");
     app.apply_ops("my-idea", &[Op::AddNode { node: node("drafted", "service", None, &[]) }]).expect("edit");
@@ -567,7 +567,7 @@ fn test_live_repo_app_layer_state_survives_a_restart() {
     assert_eq!(before.iter().find(|l| l.name == "feature").expect("feature").state, LifecycleState::Proposed);
     drop(app);
 
-    let (app, _watcher) = live_repo_app(repo.path(), config(), AppConfig::default()).expect("restart");
+    let (app, _watcher) = live_in_repo(repo.path(), config(), AppConfig::default()).expect("restart");
     let after = app.layers().expect("layers");
     let state_of = |name: &str| after.iter().find(|l| l.name == name).map(|l| l.state);
     assert_eq!(state_of("feature"), Some(LifecycleState::Proposed), "the branch layer kept its state");
@@ -582,10 +582,10 @@ fn test_live_repo_app_layer_state_survives_a_restart() {
 fn test_live_repo_app_memory_store_forgets_layer_state_on_restart() {
     let repo = Repo::new();
     repo.branch_with_node("feature", "cache");
-    let (app, _watcher) = live_repo_app(repo.path(), RepoConfig::default(), AppConfig::default()).expect("start");
+    let (app, _watcher) = live_in_repo(repo.path(), RepoConfig::default(), AppConfig::default()).expect("start");
     app.transition("feature", LifecycleEvent::Propose).expect("propose");
     drop(app);
-    let (app, _watcher) = live_repo_app(repo.path(), RepoConfig::default(), AppConfig::default()).expect("restart");
+    let (app, _watcher) = live_in_repo(repo.path(), RepoConfig::default(), AppConfig::default()).expect("restart");
     assert_eq!(app.layer("feature").expect("layer").state, LifecycleState::Drafting);
     assert!(!repo.has_ref("refs/canvas"));
 }
@@ -596,14 +596,14 @@ fn test_live_repo_app_drops_records_of_branches_gone_or_merged_while_stopped() {
     repo.branch_with_node("gone", "g1");
     repo.branch_with_node("merged", "m1");
     repo.branch_with_node("kept", "k1");
-    let (app, _watcher) = live_repo_app(repo.path(), git_config(), AppConfig::default()).expect("start");
+    let (app, _watcher) = live_in_repo(repo.path(), git_config(), AppConfig::default()).expect("start");
     app.create_layer("idea").expect("draft");
     assert_eq!(app.layers().expect("layers").len(), 4);
     drop(app);
 
     repo.git(&["branch", "-q", "-D", "gone"]);
     repo.git(&["merge", "-q", "--ff-only", "merged"]);
-    let (app, watcher) = live_repo_app(repo.path(), git_config(), AppConfig::default()).expect("restart");
+    let (app, watcher) = live_in_repo(repo.path(), git_config(), AppConfig::default()).expect("restart");
     let names: Vec<_> = app.layers().expect("layers").into_iter().map(|l| l.name).collect();
     assert_eq!(names, ["idea", "kept"]);
     let report = watcher.last_report().expect("report");
@@ -615,7 +615,7 @@ fn test_live_repo_app_drops_records_of_branches_gone_or_merged_while_stopped() {
 
 /// Starts repo mode over `repo` on the git store and returns the app with its watcher.
 fn start(repo: &Repo, config: RepoConfig) -> (canvas_app::LiveApp, canvas_app::RepoWatcher<canvas_app::SystemClock>) {
-    live_repo_app(repo.path(), config, AppConfig::default()).expect("start")
+    live_in_repo(repo.path(), config, AppConfig::default()).expect("start")
 }
 
 fn drafted_layer_survives(repo: &Repo, name: &str) {
@@ -802,8 +802,8 @@ fn test_fetch_cancelled_returns_promptly_and_leaves_no_child() {
     let script = repo.path().join(".git/hang.sh");
     fs::write(&script, format!("#!/bin/sh\necho $$ > {}\nexec sleep 30\n", pid_file.display())).expect("script");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
-    repo.git(&["config", "protocol.ext.allow", "always"]);
-    repo.git(&["remote", "add", "origin", &format!("ext::{}", script.display())]);
+    repo.git(&["remote", "add", "origin", repo.path().to_str().expect("utf8")]);
+    repo.git(&["config", "remote.origin.uploadpack", script.to_str().expect("utf8")]);
     let git = repo.repo();
 
     let cancel = git.cancel_handle();
@@ -840,7 +840,7 @@ fn test_fetch_cancelled_returns_promptly_and_leaves_no_child() {
 fn test_live_repo_app_a_cancelled_refresh_stops_before_touching_the_app() {
     let repo = Repo::new();
     repo.branch_with_node("feat", "n1");
-    let (app, mut watcher) = live_repo_app(repo.path(), RepoConfig::default(), AppConfig::default()).expect("start");
+    let (app, mut watcher) = live_in_repo(repo.path(), RepoConfig::default(), AppConfig::default()).expect("start");
     repo.branch_with_node("late", "n2");
     watcher.cancel_handle().cancel();
     let err = watcher.refresh(&app).expect_err("cancelled");

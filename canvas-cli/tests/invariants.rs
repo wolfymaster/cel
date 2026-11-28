@@ -39,7 +39,7 @@ fn constrains(id: &str, from: &str, to: &str) -> Value {
 
 fn run(repo: &Fixture, answers: Vec<String>, dry_run: bool) -> (canvas_cli::curate::CurateReport, ReplayRunner) {
     let runner = ReplayRunner::new(answers);
-    let opened = Repo::open(repo.path()).unwrap();
+    let opened = Repo::open(repo.path(), canvas_app::Services::system().unwrap()).unwrap();
     let config = CurateConfig { max_attempts: 1 };
     let report = import(&opened, Path::new("CLAUDE.md"), dry_run, &config, &runner, &Reporter::silent()).unwrap();
     (report, runner)
@@ -143,7 +143,7 @@ fn test_invariants_import_validation_table() {
 #[test]
 fn test_invariants_import_rejects_files_outside_the_repository() {
     let repo = repo_with_doc();
-    let opened = Repo::open(repo.path()).unwrap();
+    let opened = Repo::open(repo.path(), canvas_app::Services::system().unwrap()).unwrap();
     let config = CurateConfig::default();
     for file in ["../outside.md", "/etc/hostname", "missing.md", "src"] {
         let runner = ReplayRunner::new(vec![]);

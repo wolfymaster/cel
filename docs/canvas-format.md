@@ -22,6 +22,29 @@ scratch notes) is rejected with `UnexpectedPath`, so keep plans and scratch file
 loader works on a map of repo-relative path to text and never touches the file system; callers
 that read a directory must refuse symlinks before building that map.
 
+## Where the files live
+
+The `.canvas/` file set is the stored model wherever it is kept. The project's own `.canvas/`, a
+hidden ref of its repository, a sidecar repository and a local directory all hold exactly these
+files, with these names, in canonical form, and the same loader reads every one of them: the format
+does not change with the store. A stored model is read as untrusted input, so the loader's rules
+above (only these paths, no symlinks) apply to every store, together with limits on the number of
+files, their total size and their depth.
+
+A store other than the project's own `.canvas/` adds a little metadata beside the files, never
+inside them: a lineage, a serial and the project commit the model describes. In a git-held store it
+is written as trailers in the commit message of each version of the model:
+
+```
+Canvas-Lineage: <32 lowercase hex digits>
+Canvas-Serial: <n>
+Canvas-Describes: <project commit id>
+Canvas-Project: <project identity>
+```
+
+Where stores live, how they are chosen and how a shared model is pulled and pushed is in
+[stores.md](stores.md).
+
 ## Canonical JSON
 
 Every JSON file is written with keys sorted, 2-space indent and one trailing newline

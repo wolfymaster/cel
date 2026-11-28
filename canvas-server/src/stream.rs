@@ -14,6 +14,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use axum::response::sse::Event;
 
+use crate::badge::StoreBadge;
 use crate::render::Fragments;
 use crate::server::{AreaColours, ServerState, View, WorktreeMarks};
 
@@ -118,60 +119,91 @@ fn to_events(patches: Vec<PatchElements>) -> Vec<Event> {
     patches.iter().map(PatchElements::write_as_axum_sse_event).collect()
 }
 
-/// Consumes every event already queued so a burst costs one render. True when events were lost
-/// to lag along the way.
-fn drain_pending(events: &mut broadcast::Receiver<AppEvent>) -> Result<bool, Stop> {
-    let mut lagged = false;
+/// What a burst of app events amounted to.
+#[derive(Debug, PartialEq, Eq)]
+struct Drained {
+    /// Events were lost to lag along the way.
+    lagged: bool,
+    /// Any event was queued.
+    any: bool,
+}
+
+/// Consumes every event already queued so a burst costs one render.
+fn drain_pending(events: &mut broadcast::Receiver<AppEvent>) -> Result<Drained, Stop> {
+    let mut drained = Drained { lagged: false, any: false };
     loop {
         match events.try_recv() {
-            Ok(_) => {}
-            Err(TryRecvError::Empty) => return Ok(lagged),
+            Ok(_) => drained.any = true,
+            Err(TryRecvError::Empty) => return Ok(drained),
             Err(TryRecvError::Lagged(missed)) => {
                 tracing::warn!(missed, "stream lagged; resending everything");
-                lagged = true;
+                drained.lagged = true;
             }
             Err(TryRecvError::Closed) => return Err(Stop::AppClosed),
         }
     }
 }
 
-/// The wake-ups that come from outside the app: the base manifest's area colours and the marks of
-/// worktree layers.
+/// What woke a stream up.
+enum Change {
+    /// Only the store indicator moved: the diagram needs no render.
+    BadgeOnly,
+    /// The diagram may have changed. `resend` means events were lost and the client needs a snapshot.
+    View { resend: bool },
+}
+
+/// The wake-ups that come from outside the app: the base manifest's area colours, the marks of
+/// worktree layers and the store indicator.
 pub(crate) struct Decorations {
     pub colours: watch::Receiver<AreaColours>,
     pub marks: watch::Receiver<WorktreeMarks>,
+    pub badge: watch::Receiver<Option<StoreBadge>>,
 }
 
-/// Waits for the next change of the app, the area colours or the worktree marks, then coalesces
-/// whatever else is queued. Ok(true) means events were lost and the client needs a snapshot.
+/// Waits for the next change of the app, the area colours, the worktree marks or the store
+/// indicator, then coalesces whatever else is queued.
 async fn wait_for_change(
     state: &ServerState,
     tx: &mpsc::Sender<Event>,
     events: &mut broadcast::Receiver<AppEvent>,
     decorations: &mut Decorations,
-) -> Result<bool, Stop> {
-    let lagged = tokio::select! {
+) -> Result<Change, Stop> {
+    let (lagged, badge_woke) = tokio::select! {
         received = events.recv() => match received {
-            Ok(_) => false,
+            Ok(_) => (false, false),
             Err(RecvError::Lagged(missed)) => {
                 tracing::warn!(missed, "stream lagged; resending everything");
-                true
+                (true, false)
             }
             Err(RecvError::Closed) => return Err(Stop::AppClosed),
         },
         // Colours change outside the app (the base manifest), so they get their own wake-up.
         changed = decorations.colours.changed() => match changed {
-            Ok(()) => false,
+            Ok(()) => (false, false),
             Err(_) => return Err(Stop::AppClosed),
         },
+        // So do the worktree marks (an activity pulse ends on its own).
         changed = decorations.marks.changed() => match changed {
-            Ok(()) => false,
+            Ok(()) => (false, false),
+            Err(_) => return Err(Stop::AppClosed),
+        },
+        // So does the store indicator, which follows the store's remote, not the model.
+        changed = decorations.badge.changed() => match changed {
+            Ok(()) => (false, true),
             Err(_) => return Err(Stop::AppClosed),
         },
         () = tx.closed() => return Err(Stop::ClientGone),
         () = state.shutdown().cancelled() => return Err(Stop::Shutdown),
     };
-    Ok(drain_pending(events)? || lagged)
+    let drained = drain_pending(events)?;
+    let resend = drained.lagged || lagged;
+    // A closed channel is reported by the next wait; here it only means "do not skip the render".
+    let decorated =
+        decorations.colours.has_changed().unwrap_or(true) || decorations.marks.has_changed().unwrap_or(true);
+    if badge_woke && !drained.any && !resend && !decorated {
+        return Ok(Change::BadgeOnly);
+    }
+    Ok(Change::View { resend })
 }
 
 /// One connection's life: snapshot, then a patch set per burst of app events, until the client
@@ -208,15 +240,29 @@ async fn drive(
             return Stop::ViewFailed;
         }
     };
+    let mut shown = decorations.badge.borrow_and_update().clone();
     let mut initial = to_events(snapshot(&first));
     initial.push(PatchElements::new(panel.clone()).write_as_axum_sse_event());
+    initial.extend(shown.iter().map(|shown| PatchElements::new(shown.html()).write_as_axum_sse_event()));
     if let Some(stop) = send_all(state, tx, initial).await {
         return stop;
     }
     let mut prev = first;
     loop {
         let resend = match wait_for_change(state, tx, events, decorations).await {
-            Ok(resend) => resend,
+            Ok(Change::View { resend }) => resend,
+            Ok(Change::BadgeOnly) => {
+                let fresh = decorations.badge.borrow_and_update().clone();
+                if fresh != shown {
+                    let patch: Vec<Event> =
+                        fresh.iter().map(|fresh| PatchElements::new(fresh.html()).write_as_axum_sse_event()).collect();
+                    if let Some(stop) = send_all(state, tx, patch).await {
+                        return stop;
+                    }
+                    shown = fresh;
+                }
+                continue;
+            }
             Err(stop) => return stop,
         };
         let next = match state.render_view_blocking(view).await {
@@ -248,6 +294,11 @@ async fn drive(
                 tracing::error!(%error, "could not list layers");
                 return Stop::ViewFailed;
             }
+        }
+        let fresh = decorations.badge.borrow_and_update().clone();
+        if fresh != shown {
+            out.extend(fresh.iter().map(|fresh| PatchElements::new(fresh.html()).write_as_axum_sse_event()));
+            shown = fresh;
         }
         prev = next;
         if let Some(stop) = send_all(state, tx, out).await {
@@ -439,6 +490,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_run_patches_the_store_indicator_when_it_changes() {
+        use canvas_app::{StoreStanding, SyncState};
+
+        let state = state(app(AppConfig::default()));
+        let badge = |sync| {
+            StoreBadge::new("sidecar", "", StoreStanding { sync: Some(sync), freshness: None, problem: None }, None)
+        };
+        state.set_store_badge(Some(badge(SyncState::InSync)));
+        let view = View::new(None, vec![], true);
+        let first = state.render_view_blocking(&view).await.expect("render");
+        let (tx, mut out) = mpsc::channel(64);
+        let task = tokio::spawn(run(state.clone(), view, state.app().subscribe(), state.decorations(), first, tx));
+        let seen = texts_until(&mut out, |seen| count(seen, r#"id="store""#) >= 1).await;
+        assert!(seen.last().expect("badge").contains("in sync"), "the first frames carry the indicator: {seen:?}");
+
+        assert!(state.set_store_badge(Some(badge(SyncState::Behind))));
+        let seen = texts_until(&mut out, |seen| count(seen, r#"id="store""#) >= 1).await;
+        assert!(seen.last().expect("badge").contains("behind"), "{seen:?}");
+        state.shutdown_token().cancel();
+        tokio::time::timeout(WAIT, task).await.expect("stops").expect("join");
+    }
+
+    #[tokio::test]
     async fn test_run_resets_the_view_when_the_focus_vanishes() {
         let app = app(AppConfig::default());
         app.create_layer("rel").expect("layer");
@@ -481,7 +555,7 @@ mod tests {
         for _ in 0..3 {
             sender.send(base_set()).expect("receiver exists");
         }
-        assert_eq!(drain_pending(&mut events), Ok(false));
+        assert_eq!(drain_pending(&mut events), Ok(Drained { lagged: false, any: true }));
         assert!(events.is_empty());
     }
 
@@ -491,7 +565,7 @@ mod tests {
         for _ in 0..5 {
             sender.send(base_set()).expect("receiver exists");
         }
-        assert_eq!(drain_pending(&mut events), Ok(true));
+        assert_eq!(drain_pending(&mut events), Ok(Drained { lagged: true, any: true }));
         drop(sender);
         assert_eq!(drain_pending(&mut events), Err(Stop::AppClosed));
     }

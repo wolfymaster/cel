@@ -182,6 +182,31 @@ fn run_git_inner<S: AsRef<OsStr>>(
     input: Option<&[u8]>,
     config: &GitConfig,
 ) -> Result<Vec<u8>, Error> {
+    let output = run_git_raw(repo, args, input, config)?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(Error::GitFailed {
+            code: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        })
+    }
+}
+
+/// `run_git` for a command whose stdout matters even when it fails (`git push --porcelain` says
+/// per ref what was refused): returns the output whatever the exit status. Same deadline, output
+/// cap and hardening; only a run that could not finish is an error.
+pub fn run_git_output<S: AsRef<OsStr>>(repo: &Path, args: &[S], config: &GitConfig) -> Result<ProcessOutput, Error> {
+    let output = run_git_raw(repo, args, None, config)?;
+    Ok(ProcessOutput { code: output.status.code(), stdout: output.stdout, stderr: output.stderr })
+}
+
+fn run_git_raw<S: AsRef<OsStr>>(
+    repo: &Path,
+    args: &[S],
+    input: Option<&[u8]>,
+    config: &GitConfig,
+) -> Result<Finished, Error> {
     let process = config.process();
     process.validate()?;
     let askpass = if config.user_config { Some(failing_program()?) } else { None };
@@ -191,15 +216,7 @@ fn run_git_inner<S: AsRef<OsStr>>(
         let ssh = ssh_command(repo, &process, cancel).map_err(|e| e.into_git_error(&process))?;
         command.env(SSH_COMMAND_ENV, ssh);
     }
-    let output = run_command(command, input, &process, cancel).map_err(|e| e.into_git_error(&process))?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        Err(Error::GitFailed {
-            code: output.status.code(),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        })
-    }
+    run_command(command, input, &process, cancel).map_err(|e| e.into_git_error(&process))
 }
 
 /// The program that answers every password request with a failure; see `FAILING_PROGRAMS`.

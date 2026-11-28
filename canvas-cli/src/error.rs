@@ -37,6 +37,8 @@ pub enum Error {
     NotUtf8(String),
     #[error("git printed something unreadable: {0}")]
     BadGitOutput(String),
+    #[error("HEAD is detached, so there is no current branch to keep the model under; pass --branch <name>")]
+    DetachedHead,
     #[error("{0} has no .canvas directory; run canvas init")]
     NoCanvas(String),
     #[error("sync state: {0}")]
@@ -59,10 +61,10 @@ pub enum Error {
     Template(String),
     #[error("{0} is a symlink or not a regular file; canvas will not follow it")]
     UnsafePath(String),
-    #[error("{0} is not a plain directory; canvas will not write through it")]
-    UnsafeCanvasDir(String),
     #[error("{0}")]
     Usage(String),
+    #[error("{0}")]
+    Refused(String),
     #[error(transparent)]
     ServerConfig(#[from] canvas_server::ConfigError),
     #[error(transparent)]
@@ -74,11 +76,22 @@ pub enum Error {
 }
 
 impl Error {
-    /// 1 for an init that refuses to overwrite, 2 for everything that means the command could not
-    /// run. Validation findings are results of a command, not errors, and carry their own code.
+    /// 1 for a command that refuses to overwrite or to sync (a stale push, open conflicts, a held
+    /// lock), 2 for everything that means the command could not run. Validation findings are
+    /// results of a command, not errors, and carry their own code.
     pub fn exit_code(&self) -> u8 {
+        use canvas_app::Error as App;
         match self {
-            Error::AlreadyExists(_) => EXIT_FINDINGS,
+            Error::AlreadyExists(_) | Error::Refused(_) => EXIT_FINDINGS,
+            Error::App(
+                App::StalePush { .. }
+                | App::UnresolvedConflicts { .. }
+                | App::RemoteLocked { .. }
+                | App::PushRejected { .. }
+                | App::WorkingStateChanged { .. }
+                | App::LineageMismatch { .. }
+                | App::LocksAtomic { .. },
+            ) => EXIT_FINDINGS,
             _ => EXIT_USAGE,
         }
     }

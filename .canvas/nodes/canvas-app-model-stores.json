@@ -1,0 +1,33 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-app/src/store/model_store.rs",
+      "symbol": "ModelStore"
+    },
+    {
+      "path": "canvas-app/src/store/registry.rs",
+      "symbol": "StoreRegistry"
+    },
+    {
+      "path": "canvas-app/src/store/resolve.rs",
+      "symbol": "resolve_store"
+    },
+    {
+      "path": "canvas-app/src/store/remote.rs",
+      "symbol": "RemoteState"
+    },
+    {
+      "path": "canvas-app/src/store/sync.rs",
+      "symbol": "Syncer"
+    }
+  ],
+  "contract": "Where models are kept, one per branch, behind one interface: the project's own .canvas/, hidden git refs, a sidecar repository or a directory; the store choice from flags and config files; and remote state: fetch, pull with a three-way merge, push, tombstones and locks.",
+  "id": "canvas-app-model-stores",
+  "kind": "store",
+  "name": "Model stores",
+  "parent_id": "canvas-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}

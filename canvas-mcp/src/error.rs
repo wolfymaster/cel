@@ -120,6 +120,17 @@ pub fn code_of(error: &AppError) -> &'static str {
         AppError::LayerNotEditable { .. } => "layer_not_editable",
         AppError::LayerTerminal { .. } => "layer_terminal",
         AppError::EmptyQuery => "empty_query",
+        AppError::StaleModel { .. }
+        | AppError::ModelExists(_)
+        | AppError::Locked { .. }
+        | AppError::RemoteLocked { .. }
+        | AppError::StalePush { .. }
+        | AppError::PushRejected { .. }
+        | AppError::UnresolvedConflicts { .. }
+        | AppError::WorkingStateChanged { .. }
+        | AppError::LineageMismatch { .. }
+        | AppError::BranchNameClash { .. } => "model_conflict",
+        AppError::NoRemote { .. } | AppError::LocksAtomic { .. } | AppError::UnknownLock(_) => "invalid_value",
         AppError::Rules(rules) => rules_code(rules),
         AppError::InvalidConfig(_)
         | AppError::InvalidSource { .. }
@@ -134,7 +145,6 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::Io { .. }
         | AppError::NotUtf8(_)
         | AppError::UnsupportedEntry(_)
-        | AppError::CanvasTooLarge { .. }
         | AppError::ClockBeforeEpoch
         | AppError::EntropyUnavailable(_)
         | AppError::Store(_)
@@ -149,7 +159,24 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::InvalidPath { .. }
         | AppError::DefaultBranchCycle(_)
         | AppError::InvalidTreeHash { .. }
-        | AppError::GitOutput { .. } => CODE_INTERNAL,
+        | AppError::GitOutput { .. }
+        | AppError::UnknownBackend { .. }
+        | AppError::DuplicateBackend(_)
+        | AppError::InvalidStoreSpec { .. }
+        | AppError::SecretInLocation
+        | AppError::StoreConfigFile { .. }
+        | AppError::InvalidStoreValue { .. }
+        | AppError::InvalidBranch { .. }
+        | AppError::NoStoredModel { .. }
+        | AppError::ReadOnlyBranch { .. }
+        | AppError::DetachedHead
+        | AppError::UnsafeCanvasDir(_)
+        | AppError::StoreLayout { .. }
+        | AppError::ModelTooLarge { .. }
+        | AppError::UnsupportedModelAt { .. }
+        | AppError::InvalidTrailer { .. }
+        | AppError::NoUserConfigDir
+        | AppError::InvalidWorkingState { .. } => CODE_INTERNAL,
     }
 }
 
@@ -217,6 +244,16 @@ mod tests {
             ("invalid_value", CoreError::InvalidRuleName("!".into()).into()),
             ("invalid_value", canvas_rules::Error::UnknownRule(rule("nope")).into()),
             ("internal", canvas_rules::Error::UnknownEngine(canvas_core::EngineId::new("x").expect("engine")).into()),
+            ("model_conflict", AppError::StaleModel { branch: "main".into() }),
+            ("model_conflict", AppError::ModelExists(".canvas/x".into())),
+            ("model_conflict", AppError::Locked { branch: "main".into(), expires_ms: 1 }),
+            ("model_conflict", AppError::BranchNameClash { branch: "a/b".into(), existing: "a".into() }),
+            ("model_conflict", AppError::LineageMismatch { branch: "main".into() }),
+            ("model_conflict", AppError::WorkingStateChanged { branch: "main".into() }),
+            ("invalid_value", AppError::NoRemote { backend: "local-dir".into() }),
+            ("invalid_value", AppError::LocksAtomic { backend: "sidecar".into() }),
+            ("invalid_value", AppError::UnknownLock("0123456789abcdef0123456789abcdef".into())),
+            ("internal", AppError::ModelTooLarge { what: "files", limit: 1 }),
             ("internal", AppError::Store("disk".into())),
             ("internal", AppError::InvalidPath { path: "../x".into(), reason: "r" }),
         ];

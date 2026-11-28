@@ -6,18 +6,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use canvas_core::{Manifest, Model, RuleDef, RuleName, Warning, deserialize_canvas};
-use canvas_extract::{CancelFlag, GitConfig, run_git, run_git_with_input};
+use canvas_extract::{CancelFlag, GitConfig, ProcessOutput, run_git, run_git_output, run_git_with_input};
 
-use crate::config::{AppConfig, RepoConfig};
+use crate::config::{AppConfig, ModelLimits, RepoConfig};
 use crate::error::Error;
-use crate::namespace::{
-    CANVAS_DRAFTS_PREFIX, CANVAS_LAYERS_PREFIX, CANVAS_REMOTE_DRAFTS_PREFIX, CANVAS_REMOTE_LAYERS_PREFIX,
-};
+use crate::namespace::{CANVAS_DRAFTS_PREFIX, CANVAS_LAYERS_PREFIX, remote_drafts_prefix, remote_layers_prefix};
 use crate::source::{git_error, read_canvas_dir};
+use crate::store::strip_userinfo;
 
 /// Directory holding the model inside a tree; must match the prefix `canvas_core::serialize`
 /// writes.
 const CANVAS_DIR: &str = ".canvas";
+const CANVAS_DIR_PREFIX: &str = ".canvas/";
 const LOCAL_BRANCH_PREFIX: &str = "refs/heads/";
 const REMOTE_BRANCH_PREFIX: &str = "refs/remotes/";
 /// Prefix of the layer name of a remote-tracking branch whose plain name a local branch holds.
@@ -31,12 +31,36 @@ const REGULAR_FILE_MODES: [&str; 2] = ["100644", "100755"];
 const SHA1_HEX_LEN: usize = 40;
 const SHA256_HEX_LEN: usize = 64;
 /// `git ... --quiet` commands that find nothing exit with this code instead of failing.
+/// The repository setting that marks a directory as a sidecar working copy canvas made.
+pub(crate) const SIDECAR_MARKER_KEY: &str = "canvas.sidecar";
 const NOT_FOUND_EXIT_CODE: i32 = 1;
 /// Author and committer of every commit the layer store writes; fixed so records never depend on
 /// the user's git configuration.
 const STORE_IDENT: &str = "canvas <canvas@localhost>";
 const REMOTE_NAME: &str = "origin";
 const GIT_PROGRAM: &str = "git";
+/// Every transport a canvas fetch or push may use. git's other transports run programs
+/// (`ext::`) or are not network protocols; a user's own configuration must not enable them either.
+const PROTOCOL_PINS: [&str; 14] = [
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "protocol.https.allow=always",
+    "-c",
+    "protocol.ssh.allow=always",
+    "-c",
+    "protocol.file.allow=always",
+    "-c",
+    "protocol.git.allow=always",
+    "-c",
+    "protocol.http.allow=never",
+];
+/// `git push` exits with this code when the remote refused a ref; any other failure is fatal.
+const PUSH_REFUSED_EXIT_CODE: i32 = 1;
+/// A refused push is explained by at most this many of git's lines.
+const MAX_REFUSAL_LINES: usize = 5;
 
 /// The hash of a git tree object: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits. Two commits
 /// with the same `.canvas/` tree hash hold byte-identical model files.
@@ -97,13 +121,14 @@ pub enum CanvasRefKind {
 }
 
 impl CanvasRefKind {
-    /// The full ref name of the record of layer `name` in this namespace, local or fetched.
-    pub(crate) fn ref_name(self, fetched: bool, name: &str) -> String {
-        let prefix = match (self, fetched) {
-            (Self::Layer, false) => CANVAS_LAYERS_PREFIX,
-            (Self::Draft, false) => CANVAS_DRAFTS_PREFIX,
-            (Self::Layer, true) => CANVAS_REMOTE_LAYERS_PREFIX,
-            (Self::Draft, true) => CANVAS_REMOTE_DRAFTS_PREFIX,
+    /// The full ref name of the record of layer `name` in this namespace: the local one, or the
+    /// copy fetched from `remote`.
+    pub(crate) fn ref_name(self, remote: Option<&str>, name: &str) -> String {
+        let prefix = match (self, remote) {
+            (Self::Layer, None) => CANVAS_LAYERS_PREFIX.to_owned(),
+            (Self::Draft, None) => CANVAS_DRAFTS_PREFIX.to_owned(),
+            (Self::Layer, Some(remote)) => remote_layers_prefix(remote),
+            (Self::Draft, Some(remote)) => remote_drafts_prefix(remote),
         };
         format!("{prefix}{name}")
     }
@@ -115,7 +140,7 @@ pub struct CanvasRef {
     /// The layer name: the ref name without its namespace prefix.
     pub name: String,
     pub kind: CanvasRefKind,
-    /// A fetched copy of `origin`'s ref rather than a local one.
+    /// A fetched copy of the remote's ref rather than a local one.
     pub fetched: bool,
     pub commit: String,
 }
@@ -160,6 +185,57 @@ impl RefEdit<'_> {
             Self::Set { expected, .. } => *expected,
             Self::Delete { expected, .. } => Some(expected),
             Self::Absent { .. } => None,
+        }
+    }
+}
+
+/// What kind of object a tree entry names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TreeKind {
+    Blob,
+    Tree,
+}
+
+/// The files of an already stored model with their blob ids, so writing a changed model hashes
+/// only the files that changed.
+#[derive(Default)]
+pub(crate) struct ReusableBlobs {
+    texts: CanvasFiles,
+    oids: BTreeMap<String, String>,
+}
+
+impl ReusableBlobs {
+    fn blob_of(&self, path: &str, text: &str) -> Option<&str> {
+        (self.texts.get(path).map(String::as_str) == Some(text)).then(|| self.oids.get(path).map(String::as_str))?
+    }
+}
+
+/// A directory of the tree being written: its blobs and subdirectories by name.
+#[derive(Default)]
+struct DirNode {
+    dirs: BTreeMap<String, DirNode>,
+    blobs: BTreeMap<String, String>,
+}
+
+impl DirNode {
+    /// Fails with `InvalidPath` when a name would be both a file and a directory, which `mktree`
+    /// accepts and writes as a corrupt tree.
+    fn insert(&mut self, path: &str, blob: String) -> Result<(), Error> {
+        let clash = |name: &str| Error::InvalidPath { path: name.to_owned(), reason: "is both a file and a directory" };
+        match path.split_once('/') {
+            Some((dir, rest)) => {
+                if self.blobs.contains_key(dir) {
+                    return Err(clash(dir));
+                }
+                self.dirs.entry(dir.to_owned()).or_default().insert(rest, blob)
+            }
+            None => {
+                if self.dirs.contains_key(path) {
+                    return Err(clash(path));
+                }
+                self.blobs.insert(path.to_owned(), blob);
+                Ok(())
+            }
         }
     }
 }
@@ -258,8 +334,9 @@ struct RepoInner {
 /// Every revision handed to git is checked not to start with `-` and follows `--end-of-options`
 /// where the command accepts it.
 ///
-/// Fetching is the only thing that talks to a remote: `fetch` runs `git fetch origin` under its own
-/// deadline (`RepoConfig::fetch_timeout`), and nothing here ever pushes.
+/// Only `fetch`, `fetch_refspecs` and `push_refspecs` talk to a remote, each under
+/// `RepoConfig::fetch_timeout`. `fetch` (what the watcher runs) never pushes; a push happens only
+/// when a model store's push is asked for.
 ///
 /// The read cache holds at most `RepoConfig::read_cache_entries` trees, evicting the oldest. A
 /// tree whose git output exceeds the runner's output cap fails as `Extract(GitOutputTooLarge)`,
@@ -267,6 +344,8 @@ struct RepoInner {
 #[derive(Clone)]
 pub struct GitRepo {
     inner: Arc<RepoInner>,
+    /// What reads of `.canvas/` (committed or in the working tree) accept.
+    limits: ModelLimits,
 }
 
 impl GitRepo {
@@ -276,10 +355,6 @@ impl GitRepo {
     pub fn new(path: &Path, config: &AppConfig, repo_config: &RepoConfig) -> Result<Self, Error> {
         config.validate()?;
         repo_config.validate()?;
-        let invalid = |reason: String| Error::InvalidRepo { path: path.display().to_string(), reason };
-        if !path.is_dir() {
-            return Err(invalid("not a directory".to_owned()));
-        }
         let cancel = CancelFlag::new();
         let git = GitConfig { timeout: config.git_timeout, cancel: Some(cancel.clone()), ..GitConfig::default() };
         let fetch_git = GitConfig {
@@ -288,6 +363,20 @@ impl GitRepo {
             cancel: Some(cancel.clone()),
             ..GitConfig::default()
         };
+        Self::build(path, git, fetch_git, cancel, repo_config.read_cache_entries)
+    }
+
+    fn build(
+        path: &Path,
+        git: GitConfig,
+        fetch_git: GitConfig,
+        cancel: CancelFlag,
+        cache_entries: usize,
+    ) -> Result<Self, Error> {
+        let invalid = |reason: String| Error::InvalidRepo { path: path.display().to_string(), reason };
+        if !path.is_dir() {
+            return Err(invalid("not a directory".to_owned()));
+        }
         let args = ["rev-parse", "--show-toplevel"];
         let out = run_git(path, &args, &git).map_err(|e| match git_error(&args, git.timeout, e) {
             Error::GitFailed { stderr, .. } => invalid(stderr),
@@ -296,8 +385,7 @@ impl GitRepo {
         let text =
             String::from_utf8(out).map_err(|_| Error::NotUtf8("output of git rev-parse --show-toplevel".into()))?;
         let toplevel = PathBuf::from(text.trim_end_matches('\n'));
-        let cache =
-            ReadCache { capacity: repo_config.read_cache_entries, entries: HashMap::new(), order: VecDeque::new() };
+        let cache = ReadCache { capacity: cache_entries, entries: HashMap::new(), order: VecDeque::new() };
         Ok(Self {
             inner: Arc::new(RepoInner {
                 toplevel,
@@ -307,7 +395,68 @@ impl GitRepo {
                 cache: Mutex::new(cache),
                 uncached_reads: AtomicU64::new(0),
             }),
+            limits: ModelLimits::default(),
         })
+    }
+
+    /// The repository at `path`, with this one's deadlines, cache size and cancel switch. Fails
+    /// like `new`.
+    pub(crate) fn open_sibling(&self, path: &Path) -> Result<Self, Error> {
+        let capacity = self.cache().capacity;
+        let sibling = Self::build(
+            path,
+            self.inner.git.clone(),
+            self.inner.fetch_git.clone(),
+            self.inner.cancel.clone(),
+            capacity,
+        )?;
+        Ok(sibling.with_model_limits(self.limits))
+    }
+
+    /// This repository with reads of `.canvas/` held to `limits`; the cache and every other
+    /// setting are shared.
+    pub fn with_model_limits(mut self, limits: ModelLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Initialises `path` (an existing, empty directory) as a new non-bare repository whose
+    /// `origin` is `origin_url` and whose `canvas.sidecar` setting is `marker`. Nothing is fetched
+    /// and nothing is checked out; the repository's `HEAD` names the unborn branch `head_branch`.
+    pub(crate) fn init_sibling(
+        &self,
+        path: &Path,
+        origin_url: &str,
+        head_branch: &str,
+        marker: &str,
+    ) -> Result<(), Error> {
+        let steps = [
+            vec!["init", "-q", "-b", head_branch],
+            vec!["remote", "add", "--", REMOTE_NAME, origin_url],
+            vec!["config", "--local", SIDECAR_MARKER_KEY, marker],
+        ];
+        for args in steps {
+            run_git(path, &args, &self.inner.git).map_err(|e| git_error(&args, self.inner.git.timeout, e))?;
+        }
+        Ok(())
+    }
+
+    /// The value of the repository's own (not global) setting `key`.
+    pub(crate) fn local_config(&self, key: &str) -> Result<Option<String>, Error> {
+        self.git_probe(&["config", "--local", "--get", key])
+    }
+
+    /// True for a repository cloned with a depth: its history stops short, so ancestry questions
+    /// about older commits have no answer.
+    pub fn is_shallow(&self) -> Result<bool, Error> {
+        Ok(self.git_text(&["rev-parse", "--is-shallow-repository"])?.trim() == "true")
+    }
+
+    /// The entries at the top of the tree of `commit`, not descending: a commit's own listing of
+    /// what it holds. Fails with `InvalidRev`.
+    pub(crate) fn root_entries(&self, commit: &str) -> Result<TreeListing, Error> {
+        check_rev(commit)?;
+        parse_listing(&self.git(&["ls-tree", "-z", "--end-of-options", commit])?)
     }
 
     /// The repository's top level directory.
@@ -344,6 +493,18 @@ impl GitRepo {
         check_rev(name)?;
         let reference = format!("{LOCAL_BRANCH_PREFIX}{name}");
         self.git_probe(&["rev-parse", "--verify", "--quiet", "--end-of-options", &reference])
+    }
+
+    /// The URL of the `origin` remote, or `None` when the repository has none.
+    pub fn origin_url(&self) -> Result<Option<String>, Error> {
+        self.git_probe(&["config", "--get", "remote.origin.url"])
+    }
+
+    /// The branch `HEAD` points at, also in a repository without commits. Fails with
+    /// `DetachedHead` when `HEAD` names a commit.
+    pub fn current_branch(&self) -> Result<String, Error> {
+        let head = self.git_probe(&["symbolic-ref", "--quiet", "HEAD"])?.ok_or(Error::DetachedHead)?;
+        head.strip_prefix(LOCAL_BRANCH_PREFIX).map(str::to_owned).ok_or(Error::DetachedHead)
     }
 
     /// The commit a layer name stands for: the local branch of that name, else the remote-tracking
@@ -384,28 +545,129 @@ impl GitRepo {
     /// `GitTimeout` when the deadline passes and with `Extract(Cancelled)` when `cancel_handle` was
     /// tripped.
     pub fn fetch(&self, prune: bool) -> Result<(), Error> {
-        let mut args = vec!["fetch", "--quiet", "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance"];
+        let mut args = PROTOCOL_PINS.to_vec();
+        args.extend(["fetch", "--quiet", "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance"]);
         if prune {
             args.push("--prune");
         }
         args.push(REMOTE_NAME);
-        run_git(&self.inner.toplevel, &args, &self.inner.fetch_git)
-            .map_err(|e| git_error(&args, self.inner.fetch_git.timeout, e))?;
+        self.run_remote(&args)?;
         Ok(())
     }
 
-    /// Every hidden canvas ref, local and fetched, ordered by ref name. A ref whose layer name is
-    /// not valid UTF-8 is left out: only the layer store writes these namespaces, and it writes
-    /// valid names, so such a ref is foreign and cannot be a layer.
+    /// Fetches exactly `refspecs` (`+<src>:<dst>`) from the remote `remote`, pruning the
+    /// destinations whose source vanished, without reading or changing the repository's own
+    /// fetch configuration. Same deadline, credentials and errors as `fetch`.
+    pub(crate) fn fetch_refspecs(&self, remote: &str, refspecs: &[String]) -> Result<(), Error> {
+        let mut args = PROTOCOL_PINS.to_vec();
+        args.extend([
+            "fetch",
+            "--quiet",
+            "--no-recurse-submodules",
+            "--no-auto-gc",
+            "--no-auto-maintenance",
+            "--no-tags",
+            "--prune",
+            "--",
+            remote,
+        ]);
+        args.extend(refspecs.iter().map(String::as_str));
+        self.run_remote(&args)?;
+        Ok(())
+    }
+
+    /// Pushes `refspecs` to `remote` in one atomic push that runs no hooks. Each of `leases` is a
+    /// ref and the value the remote must hold for it (`None`: it must not exist); a push may
+    /// overwrite a ref only if its lease holds. Fails with `StalePush` when a lease did not hold
+    /// or a ref moved ahead meanwhile, with `PushRejected` naming the ref when the remote refused
+    /// for another reason, and with the git error otherwise. Same deadline, credentials and
+    /// errors as `fetch`.
+    pub(crate) fn push_refspecs(
+        &self,
+        remote: &str,
+        leases: &[(&str, Option<&str>)],
+        refspecs: &[String],
+    ) -> Result<(), Error> {
+        let leases: Vec<String> = leases
+            .iter()
+            .map(|(lease_ref, expected)| format!("--force-with-lease={lease_ref}:{}", expected.unwrap_or("")))
+            .collect();
+        let mut args = PROTOCOL_PINS.to_vec();
+        args.extend(["push", "--porcelain", "--atomic", "--no-verify"]);
+        args.extend(leases.iter().map(String::as_str));
+        args.extend(["--", remote]);
+        args.extend(refspecs.iter().map(String::as_str));
+        let output = self.run_remote_output(&args)?;
+        match output.code {
+            Some(0) => Ok(()),
+            Some(PUSH_REFUSED_EXIT_CODE) => Err(push_refusal(&String::from_utf8_lossy(&output.stdout), &output.stderr)),
+            code => Err(Error::GitFailed {
+                command: args.join(" "),
+                code,
+                stderr: redact_userinfo(String::from_utf8_lossy(&output.stderr).trim()),
+            }),
+        }
+    }
+
+    /// `run_remote` for a command whose stdout matters when it fails: the output comes back
+    /// whatever the exit status.
+    fn run_remote_output(&self, args: &[&str]) -> Result<ProcessOutput, Error> {
+        run_git_output(&self.inner.toplevel, args, &self.inner.fetch_git)
+            .map_err(|e| git_error(args, self.inner.fetch_git.timeout, e))
+    }
+
+    /// Runs a command that talks to a remote, on the credential-capable configuration. The errors
+    /// carry git's own text, which may quote a URL: its userinfo is removed.
+    fn run_remote(&self, args: &[&str]) -> Result<Vec<u8>, Error> {
+        run_git(&self.inner.toplevel, args, &self.inner.fetch_git).map_err(|e| {
+            match git_error(args, self.inner.fetch_git.timeout, e) {
+                Error::GitFailed { command, code, stderr } => {
+                    Error::GitFailed { command, code, stderr: redact_userinfo(&stderr) }
+                }
+                other => other,
+            }
+        })
+    }
+
+    /// Every hidden canvas ref, local and fetched from `origin`, ordered by ref name. See
+    /// `canvas_refs_of`.
     pub fn canvas_refs(&self) -> Result<Vec<CanvasRef>, Error> {
-        const NAMESPACES: [(&str, CanvasRefKind, bool); 4] = [
-            (CANVAS_LAYERS_PREFIX, CanvasRefKind::Layer, false),
-            (CANVAS_DRAFTS_PREFIX, CanvasRefKind::Draft, false),
-            (CANVAS_REMOTE_LAYERS_PREFIX, CanvasRefKind::Layer, true),
-            (CANVAS_REMOTE_DRAFTS_PREFIX, CanvasRefKind::Draft, true),
+        self.canvas_refs_of(REMOTE_NAME)
+    }
+
+    /// Every hidden canvas ref, local and fetched from `remote`, ordered by ref name. A ref whose
+    /// layer name is not valid UTF-8 is left out: only the layer store writes these namespaces,
+    /// and it writes valid names, so such a ref is foreign and cannot be a layer.
+    pub fn canvas_refs_of(&self, remote: &str) -> Result<Vec<CanvasRef>, Error> {
+        let namespaces: [(String, CanvasRefKind, bool); 4] = [
+            (CANVAS_LAYERS_PREFIX.to_owned(), CanvasRefKind::Layer, false),
+            (CANVAS_DRAFTS_PREFIX.to_owned(), CanvasRefKind::Draft, false),
+            (remote_layers_prefix(remote), CanvasRefKind::Layer, true),
+            (remote_drafts_prefix(remote), CanvasRefKind::Draft, true),
         ];
+        let prefixes: Vec<&str> = namespaces.iter().map(|(prefix, ..)| prefix.as_str()).collect();
+        let mut found = Vec::new();
+        for (reference, commit) in self.refs_under(&prefixes)? {
+            let (name, kind, fetched) = namespaces
+                .iter()
+                .find_map(|(prefix, kind, fetched)| {
+                    reference.strip_prefix(prefix.as_str()).map(|n| (n, *kind, *fetched))
+                })
+                .ok_or_else(|| Error::GitOutput {
+                    command: "for-each-ref".to_owned(),
+                    reason: format!("{reference:?} is under none of the asked prefixes"),
+                })?;
+            found.push(CanvasRef { name: name.to_owned(), kind, fetched, commit });
+        }
+        Ok(found)
+    }
+
+    /// Every ref under any of `prefixes` (each ending in `/`) as `(full ref name, commit)`,
+    /// ordered by ref name. A ref whose name is not valid UTF-8 is left out: canvas only writes
+    /// valid names, so such a ref is foreign.
+    pub(crate) fn refs_under(&self, prefixes: &[&str]) -> Result<Vec<(String, String)>, Error> {
         let mut args = vec!["for-each-ref", "--format=%(refname)%00%(objectname)"];
-        args.extend(NAMESPACES.iter().map(|(prefix, ..)| *prefix));
+        args.extend_from_slice(prefixes);
         let output = self.git(&args)?;
         let unexpected = |line: &[u8]| Error::GitOutput {
             command: "for-each-ref".to_owned(),
@@ -415,14 +677,9 @@ impl GitRepo {
         for line in output.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
             let split = line.iter().position(|b| *b == 0).ok_or_else(|| unexpected(line))?;
             let commit = std::str::from_utf8(&line[split + 1..]).map_err(|_| unexpected(line))?;
-            let Ok(reference) = std::str::from_utf8(&line[..split]) else {
-                continue;
-            };
-            let (name, kind, fetched) = NAMESPACES
-                .iter()
-                .find_map(|(prefix, kind, fetched)| reference.strip_prefix(prefix).map(|n| (n, *kind, *fetched)))
-                .ok_or_else(|| unexpected(line))?;
-            found.push(CanvasRef { name: name.to_owned(), kind, fetched, commit: commit.to_owned() });
+            if let Ok(reference) = std::str::from_utf8(&line[..split]) {
+                found.push((reference.to_owned(), commit.to_owned()));
+            }
         }
         Ok(found)
     }
@@ -437,26 +694,85 @@ impl GitRepo {
         self.write_object(&["hash-object", "-w", "--stdin"], bytes)
     }
 
-    /// Writes a flat tree of regular files, `(name, blob id)` each, and returns its id.
-    pub(crate) fn write_tree(&self, files: &[(&str, &str)]) -> Result<String, Error> {
-        let listing: String = files.iter().map(|(name, blob)| format!("100644 blob {blob}\t{name}\n")).collect();
+    /// Writes one tree of `(name, kind, object id)` entries (blobs as regular files) and returns
+    /// its id. `mktree` sorts the entries, so their order does not matter.
+    pub(crate) fn write_tree(&self, entries: &[(&str, TreeKind, &str)]) -> Result<String, Error> {
+        let listing: String = entries
+            .iter()
+            .map(|(name, kind, id)| match kind {
+                TreeKind::Blob => format!("100644 blob {id}\t{name}\n"),
+                TreeKind::Tree => format!("040000 tree {id}\t{name}\n"),
+            })
+            .collect();
         self.write_object(&["mktree"], listing.as_bytes())
     }
 
-    /// Writes a commit of `tree` (with `parent`, if any) authored and committed as the fixed store
+    /// Writes the tree `{".canvas": <files>}` and returns `(root tree, .canvas tree)`. Nested
+    /// directories are written bottom-up, one `mktree` each. A file whose text equals the one in
+    /// `reuse` keeps that blob id; every other file is one `hash-object`.
+    ///
+    /// shortcut: one process per changed file; switch to a single `git fast-import` when
+    /// importing a large model is too slow.
+    pub(crate) fn write_canvas_tree(
+        &self,
+        files: &BTreeMap<String, String>,
+        reuse: &ReusableBlobs,
+    ) -> Result<(String, String), Error> {
+        let mut root = DirNode::default();
+        for (path, text) in files.iter() {
+            let blob = match reuse.blob_of(path, text) {
+                Some(id) => id.to_owned(),
+                None => self.write_blob(text.as_bytes())?,
+            };
+            let relative = path
+                .strip_prefix(CANVAS_DIR_PREFIX)
+                .ok_or(Error::InvalidPath { path: path.clone(), reason: "must be under .canvas/" })?;
+            root.insert(relative, blob)?;
+        }
+        let canvas = self.write_dir(&root)?;
+        let top = self.write_tree(&[(CANVAS_DIR, TreeKind::Tree, canvas.as_str())])?;
+        Ok((top, canvas))
+    }
+
+    fn write_dir(&self, dir: &DirNode) -> Result<String, Error> {
+        let mut children = Vec::new();
+        for (name, sub) in &dir.dirs {
+            children.push((name.clone(), TreeKind::Tree, self.write_dir(sub)?));
+        }
+        children.extend(dir.blobs.iter().map(|(name, id)| (name.clone(), TreeKind::Blob, id.clone())));
+        let entries: Vec<(&str, TreeKind, &str)> =
+            children.iter().map(|(name, kind, id)| (name.as_str(), *kind, id.as_str())).collect();
+        self.write_tree(&entries)
+    }
+
+    /// Writes a commit of `tree` (with `parents`) authored and committed as the fixed store
     /// identity at `when_millis`, UTC. Built as text and checked by `hash-object`, so neither the
     /// user's git config nor the environment can change it: the same input is the same commit.
     pub(crate) fn write_commit(
         &self,
         tree: &str,
-        parent: Option<&str>,
+        parents: &[&str],
         when_millis: u64,
         message: &str,
     ) -> Result<String, Error> {
         let stamp = format!("{STORE_IDENT} {} +0000", when_millis / 1000);
-        let parent = parent.map(|p| format!("parent {p}\n")).unwrap_or_default();
-        let text = format!("tree {tree}\n{parent}author {stamp}\ncommitter {stamp}\n\n{message}\n");
+        let parents: String = parents.iter().map(|p| format!("parent {p}\n")).collect();
+        let text = format!("tree {tree}\n{parents}author {stamp}\ncommitter {stamp}\n\n{message}\n");
         self.write_object(&["hash-object", "-t", "commit", "-w", "--stdin"], text.as_bytes())
+    }
+
+    /// The message of `commit`, as written. Fails with `GitOutput` when the object is not a commit
+    /// and with `NotUtf8` when the message is not text.
+    pub(crate) fn commit_message(&self, commit: &str) -> Result<String, Error> {
+        check_rev(commit)?;
+        let object = self
+            .cat_file_batch(&[commit.to_owned()])?
+            .pop()
+            .flatten()
+            .filter(|object| object.kind == "commit")
+            .ok_or_else(|| batch_error(format!("{commit} is not a commit")))?;
+        let text = String::from_utf8(object.bytes).map_err(|_| Error::NotUtf8(format!("message of {commit}")))?;
+        Ok(text.split_once("\n\n").map_or(String::new(), |(_, message)| message.to_owned()))
     }
 
     fn write_object(&self, args: &[&str], input: &[u8]) -> Result<String, Error> {
@@ -559,8 +875,9 @@ impl GitRepo {
     /// submodule), the same refusal `DirSource` makes, and with `NotUtf8` for a path or file that
     /// is not UTF-8.
     pub fn read_canvas(&self, tree: &TreeHash) -> Result<CanvasFiles, Error> {
-        if let Some(files) = self.cache().entries.get(tree) {
-            return Ok(Arc::clone(files));
+        if let Some(files) = self.cache().entries.get(tree).cloned() {
+            self.limits.check(&files)?;
+            return Ok(files);
         }
         self.inner.uncached_reads.fetch_add(1, Ordering::Relaxed);
         let listing = self.git(&["ls-tree", "-r", "-z", "--full-tree", tree.as_str()])?;
@@ -570,6 +887,10 @@ impl GitRepo {
         }
         if let Some(entry) = entries.iter().find(|entry| !entry.is_regular_file()) {
             return Err(Error::UnsupportedEntry(format!("{CANVAS_DIR}/{}", entry.path)));
+        }
+        self.limits.check_count(entries.len())?;
+        if entries.iter().any(|entry| entry.path.matches('/').count() >= self.limits.max_depth) {
+            return Err(Error::ModelTooLarge { what: "directory levels", limit: self.limits.max_depth as u64 });
         }
         let requests: Vec<String> = entries.iter().map(|entry| entry.oid.clone()).collect();
         let objects = self.cat_file_batch(&requests)?;
@@ -582,6 +903,7 @@ impl GitRepo {
             };
             files.insert(key.clone(), String::from_utf8(bytes).map_err(|_| Error::NotUtf8(key))?);
         }
+        self.limits.check(&files)?;
         let files = Arc::new(files);
         self.cache().insert(tree.clone(), Arc::clone(&files));
         Ok(files)
@@ -678,10 +1000,85 @@ impl GitRepo {
         }
     }
 
+    /// The blobs of the model committed at `commit`, for `write_canvas_tree`; empty when that
+    /// commit holds no `.canvas`.
+    pub(crate) fn reusable_blobs(&self, commit: &str) -> Result<ReusableBlobs, Error> {
+        let Some(tree) = self.canvas_tree(commit)? else {
+            return Ok(ReusableBlobs::default());
+        };
+        let texts = self.read_canvas(&tree)?;
+        let oids = self.list_tree(commit, &[CANVAS_DIR])?.entries.into_iter().map(|e| (e.path, e.oid)).collect();
+        Ok(ReusableBlobs { texts, oids })
+    }
+
+    /// Whether `sha` names a commit in this repository.
+    pub fn commit_exists(&self, sha: &str) -> Result<bool, Error> {
+        check_rev(sha)?;
+        let spec = format!("{sha}^{{commit}}");
+        Ok(self.git_probe(&["rev-parse", "--verify", "--quiet", "--end-of-options", &spec])?.is_some())
+    }
+
+    /// The best common ancestor of two commits, or `None` when their histories are unrelated.
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>, Error> {
+        check_rev(a)?;
+        check_rev(b)?;
+        self.git_probe(&["merge-base", "--end-of-options", a, b])
+    }
+
+    /// How many commits are reachable from `head` and not from `base`.
+    pub fn count_commits(&self, base: &str, head: &str) -> Result<usize, Error> {
+        check_rev(base)?;
+        check_rev(head)?;
+        let range = format!("{base}..{head}");
+        let text = self.git_text(&["rev-list", "--count", "--end-of-options", &range])?;
+        text.trim().parse().map_err(|_| Error::GitOutput {
+            command: "rev-list --count".to_owned(),
+            reason: format!("{:?} is not a number", text.trim()),
+        })
+    }
+
+    /// `(stable patch id, commit)` for up to `max` commits of `range`, newest first, in one
+    /// `git log -p | git patch-id --stable`. A commit with an empty diff (a merge, say) has no
+    /// patch id and is left out. Two commits with one patch id make the same change.
+    pub fn patch_ids(&self, range: &str, max: usize) -> Result<Vec<(String, String)>, Error> {
+        check_rev(range)?;
+        let limit = format!("--max-count={max}");
+        let log = self.git(&[
+            "log",
+            "-p",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-show-signature",
+            "--no-notes",
+            "--format=medium",
+            &limit,
+            "--end-of-options",
+            range,
+        ])?;
+        let args = ["patch-id", "--stable"];
+        let output = run_git_with_input(&self.inner.toplevel, &args, &log, &self.inner.git)
+            .map_err(|e| git_error(&args, self.inner.git.timeout, e))?;
+        let text = String::from_utf8(output).map_err(|_| Error::NotUtf8("output of git patch-id".into()))?;
+        text.lines()
+            .map(|line| {
+                line.split_once(' ').map(|(id, commit)| (id.to_owned(), commit.to_owned())).ok_or_else(|| {
+                    Error::GitOutput { command: "patch-id".to_owned(), reason: format!("bad line {line:?}") }
+                })
+            })
+            .collect()
+    }
+
     /// The uncommitted `.canvas/` of the working tree, keyed `.canvas/<path>`, or `None` when the
     /// directory does not exist. Symlinks and special files are refused as `DirSource` does.
     pub fn working_tree_canvas(&self) -> Result<Option<BTreeMap<String, String>>, Error> {
-        match read_canvas_dir(&self.inner.toplevel) {
+        self.canvas_dir_of(&self.inner.toplevel)
+    }
+
+    /// `working_tree_canvas` for the checkout at `root` (a linked worktree of this repository),
+    /// held to the same model limits and refusals.
+    pub(crate) fn canvas_dir_of(&self, root: &Path) -> Result<Option<BTreeMap<String, String>>, Error> {
+        match read_canvas_dir(root, &self.limits) {
             Ok(files) => Ok(Some(files)),
             Err(Error::MissingCanvas(_)) => Ok(None),
             Err(other) => Err(other),
@@ -689,12 +1086,71 @@ impl GitRepo {
     }
 }
 
+/// Why `git push --porcelain` says a ref was refused when a lease or a fast-forward check failed.
+const STALE_PUSH_REASONS: [&str; 3] = ["stale info", "fetch first", "non-fast-forward"];
+/// What git says about the refs an atomic push did not even try after another one failed.
+const ATOMIC_COLLATERAL: &str = "atomic push fail";
+
+/// The error for a push git refused (exit status 1). The per-ref verdicts are on stdout in the
+/// porcelain format: `!<TAB><from>:<to><TAB>[rejected] (<reason>)`. The first refusal that is not
+/// collateral of the atomic push names the cause. Without any verdict line (a refusal git did not
+/// report per ref) the first lines of `stderr` explain it.
+fn push_refusal(stdout: &str, stderr: &[u8]) -> Error {
+    let refused: Vec<(&str, &str)> = stdout
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.strip_prefix('!')?.split('\t').skip(1);
+            let reference = fields.next()?.rsplit_once(':').map_or("", |(_, to)| to);
+            let reason = fields.next()?.rsplit_once('(').map_or("", |(_, reason)| reason.trim_end_matches(')'));
+            Some((reference, reason))
+        })
+        .collect();
+    let cause = refused.iter().find(|(_, reason)| !reason.contains(ATOMIC_COLLATERAL)).or(refused.first());
+    match cause {
+        Some((_, reason)) if STALE_PUSH_REASONS.contains(reason) => {
+            Error::StalePush { pulled_serial: None, remote_serial: None }
+        }
+        Some((reference, reason)) => {
+            Error::PushRejected { reference: (*reference).to_owned(), reason: (*reason).to_owned() }
+        }
+        None => {
+            let text = redact_userinfo(&String::from_utf8_lossy(stderr));
+            let shown = text.lines().take(MAX_REFUSAL_LINES).map(str::trim).collect::<Vec<_>>().join("; ");
+            Error::PushRejected { reference: String::new(), reason: shown }
+        }
+    }
+}
+
+/// `text` with the userinfo of every URL in it removed: git quotes the URLs it fails on.
+fn redact_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if word.contains("://") {
+            out.push_str(&strip_userinfo(word));
+        } else {
+            out.push_str(word);
+        }
+        word.clear();
+    };
+    for c in text.chars() {
+        if c.is_whitespace() || matches!(c, '\'' | '"') {
+            flush(&mut word, &mut out);
+            out.push(c);
+        } else {
+            word.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// Checks a repository-relative path before it is given to git. Accepted: `a/b.ts`, a plain
 /// `/`-separated list of non-empty components. Refused: empty, absolute, starting with `:` (git
 /// pathspec magic such as `:(top)a` or `:!a`; a file literally named that way is unreachable),
 /// containing NUL or a line break (a line break cannot be sent through `cat-file --batch`),
 /// and any empty, `.` or `..` component, which also rules out a trailing `/` and `a//b`.
-fn check_repo_path(path: &str) -> Result<(), Error> {
+pub(crate) fn check_repo_path(path: &str) -> Result<(), Error> {
     let reason = if path.is_empty() {
         "must not be empty"
     } else if path.starts_with('/') {
@@ -821,6 +1277,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_push_refusal_tells_a_lost_race_from_a_refusal() {
+        let verdict = |reference: &str, reason: &str| {
+            format!("To remote\n!\t{reference}:{reference}\t[rejected] ({reason})\nDone\n")
+        };
+        let stale = |text: &str| matches!(push_refusal(text, b""), Error::StalePush { .. });
+        for reason in ["stale info", "fetch first", "non-fast-forward"] {
+            assert!(stale(&verdict("refs/heads/a", reason)), "{reason}");
+        }
+        let refused =
+            push_refusal("!\t:refs/heads/main\t[remote rejected] (deletion of the current branch prohibited)\n", b"");
+        assert!(
+            matches!(&refused, Error::PushRejected { reference, reason }
+                if reference == "refs/heads/main" && reason == "deletion of the current branch prohibited"),
+            "{refused:?}"
+        );
+        // The other refs of an atomic push are refused too, but only as collateral.
+        let collateral = format!(
+            "{}{}",
+            verdict("refs/canvas/layers/x", "atomic push failed"),
+            verdict("refs/heads/a", "stale info")
+        );
+        assert!(stale(&collateral));
+        let nothing = push_refusal("To remote\nDone\n", b"remote: hook declined\nfatal: https://tok@host/r failed\n");
+        assert!(
+            matches!(&nothing, Error::PushRejected { reference, reason }
+                if reference.is_empty() && reason.contains("hook declined") && !reason.contains("tok@")),
+            "{nothing:?}"
+        );
+    }
+
+    #[test]
+    fn test_redact_userinfo_strips_credentials_from_quoted_urls() {
+        let table = [
+            (
+                "fatal: unable to access 'https://tok@host/o/r.git/': failed",
+                "fatal: unable to access 'https://host/o/r.git/': failed",
+            ),
+            ("To ssh://git:pw@host:22/o/r", "To ssh://host:22/o/r"),
+            ("fatal: 'git@host:o/r' does not appear", "fatal: 'git@host:o/r' does not appear"),
+            ("no urls here\n", "no urls here\n"),
+        ];
+        for (input, expected) in table {
+            assert_eq!(redact_userinfo(input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
     fn test_tree_hash_accepts_only_lowercase_hex_of_a_hash_length() {
         let cases = [
             ("a".repeat(40), true),
@@ -882,6 +1385,7 @@ mod tests {
                 cache: Mutex::new(cache),
                 uncached_reads: AtomicU64::new(0),
             }),
+            limits: ModelLimits::default(),
         };
         let err = repo.read_canvas(&tree).expect_err("over the cap");
         assert!(matches!(err, Error::Extract(canvas_extract::Error::GitOutputTooLarge { .. })), "{err:?}");

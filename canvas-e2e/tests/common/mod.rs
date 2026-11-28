@@ -89,7 +89,7 @@ pub fn git(repo: &Path, args: &[&str]) {
 pub fn config_from(args: &[&str]) -> ServerConfig {
     let cli = Cli::try_parse_from(["canvas-server", "--bind", "127.0.0.1:0"].into_iter().chain(args.iter().copied()))
         .expect("cli parses");
-    ServerConfig::try_from(cli).expect("config validates")
+    ServerConfig::from_cli(cli, canvas_app::StoreEnv::default()).expect("config validates")
 }
 
 pub struct Served {

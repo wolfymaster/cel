@@ -1,17 +1,19 @@
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use canvas_core::{Clock, Entropy};
 
 use crate::app::App;
-use crate::config::{AppConfig, LayerStoreKind, RepoConfig};
+use crate::config::{AppConfig, LayerStoreKind, RepoConfig, StoreConfig};
 use crate::error::Error;
 use crate::facts::NeverMerged;
 use crate::repo::GitRepo;
 use crate::source::{NamedSource, SourceSpec, check_unique};
-use crate::store::{GitLayerStore, InMemoryLayerStore, LayerStore};
-use crate::watcher::RepoWatcher;
+use crate::store::{BranchName, InMemoryLayerStore, LayerStore, ResolvedStore, Services, StoreEnv, StoreRegistry};
+use crate::watcher::{RepoWatcher, SyncSettings};
+
+/// Who the locks of a background pull are taken as when the environment names nobody.
+const SERVER_LOCK_OWNER: &str = "canvas-server";
 
 /// The app as the server and MCP binaries run it.
 pub type LiveApp = App<SystemClock, OsEntropy>;
@@ -42,28 +44,54 @@ pub fn live_app(base: &SourceSpec, layers: &[NamedSource], config: AppConfig) ->
     Ok(app)
 }
 
-/// The startup wiring of repo mode: the layer store `repo_config.layer_store` names (in memory, or
-/// `GitLayerStore` over the repository, in which case the layers of an earlier run are picked up
-/// again), the system clock and OS randomness, git
-/// facts for the repository at `repo`, and the first refresh already applied, so the base and the
-/// current branch layers are loaded when this returns. The caller keeps the watcher and calls
-/// `refresh` whenever `due`.
+/// The model store a repo-mode server runs over, resolved: which one, where its settings and
+/// working copy come from, and the clock and randomness it shares with the rest of the process.
+pub struct StoreWiring {
+    pub resolved: ResolvedStore,
+    pub env: StoreEnv,
+    pub config: StoreConfig,
+    pub services: Services,
+    /// The store branch whose standing the server reports; the default branch when `None`.
+    pub branch: Option<BranchName>,
+}
+
+/// The startup wiring of repo mode: the model store `wiring` names, the layer store
+/// `repo_config.layer_store` names (in memory, or that store's own records, in which case the
+/// layers of an earlier run are picked up again, and nothing is written to the project repository
+/// unless that is where the store keeps them), the system clock and OS randomness, git facts for
+/// `project`, and the first refresh already applied, so the base and the current branch layers are
+/// loaded when this returns. The caller keeps the watcher and calls `refresh` whenever `due`.
 ///
-/// Fails with the config and clock errors of the constructors, `InvalidRepo` when `repo` is not
-/// a git work tree, and whatever the first `refresh` fails with (no default branch, no `.canvas/`
+/// Fails with the config and clock errors of the constructors, those of opening the store,
+/// `InvalidConfig` when the working-tree layer is asked of a store that does not hold the
+/// checked-out model, and whatever the first `refresh` fails with (no default branch, no `.canvas/`
 /// on it, an invalid base). Warnings of the first refresh are not returned; a legacy v0 base is
 /// visible through `RepoWatcher::manifest` being `None`.
 pub fn live_repo_app(
-    repo: &Path,
+    project: GitRepo,
+    wiring: StoreWiring,
     repo_config: RepoConfig,
     config: AppConfig,
 ) -> Result<(LiveApp, RepoWatcher<SystemClock>), Error> {
-    let repo = GitRepo::new(repo, &config, &repo_config)?;
+    let StoreWiring { resolved, env, config: store_config, services, branch } = wiring;
+    let models = StoreRegistry::builtin().open(
+        &resolved.spec,
+        project.clone(),
+        resolved.working_copy,
+        store_config.clone(),
+        services.clone(),
+    )?;
     let store: Arc<dyn LayerStore> = match repo_config.layer_store {
         LayerStoreKind::Memory => Arc::new(InMemoryLayerStore::new()),
-        LayerStoreKind::Git => Arc::new(GitLayerStore::new(repo.clone())),
+        LayerStoreKind::Store => models.layer_store()?,
     };
-    let mut watcher = RepoWatcher::new(repo, repo_config, SystemClock::new()?)?;
+    let owner = env.user.unwrap_or_else(|| SERVER_LOCK_OWNER.to_owned());
+    let mut watcher = RepoWatcher::new(project, models, repo_config, SystemClock::new()?)?.with_sync(SyncSettings {
+        services,
+        config: store_config,
+        owner,
+        branch,
+    })?;
     let app = App::new(store, Arc::new(watcher.facts()), SystemClock::new()?, OsEntropy::new()?, config)?;
     watcher.refresh(&app)?;
     Ok((app, watcher))

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use canvas_app::{
-    App, AppConfig, GitRepo, InMemoryLayerStore, LayerStore, RefreshReport, RepoConfig, RepoWatcher, RetireReason,
-    WorktreeCheckout, WorktreeMark, WorktreeWatch,
+    App, AppConfig, GitRepo, InMemoryLayerStore, InRepoStore, LayerStore, RefreshReport, RepoConfig, RepoWatcher,
+    RetireReason, WorktreeCheckout, WorktreeMark, WorktreeWatch,
 };
 use canvas_core::Model;
 use common::*;
@@ -103,7 +103,8 @@ impl Rig {
         let repo = GitRepo::new(&fixture.repo(), &config, &repo_config).expect("repo");
         let clock = FakeClock::default();
         clock.set(1_000);
-        let watcher = RepoWatcher::new(repo, repo_config, clock.clone()).expect("watcher");
+        let watcher = RepoWatcher::new(repo.clone(), Arc::new(InRepoStore::new(repo)), repo_config, clock.clone())
+            .expect("watcher");
         let store: Arc<dyn LayerStore> = Arc::new(InMemoryLayerStore::new());
         let app = App::new(store, Arc::new(watcher.facts()), clock.clone(), CountingEntropy(0), config).expect("app");
         Self { app, watcher, clock }

@@ -5,14 +5,14 @@ use canvas_core::{Change, ChangeKind, Diff, Edge, Element, Id, LifecycleState, N
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::repo::{CanvasRef, CanvasRefKind, GitRepo, RefEdit, RefSwap};
+use crate::repo::{CanvasRef, CanvasRefKind, GitRepo, RefEdit, RefSwap, TreeKind};
 
 /// Longest layer name accepted; names may become file or branch names.
 const MAX_LAYER_NAME_LEN: usize = 100;
 
 /// Checks that `name` is usable as a branch-like layer name: 1 to 100 characters of
 /// `[A-Za-z0-9._/-]`, starting with a letter or digit, with no `..`, no empty path segment, no
-/// segment starting with `.`, and no trailing `/`, `.` or `.lock`.
+/// segment starting with `.` or ending with `.lock`, and no trailing `/` or `.`.
 pub fn validate_layer_name(name: &str) -> Result<(), Error> {
     let invalid = |reason: &str| Err(Error::InvalidLayerName { name: name.to_owned(), reason: reason.to_owned() });
     if name.is_empty() || name.len() > MAX_LAYER_NAME_LEN {
@@ -30,8 +30,8 @@ pub fn validate_layer_name(name: &str) -> Result<(), Error> {
     if name.split('/').any(|segment| segment.is_empty() || segment.starts_with('.')) {
         return invalid("segments must be non-empty and must not start with '.'");
     }
-    if name.ends_with('.') || name.ends_with(".lock") {
-        return invalid("must not end with '.' or '.lock'");
+    if name.ends_with('.') || name.split('/').any(|segment| segment.ends_with(".lock")) {
+        return invalid("must not end with '.', and no segment may end with '.lock'");
     }
     Ok(())
 }
@@ -214,8 +214,8 @@ impl LayerStore for InMemoryLayerStore {
 const RECORD_SCHEMA: &str = "canvas.layer-record";
 /// The only `version` of `RECORD_SCHEMA` this build reads and writes.
 const RECORD_VERSION: u64 = 1;
-const RECORD_FILE: &str = "record.json";
-const SPEC_FILE: &str = "spec.md";
+pub(super) const RECORD_FILE: &str = "record.json";
+pub(super) const SPEC_FILE: &str = "spec.md";
 /// The only file of the commit that marks a layer as removed; see `GitLayerStore::remove`.
 const TOMBSTONE_FILE: &str = "tombstone";
 /// Start of the tombstone file's text; the version of the removed record follows, so a layer
@@ -224,7 +224,7 @@ const TOMBSTONE_HEADER: &str = "removed\nversion: ";
 
 /// Checks the version contract of `LayerStore::put` for a write based on `expected` against what
 /// is stored now.
-fn check_expected(name: &str, expected: u64, stored: Option<&LayerRecord>) -> Result<(), Error> {
+pub(super) fn check_expected(name: &str, expected: u64, stored: Option<&LayerRecord>) -> Result<(), Error> {
     match (stored, expected) {
         (Some(_), 0) => Err(Error::LayerExists(name.to_owned())),
         (None, 1..) => Err(Error::UnknownLayer(name.to_owned())),
@@ -352,7 +352,7 @@ fn change_from_wire(change: ChangeV1) -> (Ref, Change) {
 }
 
 /// The `record.json` text of `record`, without its spec.
-fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
+pub(super) fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
     let wire = RecordV1 {
         schema: RECORD_SCHEMA.to_owned(),
         version: RECORD_VERSION,
@@ -377,7 +377,7 @@ fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
 /// The record layer `layer` stored as `json` and `spec`. Fails with `UnsupportedRecord` for another
 /// schema or version, and with `CorruptRecord` for anything else that does not parse or names a
 /// different layer.
-fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>) -> Result<LayerRecord, Error> {
+pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>) -> Result<LayerRecord, Error> {
     let corrupt = |reason: String| Error::CorruptRecord { layer: layer.to_owned(), reason };
     let header: RecordHeader = serde_json::from_slice(json).map_err(|e| corrupt(format!("{RECORD_FILE}: {e}")))?;
     if header.schema != RECORD_SCHEMA || header.version != RECORD_VERSION {
@@ -409,7 +409,7 @@ fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>) -> Result<
 }
 
 /// A `LayerStore` that keeps each layer as a commit in the repository, so layer state survives a
-/// restart and can be shared by pushing the hidden refs (this crate never pushes).
+/// restart and can be shared by pushing the hidden refs (a store with a remote pushes them along with its models).
 ///
 /// A layer is the tip of one hidden ref, chosen by the record's `origin`: `refs/canvas/layers/<name>`
 /// for a `Branch` layer, `refs/canvas/drafts/<name>` for a `Draft`. Whether a branch of that name
@@ -446,6 +446,8 @@ fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>) -> Result<
 /// instead of guessed at: `get` and `put` of its name fail, and `list` reports it in `unreadable`.
 pub struct GitLayerStore {
     repo: GitRepo,
+    /// The remote whose fetched copies of the records this store reads.
+    remote: String,
     /// Parsed commits by commit id. A commit never changes, so entries
     /// never go stale; `list` drops those no ref points at any more.
     cache: Mutex<HashMap<String, Stored>>,
@@ -508,8 +510,14 @@ fn kind_of(origin: LayerOrigin) -> CanvasRefKind {
 }
 
 impl GitLayerStore {
+    /// A store whose teammates' records are the ones fetched from `origin`.
     pub fn new(repo: GitRepo) -> Self {
-        Self { repo, cache: Mutex::new(HashMap::new()) }
+        Self::for_remote(repo, "origin")
+    }
+
+    /// A store whose teammates' records are the ones fetched from the remote `remote`.
+    pub fn for_remote(repo: GitRepo, remote: &str) -> Self {
+        Self { repo, remote: remote.to_owned(), cache: Mutex::new(HashMap::new()) }
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, Stored>> {
@@ -523,7 +531,7 @@ impl GitLayerStore {
     fn refs_by_name(&self) -> Result<NamedRefs, Error> {
         let mut grouped: BTreeMap<String, Vec<CanvasRef>> = BTreeMap::new();
         let mut invalid: BTreeMap<String, Error> = BTreeMap::new();
-        for found in self.repo.canvas_refs()? {
+        for found in self.repo.canvas_refs_of(&self.remote)? {
             if let Err(e) = validate_layer_name(&found.name) {
                 invalid.entry(found.name.clone()).or_insert(e);
             } else if !(found.fetched && found.kind == CanvasRefKind::Layer) {
@@ -596,10 +604,11 @@ impl GitLayerStore {
         if let Some(spec) = &record.spec {
             files.push((SPEC_FILE, self.repo.write_blob(spec.as_bytes())?));
         }
-        let files: Vec<(&str, &str)> = files.iter().map(|(file, blob)| (*file, blob.as_str())).collect();
+        let files: Vec<(&str, TreeKind, &str)> =
+            files.iter().map(|(file, blob)| (*file, TreeKind::Blob, blob.as_str())).collect();
         let tree = self.repo.write_tree(&files)?;
         let message = format!("layer {}: version {}", record.name, record.version);
-        self.repo.write_commit(&tree, parent, record.updated_at, &message)
+        self.repo.write_commit(&tree, parent.as_slice(), record.updated_at, &message)
     }
 
     /// Whether `kind`'s local ref of `name` is what keeps a fetched copy of it removed: only
@@ -608,7 +617,7 @@ impl GitLayerStore {
         if kind != CanvasRefKind::Draft {
             return Ok(false);
         }
-        Ok(self.repo.ref_commit(&CanvasRefKind::Draft.ref_name(true, name))?.is_some())
+        Ok(self.repo.ref_commit(&CanvasRefKind::Draft.ref_name(Some(&self.remote), name))?.is_some())
     }
 
     /// Tombstones the layer `name` and returns its record; with `only` set, a record of another
@@ -626,10 +635,10 @@ impl GitLayerStore {
         }
         let text = format!("{TOMBSTONE_HEADER}{}\n", record.version);
         let blob = self.repo.write_blob(text.as_bytes())?;
-        let tree = self.repo.write_tree(&[(TOMBSTONE_FILE, blob.as_str())])?;
+        let tree = self.repo.write_tree(&[(TOMBSTONE_FILE, TreeKind::Blob, blob.as_str())])?;
         let message = format!("layer {name}: removed");
-        let commit = self.repo.write_commit(&tree, Some(&tip.found.commit), record.updated_at, &message)?;
-        let target = tip.found.kind.ref_name(false, name);
+        let commit = self.repo.write_commit(&tree, &[tip.found.commit.as_str()], record.updated_at, &message)?;
+        let target = tip.found.kind.ref_name(None, name);
         let expected = tip.local(tip.found.kind).map(|local| local.commit.as_str());
         match self.repo.transact(&[RefEdit::Set { refname: &target, new: &commit, expected }])? {
             RefSwap::Done => {
@@ -653,7 +662,7 @@ impl GitLayerStore {
     fn prune_listed(&self, listed: &[(CanvasRef, bool)]) -> Pruned {
         let mut pruned = Pruned::default();
         for (found, live) in listed {
-            let refname = found.kind.ref_name(false, &found.name);
+            let refname = found.kind.ref_name(None, &found.name);
             let edit = RefEdit::Delete { refname: &refname, expected: &found.commit };
             match self.repo.transact(&[edit]) {
                 Ok(RefSwap::Done) => {
@@ -709,7 +718,7 @@ impl LayerStore for GitLayerStore {
         };
         let parent = tip.as_ref().map(|t| t.found.commit.as_str());
         let commit = self.write_commit(&stored, parent)?;
-        let target = kind.ref_name(false, &stored.name);
+        let target = kind.ref_name(None, &stored.name);
         let expected_ref = tip.as_ref().and_then(|t| t.local(kind)).map(|f| f.commit.as_str());
         let mut edits = vec![RefEdit::Set { refname: &target, new: &commit, expected: expected_ref }];
         // A name never has live records in both namespaces: a new record checks the other one is
@@ -717,7 +726,7 @@ impl LayerStore for GitLayerStore {
         // exception is a draft tombstone over a fetched draft: it keeps that teammate's draft
         // removed, so it stays and is not "taken over".
         let other = if kind == CanvasRefKind::Layer { CanvasRefKind::Draft } else { CanvasRefKind::Layer };
-        let other_ref = other.ref_name(false, &stored.name);
+        let other_ref = other.ref_name(None, &stored.name);
         if expected_version == 0 {
             match tip.as_ref().and_then(|t| t.local(other)) {
                 Some(_) if self.hides_fetched_draft(other, &stored.name)? => {}
@@ -748,7 +757,7 @@ impl LayerStore for GitLayerStore {
 
     fn branch_layers(&self) -> Result<BTreeSet<String>, Error> {
         let mut names = BTreeSet::new();
-        for found in self.repo.canvas_refs()? {
+        for found in self.repo.canvas_refs_of(&self.remote)? {
             if found.fetched || found.kind != CanvasRefKind::Layer || validate_layer_name(&found.name).is_err() {
                 continue;
             }
@@ -765,7 +774,7 @@ impl LayerStore for GitLayerStore {
 
     fn prune_orphans(&self, keep: &BTreeSet<String>) -> Result<Pruned, Error> {
         let mut orphans = Vec::new();
-        for found in self.repo.canvas_refs()? {
+        for found in self.repo.canvas_refs_of(&self.remote)? {
             let in_scope = !found.fetched && found.kind == CanvasRefKind::Layer && !keep.contains(&found.name);
             if !in_scope || validate_layer_name(&found.name).is_err() {
                 continue;
@@ -784,7 +793,7 @@ impl LayerStore for GitLayerStore {
         if validate_layer_name(source).is_err() {
             return Ok(None);
         }
-        let Some(commit) = self.repo.ref_commit(&CanvasRefKind::Layer.ref_name(true, source))? else {
+        let Some(commit) = self.repo.ref_commit(&CanvasRefKind::Layer.ref_name(Some(&self.remote), source))? else {
             return Ok(None);
         };
         Ok(self.read(source, &commit)?.record().filter(|record| record.origin == LayerOrigin::Branch).cloned())
@@ -854,12 +863,12 @@ mod tests {
     #[test]
     fn test_record_to_json_matches_the_golden_v1_file() {
         let json = record_to_json(&golden_record()).expect("encode");
-        assert_eq!(json, include_str!("../tests/golden/record-v1.json"), "the record.json of version 1 changed");
+        assert_eq!(json, include_str!("../../tests/golden/record-v1.json"), "the record.json of version 1 changed");
     }
 
     #[test]
     fn test_record_from_files_reads_the_golden_v1_file() {
-        let golden = include_str!("../tests/golden/record-v1.json");
+        let golden = include_str!("../../tests/golden/record-v1.json");
         let read = record_from_files("feat/x", golden.as_bytes(), Some(b"# Spec\n".to_vec())).expect("decode");
         assert_eq!(read, golden_record());
     }
@@ -905,8 +914,8 @@ mod tests {
         let store = store_in(dir.path());
         store.put(LayerRecord { version: 0, ..record("x", LayerOrigin::Draft) }).expect("put");
         let blob = store.repo.write_blob(b"b").expect("blob");
-        let tree = store.repo.write_tree(&[("f", blob.as_str())]).expect("tree");
-        let commit = store.repo.write_commit(&tree, None, 0, "m").expect("commit");
+        let tree = store.repo.write_tree(&[("f", TreeKind::Blob, blob.as_str())]).expect("tree");
+        let commit = store.repo.write_commit(&tree, &[], 0, "m").expect("commit");
         let (target, other) = ("refs/canvas/layers/x", "refs/canvas/drafts/x");
         let edits =
             [RefEdit::Set { refname: target, new: &commit, expected: None }, RefEdit::Absent { refname: other }];

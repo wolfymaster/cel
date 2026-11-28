@@ -37,7 +37,7 @@ fn git(repo: &Path, args: &[&str]) {
 fn parse(args: &[&str]) -> Result<ServerConfig, String> {
     let cli =
         Cli::try_parse_from(std::iter::once("canvas-server").chain(args.iter().copied())).map_err(|e| e.to_string())?;
-    ServerConfig::try_from(cli).map_err(|e| e.to_string())
+    ServerConfig::from_cli(cli, canvas_app::StoreEnv::default()).map_err(|e| e.to_string())
 }
 
 #[test]
@@ -83,6 +83,24 @@ fn test_config_valid_and_invalid_args() {
             ],
             Ok(()),
         ),
+        ("project only", vec!["--project", d], Ok(())),
+        (
+            "project with a store and branch",
+            vec!["--project", d, "--store", "local-dir:/x", "--branch", "main"],
+            Ok(()),
+        ),
+        ("project with repo options", vec!["--project", d, "--include-remote", "--fetch-interval", "5"], Ok(())),
+        ("project and repo", vec!["--project", d, "--repo", d], Err("cannot be used with")),
+        ("project and base", vec!["--project", d, "--base", d], Err("cannot be used with")),
+        ("layer with project", vec!["--project", d, "--layer", &layer], Err("cannot be used with")),
+        ("store with repo", vec!["--repo", d, "--store", "local-dir:/x"], Err("cannot be used with")),
+        ("store with base", vec!["--base", d, "--store", "local-dir:/x"], Err("cannot be used with")),
+        ("store without a model flag", vec!["--store", "local-dir:/x"], Err("required")),
+        ("branch with base", vec!["--base", d, "--branch", "main"], Err("cannot be used with")),
+        ("branch with repo", vec!["--repo", d, "--branch", "main"], Err("cannot be used with")),
+        ("bad store backend", vec!["--project", d, "--store", "Nope:/x"], Err("--store")),
+        ("bad store branch", vec!["--project", d, "--branch", "a b"], Err("--branch")),
+        ("project is not a directory", vec!["--project", "/definitely/not/here"], Err("--project")),
         ("fetch interval", vec!["--repo", d, "--fetch-interval", "300"], Ok(())),
         ("fetch interval zero disables", vec!["--repo", d, "--fetch-interval", "0"], Ok(())),
         ("huge fetch interval", vec!["--repo", d, "--fetch-interval", "100000"], Err("--fetch-interval")),
@@ -126,7 +144,7 @@ fn test_config_repo_options_reach_the_repo_config() {
     let dir = tempfile::tempdir().expect("tempdir");
     let d = dir.path().to_str().expect("utf8");
     let config = parse(&["--repo", d]).expect("config");
-    let ModelSource::Repo { path, config: repo } = config.source else {
+    let ModelSource::Repo { path, config: repo, .. } = config.source else {
         panic!("--repo gives a repo source");
     };
     assert_eq!(path, dir.path());
@@ -148,6 +166,42 @@ fn test_config_repo_options_reach_the_repo_config() {
 }
 
 #[test]
+fn test_config_store_flags_reach_the_store_choice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path().to_str().expect("utf8");
+    let choice = |args: &[&str]| {
+        let config = parse(args).expect("config");
+        let ModelSource::Repo { store, config, .. } = config.source else {
+            panic!("a repo source");
+        };
+        (store, config)
+    };
+    let (store, _) = choice(&["--repo", d]);
+    assert!(store.in_repo && store.spec.is_none() && store.branch.is_none(), "{store:?}");
+    let (store, _) = choice(&["--project", d]);
+    assert!(!store.in_repo && store.spec.is_none(), "left to canvas.toml and stores.toml: {store:?}");
+    let (store, config) = choice(&["--project", d, "--store", "local-dir:/models", "--branch", "feat/x"]);
+    assert_eq!(store.spec, Some("local-dir:/models".parse().expect("spec")));
+    assert_eq!(store.branch, Some("feat/x".parse().expect("branch")));
+    assert_eq!(config.fetch_interval, None, "pulling is off until --fetch-interval says otherwise");
+    let (_, config) = choice(&["--project", d, "--fetch-interval", "0"]);
+    assert_eq!(config.fetch_interval, None, "0 disables fetching and pulling");
+    let (_, config) = choice(&["--project", d, "--fetch-interval", "30"]);
+    assert_eq!(config.fetch_interval, Some(std::time::Duration::from_secs(30)));
+}
+
+#[test]
+fn test_config_a_password_in_the_store_is_refused_without_echoing_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path().to_str().expect("utf8");
+    for spec in ["sidecar:https://user:hunter2@host.example/m.git", "sidecar:ssh://git:hunter2@host/m.git"] {
+        let error = parse(&["--project", d, "--store", spec]).expect_err("refused");
+        assert!(error.contains("--store"), "{error}");
+        assert!(!error.contains("hunter2"), "{error}");
+    }
+}
+
+#[test]
 fn test_config_fetch_and_layer_store_options_reach_the_repo_config() {
     let dir = tempfile::tempdir().expect("tempdir");
     let d = dir.path().to_str().expect("utf8");
@@ -163,7 +217,7 @@ fn test_config_fetch_and_layer_store_options_reach_the_repo_config() {
     assert_eq!(repo_config(&["--fetch-interval", "0"]).fetch_interval, None);
     let set = repo_config(&["--fetch-interval", "300", "--layer-store", "git"]);
     assert_eq!(set.fetch_interval, Some(std::time::Duration::from_secs(300)));
-    assert_eq!(set.layer_store, LayerStoreKind::Git);
+    assert_eq!(set.layer_store, LayerStoreKind::Store);
 }
 
 #[test]
@@ -171,8 +225,11 @@ fn test_config_git_layer_store_needs_repo_mode_even_without_clap() {
     let dir = tempfile::tempdir().expect("tempdir");
     let d = dir.path().to_str().expect("utf8");
     let mut cli = Cli::try_parse_from(["canvas-server", "--base", d]).expect("parses");
-    cli.layer_store = Some(LayerStoreKind::Git);
-    assert!(matches!(ServerConfig::try_from(cli), Err(ConfigError::LayerStoreNeedsRepo(LayerStoreKind::Git))));
+    cli.layer_store = Some(LayerStoreKind::Store);
+    assert!(matches!(
+        ServerConfig::from_cli(cli, canvas_app::StoreEnv::default()),
+        Err(ConfigError::LayerStoreNeedsRepo(LayerStoreKind::Store))
+    ));
 }
 
 #[test]
@@ -190,9 +247,9 @@ fn test_config_error_is_typed() {
     let cli =
         Cli::try_parse_from(["canvas-server", "--base", d, "--layer", &format!("a={d}"), "--layer", &format!("a={d}")])
             .expect("clap accepts");
-    assert!(matches!(ServerConfig::try_from(cli), Err(ConfigError::Layers(_))));
+    assert!(matches!(ServerConfig::from_cli(cli, canvas_app::StoreEnv::default()), Err(ConfigError::Layers(_))));
     let cli = Cli::try_parse_from(["canvas-server", "--base", d, "--allow-host", "a/b"]).expect("clap accepts");
-    assert!(matches!(ServerConfig::try_from(cli), Err(ConfigError::AllowedHost(_))));
+    assert!(matches!(ServerConfig::from_cli(cli, canvas_app::StoreEnv::default()), Err(ConfigError::AllowedHost(_))));
 }
 
 #[tokio::test]
@@ -230,4 +287,32 @@ async fn test_git_sources_load_into_a_served_layer() {
     let nodes = sse.until(r#"<g id="nodes">"#).await;
     assert!(has_classes(&nodes, "n-cache", &["node", "status-added", "area-core"]), "{nodes}");
     assert!(has_classes(&nodes, "n-db", &["node", "status-unchanged"]), "{nodes}");
+}
+
+#[test]
+fn test_config_store_and_branch_need_a_project_even_without_clap() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path().to_str().expect("utf8");
+    type Row<'a> = (&'a str, &'a [&'a str], fn(&mut Cli));
+    let table: [Row<'_>; 4] = [
+        ("--store with --base", &["--base", d], |cli| cli.store = Some("sidecar:x".to_owned())),
+        ("--store with --repo", &["--repo", d], |cli| cli.store = Some("sidecar:x".to_owned())),
+        ("--branch with --base", &["--base", d], |cli| cli.branch = Some("main".to_owned())),
+        ("--branch with --repo", &["--repo", d], |cli| cli.branch = Some("main".to_owned())),
+    ];
+    for (name, args, set) in table {
+        let mut cli =
+            Cli::try_parse_from(std::iter::once("canvas-server").chain(args.iter().copied())).expect("parses");
+        set(&mut cli);
+        let refused = ServerConfig::from_cli(cli, canvas_app::StoreEnv::default());
+        let expected_store = name.starts_with("--store");
+        assert!(
+            matches!(
+                (&refused, expected_store),
+                (Err(ConfigError::StoreNeedsProject), true) | (Err(ConfigError::BranchNeedsProject), false)
+            ),
+            "{name}: {refused:?}"
+        );
+    }
+    assert!(parse(&["--repo", d, "--branch", "main"]).is_err(), "clap refuses --branch with --repo");
 }

@@ -28,7 +28,9 @@ pub use extraction::{
     DuplicateSymbol, Extraction, Extractor, ImportEdge, SkipReason, SkippedPath, Snapshot, Symbol, SymbolKind,
     UnresolvedImport,
 };
-pub use git::{CancelFlag, GitConfig, ProcessConfig, ProcessOutput, run_git, run_git_with_input, run_process};
+pub use git::{
+    CancelFlag, GitConfig, ProcessConfig, ProcessOutput, run_git, run_git_output, run_git_with_input, run_process,
+};
 pub use go::{GoExtractor, GoMod};
 pub use hashing::HASH_SCHEME;
 pub use idmap::{CounterIds, ElementKey, IdMap, IdSource};

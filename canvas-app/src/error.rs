@@ -86,12 +86,88 @@ pub enum Error {
     UnsupportedRecord { layer: String, schema: String, version: u64 },
     #[error("layer record {layer} is unusable: {reason}")]
     CorruptRecord { layer: String, reason: String },
-    #[error("unknown layer store {0:?}: expected \"memory\" or \"git\"")]
+    #[error("unknown layer store {0:?}: expected \"memory\", \"store\" or its alias \"git\"")]
     UnknownLayerStore(String),
+    #[error("unknown store backend {backend:?}: expected one of {known}")]
+    UnknownBackend { backend: String, known: String },
+    #[error("store backend {0:?} is registered twice")]
+    DuplicateBackend(String),
+    #[error("invalid store spec {input:?}: {reason}")]
+    InvalidStoreSpec { input: String, reason: &'static str },
+    #[error("a store location must not contain a password: keep credentials in the keychain or a credential helper")]
+    SecretInLocation,
+    #[error("store config {path}: {reason}")]
+    StoreConfigFile { path: String, reason: String },
+    #[error("invalid {kind} {value:?}: {reason}")]
+    InvalidStoreValue { kind: &'static str, value: String, reason: &'static str },
+    #[error("invalid branch name {name:?}: {reason}")]
+    InvalidBranch { name: String, reason: String },
+    #[error("the model of branch {branch} changed since it was read; nothing was written")]
+    StaleModel { branch: String },
+    #[error("{0} already exists; the model is never overwritten")]
+    ModelExists(String),
+    #[error("no model is stored for branch {branch}")]
+    NoStoredModel { branch: String },
+    #[error(
+        "the model of branch {branch} cannot be changed through this store: only the checked-out branch's working \
+         tree is writable, and history is changed with git"
+    )]
+    ReadOnlyBranch { branch: String },
+    #[error("the {backend} store cannot read {what}")]
+    UnsupportedModelAt { backend: String, what: &'static str },
+    #[error("HEAD is detached: there is no current branch")]
+    DetachedHead,
+    #[error("{0} is not a plain directory; canvas will not write through it")]
+    UnsafeCanvasDir(String),
+    #[error("no user config directory: set XDG_CONFIG_HOME or HOME")]
+    NoUserConfigDir,
+    #[error("store {path} is unusable: {reason}")]
+    StoreLayout { path: String, reason: String },
+    #[error("the model has more than {limit} {what}: refusing to read it")]
+    ModelTooLarge { what: &'static str, limit: u64 },
+    #[error("branch {branch} is being written by someone else (lock held until {expires_ms} ms since the epoch)")]
+    Locked { branch: String, expires_ms: u64 },
+    #[error(
+        "branch {branch} cannot be stored next to {existing}: git cannot hold the refs {branch} and {existing} at \
+         once because one would be a directory inside the other"
+    )]
+    BranchNameClash { branch: String, existing: String },
+    #[error("the {backend} store has no remote: there is nothing to pull from or push to")]
+    NoRemote { backend: String },
+    #[error(
+        "the remote moved on since this model was last pulled (pulled serial {}, remote serial {}): run canvas pull \
+         first",
+        show_serial(.pulled_serial),
+        show_serial(.remote_serial)
+    )]
+    StalePush { pulled_serial: Option<u64>, remote_serial: Option<u64> },
+    #[error("the local and the remote model of {branch} have different lineages: they never shared a history")]
+    LineageMismatch { branch: String },
+    #[error("branch {branch} has {count} unresolved conflict(s): resolve them before pushing")]
+    UnresolvedConflicts { branch: String, count: usize },
+    #[error(
+        "branch {branch} is locked by {owner:?} for {operation:?} until {expires_ms} ms since the epoch: wait, or \
+         clear it with force-unlock"
+    )]
+    RemoteLocked { branch: String, owner: String, operation: String, expires_ms: u64 },
+    #[error("no lock with id {0} is held")]
+    UnknownLock(String),
+    #[error("the {backend} store takes no locks: its updates are atomic, so there is nothing to clear")]
+    LocksAtomic { backend: String },
+    #[error("the remote refused the push of {reference}: {reason}")]
+    PushRejected { reference: String, reason: String },
+    #[error("working state of {branch} is unusable: {reason}")]
+    InvalidWorkingState { branch: String, reason: String },
+    #[error("working state of {branch} changed while it was being saved: run the command again")]
+    WorkingStateChanged { branch: String },
+    #[error("commit {commit} carries unusable model metadata: {reason}")]
+    InvalidTrailer { commit: String, reason: String },
     #[error("layer store failed")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
-    #[error("{path}: holds more than {limit} bytes")]
-    CanvasTooLarge { path: String, limit: u64 },
     #[error("fact source failed")]
     Facts(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+fn show_serial(serial: &Option<u64>) -> String {
+    serial.map_or_else(|| "none".to_owned(), |serial| serial.to_string())
 }

@@ -1,0 +1,65 @@
+//! Where models and layer records are kept.
+
+mod discovery;
+mod file_layers;
+mod git_models;
+mod git_remote;
+mod hidden_refs;
+mod in_repo;
+mod layers;
+mod local_dir;
+mod model_merge;
+mod model_store;
+mod registry;
+mod remote;
+mod resolve;
+mod services;
+mod sidecar;
+mod staleness;
+mod sync;
+mod trailers;
+mod types;
+
+pub use discovery::{LayerBranch, LayerVerdict, layer_branches};
+pub use file_layers::FileLayerStore;
+pub use git_models::GitModelStore;
+pub use in_repo::InRepoStore;
+pub use layers::{
+    GitLayerStore, InMemoryLayerStore, LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Pruned,
+    validate_layer_name,
+};
+pub use local_dir::LocalDirStore;
+pub use model_store::{ModelStore, check_canvas_files};
+pub use registry::{StoreContext, StoreFactory, StoreRegistry};
+pub use remote::{PushReceipt, RecordsReceipt, RemoteState};
+pub use resolve::{
+    ChoiceFile, ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
+    set_store_choice,
+};
+pub use services::Services;
+pub use staleness::{Freshness, freshness};
+pub use sync::{Deletion, FastForward, PullOutcome, PullReport, PushOutcome, PushReport, Status, SyncState, Syncer};
+pub(crate) use types::strip_userinfo;
+pub use types::{
+    BackendId, BranchName, CanvasFiles, ConflictChange, ConflictTarget, ContentId, Describes, ElementConflict,
+    Expected, Lineage, LockId, LockInfo, LockMode, LockOperation, LockRequest, LockVersion, ModelAt, ProjectIdentity,
+    Pulled, Revision, Serial, StateMeta, StoreSpec, StoredModel, WorkingState, WriteRequest,
+};
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use std::path::Path;
+
+    use canvas_extract::{GitConfig, run_git};
+
+    use crate::config::{AppConfig, RepoConfig};
+    use crate::repo::GitRepo;
+
+    /// A fresh git repository on branch `main`, with no commits.
+    pub(crate) fn scratch_repo() -> (tempfile::TempDir, GitRepo) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        run_git(dir.path(), &["init", "-q", "-b", "main"], &GitConfig::default()).expect("git init");
+        let repo = GitRepo::new(Path::new(dir.path()), &AppConfig::default(), &RepoConfig::default()).expect("repo");
+        (dir, repo)
+    }
+}

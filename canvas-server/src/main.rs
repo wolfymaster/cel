@@ -1,6 +1,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
+use canvas_app::StoreEnv;
 use canvas_server::{Cli, ServerConfig, ServerError};
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
@@ -19,7 +20,7 @@ fn main() -> ExitCode {
         eprintln!("error: {error}");
         return ExitCode::from(EXIT_USAGE);
     }
-    let config = match ServerConfig::try_from(cli) {
+    let config = match ServerConfig::from_cli(cli, StoreEnv::from_process()) {
         Ok(config) => config,
         Err(error) => {
             eprintln!("error: {error}");

@@ -1,10 +1,9 @@
 //! `canvas sync`: after the default branch moves, re-resolves every node's code refs over the
 //! git history since the last synced commit, and optionally rewrites the refs that moved.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use canvas_core::{CodeRef, Id, Model, deserialize_canvas, serialize};
+use canvas_core::{CodeRef, Id, Model, deserialize_canvas};
 use canvas_extract::{
     AnchoredRef, CounterIds, DriftStatus, ElementKey, Extraction, GitRenames, IdMap, IdSource, ReconcileConfig,
     Registry, RenameSource, Snapshot, actionable, anchor, check_drift, normalize_source, reconcile,
@@ -14,9 +13,9 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::check::ref_label;
 use crate::error::Error;
 use crate::filter::has_glob_chars;
-use crate::fsutil::write_atomic;
-use crate::repo::Repo;
+use crate::repo::{Repo, WorkingModel};
 use crate::report::Reporter;
+use canvas_app::write_atomic;
 
 /// Version of the sync state file layout.
 pub const SYNC_FORMAT_VERSION: u32 = 1;
@@ -178,7 +177,7 @@ fn load_state(repo: &Repo) -> Result<Option<SyncState>, Error> {
 fn store_state(repo: &Repo, commit: &str) -> Result<(), Error> {
     let state = SyncState { format_version: SYNC_FORMAT_VERSION, synced_commit: commit.to_string() };
     let text = format!("{}\n", serde_json::to_string_pretty(&state)?);
-    write_atomic(&state_path(repo), text.as_bytes())
+    Ok(write_atomic(&state_path(repo), text.as_bytes())?)
 }
 
 /// The extraction, across every registered language, of the tree committed at `commit`.
@@ -266,11 +265,8 @@ fn entry(
 /// refs are fixed.
 pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport, Error> {
     let head = repo.head()?.ok_or(Error::NoCommits)?;
-    let files = repo
-        .canvas_repo()
-        .working_tree_canvas()?
-        .ok_or_else(|| Error::NoCanvas(repo.toplevel().display().to_string()))?;
-    let mut model = deserialize_canvas(&files)?.canvas.model;
+    let stored = repo.working_model()?.ok_or_else(|| Error::NoCanvas(repo.toplevel().display().to_string()))?;
+    let mut model = deserialize_canvas(&stored.files)?.canvas.model;
 
     let (from, first_run) = match load_state(repo)? {
         Some(state) => (state.synced_commit, false),
@@ -376,7 +372,7 @@ pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport,
     unchecked.sort();
 
     if apply && !first_run {
-        write_rewrites(repo, &mut model, &rewrites)?;
+        write_rewrites(repo, &stored, &mut model, &rewrites)?;
     }
     let baseline_advanced = first_run || (apply && entries.iter().all(|e| e.applied));
     if baseline_advanced {
@@ -385,28 +381,21 @@ pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport,
     Ok(SyncReport { from, to: head, first_run, baseline_advanced, checked: anchored.len(), unchecked, entries })
 }
 
-/// Rewrites the node files whose refs moved, through the core serializer, leaving every other
-/// file untouched.
-fn write_rewrites(repo: &Repo, model: &mut Model, rewrites: &[(Id, usize, CodeRef)]) -> Result<(), Error> {
-    repo.require_plain_canvas_dir()?;
-    let mut changed: BTreeSet<Id> = BTreeSet::new();
+/// Stores the model with the moved code refs rewritten; only the node files that changed are
+/// written, so every other file stays byte for byte as it was.
+fn write_rewrites(
+    repo: &Repo,
+    stored: &WorkingModel,
+    model: &mut Model,
+    rewrites: &[(Id, usize, CodeRef)],
+) -> Result<(), Error> {
+    let before = model.clone();
     for (node, index, target) in rewrites {
-        if let Some(node) = model.nodes.get_mut(node)
-            && let Some(slot) = node.code_refs.get_mut(*index)
-        {
+        if let Some(slot) = model.nodes.get_mut(node).and_then(|node| node.code_refs.get_mut(*index)) {
             *slot = target.clone();
-            changed.insert(node.id.clone());
         }
     }
-    let mut only_changed = Model::new();
-    for id in &changed {
-        if let Some(node) = model.nodes.get(id) {
-            only_changed.nodes.insert(id.clone(), node.clone());
-        }
-    }
-    for (path, text) in serialize(&only_changed)? {
-        write_atomic(&repo.toplevel().join(path), text.as_bytes())?;
-    }
+    repo.write_canvas(stored, &before, model)?;
     Ok(())
 }
 

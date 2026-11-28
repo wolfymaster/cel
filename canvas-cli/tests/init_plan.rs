@@ -143,7 +143,7 @@ fn test_init_keeps_the_refspecs_when_run_again() {
     assert_eq!(again.code, 1, "init still refuses to overwrite: {}", again.stderr);
     assert_eq!(fetch_specs(&repo).len(), 3);
     let reporter = canvas_cli::Reporter::silent();
-    let repo_handle = canvas_cli::Repo::open(repo.path()).unwrap();
+    let repo_handle = canvas_cli::Repo::open(repo.path(), canvas_app::Services::system().unwrap()).unwrap();
     canvas_cli::init::add_canvas_refspecs(&repo_handle, &reporter).unwrap();
     canvas_cli::init::add_canvas_refspecs(&repo_handle, &reporter).unwrap();
     assert_eq!(fetch_specs(&repo).len(), 3, "calling the step again adds nothing");
