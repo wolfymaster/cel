@@ -303,6 +303,10 @@ Semantics worth knowing:
   merged record is written locally, ahead of the bucket, and the next push sends it as the version
   above the highest the bucket or the mark has seen, so versions never go backwards, even if the
   bucket lost the record.
+- **Absence is not removal.** A record that vanishes from the bucket's listing (an operator's prune,
+  a lifecycle expiry) is kept locally: the fetch drops its fetched copy and marks it ahead, and the
+  next push sends it again above the version the mark remembers. Removal travels only as a
+  tombstone, which a teammate removing a draft sends.
 - **Remote-only drafts are materialised.** A draft that only the bucket has is written into the local
   layer store by `advance_records` and reported as advanced, so reads never touch the bucket. A branch
   layer's record that only the bucket has stays in the fetched cache and seeds a branch layer started

@@ -150,7 +150,9 @@ the options of the location (`endpoint`, `region`, `path_style`, `allow_http`, `
   and records both sides changed are merged as with the git stores. Differences from them: the
   bucket keeps one immutable object per record version, and the removal of a **branch layer's**
   record is never sent (only a draft's is); the bucket's copy stays as the seed of any branch layer
-  started from it.
+  started from it. A draft a teammate removes is removed for everyone, but a record that
+  merely disappears from the bucket (someone pruned it, a lifecycle rule expired it) is not a
+  removal: whoever still has it sends it again.
 - **What it costs**: every fetch lists all record versions ever written, and cel never deletes
   anything from the bucket. Prune old versions and unreferenced objects yourself when the listing
   gets long.
@@ -490,7 +492,8 @@ Resolve in one of two ways:
 
 Layer and draft records ride along with the model. A push sends the records that are new or ahead of
 the remote's; a pull brings the remote's records in when yours are behind. A record the remote
-dropped, which you did not touch since, is not sent back.
+dropped, which you did not touch since, is not sent back (a bucket is different: a record that
+vanishes from it is sent again by whoever still has it).
 
 A record both sides advanced since they last matched is **merged** by the pull (or by the push, once
 it knows the push is not refused as stale; the server's fetch tick does it too), starting from the

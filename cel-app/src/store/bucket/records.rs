@@ -17,6 +17,10 @@
 //! ever written until an operator prunes old versions. Only the newest version of each record is
 //! ever read.
 //!
+//! A record that vanishes from the bucket's listing (an operator's prune, a lifecycle expiry) is
+//! not removed anywhere: removal travels only as a tombstone, so whoever still holds the record
+//! sends it again.
+//!
 //! Only a draft's removal is sent. A branch layer's record is retired locally by the watcher when
 //! its branch goes away, which is one developer's housekeeping and not a decision about the
 //! teammates' copies: the bucket keeps its record as the seed of any branch layer started from it.
@@ -298,8 +302,8 @@ impl BucketStore {
     }
 
     /// Brings the cache of the bucket's records up to date: the newest version of each record
-    /// whose newest version changed, and forgets the records the bucket no longer has. A record
-    /// the bucket dropped that this side did not change since is removed here too. A version that
+    /// whose newest version changed, and forgets the records the bucket no longer has; a local
+    /// record the bucket lost is kept and sent again. A version that
     /// is not a record, or is too large, is kept as a refusal that reads as unreadable, so one bad
     /// record never stops the others. A record whose version cannot be fetched keeps the copy held
     /// and is reported in `RecordsFetch::unfetched`; only the listing fails the whole fetch.
@@ -331,7 +335,7 @@ impl BucketStore {
         let layers = self.local.layer_store()?;
         for (kind, layer) in held.keys().filter(|key| !newest.contains_key(*key)) {
             self.cache.drop_fetched_record(*kind, layer)?;
-            self.drop_unchanged_local(layers.as_ref(), *kind, layer)?;
+            self.resend_what_the_bucket_lost(layers.as_ref(), *kind, layer)?;
         }
         let local: BTreeSet<(RecordKind, String)> =
             layers.list()?.records.into_iter().map(|record| (RecordKind::of(record.origin), record.name)).collect();
@@ -362,33 +366,32 @@ impl BucketStore {
         Ok(Some(FetchedBody::Text(text)))
     }
 
-    /// A record the bucket dropped is not sent back when this side did not change it since it
-    /// last matched; one this side changed is news and goes back as a new record. A mark that
-    /// cannot be read leaves the record alone: its standing reports it.
-    fn drop_unchanged_local(&self, layers: &dyn LayerStore, kind: RecordKind, layer: &str) -> Result<(), Error> {
+    /// A record the bucket no longer lists is not a decision to remove it: an operator's prune or a
+    /// lifecycle expiry would otherwise delete every teammate's copy. Only a tombstone removes a
+    /// record. The local record stays and is made to stand ahead (its mark's local version is
+    /// reset), so the next push sends it again above the highest bucket version this side has seen.
+    /// A mark or local record that cannot be read leaves the record alone: its standing reports it.
+    fn resend_what_the_bucket_lost(&self, layers: &dyn LayerStore, kind: RecordKind, layer: &str) -> Result<(), Error> {
         let Ok(Some(mark)) = self.cache.mark(kind, layer) else {
             return Ok(());
         };
         let Ok(Some(local)) = layers.get(layer) else {
             return Ok(());
         };
-        let unchanged = mark.base.is_some() && local.version == mark.matched_local;
-        if RecordKind::of(local.origin) == kind && unchanged && remove_local(layers, &local)? {
-            self.cache.drop_mark(kind, layer)?;
+        if RecordKind::of(local.origin) == kind && mark.base.is_some() {
+            self.cache.put_mark(kind, layer, &Mark { matched_local: 0, ..mark })?;
         }
         Ok(())
     }
 
-    /// Makes sure the cache has the spec object a record version names, if it names one the
-    /// bucket serves. One it lacks or refuses leaves the version unreadable, not the fetch failed.
+    /// Makes sure the cache has the spec object a record version names, if it names one. One the
+    /// bucket lacks, refuses or serves corrupt fails the record's fetch, so the version is not
+    /// cached and the next fetch tries it again once the object is restored.
     fn fetch_spec_of(&self, text: &str) -> Result<(), Error> {
         let Ok(RecordBody::Live { spec: Some(digest), .. }) = RecordBody::parse(text.as_bytes()) else {
             return Ok(());
         };
-        match self.ensure_object(&digest) {
-            Ok(()) | Err(Error::CorruptStore { .. } | Error::ObjectTooLarge { .. }) => Ok(()),
-            Err(e) => Err(e),
-        }
+        self.ensure_object(&digest)
     }
 
     pub(super) fn records_standing(&self) -> Result<RecordStanding, Error> {
