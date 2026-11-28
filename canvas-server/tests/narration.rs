@@ -121,7 +121,7 @@ async fn test_narration_banner_and_badges_rerender_when_a_record_arrives() {
         updated_at: 1,
     });
     store.put(record).expect("write behind the app's back");
-    app.record_arrived("rel");
+    app.record_arrived("rel").expect("arrived");
 
     let patched = sse.until("Words from the remote").await;
     assert!(patched.contains(r#"id="narration-banner""#), "{patched}");

@@ -49,11 +49,17 @@ struct RemoteInner {
     locks: BTreeMap<BranchName, LockInfo>,
     /// Counts lock takings, to give each its own version.
     lock_takings: u64,
+    /// Makes every `advance_records` fail, as a repository that cannot list its records would.
+    records_fail: bool,
 }
 
 impl FakeRemote {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    pub fn fail_records(&self, failing: bool) {
+        self.lock().records_fail = failing;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, RemoteInner> {
@@ -293,7 +299,13 @@ impl RemoteState for FakeStore {
     }
 
     fn advance_records(&self, _limits: &NarrationLimits) -> Result<RecordsAdvance, Error> {
-        self.remote_handle()?;
+        if self.remote_handle()?.lock().records_fail {
+            return Err(Error::InvalidStoreValue {
+                kind: "layer record",
+                value: "drafts/plan".to_owned(),
+                reason: "the fake remote was told to fail",
+            });
+        }
         Ok(RecordsAdvance::default())
     }
 

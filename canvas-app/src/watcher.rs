@@ -1288,8 +1288,7 @@ impl<C: Clock> RepoWatcher<C> {
                 self.diverged_warned = done.records.diverged;
                 let mut failures: Vec<String> =
                     done.failed.iter().map(|(branch, e)| format!("{branch}: {}", redact(&e.to_string()))).collect();
-                failures
-                    .extend(done.records_failed.iter().map(|e| format!("layer records: {}", redact(&e.to_string()))));
+                failures.extend(done.records_failed.iter().map(|e| format!("layer records: {}", redact(e))));
                 (!failures.is_empty()).then(|| format!("pull failed: {}", failures.join("; ")))
             }
             Err(e) => Some(format!("pull failed: {}", redact(&e.to_string()))),

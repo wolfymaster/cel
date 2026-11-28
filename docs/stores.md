@@ -472,6 +472,14 @@ version they last shared:
   read cap of 10,000 annotations the record is not merged.
 - A layer removed on one side and changed on the other, and a record that cannot be read, are left
   as they are and named with the reason. One such record never stops the others.
+- The merge needs the version both sides last shared. When there is none, every difference counts as
+  a change on both sides, which only makes the merge more careful. When there is one but it cannot be
+  read, the record is not merged: it stays as each side has it and the output names the reason, since
+  guessing would make an unchanged side look changed.
+- Failing to bring the records in at all never stops a pull or a push, and never undoes one that
+  went through: the model is pulled or pushed as usual and the output says that the layer records
+  could not be brought in, and why. A pull whose model step fails merges no records, so the next
+  pull reports the merges.
 
 The merge is written as a commit with both sides as parents, so history keeps both. A record
 never goes back to a lower version: when one side already holds the whole result at a higher version

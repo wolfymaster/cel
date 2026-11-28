@@ -98,6 +98,8 @@ pub struct PushReport {
     pub records_pushed: Vec<String>,
     /// What bringing in the remote's layer and draft records did before the push.
     pub records: RecordsAdvance,
+    /// Why the records could not be brought in at all; the push went ahead regardless.
+    pub records_failed: Option<String>,
     /// Things that went wrong after the push landed, which the next fetch repairs.
     pub warnings: Vec<String>,
 }
@@ -129,7 +131,7 @@ pub struct FastForward {
     /// What bringing in the remote's layer and draft records did.
     pub records: RecordsAdvance,
     /// Why the records could not be brought in at all; the branches were handled regardless.
-    pub records_failed: Option<Error>,
+    pub records_failed: Option<String>,
     /// Records held only as fetched copies, such as a teammate's draft, that moved in this fetch.
     pub records_moved: Vec<String>,
     /// Branches that could not be brought in, each with why. The others were still handled.
@@ -333,15 +335,12 @@ impl<'a> Syncer<'a> {
     /// on. Never merges models, never records conflicts, never pushes; a branch both sides changed
     /// is left as it is for `pull`. Layer records are brought in too, merged where they can be.
     /// One branch failing does not stop the others (`FastForward::failed`), nor does the records
-    /// failing as a whole (`FastForward::records_failed`). Fails when the remote cannot be fetched.
+    /// failing as a whole (`FastForward::records_failed`); `pull` and `push` treat records the same way. Fails when the remote cannot be fetched.
     pub fn fast_forward_all(&self) -> Result<FastForward, Error> {
         let remote = self.remote()?;
         let fetched = remote.fetch()?;
         let mut done = FastForward { records_moved: fetched.records_moved, ..FastForward::default() };
-        match remote.advance_records(self.narration) {
-            Ok(records) => done.records = records,
-            Err(failed) => done.records_failed = Some(failed),
-        }
+        (done.records, done.records_failed) = self.bring_in_records(remote);
         for branch in remote.remote_branches()? {
             match self.locked(remote, &branch, LockOperation::Pull, || self.fast_forward(remote, &branch)) {
                 Ok(true) => done.adopted.push(branch),
@@ -388,11 +387,19 @@ impl<'a> Syncer<'a> {
 
     fn pull_locked(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
         remote.fetch()?;
-        let (records, records_failed) = match remote.advance_records(self.narration) {
+        // After the model step, so a pull that fails merges nothing and the next one reports the merges.
+        let report = self.pull_model(remote, branch, keep)?;
+        let (records, records_failed) = self.bring_in_records(remote);
+        Ok(PullReport { records, records_failed, ..report })
+    }
+
+    /// Never fails: records are independent of the model, so a record failure is reported beside
+    /// whatever else the operation did rather than undoing it.
+    fn bring_in_records(&self, remote: &dyn RemoteState) -> (RecordsAdvance, Option<String>) {
+        match remote.advance_records(self.narration) {
             Ok(records) => (records, None),
             Err(failed) => (RecordsAdvance::default(), Some(failed.to_string())),
-        };
-        Ok(PullReport { records, records_failed, ..self.pull_model(remote, branch, keep)? })
+        }
     }
 
     fn pull_model(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
@@ -572,8 +579,13 @@ impl<'a> Syncer<'a> {
         // passes this check but loses the lease to a teammate after the merge leaves the merged
         // records local (the next push sends them), and its notes go unreported: the error it
         // returns has nowhere to carry them, and a later pull reports only what it merges itself.
-        let outcome =
-            |outcome, records| PushReport { outcome, records_pushed: Vec::new(), records, warnings: Vec::new() };
+        let outcome = |outcome, (records, records_failed)| PushReport {
+            outcome,
+            records_pushed: Vec::new(),
+            records,
+            records_failed,
+            warnings: Vec::new(),
+        };
         let state = remote.working_state(branch)?;
         if !state.conflicts.is_empty() {
             return Err(Error::UnresolvedConflicts { branch: branch.to_string(), count: state.conflicts.len() });
@@ -581,7 +593,7 @@ impl<'a> Syncer<'a> {
         let theirs = remote.read_remote(branch)?;
         let Some(local) = self.local(branch)? else {
             let done = self.push_deletion(remote, branch, &state, theirs.as_ref())?;
-            return Ok(outcome(done, remote.advance_records(self.narration)?));
+            return Ok(outcome(done, self.bring_in_records(remote)));
         };
         let ours_meta = meta_of(&local, "the local model")?;
         let pulled_serial = state.pulled.as_ref().map(|p| p.serial.get());
@@ -600,7 +612,7 @@ impl<'a> Syncer<'a> {
                         WorkingState { pulled: Some(pulled_of(theirs, "the remote model")?), ..state.clone() };
                     remote.set_working_state(branch, &state, &settled)?;
                     // The model is in sync, but records written since may not be.
-                    let advanced = remote.advance_records(self.narration)?;
+                    let advanced = self.bring_in_records(remote);
                     let sent = remote.push_records()?;
                     return Ok(PushReport {
                         records_pushed: sent.pushed,
@@ -615,7 +627,7 @@ impl<'a> Syncer<'a> {
                 Some(theirs.revision.clone())
             }
         };
-        let records = remote.advance_records(self.narration)?;
+        let records = self.bring_in_records(remote);
         let pushed = remote.push(branch, &local, expected.as_ref()).map_err(|e| lost_race(e, pulled_serial))?;
         let pulled = Pulled { revision: pushed.revision, content: local.content.clone(), serial: ours_meta.serial };
         remote.set_working_state(branch, &state, &WorkingState { pulled: Some(pulled), ..WorkingState::default() })?;

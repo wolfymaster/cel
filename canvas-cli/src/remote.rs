@@ -241,6 +241,9 @@ pub fn push(repo: &Repo, owner: &str, out: &mut dyn Write) -> Result<u8, Error> 
             text.push_str(&format!("pushed {} layer record(s) too\n", report.records_pushed.len()));
         }
         text.push_str(&record_lines(&report.records));
+        if let Some(failed) = &report.records_failed {
+            text.push_str(&format!("layer records could not be brought in: {}\n", tame(failed)));
+        }
         for warning in &report.warnings {
             text.push_str(&format!("warning: {}\n", tame(warning)));
         }

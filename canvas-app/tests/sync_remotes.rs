@@ -1122,3 +1122,68 @@ fn test_pull_a_record_that_fails_is_reported_and_the_model_still_adopts() {
         );
     }
 }
+
+#[test]
+fn test_pull_a_failed_model_step_merges_no_records_and_the_next_pull_reports_them() {
+    for kind in git_kinds() {
+        let name = kind.name();
+        let (_world, a, b) = synced(kind);
+        a.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("a1", "a", 10)));
+        a.rename("api", "api by a");
+        a.sync().push(&a.main).expect("push");
+        b.sync().pull(&b.main, false).expect("pull");
+        b.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("b1", "b", 11)));
+        b.rename("db", "db by b");
+        b.sync().push(&b.main).expect("push");
+        a.peer.edit_draft("plan", |record| record.narration.annotations.push(annotation("a2", "a", 12)));
+
+        let ghost = branch("ghost");
+        let failed = a.sync().pull(&ghost, false);
+        assert!(matches!(failed, Err(Error::NoStoredModel { .. })), "{name}: {failed:?}");
+        let held = a.peer.draft("plan").expect("plan").narration.annotations;
+        assert!(held.iter().all(|note| note.id.as_str() != "b1"), "{name}: a failed pull merges nothing");
+
+        let pull = a.sync().pull(&a.main, false).expect("pull");
+        assert_eq!(pull.records.merged, ["drafts/plan"], "{name}: {pull:?}");
+        let merged = a.peer.draft("plan").expect("plan").narration.annotations;
+        assert!(merged.iter().any(|note| note.id.as_str() == "b1"), "{name}: b's annotation arrived");
+    }
+}
+
+#[test]
+fn test_remote_a_records_failure_never_fails_pull_push_or_fast_forward() {
+    let (world, a, b) = synced(WorldKind::Fake);
+    let remote = world.fake_remote();
+    a.rename("api", "api by a");
+    remote.fail_records(true);
+
+    let pushed = a.sync().push(&a.main).expect("a records failure does not fail the push");
+    assert_eq!(pushed.outcome, PushOutcome::Pushed);
+    assert!(pushed.records_failed.is_some(), "{pushed:?}");
+
+    let again = a.sync().push(&a.main).expect("an up-to-date push reports it too");
+    assert_eq!(again.outcome, PushOutcome::UpToDate);
+    assert!(again.records_failed.is_some(), "{again:?}");
+
+    let done = b.sync().fast_forward_all().expect("fast-forward");
+    assert_eq!(done.adopted, std::slice::from_ref(&b.main));
+    assert!(done.records_failed.is_some(), "{done:?}");
+
+    b.rename("db", "db by b");
+    let pull = b.sync().pull(&b.main, false).expect("pull");
+    assert!(pull.records_failed.is_some(), "{pull:?}");
+
+    remote.fail_records(false);
+    assert!(a.sync().push(&a.main).expect("push").records_failed.is_none());
+}
+
+#[test]
+fn test_remote_a_deletion_push_reports_the_deletion_and_a_records_failure() {
+    let (world, _a, b) = synced_on(WorldKind::Fake, "topic");
+    b.sync().delete(&b.main).expect("delete");
+    world.fake_remote().fail_records(true);
+
+    let pushed = b.sync().push(&b.main).expect("the deletion goes through");
+    assert_eq!(pushed.outcome, PushOutcome::Deleted);
+    assert!(pushed.records_failed.is_some(), "{pushed:?}");
+}
