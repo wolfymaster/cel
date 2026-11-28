@@ -711,3 +711,62 @@ fn test_the_help_of_the_store_commands_says_what_they_do_in_plain_words() {
         assert!(run.stdout.contains(expected), "{args:?}: {}", run.stdout);
     }
 }
+
+/// The `record.json` of the one layer record an export holds for `name`.
+fn exported_record(export: &Path, name: &str) -> PathBuf {
+    let versions: Vec<PathBuf> = fs::read_dir(export.join("layers").join(name))
+        .expect("layer dir")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    assert_eq!(versions.len(), 1, "{versions:?}");
+    versions[0].join("record.json")
+}
+
+#[test]
+fn test_export_and_import_keep_narration_and_refuse_a_narration_only_difference() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let project = in_repo_project();
+    let repo = Repo::open(project.path(), Services::system().expect("services")).expect("open");
+    let layers = canvas_app::GitLayerStore::new(repo.canvas_repo().clone());
+    let record = canvas_app::LayerStore::get(&layers, "idea").expect("get").expect("idea exists");
+    let narration = canvas_app::Narration {
+        description: Some(canvas_app::Description {
+            text: "Explains the idea.".to_owned(),
+            author: "agent".to_owned(),
+            updated_at: 1_700_000_001_000,
+            changes_digest: "xxh3:0000000000000000".to_owned(),
+        }),
+        annotations: Vec::new(),
+    };
+    canvas_app::LayerStore::put(&layers, LayerRecord { narration, ..record }).expect("narrate");
+
+    let first = parent.path().join("first");
+    assert_eq!(project.canvas(&["export", first.to_str().expect("utf8")]).code, 0);
+    let exported = fs::read_to_string(exported_record(&first, "idea")).expect("record");
+    assert!(exported.contains("\"version\": 2") && exported.contains("Explains the idea."), "{exported}");
+
+    let dev = Dev {
+        project: project.path().to_path_buf(),
+        home: tempfile::tempdir().expect("temp dir"),
+        spec: format!("local-dir:{}", parent.path().join("target").display()),
+        _keep: None,
+        _clone_parent: None,
+    };
+    dev.ok(&["import", first.to_str().expect("utf8")]);
+    let second = parent.path().join("second");
+    export_of(&dev, &second);
+    let kept = fs::read_to_string(exported_record(&second, "idea")).expect("record");
+    assert!(kept.contains("Explains the idea."), "narration survives the round trip: {kept}");
+    dev.ok(&["import", first.to_str().expect("utf8")]);
+
+    let record_file = exported_record(&first, "idea");
+    fs::write(&record_file, exported.replace("Explains the idea.", "Explains it differently.")).expect("edit");
+    let refused = dev.run(&["import", first.to_str().expect("utf8")]);
+    assert_eq!(refused.code, 1, "{}{}", refused.stdout, refused.stderr);
+    assert!(refused.stderr.contains("--replace") && refused.stderr.contains("idea"), "{}", refused.stderr);
+    dev.ok(&["import", "--replace", first.to_str().expect("utf8")]);
+    let third = parent.path().join("third");
+    export_of(&dev, &third);
+    let replaced = fs::read_to_string(exported_record(&third, "idea")).expect("record");
+    assert!(replaced.contains("Explains it differently."), "{replaced}");
+}

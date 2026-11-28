@@ -1209,3 +1209,63 @@ fn test_layer_info_summarizes_narration_without_reading_it() {
         (2, Some(AnnotationSeverity::Should), Some(true))
     );
 }
+
+#[test]
+fn test_load_read_only_layer_over_a_moved_branch_keeps_narration_and_stales_the_description() {
+    let h = harness();
+    let mut branch = h.app.base();
+    branch.nodes.insert(id("n1"), node("n1", "service", None, &[]));
+    h.app.load_read_only_layer("origin/feat", &branch, &LayerSeed::default()).expect("load");
+    h.app.set_layer_description("origin/feat", "Adds n1.", "mate").expect("describe");
+    let annotation = h.app.annotate("origin/feat", note(Anchor::Node(id("n1")), "t")).expect("annotate");
+    assert_eq!(h.app.layer("origin/feat").expect("layer").description_stale, Some(false));
+
+    branch.nodes.insert(id("n2"), node("n2", "service", None, &[]));
+    let info = h.app.load_read_only_layer("origin/feat", &branch, &LayerSeed::default()).expect("branch moved");
+    assert_eq!((info.change_count, info.description_stale, info.open_annotations), (2, Some(true), 1));
+    let view = h.app.narration("origin/feat").expect("read");
+    assert_eq!(view.annotations[0].annotation, annotation);
+    assert!(view.description.expect("description").stale);
+}
+
+#[test]
+fn test_two_apps_over_one_file_store_both_land_their_annotations() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let open = |seed: u8| {
+        let store = canvas_app::FileLayerStore::new(
+            dir.path().join("layers"),
+            &canvas_app::StoreConfig::default(),
+            canvas_app::Services::system().expect("services"),
+        );
+        let app = App::new(
+            Arc::new(store),
+            Arc::new(NeverMerged),
+            FakeClock::default(),
+            CountingEntropy(seed),
+            AppConfig::default(),
+        )
+        .expect("app");
+        app.set_base(base_model()).expect("base");
+        app
+    };
+    // Entropy is random in production; counting generators need distinct seeds to not collide.
+    let (first, second) = (open(0), open(100));
+    first.create_layer("l").expect("create");
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for (app, text) in [(&first, "from first"), (&second, "from second")] {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                app.annotate("l", note(Anchor::Layer, text)).expect("lands, retrying a lost race");
+            });
+        }
+    });
+    first.annotate("l", note(Anchor::Layer, "again from first")).expect("annotate");
+    second.annotate("l", note(Anchor::Layer, "again from second")).expect("annotate");
+    let texts: BTreeSet<String> =
+        open(200).narration("l").expect("read").annotations.into_iter().map(|a| a.annotation.text).collect();
+    let want: BTreeSet<String> =
+        ["from first", "from second", "again from first", "again from second"].into_iter().map(str::to_owned).collect();
+    assert_eq!(texts, want, "nothing lost");
+}

@@ -896,3 +896,46 @@ fn test_remove_branch_does_not_tombstone_a_draft_created_after_the_branch_layer_
     assert!(matches!(store.remove_branch("x"), Err(Error::LayerExists(_))));
     assert_eq!(store.get("x").expect("get"), Some(draft));
 }
+
+#[test]
+fn test_two_apps_over_one_git_store_both_land_their_annotations() {
+    use canvas_app::{Anchor, AnnotationKind, AnnotationSeverity, App, NeverMerged, NewAnnotation};
+
+    let repo = Repo::new();
+    // Entropy is random in production; counting generators need distinct seeds to not collide.
+    let open = |seed: u8| {
+        let app = App::new(
+            Arc::new(repo.store()),
+            Arc::new(NeverMerged),
+            FakeClock::default(),
+            CountingEntropy(seed),
+            AppConfig::default(),
+        )
+        .expect("app");
+        app.set_base(base_model()).expect("base");
+        app
+    };
+    let (first, second) = (open(0), open(100));
+    first.create_layer("l").expect("create");
+    let barrier = Barrier::new(2);
+    std::thread::scope(|scope| {
+        for (app, text) in [(&first, "from first"), (&second, "from second")] {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                let note = NewAnnotation {
+                    anchor: Anchor::Layer,
+                    kind: AnnotationKind::Note,
+                    severity: AnnotationSeverity::Info,
+                    text: text.to_owned(),
+                    author: "agent".to_owned(),
+                };
+                barrier.wait();
+                app.annotate("l", note).expect("lands, retrying a lost race");
+            });
+        }
+    });
+    let mut texts: Vec<String> =
+        open(200).narration("l").expect("read").annotations.into_iter().map(|a| a.annotation.text).collect();
+    texts.sort();
+    assert_eq!(texts, ["from first", "from second"]);
+}
