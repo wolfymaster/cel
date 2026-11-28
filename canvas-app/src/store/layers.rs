@@ -4,6 +4,8 @@ use std::sync::{Mutex, PoisonError, RwLock};
 use canvas_core::{Change, ChangeKind, Diff, Edge, Element, Id, LifecycleState, Node, Ref, Statechart};
 use serde::{Deserialize, Serialize};
 
+use xxhash_rust::xxh3::xxh3_64;
+
 use crate::error::Error;
 use crate::narration::{
     Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, Description, Narration,
@@ -426,6 +428,15 @@ fn narration_from_wire(
         changes_digest: d.changes_digest,
     });
     Ok(Narration { description, annotations: converted })
+}
+
+/// Identifies `changes` by hashing their canonical wire JSON (XXH3-64, fixed by its specification,
+/// so the digest is the same in every process and build). A description is stale once the layer's
+/// changes digest differently from when it was written. Not a security boundary.
+pub(crate) fn changes_digest(changes: &Diff) -> Result<String, Error> {
+    let wire: Vec<ChangeV1> = changes.iter().map(|(reference, change)| change_to_wire(reference, change)).collect();
+    let bytes = serde_json::to_vec(&wire).map_err(|e| canvas_core::Error::Encode(e.to_string()))?;
+    Ok(format!("xxh3:{:016x}", xxh3_64(&bytes)))
 }
 
 fn ref_to_wire(reference: &Ref) -> RefV1 {
@@ -1102,6 +1113,17 @@ mod tests {
             let result = record_from_files("feat/x", &json, None);
             assert!(matches!(result, Err(Error::CorruptRecord { .. })), "{why}: {result:?}");
         }
+    }
+
+    #[test]
+    fn test_changes_digest_follows_the_changes() {
+        let digest = changes_digest(&golden_record().changes).expect("digest");
+        assert_eq!(digest, changes_digest(&golden_record().changes).expect("digest"));
+        assert!(digest.starts_with("xxh3:") && digest.len() == 5 + 16, "{digest}");
+        let mut other = golden_record().changes;
+        other.remove(&Ref::Edge(id("e1")));
+        assert_ne!(digest, changes_digest(&other).expect("digest"));
+        assert_ne!(digest, changes_digest(&Diff::new()).expect("digest"));
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {

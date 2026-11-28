@@ -24,6 +24,7 @@ pub use discovery::{LayerBranch, LayerVerdict, layer_branches};
 pub use file_layers::FileLayerStore;
 pub use git_models::GitModelStore;
 pub use in_repo::InRepoStore;
+pub(crate) use layers::changes_digest;
 pub use layers::{
     GitLayerStore, InMemoryLayerStore, LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Pruned,
     validate_layer_name,
