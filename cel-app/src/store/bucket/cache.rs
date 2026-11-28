@@ -19,6 +19,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +30,7 @@ use crate::error::Error;
 use crate::fsutil::{CreateOutcome, io_error, layout_error, link_new, read_capped, write_atomic};
 use crate::store::branch_key::{decode_branch, encode_branch};
 use crate::store::working_state::{working_state_from_text, working_state_to_text};
-use crate::store::{BranchName, CelFiles, Revision, StateMeta, WorkingState};
+use crate::store::{BranchName, CelFiles, Revision, Services, StateMeta, WorkingState};
 
 const FETCHED_DIR: &str = "fetched";
 const OBJECTS_DIR: &str = "objects";
@@ -41,8 +42,11 @@ const POINTER_FILE_VERSION: u32 = 1;
 const DIR_MODE: u32 = 0o700;
 /// A working state or a pointer file is a few kilobytes at most; anything bigger is not ours.
 const MAX_SMALL_FILE_BYTES: u64 = 4 * 1024 * 1024;
-/// Generations of a working state kept besides the live one.
+/// Generations of a working state kept below the live one: a reader that listed the directory a
+/// moment ago still finds the generation it saw.
 const KEPT_GENERATIONS: u64 = 2;
+/// Staging files of `link_new` are `.<file>.tmp<pid>-<n>`.
+const STAGING_MARKER: &str = ".tmp";
 
 /// The text of a pointer as it sits in the bucket, and the ETag the server gave it.
 #[derive(Serialize, Deserialize)]
@@ -82,19 +86,23 @@ pub(super) struct Cache {
     store: String,
     limits: ModelLimits,
     max_object_bytes: u64,
+    staging_ttl: Duration,
     read_attempts: u32,
+    services: Services,
 }
 
 impl Cache {
     /// The cache under `root`, which nothing creates until the first write. `store` names the
-    /// bucket in errors.
-    pub(super) fn new(root: &Path, store: &str, config: &StoreConfig) -> Self {
+    /// bucket in errors; the clock of `services` ages staging files.
+    pub(super) fn new(root: &Path, store: &str, config: &StoreConfig, services: Services) -> Self {
         Self {
             root: root.to_path_buf(),
             store: store.to_owned(),
             limits: config.model_limits,
             max_object_bytes: config.object_store.max_object_bytes,
+            staging_ttl: config.object_store.staging_ttl,
             read_attempts: config.read_attempts,
+            services,
         }
     }
 
@@ -284,37 +292,78 @@ impl Cache {
         expected: &WorkingState,
         state: &WorkingState,
     ) -> Result<(), Error> {
-        let changed = || Error::WorkingStateChanged { branch: branch.to_string() };
         let (generation, held) = self.latest_state(branch)?;
-        if held != *expected {
+        self.swap_from(branch, generation, &held, expected, state)
+    }
+
+    /// The swap of `swap_working_state` given the generation `held` was read at. A generation
+    /// number that was pruned meanwhile is free again, so after creating `generation + 1` the
+    /// directory is looked at once more: if a higher generation exists, this one was created
+    /// behind the live state, where nobody reads it, and it is removed instead of reported saved.
+    fn swap_from(
+        &self,
+        branch: &BranchName,
+        generation: u64,
+        held: &WorkingState,
+        expected: &WorkingState,
+        state: &WorkingState,
+    ) -> Result<(), Error> {
+        let changed = || Error::WorkingStateChanged { branch: branch.to_string() };
+        if held != expected {
             return Err(changed());
         }
         let text = working_state_to_text(branch, state)?;
-        let next =
-            generation.checked_add(1).ok_or_else(|| layout_error(&self.work_dir(branch), "generation overflows"))?;
-        if link_new(&Self::generation_path(&self.work_dir(branch), next), text.as_bytes())?
-            == CreateOutcome::AlreadyExists
-        {
+        let dir = self.work_dir(branch);
+        let next = generation.checked_add(1).ok_or_else(|| layout_error(&dir, "generation overflows"))?;
+        Self::ensure_dir(&dir)?;
+        let path = Self::generation_path(&dir, next);
+        if link_new(&path, text.as_bytes())? == CreateOutcome::AlreadyExists {
             return Err(changed());
         }
-        self.prune_generations(branch, next);
+        if Self::latest_generation(&dir)?.is_some_and(|latest| latest > next) {
+            fs::remove_file(&path).map_err(io_error(&path))?;
+            return Err(changed());
+        }
+        self.prune(&dir, next);
         Ok(())
     }
 
-    fn prune_generations(&self, branch: &BranchName, live: u64) {
-        let dir = self.work_dir(branch);
-        let Ok(entries) = fs::read_dir(&dir) else {
+    /// Removes generations more than `KEPT_GENERATIONS` below `live`, and staging files a crash
+    /// left behind. Best effort: what stays costs a few bytes and the next save removes it, and
+    /// nothing reads a generation that is not the highest.
+    fn prune(&self, dir: &Path, live: u64) {
+        let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
+        let now_ms = self.services.now_millis();
         for entry in entries.flatten() {
-            let generation =
-                entry.file_name().to_str().and_then(|name| name.strip_suffix(JSON_SUFFIX)?.parse::<u64>().ok());
-            if generation.is_some_and(|generation| generation.saturating_add(KEPT_GENERATIONS) <= live) {
-                // Best effort: an old generation that stays costs a few bytes, and the next save
-                // removes it. Nothing reads one that is not the highest.
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let old_generation = name
+                .strip_suffix(JSON_SUFFIX)
+                .and_then(|number| number.parse::<u64>().ok())
+                .is_some_and(|generation| generation.saturating_add(KEPT_GENERATIONS) < live);
+            if old_generation || self.is_abandoned_staging(name, &entry, now_ms) {
                 let _ = fs::remove_file(entry.path());
             }
         }
+    }
+
+    /// Whether `name` is a staging file of `link_new` untouched for `staging_ttl`: one that old
+    /// belongs to a writer that died, not to one still between creating and linking it.
+    fn is_abandoned_staging(&self, name: &str, entry: &fs::DirEntry, now_ms: u64) -> bool {
+        if !name.starts_with('.') || !name.contains(STAGING_MARKER) {
+            return false;
+        }
+        let modified_ms = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(now_ms, |age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX));
+        u128::from(now_ms.saturating_sub(modified_ms)) >= self.staging_ttl.as_millis()
     }
 }
 
@@ -325,7 +374,7 @@ mod tests {
 
     fn cache() -> (tempfile::TempDir, Cache) {
         let dir = tempfile::tempdir().unwrap();
-        let cache = Cache::new(dir.path(), "s3://b/p", &StoreConfig::default());
+        let cache = Cache::new(dir.path(), "s3://b/p", &StoreConfig::default(), Services::system().unwrap());
         (dir, cache)
     }
 
@@ -445,5 +494,52 @@ mod tests {
         let kept = fs::read_dir(dir.path().join("work/main")).unwrap().count();
         assert!(kept <= 3, "{kept} generations kept");
         assert_eq!(cache.working_state(&main()).unwrap(), held);
+    }
+
+    #[test]
+    fn test_cache_working_state_swap_over_a_pruned_generation_is_refused() {
+        let (dir, cache) = cache();
+        let mut held = WorkingState::default();
+        for round in 0..4 {
+            let next = WorkingState { tombstone: round % 2 == 0, ..WorkingState::default() };
+            let next = if next == held { WorkingState { tombstone: !next.tombstone, ..next } } else { next };
+            cache.swap_working_state(&main(), &held, &next).unwrap();
+            held = next;
+        }
+        let work = dir.path().join("work/main");
+        assert!(!work.join("1.json").exists(), "generation 1 was pruned");
+
+        let late = WorkingState { tombstone: true, conflicts: conflicted().conflicts, pulled: None };
+        let refused = cache.swap_from(&main(), 0, &WorkingState::default(), &WorkingState::default(), &late);
+        assert!(matches!(refused, Err(Error::WorkingStateChanged { .. })), "{refused:?}");
+        assert!(!work.join("1.json").exists(), "the stale write left nothing behind");
+        assert_eq!(cache.working_state(&main()).unwrap(), held);
+    }
+
+    #[test]
+    fn test_cache_working_state_directories_are_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, cache) = cache();
+        cache.swap_working_state(&main(), &WorkingState::default(), &conflicted()).unwrap();
+        for sub in ["work", "work/main"] {
+            let mode = fs::metadata(dir.path().join(sub)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, DIR_MODE, "{sub}");
+        }
+    }
+
+    #[test]
+    fn test_cache_working_state_save_sweeps_old_staging_files_only() {
+        let (dir, cache) = cache();
+        let work = dir.path().join("work/main");
+        fs::create_dir_all(&work).unwrap();
+        let abandoned = work.join(".1.json.tmp999-0");
+        let in_flight = work.join(".1.json.tmp998-0");
+        for path in [&abandoned, &in_flight] {
+            fs::write(path, "half").unwrap();
+        }
+        fs::File::options().write(true).open(&abandoned).unwrap().set_modified(UNIX_EPOCH).unwrap();
+        cache.swap_working_state(&main(), &WorkingState::default(), &conflicted()).unwrap();
+        assert!(!abandoned.exists(), "a staging file from long ago is removed");
+        assert!(in_flight.exists(), "a recent one may belong to a writer still at work");
     }
 }

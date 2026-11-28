@@ -118,7 +118,7 @@ impl BucketStore {
             reason: "the working copy directory is not valid UTF-8",
         })?;
         let local = LocalDirStore::new(project, local_dir, config.clone(), services.clone())?;
-        let cache = Cache::new(working_copy, &label, &config);
+        let cache = Cache::new(working_copy, &label, &config, services.clone());
         Ok(Self {
             location: location.to_owned(),
             label,

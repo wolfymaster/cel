@@ -38,6 +38,8 @@ const DEFAULT_OBJECT_RETRY_BASE: Duration = Duration::from_millis(200);
 const DEFAULT_OBJECT_RETRY_CAP: Duration = Duration::from_secs(5);
 /// Largest single object (state, lock, record or model file) a read accepts: they are small JSON.
 const DEFAULT_OBJECT_MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// Far longer than writing one small file takes, so a staging file this old was left by a crash.
+const DEFAULT_OBJECT_STAGING_TTL: Duration = Duration::from_secs(3600);
 /// A fetch over a slow link may take a while, but one that takes this long is stuck.
 const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Short enough that a write shows on the page well within a second, long enough that stat-ing a
@@ -279,6 +281,9 @@ pub struct ObjectStoreConfig {
     pub retry_cap: Duration,
     /// Largest object a read accepts; a bigger one is refused before its body is read.
     pub max_object_bytes: u64,
+    /// How old a half-written staging file in the working state's directory must be before a save
+    /// removes it as left behind by a crash.
+    pub staging_ttl: Duration,
 }
 
 impl Default for ObjectStoreConfig {
@@ -290,6 +295,7 @@ impl Default for ObjectStoreConfig {
             retry_base: DEFAULT_OBJECT_RETRY_BASE,
             retry_cap: DEFAULT_OBJECT_RETRY_CAP,
             max_object_bytes: DEFAULT_OBJECT_MAX_BYTES,
+            staging_ttl: DEFAULT_OBJECT_STAGING_TTL,
         }
     }
 }
