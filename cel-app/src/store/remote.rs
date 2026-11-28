@@ -37,6 +37,9 @@ pub enum DivergedReason {
     RemovedOnOneSide,
     /// A version of the record could not be read; carries what the read said.
     Unreadable(String),
+    /// A branch layer of this store holds the name of a draft that exists only on the remote, so
+    /// the draft cannot be brought in.
+    NameTaken,
     /// The repository could not answer for the record; carries what it said. The record is left as
     /// it is and the next advance tries again.
     Failed(String),
@@ -48,6 +51,7 @@ impl fmt::Display for DivergedReason {
             Self::Unmergeable(reason) => reason.fmt(f),
             Self::RemovedOnOneSide => f.write_str("one side removed the layer"),
             Self::Unreadable(reason) => write!(f, "a version could not be read: {reason}"),
+            Self::NameTaken => f.write_str("a branch layer here has the name of the remote's draft"),
             Self::Failed(reason) => write!(f, "the repository failed on it: {reason}"),
         }
     }
@@ -66,6 +70,9 @@ pub struct Fetched {
     /// pointer, a missing or oversize object), each with why. Their previously fetched copy, if
     /// any, is still served; the other branches were fetched.
     pub branches_failed: Vec<(BranchName, String)>,
+    /// Records (`layers/<name>` or `drafts/<name>`) whose newest version could not be fetched,
+    /// each with why. The copy fetched before is still served; the other records were fetched.
+    pub records_failed: Vec<(String, String)>,
 }
 
 /// Something a merge of record `record` decided that a person may want to know.

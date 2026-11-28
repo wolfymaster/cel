@@ -6,6 +6,7 @@
 //! <root>/fetched/pointers/<branch>.json    the pointer a branch had when last seen: its bytes and real ETag
 //! <root>/work/<branch>/<generation>.json   the working state of a branch, one file per change
 //! <root>/fetched/records/<kind>/<layer>/v<n>   the newest version of a layer record the bucket had, as received
+//! <root>/fetched/records/<kind>/<layer>/v<n>.refused   why that version was not kept, in place of the text
 //! <root>/records/<kind>/<layer>.json        what a layer record last matched in the bucket
 //! ```
 //!
@@ -43,6 +44,7 @@ const POINTERS_DIR: &str = "pointers";
 const WORK_DIR: &str = "work";
 const RECORDS_DIR: &str = "records";
 const VERSION_PREFIX: &str = "v";
+const REFUSED_SUFFIX: &str = ".refused";
 const MARK_FILE_VERSION: u32 = 1;
 const MARK_SCHEMA: &str = "cel.record-mark";
 /// A mark holds one record version as an escaped JSON string, which can take several times the
@@ -93,12 +95,27 @@ struct MarkWire {
     version: u32,
 }
 
-/// The newest version of a record that a fetch brought in, as the bucket sent it. It is untrusted
-/// text: the reader decides whether it is a record.
+/// What a fetch kept of one version of a record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum FetchedBody {
+    /// The text as the bucket sent it. It is untrusted: the reader decides whether it is a record.
+    Text(String),
+    /// The bucket sent something this client does not keep (too large, not UTF-8); carries why.
+    Refused(String),
+}
+
+/// The newest version of a record that a fetch brought in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FetchedRecord {
     pub(super) version: u64,
-    pub(super) text: String,
+    pub(super) body: FetchedBody,
+}
+
+/// A version of a fetched record on disk.
+struct VersionFile {
+    version: u64,
+    path: PathBuf,
+    refused: bool,
 }
 
 /// What a branch's pointer was when the cache last saw it.
@@ -125,6 +142,7 @@ impl CachedPointer {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Cache {
     root: PathBuf,
     store: String,
@@ -295,33 +313,43 @@ impl Cache {
         Ok(Some(files))
     }
 
-    /// Keeps `text` as version `version` of the fetched record, and forgets the versions below it.
+    /// Keeps `body` as version `version` of the fetched record, in place of every other version
+    /// held, higher ones included: a record the bucket lost and got again restarts its numbering.
+    /// The others go first, so a crash leaves no copy rather than a stale one that reads as newest.
     pub(super) fn put_fetched_record(
         &self,
         kind: RecordKind,
         layer: &str,
         version: u64,
-        text: &str,
+        body: &FetchedBody,
     ) -> Result<(), Error> {
         let dir = self.fetched_record_dir(kind, layer);
         Self::ensure_dir(&dir)?;
-        write_atomic(&dir.join(format!("{VERSION_PREFIX}{version}")), text.as_bytes())?;
-        for (older, path) in Self::record_versions(&dir)? {
-            if older < version {
-                // Best effort: a version that stays is never read, since readers take the highest.
-                let _ = fs::remove_file(path);
+        for held in Self::record_versions(&dir)? {
+            match fs::remove_file(&held.path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(io_error(&held.path)(e)),
             }
         }
-        Ok(())
+        let (suffix, bytes) = match body {
+            FetchedBody::Text(text) => ("", text.as_bytes()),
+            FetchedBody::Refused(reason) => (REFUSED_SUFFIX, reason.as_bytes()),
+        };
+        write_atomic(&dir.join(format!("{VERSION_PREFIX}{version}{suffix}")), bytes)
     }
 
     /// The newest fetched version of a record; `None` when none was fetched.
     pub(super) fn fetched_record(&self, kind: RecordKind, layer: &str) -> Result<Option<FetchedRecord>, Error> {
         let dir = self.fetched_record_dir(kind, layer);
-        let Some((version, path)) = Self::record_versions(&dir)?.into_iter().max_by_key(|(version, _)| *version) else {
+        let Some(newest) = Self::record_versions(&dir)?.into_iter().max_by_key(|file| file.version) else {
             return Ok(None);
         };
-        Ok(read_capped(&path, self.max_object_bytes)?.map(|text| FetchedRecord { version, text }))
+        let Some(text) = read_capped(&newest.path, self.max_object_bytes)? else {
+            return Ok(None);
+        };
+        let body = if newest.refused { FetchedBody::Refused(text) } else { FetchedBody::Text(text) };
+        Ok(Some(FetchedRecord { version: newest.version, body }))
     }
 
     /// Forgets every fetched version of a record.
@@ -344,18 +372,26 @@ impl Cache {
                 let Ok(layer) = decode_name(&encoded) else {
                     continue;
                 };
-                let newest = Self::record_versions(&dir.join(&encoded))?.into_iter().map(|(version, _)| version).max();
+                let newest = Self::record_versions(&dir.join(&encoded))?.into_iter().map(|file| file.version).max();
                 found.extend(newest.map(|version| (kind, layer, version)));
             }
         }
         Ok(found)
     }
 
-    fn record_versions(dir: &Path) -> Result<Vec<(u64, PathBuf)>, Error> {
+    fn record_versions(dir: &Path) -> Result<Vec<VersionFile>, Error> {
         let mut found = Vec::new();
         for name in Self::entry_names(dir)? {
-            let version = name.strip_prefix(VERSION_PREFIX).and_then(|number| number.parse::<u64>().ok());
-            found.extend(version.map(|version| (version, dir.join(&name))));
+            let Some(rest) = name.strip_prefix(VERSION_PREFIX) else {
+                continue;
+            };
+            let (number, refused) = match rest.strip_suffix(REFUSED_SUFFIX) {
+                Some(number) => (number, true),
+                None => (rest, false),
+            };
+            if let Ok(version) = number.parse::<u64>() {
+                found.push(VersionFile { version, path: dir.join(&name), refused });
+            }
         }
         Ok(found)
     }

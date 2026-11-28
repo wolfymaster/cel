@@ -13,7 +13,7 @@
 //! ```
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use super::cache::{Cache, CachedPointer};
@@ -92,7 +92,6 @@ pub struct BucketStore {
     location: String,
     label: String,
     parsed: S3Location,
-    working_copy: PathBuf,
     client: OnceLock<Bucket>,
     pub(super) local: LocalDirStore,
     pub(super) cache: Cache,
@@ -128,7 +127,6 @@ impl BucketStore {
             location: location.to_owned(),
             label,
             parsed,
-            working_copy: working_copy.to_path_buf(),
             client: OnceLock::new(),
             local,
             cache,
@@ -364,8 +362,7 @@ impl ModelStore for BucketStore {
     }
 
     fn layer_store(&self) -> Result<Arc<dyn LayerStore>, Error> {
-        let cache = Cache::new(&self.working_copy, &self.label, &self.config, self.services.clone());
-        Ok(Arc::new(BucketLayerStore::new(self.local.layer_store()?, cache)))
+        Ok(Arc::new(BucketLayerStore::new(self.local.layer_store()?, self.cache.clone())))
     }
 
     fn remote(&self) -> Option<&dyn RemoteState> {
@@ -406,8 +403,8 @@ impl RemoteState for BucketStore {
                 self.cache.drop_pointer(&branch)?;
             }
         }
-        let records_moved = self.fetch_records()?;
-        Ok(Fetched { records_moved, branches_failed })
+        let records = self.fetch_records()?;
+        Ok(Fetched { records_moved: records.moved, branches_failed, records_failed: records.failed })
     }
 
     fn read_remote(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error> {

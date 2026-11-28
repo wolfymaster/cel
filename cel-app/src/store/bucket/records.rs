@@ -36,7 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::cache::{Cache, Mark};
+use super::cache::{Cache, FetchedBody, Mark};
 use super::client::BucketCreate;
 use super::store::{BucketStore, object_key};
 use super::wire::{Digest, RecordBody, RecordKind};
@@ -129,8 +129,12 @@ pub(super) fn read_fetched(cache: &Cache, kind: RecordKind, layer: &str) -> Resu
         return Ok(None);
     };
     let version = fetched.version;
-    Ok(Some(match decode(cache, kind, layer, &fetched.text) {
-        Ok(Some(record)) => Remote::Live(LiveRemote { version, record: Box::new(record), text: fetched.text }),
+    let text = match fetched.body {
+        FetchedBody::Text(text) => text,
+        FetchedBody::Refused(reason) => return Ok(Some(Remote::Unreadable { version, reason })),
+    };
+    Ok(Some(match decode(cache, kind, layer, &text) {
+        Ok(Some(record)) => Remote::Live(LiveRemote { version, record: Box::new(record), text }),
         Ok(None) => Remote::Gone { version },
         Err(reason) => Remote::Unreadable { version, reason },
     }))
@@ -143,15 +147,20 @@ struct Entry {
     local: Option<LayerRecord>,
     mark: Option<Mark>,
     remote: Option<Remote>,
+    /// Why one of the three could not be read. Such a record is neither sent, nor settled, nor
+    /// advanced: a side that cannot be read is not a side that is missing.
+    unreadable: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Standing {
     /// Nothing to send and nothing to bring in here; a remote-only record is `Settled` too.
     Settled,
     Ahead,
     Behind,
     Diverged,
+    /// Something about the record could not be read; carries what.
+    Unreadable(String),
 }
 
 impl Entry {
@@ -171,18 +180,26 @@ impl Entry {
             && self.mark.as_ref().is_some_and(|mark| mark.base.is_some())
     }
 
+    /// Where the record stands. The bucket counts as moved when its version is any other than the
+    /// marked one, lower included: a record the bucket lost and got again restarts below it.
     fn standing(&self) -> Standing {
-        let remote_version = self.remote_version();
+        if let Some(reason) = &self.unreadable {
+            return Standing::Unreadable(reason.clone());
+        }
         if self.removed_here() {
             let seen = self.mark.as_ref().map_or(0, |mark| mark.matched_remote);
             return match &self.remote {
                 None | Some(Remote::Gone { .. }) => Standing::Settled,
-                Some(remote) if remote.version() <= seen => Standing::Ahead,
+                Some(remote) if remote.version() == seen => Standing::Ahead,
                 Some(_) => Standing::Diverged,
             };
         }
         let Some(local) = &self.local else {
-            return Standing::Settled;
+            // A version nobody here can read is news that a person has to look at.
+            return match self.remote {
+                Some(Remote::Unreadable { .. }) => Standing::Diverged,
+                _ => Standing::Settled,
+            };
         };
         let Some(mark) = &self.mark else {
             return match &self.remote {
@@ -192,9 +209,9 @@ impl Entry {
         };
         let changed = local.version != mark.matched_local;
         if self.remote.is_none() {
-            return if changed { Standing::Ahead } else { Standing::Behind };
+            return if changed { Standing::Ahead } else { Standing::Settled };
         }
-        match (changed, remote_version > mark.matched_remote) {
+        match (changed, self.remote_version() != mark.matched_remote) {
             (false, false) => Standing::Settled,
             (true, false) => Standing::Ahead,
             (false, true) => Standing::Behind,
@@ -227,35 +244,66 @@ fn put_local(layers: &dyn LayerStore, based_on: u64, record: &LayerRecord) -> Re
     }
 }
 
+/// What a fetch of the records found.
+pub(super) struct RecordsFetch {
+    /// Records held only as fetched copies whose copy changed, as reports name them.
+    pub(super) moved: Vec<String>,
+    /// Records whose newest version could not be fetched, each with why; the copy held before is
+    /// still the one served.
+    pub(super) failed: Vec<(String, String)>,
+}
+
+/// Removes the local record if it still is the one `seen`. `false` when it moved.
+fn remove_local(layers: &dyn LayerStore, seen: &LayerRecord) -> Result<bool, Error> {
+    match layers.remove_seen(seen) {
+        Ok(_) => Ok(true),
+        Err(Error::UnknownLayer(_) | Error::StaleVersion { .. } | Error::LayerExists(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 impl BucketStore {
-    /// Every record any of the local store, the fetched cache and the marks knows, sorted.
+    /// Every record any of the local store, the fetched cache and the marks knows, sorted. A
+    /// record one of them cannot read is an entry that says why.
     fn record_entries(&self, layers: &dyn LayerStore) -> Result<Vec<Entry>, Error> {
+        let listing = layers.list()?;
         let mut locals: BTreeMap<(RecordKind, String), LayerRecord> = BTreeMap::new();
-        for record in layers.list()?.records {
+        for record in listing.records {
             locals.insert((RecordKind::of(record.origin), record.name.clone()), record);
         }
+        // The local store names a record it could not read by its directory, which is the layer's
+        // encoded name; its origin is unknown, so the damage counts under both kinds.
+        let damaged: BTreeMap<String, String> = listing
+            .unreadable
+            .iter()
+            .filter_map(|(encoded, why)| Some((decode_name(encoded).ok()?, why.to_string())))
+            .collect();
         let mut keys: BTreeSet<(RecordKind, String)> = locals.keys().cloned().collect();
         keys.extend(self.cache.marks()?);
         keys.extend(self.cache.fetched_records()?.into_iter().map(|(kind, layer, _)| (kind, layer)));
         let mut entries = Vec::with_capacity(keys.len());
         for (kind, layer) in keys {
-            entries.push(Entry {
-                local: locals.remove(&(kind, layer.clone())),
-                mark: self.cache.mark(kind, &layer)?,
-                remote: read_fetched(&self.cache, kind, &layer)?,
-                kind,
-                layer,
+            let mut unreadable = damaged.get(&layer).map(|why| format!("the local record could not be read: {why}"));
+            let mark = self.cache.mark(kind, &layer).unwrap_or_else(|e| {
+                unreadable.get_or_insert(format!("its mark could not be read: {e}"));
+                None
             });
+            let remote = read_fetched(&self.cache, kind, &layer).unwrap_or_else(|e| {
+                unreadable.get_or_insert(format!("its fetched copy could not be read: {e}"));
+                None
+            });
+            entries.push(Entry { local: locals.remove(&(kind, layer.clone())), mark, remote, unreadable, kind, layer });
         }
         Ok(entries)
     }
 
     /// Brings the cache of the bucket's records up to date: the newest version of each record
-    /// whose newest version changed, and forgets the records the bucket no longer has. Returns the
-    /// records held only as fetched copies whose copy changed. A version that is not a record, or
-    /// is too large, is kept as text that reads as unreadable, so one bad record never stops the
-    /// others.
-    pub(super) fn fetch_records(&self) -> Result<Vec<String>, Error> {
+    /// whose newest version changed, and forgets the records the bucket no longer has. A record
+    /// the bucket dropped that this side did not change since is removed here too. A version that
+    /// is not a record, or is too large, is kept as a refusal that reads as unreadable, so one bad
+    /// record never stops the others. A record whose version cannot be fetched keeps the copy held
+    /// and is reported in `RecordsFetch::failed`; only the listing fails the whole fetch.
+    pub(super) fn fetch_records(&self) -> Result<RecordsFetch, Error> {
         let mut newest: BTreeMap<(RecordKind, String), u64> = BTreeMap::new();
         for entry in self.bucket()?.list(RECORDS_DIR)? {
             if let Some((kind, layer, version)) = parse_record_key(&entry.key) {
@@ -266,28 +314,25 @@ impl BucketStore {
         let held: BTreeMap<(RecordKind, String), u64> =
             self.cache.fetched_records()?.into_iter().map(|(kind, layer, version)| ((kind, layer), version)).collect();
         let mut changed = Vec::new();
+        let mut failed = Vec::new();
         for ((kind, layer), version) in &newest {
             if held.get(&(*kind, layer.clone())) == Some(version) {
                 continue;
             }
-            let key = record_key(*kind, layer, *version);
-            let text = match self.bucket()?.get(&key) {
-                Ok(Some(got)) => String::from_utf8(got.bytes).unwrap_or_default(),
-                Ok(None) => {
-                    self.cache.drop_fetched_record(*kind, layer)?;
-                    continue;
+            match self.fetch_version(*kind, layer, *version) {
+                Ok(Some(body)) => {
+                    self.cache.put_fetched_record(*kind, layer, *version, &body)?;
+                    changed.push((*kind, layer.clone()));
                 }
-                Err(Error::ObjectTooLarge { .. }) => String::new(),
-                Err(e) => return Err(e),
-            };
-            self.cache.put_fetched_record(*kind, layer, *version, &text)?;
-            self.fetch_spec_of(&text)?;
-            changed.push((*kind, layer.clone()));
-        }
-        for (kind, layer) in held.keys().filter(|key| !newest.contains_key(*key)) {
-            self.cache.drop_fetched_record(*kind, layer)?;
+                Ok(None) => {}
+                Err(e) => failed.push((kind.record_name(layer), e.to_string())),
+            }
         }
         let layers = self.local.layer_store()?;
+        for (kind, layer) in held.keys().filter(|key| !newest.contains_key(*key)) {
+            self.cache.drop_fetched_record(*kind, layer)?;
+            self.drop_unchanged_local(layers.as_ref(), *kind, layer)?;
+        }
         let local: BTreeSet<(RecordKind, String)> =
             layers.list()?.records.into_iter().map(|record| (RecordKind::of(record.origin), record.name)).collect();
         let mut moved: Vec<String> = changed
@@ -296,7 +341,42 @@ impl BucketStore {
             .map(|(kind, layer)| kind.record_name(&layer))
             .collect();
         moved.sort();
-        Ok(moved)
+        failed.sort();
+        Ok(RecordsFetch { moved, failed })
+    }
+
+    /// What the bucket holds as version `version` of a record, with the spec it names fetched
+    /// first, so a copy that is kept never lacks its spec. `None` when the version is gone since
+    /// the listing. A spec the bucket refuses leaves the version unreadable, not the fetch failed.
+    fn fetch_version(&self, kind: RecordKind, layer: &str, version: u64) -> Result<Option<FetchedBody>, Error> {
+        let got = match self.bucket()?.get(&record_key(kind, layer, version)) {
+            Ok(Some(got)) => got,
+            Ok(None) => return Ok(None),
+            Err(e @ Error::ObjectTooLarge { .. }) => return Ok(Some(FetchedBody::Refused(e.to_string()))),
+            Err(e) => return Err(e),
+        };
+        let Ok(text) = String::from_utf8(got.bytes) else {
+            return Ok(Some(FetchedBody::Refused("the version is not valid UTF-8".to_owned())));
+        };
+        self.fetch_spec_of(&text)?;
+        Ok(Some(FetchedBody::Text(text)))
+    }
+
+    /// A record the bucket dropped is not sent back when this side did not change it since it
+    /// last matched; one this side changed is news and goes back as a new record. A mark that
+    /// cannot be read leaves the record alone: its standing reports it.
+    fn drop_unchanged_local(&self, layers: &dyn LayerStore, kind: RecordKind, layer: &str) -> Result<(), Error> {
+        let Ok(Some(mark)) = self.cache.mark(kind, layer) else {
+            return Ok(());
+        };
+        let Ok(Some(local)) = layers.get(layer) else {
+            return Ok(());
+        };
+        let unchanged = mark.base.is_some() && local.version == mark.matched_local;
+        if RecordKind::of(local.origin) == kind && unchanged && remove_local(layers, &local)? {
+            self.cache.drop_mark(kind, layer)?;
+        }
+        Ok(())
     }
 
     /// Makes sure the cache has the spec object a record version names, if it names one the
@@ -318,7 +398,7 @@ impl BucketStore {
             match entry.standing() {
                 Standing::Ahead => standing.ahead.push(entry.name()),
                 Standing::Behind => standing.behind.push(entry.name()),
-                Standing::Diverged => standing.diverged.push(entry.name()),
+                Standing::Diverged | Standing::Unreadable(_) => standing.diverged.push(entry.name()),
                 Standing::Settled => {}
             }
         }
@@ -340,29 +420,39 @@ impl BucketStore {
                 return receipt;
             }
         };
-        for entry in entries.iter().filter(|entry| entry.standing() == Standing::Ahead) {
-            match self.send_record(entry) {
-                Ok(true) => receipt.pushed.push(entry.name()),
-                Ok(false) => receipt
-                    .warnings
-                    .push(format!("another writer sent {} first; the next fetch brings it in", entry.name())),
-                Err(e) => receipt.warnings.push(format!("{} was not sent: {e}", entry.name())),
+        for entry in &entries {
+            match entry.standing() {
+                Standing::Ahead => match self.send_record(entry) {
+                    Ok(true) => receipt.pushed.push(entry.name()),
+                    Ok(false) => receipt
+                        .warnings
+                        .push(format!("another writer sent {} first; the next fetch brings it in", entry.name())),
+                    Err(e) => receipt.warnings.push(format!("{} was not sent: {e}", entry.name())),
+                },
+                Standing::Unreadable(reason) => {
+                    receipt.warnings.push(format!("{} was not sent: {reason}", entry.name()));
+                }
+                Standing::Settled | Standing::Behind | Standing::Diverged => {}
             }
         }
         receipt.pushed.sort();
         receipt
     }
 
-    /// Creates the next version of `entry` in the bucket. `false` when another writer created it.
+    /// Creates the next version of `entry` in the bucket: one above the highest version the bucket
+    /// or the mark has seen, so versions never go backwards even when the bucket lost the record.
+    /// `false` when another writer created it.
     fn send_record(&self, entry: &Entry) -> Result<bool, Error> {
-        let next = entry.remote_version().checked_add(1).ok_or_else(|| {
-            self.corrupt(&record_key(entry.kind, &entry.layer, u64::MAX), "has a version that cannot be followed")
+        let seen = entry.remote_version().max(entry.mark.as_ref().map_or(0, |mark| mark.matched_remote));
+        let next = seen.checked_add(1).ok_or_else(|| {
+            self.corrupt(&record_key(entry.kind, &entry.layer, seen), "has a version that cannot be followed")
         })?;
         let key = record_key(entry.kind, &entry.layer, next);
         let (text, matched_local) = match &entry.local {
             Some(local) => {
                 let spec = local.spec.as_ref().map(|text| (Digest::of(text.as_bytes()), text));
-                let json = record_to_json(local)?;
+                // The local counter means nothing to another store, so the body leaves it out.
+                let json = record_to_json(&LayerRecord { version: 0, ..local.clone() })?;
                 let text =
                     self.encoded(&key, RecordBody::encode_live(&json, spec.as_ref().map(|(digest, _)| digest)))?;
                 if let Some((digest, spec_text)) = &spec {
@@ -374,10 +464,14 @@ impl BucketStore {
             }
             None => (self.encoded(&key, RecordBody::encode_removed())?, 0),
         };
-        if self.bucket()?.create(&key, text.as_bytes())? == BucketCreate::AlreadyExists {
+        // A version holding exactly our text is our own write that landed before a crash or a lost
+        // answer cut the push short.
+        if self.bucket()?.create(&key, text.as_bytes())? == BucketCreate::AlreadyExists
+            && self.bucket()?.landed(&key, text.as_bytes())?.is_none()
+        {
             return Ok(false);
         }
-        self.cache.put_fetched_record(entry.kind, &entry.layer, next, &text)?;
+        self.cache.put_fetched_record(entry.kind, &entry.layer, next, &FetchedBody::Text(text.clone()))?;
         let base = entry.local.is_some().then_some(text);
         self.cache.put_mark(entry.kind, &entry.layer, &Mark { base, matched_local, matched_remote: next })?;
         Ok(true)
@@ -409,6 +503,10 @@ impl BucketStore {
             Standing::Settled => self.settle_record(layers, entry, done),
             Standing::Behind => self.fast_forward_record(layers, entry, done),
             Standing::Diverged => self.reconcile_record(layers, entry, limits, done),
+            Standing::Unreadable(reason) => {
+                done.diverged.push((entry.name(), DivergedReason::Unreadable(reason)));
+                Ok(())
+            }
         }
     }
 
@@ -421,8 +519,19 @@ impl BucketStore {
         }
         match (&entry.remote, entry.removed_here()) {
             (Some(Remote::Live(live)), false) if kind == RecordKind::Draft => {
-                let Some(stored) = put_local(layers, 0, &live.record)? else {
-                    return Ok(());
+                let stored = match put_local(layers, 0, &live.record) {
+                    Ok(Some(stored)) => stored,
+                    Ok(None) => return Ok(()),
+                    Err(Error::LayerExists(_)) => {
+                        // A draft of the same name written meanwhile is merged by the next advance;
+                        // a branch layer holding the name never is.
+                        let held = layers.get(layer)?;
+                        if held.is_some_and(|held| held.origin != kind.origin()) {
+                            done.diverged.push((entry.name(), DivergedReason::NameTaken));
+                        }
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
                 };
                 let mark =
                     Mark { base: Some(live.text.clone()), matched_local: stored.version, matched_remote: live.version };
@@ -452,11 +561,11 @@ impl BucketStore {
         done: &mut RecordsAdvance,
     ) -> Result<(), Error> {
         let (kind, layer) = (entry.kind, entry.layer.as_str());
-        let Some(local) = &entry.local else {
+        let (Some(local), Some(remote)) = (&entry.local, &entry.remote) else {
             return Ok(());
         };
-        match &entry.remote {
-            Some(Remote::Live(live)) => {
+        match remote {
+            Remote::Live(live) => {
                 let Some(stored) = put_local(layers, local.version, &live.record)? else {
                     return Ok(());
                 };
@@ -465,36 +574,18 @@ impl BucketStore {
                 self.cache.put_mark(kind, layer, &mark)?;
                 done.advanced.push(entry.name());
             }
-            Some(Remote::Unreadable { reason, .. }) => {
+            Remote::Unreadable { reason, .. } => {
                 done.diverged.push((entry.name(), DivergedReason::Unreadable(reason.clone())));
             }
-            Some(Remote::Gone { version }) => {
-                if self.remove_local(layers, local)? {
+            Remote::Gone { version } => {
+                if remove_local(layers, local)? {
                     let mark = Mark { base: None, matched_local: 0, matched_remote: *version };
                     self.cache.put_mark(kind, layer, &mark)?;
                     done.advanced.push(entry.name());
                 }
             }
-            None => {
-                if self.remove_local(layers, local)? {
-                    self.cache.drop_mark(kind, layer)?;
-                    done.advanced.push(entry.name());
-                }
-            }
         }
         Ok(())
-    }
-
-    /// Removes the local record if it still is the version `seen`. `false` when it moved.
-    fn remove_local(&self, layers: &dyn LayerStore, seen: &LayerRecord) -> Result<bool, Error> {
-        if layers.get(&seen.name)?.is_none_or(|now| now.version != seen.version) {
-            return Ok(false);
-        }
-        match layers.remove(&seen.name) {
-            Ok(_) => Ok(true),
-            Err(Error::UnknownLayer(_) | Error::StaleVersion { .. }) => Ok(false),
-            Err(e) => Err(e),
-        }
     }
 
     /// Both sides changed the record: combine them where the records allow.
@@ -534,6 +625,15 @@ impl BucketStore {
         limits: &NarrationLimits,
     ) -> Result<Combined, Error> {
         let (kind, layer) = (entry.kind, entry.layer.as_str());
+        // Whatever the outcome, the bucket's version is the new common ancestor; the local record
+        // stays ahead of it unless it already is the same.
+        let matched =
+            |matched_local| Mark { base: Some(theirs.text.clone()), matched_local, matched_remote: theirs.version };
+        // Both sides hold the record already, as after a crash between writing it and marking it.
+        if same_content(ours, &theirs.record) {
+            self.cache.put_mark(kind, layer, &matched(ours.version))?;
+            return Ok(Combined::Skipped);
+        }
         // With no common version every difference counts as a change on both sides, which only
         // makes the merge more cautious. One that cannot be read is not the same: it would make an
         // unchanged side look changed, so the record is left as it is.
@@ -544,15 +644,21 @@ impl BucketStore {
             },
             None => None,
         };
-        // Whatever the outcome, the bucket's version is the new common ancestor; the local record
-        // stays ahead of it unless it already is the same.
-        let matched =
-            |matched_local| Mark { base: Some(theirs.text.clone()), matched_local, matched_remote: theirs.version };
         let notes_of = |notes: Vec<MergeNote>| -> Vec<RecordNote> {
             notes.into_iter().map(|note| RecordNote { record: entry.name(), note }).collect()
         };
         let unmatched = entry.mark.as_ref().map_or(0, |mark| mark.matched_local);
-        match merge_records(base.as_ref(), ours, &theirs.record, limits) {
+        // The merge picks a side by comparing versions, but the two counters are unrelated (the
+        // bucket's is a sender's), so it sees both as version 0 and the result is judged by content.
+        let unversioned = |record: &LayerRecord| LayerRecord { version: 0, ..record.clone() };
+        let merged = match merge_records(base.as_ref(), &unversioned(ours), &unversioned(&theirs.record), limits) {
+            RecordMerge::Merged { record, notes } if same_content(&record, &theirs.record) => {
+                RecordMerge::TakeTheirs { notes }
+            }
+            RecordMerge::Merged { record, notes } if same_content(&record, ours) => RecordMerge::KeepOurs { notes },
+            other => other,
+        };
+        match merged {
             RecordMerge::TakeTheirs { notes } => {
                 let Some(stored) = put_local(layers, ours.version, &theirs.record)? else {
                     return Ok(Combined::Skipped);
@@ -561,10 +667,6 @@ impl BucketStore {
                 Ok(Combined::Advanced(notes_of(notes)))
             }
             RecordMerge::KeepOurs { notes } => {
-                if same_content(ours, &theirs.record) {
-                    self.cache.put_mark(kind, layer, &matched(ours.version))?;
-                    return Ok(Combined::Skipped);
-                }
                 self.cache.put_mark(kind, layer, &matched(unmatched))?;
                 Ok(Combined::Merged(notes_of(notes)))
             }
@@ -675,6 +777,7 @@ mod tests {
                 matched_remote,
             }),
             remote,
+            unreadable: None,
         }
     }
 
@@ -722,7 +825,10 @@ mod tests {
             ("changed here", entry(Some(3), Some((Some("t"), 2, 3)), live(3)), Standing::Ahead),
             ("changed there", entry(Some(2), Some((Some("t"), 2, 3)), live(4)), Standing::Behind),
             ("changed on both sides", entry(Some(3), Some((Some("t"), 2, 3)), live(4)), Standing::Diverged),
-            ("dropped there, unchanged here", entry(Some(2), Some((Some("t"), 2, 3)), None), Standing::Behind),
+            ("dropped there, unchanged here", entry(Some(2), Some((Some("t"), 2, 3)), None), Standing::Settled),
+            ("bucket lost it and numbers again", entry(Some(2), Some((Some("t"), 2, 5)), live(1)), Standing::Behind),
+            ("bucket lost it, changed here", entry(Some(3), Some((Some("t"), 2, 5)), live(1)), Standing::Diverged),
+            ("removed here, bucket numbers again", entry(None, Some((Some("t"), 2, 5)), live(1)), Standing::Diverged),
             ("dropped there, changed here", entry(Some(3), Some((Some("t"), 2, 3)), None), Standing::Ahead),
             ("removed here", entry(None, Some((Some("t"), 2, 3)), live(3)), Standing::Ahead),
             ("removed here, changed there", entry(None, Some((Some("t"), 2, 3)), live(4)), Standing::Diverged),
@@ -733,6 +839,19 @@ mod tests {
         for (what, entry, want) in table {
             assert_eq!(entry.standing(), want, "{what}");
         }
+    }
+
+    #[test]
+    fn test_record_standing_reports_a_bucket_only_record_nobody_can_read() {
+        let unreadable = Some(Remote::Unreadable { version: 1, reason: "no".to_owned() });
+        assert_eq!(entry(None, None, unreadable).standing(), Standing::Diverged);
+    }
+
+    #[test]
+    fn test_record_standing_never_sends_a_record_it_could_not_read() {
+        let mut damaged = entry(None, Some((Some("t"), 2, 3)), live(3));
+        damaged.unreadable = Some("the local record could not be read".to_owned());
+        assert_eq!(damaged.standing(), Standing::Unreadable("the local record could not be read".to_owned()));
     }
 
     #[test]
