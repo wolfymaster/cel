@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Runs install.sh against a fake release directory (CEL_DOWNLOAD_BASE), no network needed.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+target=x86_64-unknown-linux-gnu
+
+# Real ELF binaries so scripts/package-release can strip them.
+mkdir "$tmp/bin" "$tmp/release"
+for bin in cel cel-server cel-mcp; do
+  printf 'int main(void){return 0;}\n' > "$tmp/$bin.c"
+  cc -o "$tmp/bin/$bin" "$tmp/$bin.c"
+done
+DIST_DIR="$tmp/release" "$root/scripts/package-release" 0.1.0 "$target" "$tmp/bin" >/dev/null
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+install() { CEL_VERSION="$1" CEL_DOWNLOAD_BASE="$tmp/release" CEL_INSTALL_DIR="$tmp/out" sh "$root/install.sh"; }
+
+# happy path, with and without the v prefix
+install v0.1.0 >"$tmp/log" 2>&1 || fail "install v0.1.0"
+for bin in cel cel-server cel-mcp; do test -x "$tmp/out/$bin" || fail "$bin not installed"; done
+grep -q "not on your PATH" "$tmp/log" || fail "no PATH warning"
+rm -rf "$tmp/out"
+install 0.1.0 >/dev/null 2>&1 || fail "install 0.1.0"
+rm -rf "$tmp/out"
+
+# a file:// base goes through curl
+CEL_VERSION=v0.1.0 CEL_DOWNLOAD_BASE="file://$tmp/release" CEL_INSTALL_DIR="$tmp/out" sh "$root/install.sh" >/dev/null 2>&1 \
+  || fail "file:// base"
+test -x "$tmp/out/cel" || fail "file:// base installed nothing"
+rm -rf "$tmp/out"
+
+# a corrupted tarball is rejected and nothing is installed
+cp -r "$tmp/release" "$tmp/bad"
+echo junk >> "$tmp/bad/cel-0.1.0-$target.tar.gz"
+if CEL_VERSION=v0.1.0 CEL_DOWNLOAD_BASE="$tmp/bad" CEL_INSTALL_DIR="$tmp/out" sh "$root/install.sh" >"$tmp/log" 2>&1; then
+  fail "corrupted tarball was accepted"
+fi
+grep -q "checksum mismatch" "$tmp/log" || fail "no checksum message"
+test ! -e "$tmp/out/cel" || fail "binary installed despite bad checksum"
+
+# CEL_DOWNLOAD_BASE without a version is refused
+if CEL_DOWNLOAD_BASE="$tmp/release" sh "$root/install.sh" >"$tmp/log" 2>&1; then fail "missing CEL_VERSION accepted"; fi
+grep -q "needs CEL_VERSION" "$tmp/log" || fail "no CEL_VERSION message"
+
+echo "test-install: ok"
