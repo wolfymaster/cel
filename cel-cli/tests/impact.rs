@@ -153,12 +153,86 @@ fn test_impact_lists_the_symbols_that_changed_in_each_file() {
     assert_eq!(symbols_by_path(&run.json()), want, "{}", run.stdout);
 }
 
+/// Each changed file's path with its hunks written `old_start,old_len>new_start,new_len`.
+fn hunks_by_path(got: &Value) -> SymbolsByPath {
+    let in_nodes = got["nodes"].as_array().unwrap().iter().flat_map(|n| n["files"].as_array().unwrap());
+    in_nodes
+        .chain(got["unmapped"].as_array().unwrap())
+        .map(|f| {
+            let hunks = f["hunks"].as_array().map_or_else(Vec::new, |hunks| {
+                let n = |h: &Value, key: &str| h[key].as_u64().unwrap();
+                hunks
+                    .iter()
+                    .map(|h| {
+                        let (old_start, old_len) = (n(h, "old_start"), n(h, "old_len"));
+                        format!("{old_start},{old_len}>{},{}", n(h, "new_start"), n(h, "new_len"))
+                    })
+                    .collect()
+            });
+            (f["path"].as_str().unwrap().to_string(), hunks)
+        })
+        .collect()
+}
+
+#[test]
+fn test_impact_lists_the_changed_line_ranges_of_each_file() {
+    let repo = repo_with_a_feature_branch();
+    let run = repo.cel(&["impact", "main", "feat", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let want: SymbolsByPath = [
+        ("src/auth.ts", vec!["1,1>1,1"]),
+        ("src/payments.ts", vec![]),
+        ("docs/guide.md", vec!["1,0>2,2"]),
+        ("src/legacy.ts", vec!["1,1>0,0"]),
+        ("src/misc.ts", vec!["1,1>1,1"]),
+        ("src/new.ts", vec!["0,0>1,1"]),
+    ]
+    .into_iter()
+    .map(|(path, hunks)| (path.to_string(), hunks.into_iter().map(String::from).collect()))
+    .collect();
+    assert_eq!(hunks_by_path(&run.json()), want, "{}", run.stdout);
+}
+
+#[test]
+fn test_impact_paths_with_glob_characters_are_literal() {
+    let repo = Fixture::new();
+    repo.write("src/[id].ts", "export const A = 1;\n").write("src/i.ts", "export const B = 1;\n");
+    repo.commit("code");
+    repo.init_cel();
+    repo.node("pages", "module", None, &[("src/[id].ts", "")]);
+    repo.commit("model");
+    repo.git(&["switch", "-q", "-c", "feat"]);
+    repo.write("src/[id].ts", "export const A = 2;\n").write("src/i.ts", "export const B = 2;\n");
+    repo.commit("edit both");
+    let run = repo.cel(&["impact", "main", "feat", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let got = run.json();
+    assert_eq!(hunks_by_path(&got).get("src/[id].ts"), Some(&vec!["1,1>1,1".to_string()]), "{}", run.stdout);
+    assert_eq!(got["nodes"][0]["files"].as_array().unwrap().len(), 1, "{}", run.stdout);
+}
+
+#[test]
+fn test_impact_text_shows_line_ranges_under_their_file() {
+    let repo = repo_with_a_feature_branch();
+    let run = repo.cel(&["impact", "main", "feat"]);
+    for block in [
+        "  M src/auth.ts\n      lines 1\n",
+        "  M docs/guide.md\n      lines 2-3\n",
+        "  D src/legacy.ts\n      lines del 1\n",
+    ] {
+        assert!(run.stdout.contains(block), "missing {block:?} in:\n{}", run.stdout);
+    }
+}
+
 #[test]
 fn test_impact_text_shows_symbols_under_their_file() {
     let repo = repo_with_a_feature_branch();
     let run = repo.cel(&["impact", "main", "feat"]);
-    for block in ["  M src/auth.ts\n      ~ login\n", "  D src/legacy.ts\n      - OLD\n", "  A src/new.ts\n      + N\n"]
-    {
+    for block in [
+        "  M src/auth.ts\n      lines 1\n      ~ login\n",
+        "  D src/legacy.ts\n      lines del 1\n      - OLD\n",
+        "  A src/new.ts\n      lines 1\n      + N\n",
+    ] {
         assert!(run.stdout.contains(block), "missing {block:?} in:\n{}", run.stdout);
     }
 }

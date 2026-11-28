@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 
 use cel_core::{Id, Model, deserialize_cel};
 use cel_extract::{
-    Extraction, GitRenames, NameStatus, Ownership, Registry, SymbolChange, SymbolChangeKind, SymbolKind, diff_symbols,
+    Extraction, GitRenames, Hunk, NameStatus, Ownership, Registry, SymbolChange, SymbolChangeKind, SymbolKind,
+    diff_symbols,
 };
 use serde::Serialize;
 
@@ -78,6 +79,10 @@ pub struct FileChange {
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub symbols: Vec<SymbolEdit>,
+    /// The changed line ranges, in git's `-U0` terms; empty for a file that only moved or whose
+    /// contents git does not diff.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hunks: Vec<Hunk>,
 }
 
 impl FileChange {
@@ -88,9 +93,12 @@ impl FileChange {
         }
     }
 
-    /// The file line followed by one indented line per changed symbol.
+    /// The file line, its changed line ranges, then one indented line per changed symbol.
     fn render(&self, text: &mut String) {
         let _ = writeln!(text, "  {}", self.label());
+        if !self.hunks.is_empty() {
+            let _ = writeln!(text, "      lines {}", hunks_label(&self.hunks));
+        }
         for symbol in &self.symbols {
             let _ = writeln!(text, "      {}", symbol.label());
         }
@@ -107,9 +115,23 @@ impl FileChange {
     }
 }
 
+/// `3-5, 9, del 12-14`: the lines written, then the lines a pure deletion removed.
+fn hunks_label(hunks: &[Hunk]) -> String {
+    let span = |start: u32, end: u32| if start == end { start.to_string() } else { format!("{start}-{end}") };
+    hunks
+        .iter()
+        .filter_map(|h| match (h.new_lines(), h.old_lines()) {
+            (Some(new), _) => Some(span(new.start, new.end)),
+            (None, Some(old)) => Some(format!("del {}", span(old.start, old.end))),
+            (None, None) => None,
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl From<NameStatus> for FileChange {
     fn from(status: NameStatus) -> Self {
-        let plain = |path, status| FileChange { path, status, from: None, symbols: Vec::new() };
+        let plain = |path, status| FileChange { path, status, from: None, symbols: Vec::new(), hunks: Vec::new() };
         match status {
             NameStatus::Added(path) => plain(path, ChangeStatus::Added),
             NameStatus::Modified(path) => plain(path, ChangeStatus::Modified),
@@ -120,10 +142,15 @@ impl From<NameStatus> for FileChange {
                 status: ChangeStatus::Renamed,
                 from: Some(rename.from),
                 symbols: Vec::new(),
+                hunks: Vec::new(),
             },
-            NameStatus::Copied { from, to, .. } => {
-                FileChange { path: to, status: ChangeStatus::Copied, from: Some(from), symbols: Vec::new() }
-            }
+            NameStatus::Copied { from, to, .. } => FileChange {
+                path: to,
+                status: ChangeStatus::Copied,
+                from: Some(from),
+                symbols: Vec::new(),
+                hunks: Vec::new(),
+            },
         }
     }
 }
@@ -227,14 +254,15 @@ pub fn impact_revisions(
         Some(name) => name.to_string(),
         None => repo.cel_repo().default_branch(default_branch.as_deref(), None)?,
     };
-    let changes: Vec<FileChange> = GitRenames::with_config(repo.toplevel(), repo.git_config().clone())
-        .changes(&base_name, head)?
-        .into_iter()
-        .map(FileChange::from)
-        .collect();
+    let git = GitRenames::with_config(repo.toplevel(), repo.git_config().clone());
+    let mut changes: Vec<FileChange> = git.changes(&base_name, head)?.into_iter().map(FileChange::from).collect();
 
     if changes.is_empty() {
         return Ok(ImpactReport { base: base_name, head: head.to_string(), nodes: Vec::new(), unmapped: Vec::new() });
+    }
+    for change in &mut changes {
+        let paths: Vec<&str> = change.from.iter().map(String::as_str).chain([change.path.as_str()]).collect();
+        change.hunks = git.hunks(&base_name, head, &paths)?;
     }
     let base_model = model_at(repo, &base_name)?.map_or_else(Model::new, |loaded| loaded.model);
     let head_paths = changes.iter().filter(|c| c.status != ChangeStatus::Deleted).map(|c| c.path.clone()).collect();

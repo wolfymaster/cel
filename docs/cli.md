@@ -70,7 +70,9 @@ itself is rejected. Without a config file, `curate` exits 2 naming the file it l
   the two refs (one ref: against the default branch) is looked up in the model at the newer ref
   through the same coverage rule as `unowned-module`; a deleted file, or the old path of a renamed
   one, is looked up in the model at the older ref. Changed files inside the `extract` scope that
-  no node covers are listed as unmapped. Under each file it lists the symbols whose declaration
+  no node covers are listed as unmapped. Under each file it lists the changed line ranges (one
+  `git diff` per file; `del 12-14` marks lines that were removed outright, and a file that only
+  moved has none) and the symbols whose declaration
   was added, removed, changed or renamed (a file that only moved lists none); this reads the code
   at both refs, so it takes as long as two extractions. A moved Go package or Rust module
   directory is not followed: its symbols read as removed from the old place and added to the new
