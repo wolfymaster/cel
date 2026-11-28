@@ -20,6 +20,7 @@ mod resolve;
 mod review;
 mod rust;
 mod snapshot;
+mod symbol_diff;
 mod treesitter;
 
 pub use config::ReconcileConfig;
@@ -45,4 +46,5 @@ pub use resolve::{Resolution, ResolveConfig, UnresolvedReason};
 pub use review::{Candidate, Decision, ReviewItem, ReviewKind, ReviewQueue, apply_decision};
 pub use rust::RustExtractor;
 pub use snapshot::{SkippedFile, SnapshotRead, normalize_source, read_snapshot};
+pub use symbol_diff::{SymbolChange, SymbolChangeKind, diff_symbols};
 pub use treesitter::TypeScriptExtractor;
