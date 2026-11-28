@@ -356,6 +356,41 @@ impl GitModelStore {
         notes.into_iter().map(|note| RecordNote { record: record.name.clone(), note }).collect()
     }
 
+    /// Brings one record level with its fetched copy, noting what happened in `done`.
+    fn advance_record(
+        models: &GitRepo,
+        record: &Record,
+        limits: &NarrationLimits,
+        done: &mut RecordsAdvance,
+    ) -> Result<(), Error> {
+        match (Self::standing(models, record)?, record.local.as_deref(), record.tracking.as_deref()) {
+            (Some(Standing::Behind), Some(local), Some(seen)) => {
+                let edit = RefEdit::Set { refname: &record.local_ref, new: seen, expected: Some(local) };
+                // Losing the swap means a local write moved the record meanwhile: it is ahead of
+                // what was fetched now, and the next push sends it.
+                if models.transact(&[edit])? == RefSwap::Done {
+                    done.advanced.push(record.name.clone());
+                }
+            }
+            (Some(Standing::Diverged), Some(local), Some(seen)) => {
+                match Self::merge_diverged(models, record, local, seen, limits)? {
+                    Combined::Merged(notes) => {
+                        done.notes.extend(notes);
+                        done.merged.push(record.name.clone());
+                    }
+                    Combined::Advanced(notes) => {
+                        done.notes.extend(notes);
+                        done.advanced.push(record.name.clone());
+                    }
+                    Combined::Skipped => {}
+                    Combined::Left(reason) => done.diverged.push((record.name.clone(), reason)),
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Moves the tracking refs of `sent` to what was pushed and returns their names. A failure to
     /// do so is a warning: the push has landed, and the next fetch brings the tracking refs right.
     fn note_sent(models: &GitRepo, sent: &[Outgoing], warnings: &mut Vec<String>) -> Vec<String> {
@@ -517,30 +552,9 @@ impl RemoteState for GitModelStore {
         };
         let mut done = RecordsAdvance::default();
         for record in self.records(&models, remote)? {
-            match (Self::standing(&models, &record)?, record.local.as_deref(), record.tracking.as_deref()) {
-                (Some(Standing::Behind), Some(local), Some(seen)) => {
-                    let edit = RefEdit::Set { refname: &record.local_ref, new: seen, expected: Some(local) };
-                    // Losing the swap means a local write moved the record meanwhile: it is ahead of
-                    // what was fetched now, and the next push sends it.
-                    if models.transact(&[edit])? == RefSwap::Done {
-                        done.advanced.push(record.name);
-                    }
-                }
-                (Some(Standing::Diverged), Some(local), Some(seen)) => {
-                    match Self::merge_diverged(&models, &record, local, seen, limits)? {
-                        Combined::Merged(notes) => {
-                            done.notes.extend(notes);
-                            done.merged.push(record.name);
-                        }
-                        Combined::Advanced(notes) => {
-                            done.notes.extend(notes);
-                            done.advanced.push(record.name);
-                        }
-                        Combined::Skipped => {}
-                        Combined::Left(reason) => done.diverged.push((record.name, reason)),
-                    }
-                }
-                _ => {}
+            // One record the repository cannot answer for is reported, never the whole advance.
+            if let Err(failed) = Self::advance_record(&models, &record, limits, &mut done) {
+                done.diverged.push((record.name, DivergedReason::Failed(failed.to_string())));
             }
         }
         Ok(done)

@@ -1077,3 +1077,48 @@ fn test_remote_a_layer_removed_on_one_side_stays_diverged() {
         assert_eq!(pull.records.diverged, [("drafts/plan".to_owned(), DivergedReason::RemovedOnOneSide)], "{name}");
     }
 }
+
+/// Two synced peers where `a` has a model change to send and `b` holds a draft `bad` whose fetched
+/// copy is a blob, which git cannot take part in a history question about.
+fn with_a_record_git_chokes_on(kind: WorldKind) -> (World, Dev, Dev) {
+    let (world, a, b) = synced(kind);
+    b.peer.edit_draft("bad", |_| {});
+    let bare = world.bare_path();
+    let blob = git_in(bare, &["hash-object", "-w", "-t", "blob", "/dev/null"]);
+    git_in(bare, &["update-ref", "refs/canvas/drafts/bad", &blob]);
+    a.rename("api", "api by a");
+    a.sync().push(&a.main).expect("push");
+    (world, a, b)
+}
+
+#[test]
+fn test_fast_forward_all_a_record_that_fails_is_reported_and_the_model_still_adopts() {
+    for kind in git_kinds() {
+        let name = kind.name();
+        let (_world, _a, b) = with_a_record_git_chokes_on(kind);
+
+        let done = b.sync().fast_forward_all().expect("a bad record does not fail the fast-forward");
+        assert_eq!(done.adopted, std::slice::from_ref(&b.main), "{name}: {done:?}");
+        assert!(done.records_failed.is_none(), "{name}");
+        assert!(
+            matches!(done.records.diverged.as_slice(), [(record, DivergedReason::Failed(_))] if record == "drafts/bad"),
+            "{name}: {done:?}"
+        );
+        assert_eq!(b.node_name("api"), "api by a", "{name}");
+    }
+}
+
+#[test]
+fn test_pull_a_record_that_fails_is_reported_and_the_model_still_adopts() {
+    for kind in git_kinds() {
+        let name = kind.name();
+        let (_world, _a, b) = with_a_record_git_chokes_on(kind);
+
+        let pull = b.sync().pull(&b.main, false).expect("a bad record does not fail the pull");
+        assert_eq!(pull.outcome, PullOutcome::Adopted, "{name}: {pull:?}");
+        assert!(
+            matches!(pull.records.diverged.as_slice(), [(record, DivergedReason::Failed(_))] if record == "drafts/bad"),
+            "{name}: {pull:?}"
+        );
+    }
+}

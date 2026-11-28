@@ -84,6 +84,8 @@ pub struct PullReport {
     pub new_violations: Vec<Violation>,
     /// What the pull did to the layer and draft records.
     pub records: RecordsAdvance,
+    /// Why the records could not be brought in at all; the model was pulled regardless.
+    pub records_failed: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -124,6 +126,8 @@ pub struct FastForward {
     pub adopted: Vec<BranchName>,
     /// What bringing in the remote's layer and draft records did.
     pub records: RecordsAdvance,
+    /// Why the records could not be brought in at all; the branches were handled regardless.
+    pub records_failed: Option<Error>,
     /// Branches that could not be brought in, each with why. The others were still handled.
     pub failed: Vec<(BranchName, Error)>,
 }
@@ -314,13 +318,18 @@ impl<'a> Syncer<'a> {
 
     /// Fetches, then brings in the remote's model of every branch where nothing local needs
     /// merging: the local model is exactly what was last pulled (or absent), and the remote's moved
-    /// on. Never merges, never records conflicts, never pushes; a branch both sides changed is
-    /// left as it is for `pull`. One branch failing does not stop the others (`FastForward::failed`).
-    /// Fails when the remote cannot be fetched.
+    /// on. Never merges models, never records conflicts, never pushes; a branch both sides changed
+    /// is left as it is for `pull`. Layer records are brought in too, merged where they can be.
+    /// One branch failing does not stop the others (`FastForward::failed`), nor does the records
+    /// failing as a whole (`FastForward::records_failed`). Fails when the remote cannot be fetched.
     pub fn fast_forward_all(&self) -> Result<FastForward, Error> {
         let remote = self.remote()?;
         remote.fetch()?;
-        let mut done = FastForward { records: remote.advance_records(self.narration)?, ..FastForward::default() };
+        let mut done = FastForward::default();
+        match remote.advance_records(self.narration) {
+            Ok(records) => done.records = records,
+            Err(failed) => done.records_failed = Some(failed),
+        }
         for branch in remote.remote_branches()? {
             match self.locked(remote, &branch, LockOperation::Pull, || self.fast_forward(remote, &branch)) {
                 Ok(true) => done.adopted.push(branch),
@@ -367,8 +376,11 @@ impl<'a> Syncer<'a> {
 
     fn pull_locked(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
         remote.fetch()?;
-        let records = remote.advance_records(self.narration)?;
-        Ok(PullReport { records, ..self.pull_model(remote, branch, keep)? })
+        let (records, records_failed) = match remote.advance_records(self.narration) {
+            Ok(records) => (records, None),
+            Err(failed) => (RecordsAdvance::default(), Some(failed.to_string())),
+        };
+        Ok(PullReport { records, records_failed, ..self.pull_model(remote, branch, keep)? })
     }
 
     fn pull_model(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
@@ -378,6 +390,7 @@ impl<'a> Syncer<'a> {
             conflicts: state.conflicts.clone(),
             new_violations: Vec::new(),
             records: RecordsAdvance::default(),
+            records_failed: None,
         };
         match (self.local(branch)?, remote.read_remote(branch)?) {
             (None, None) if state.tombstone => {
@@ -404,6 +417,7 @@ impl<'a> Syncer<'a> {
                 conflicts: Vec::new(),
                 new_violations: Vec::new(),
                 records: RecordsAdvance::default(),
+                records_failed: None,
             });
         }
         meta_of(theirs, "the remote model")?;
@@ -419,6 +433,7 @@ impl<'a> Syncer<'a> {
             conflicts: Vec::new(),
             new_violations: Vec::new(),
             records: RecordsAdvance::default(),
+            records_failed: None,
         })
     }
 
@@ -434,6 +449,7 @@ impl<'a> Syncer<'a> {
             conflicts,
             new_violations: Vec::new(),
             records: RecordsAdvance::default(),
+            records_failed: None,
         };
         let Some(pulled) = &state.pulled else {
             return Ok(report(PullOutcome::UpToDate, state.conflicts.clone()));
@@ -525,7 +541,7 @@ impl<'a> Syncer<'a> {
             state,
             &WorkingState { pulled: pulled_now, conflicts: conflicts.clone(), tombstone: false },
         )?;
-        Ok(PullReport { outcome, conflicts, new_violations, records: RecordsAdvance::default() })
+        Ok(PullReport { outcome, conflicts, new_violations, records: RecordsAdvance::default(), records_failed: None })
     }
 
     /// Makes the remote's model of `branch` the local one, if the remote still is at the version

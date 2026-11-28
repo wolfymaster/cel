@@ -37,6 +37,9 @@ pub enum DivergedReason {
     RemovedOnOneSide,
     /// A version of the record could not be read; carries what the read said.
     Unreadable(String),
+    /// The repository could not answer for the record; carries what it said. The record is left as
+    /// it is and the next advance tries again.
+    Failed(String),
 }
 
 impl fmt::Display for DivergedReason {
@@ -45,6 +48,7 @@ impl fmt::Display for DivergedReason {
             Self::Unmergeable(reason) => reason.fmt(f),
             Self::RemovedOnOneSide => f.write_str("one side removed the layer"),
             Self::Unreadable(reason) => write!(f, "a version could not be read: {reason}"),
+            Self::Failed(reason) => write!(f, "the repository failed on it: {reason}"),
         }
     }
 }

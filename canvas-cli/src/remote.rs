@@ -202,6 +202,9 @@ fn render_pull(branch: &BranchName, report: &PullReport) -> String {
         text.push_str(&format!("new rule violation: {} {}\n", violation.rule, tame(&violation.message)));
     }
     text.push_str(&record_lines(&report.records));
+    if let Some(failed) = &report.records_failed {
+        text.push_str(&format!("layer records could not be brought in: {}\n", tame(failed)));
+    }
     if !report.conflicts.is_empty() {
         text.push_str(&format!(
             "{} conflict(s), your version kept; push is blocked until they are resolved:\n{}",
