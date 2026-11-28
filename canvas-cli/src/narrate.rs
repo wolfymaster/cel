@@ -140,8 +140,8 @@ struct SetDescriptionCall<'a> {
 struct AnnotateCall<'a> {
     layer: &'a str,
     anchor: &'a Anchor,
-    kind: AnnotationKind,
-    severity: AnnotationSeverity,
+    kind: String,
+    severity: String,
     text: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     author: Option<&'a str>,
@@ -151,14 +151,14 @@ struct AnnotateCall<'a> {
 struct ListCall<'a> {
     layer: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<AnnotationStatus>,
+    status: Option<String>,
 }
 
 #[derive(Serialize)]
 struct ResolveCall<'a> {
     layer: &'a str,
     id: &'a str,
-    status: AnnotationStatus,
+    status: String,
 }
 
 /// A layer's description as `set_layer_description` and `list_annotations` return it.
@@ -175,15 +175,15 @@ struct SetDescriptionReply {
     description: DescriptionReply,
 }
 
-/// An annotation as `annotate`, `resolve_annotation` and `list_annotations` return it;
-/// `orphaned` only comes with a listing.
+/// An annotation as `annotate`, `resolve_annotation` and `list_annotations` return it, with the
+/// kind, severity and status as the server spells them; `orphaned` only comes with a listing.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AnnotationReply {
     pub id: String,
     pub anchor: Anchor,
-    pub kind: AnnotationKind,
-    pub severity: AnnotationSeverity,
-    pub status: AnnotationStatus,
+    pub kind: String,
+    pub severity: String,
+    pub status: String,
     pub text: String,
     pub author: String,
     pub created_at: u64,
@@ -283,11 +283,15 @@ impl Connection {
         text: &str,
         author: Option<&str>,
     ) -> Result<AnnotationReply, Error> {
-        self.call(TOOL_ANNOTATE, &AnnotateCall { layer, anchor, kind, severity, text, author }).await
+        self.call(
+            TOOL_ANNOTATE,
+            &AnnotateCall { layer, anchor, kind: kind.to_string(), severity: severity.to_string(), text, author },
+        )
+        .await
     }
 
     pub async fn list_annotations(&self, layer: &str, status: Option<AnnotationStatus>) -> Result<ListReply, Error> {
-        self.call(TOOL_LIST_ANNOTATIONS, &ListCall { layer, status }).await
+        self.call(TOOL_LIST_ANNOTATIONS, &ListCall { layer, status: status.map(|status| status.to_string()) }).await
     }
 
     pub async fn set_annotation_status(
@@ -296,7 +300,7 @@ impl Connection {
         id: &str,
         status: AnnotationStatus,
     ) -> Result<AnnotationReply, Error> {
-        self.call(TOOL_RESOLVE_ANNOTATION, &ResolveCall { layer, id, status }).await
+        self.call(TOOL_RESOLVE_ANNOTATION, &ResolveCall { layer, id, status: status.to_string() }).await
     }
 }
 
@@ -372,7 +376,7 @@ async fn set_status(command: &AnnotationCommand, out: &mut dyn Write, config: Na
     let outcome = connection.set_annotation_status(&target.layer, &target.id, status).await;
     connection.close().await;
     let annotation = outcome?;
-    print_text(out, &format!("{} {}\n", sanitize(&annotation.id), annotation.status))?;
+    print_text(out, &format!("{} {}\n", sanitize(&annotation.id), sanitize(&annotation.status)))?;
     Ok(EXIT_OK)
 }
 
@@ -395,9 +399,9 @@ pub fn render_listing(reply: &ListReply) -> String {
         .map(|a| {
             [
                 sanitize(&a.id),
-                a.status.to_string(),
-                a.severity.to_string(),
-                a.kind.to_string(),
+                sanitize(&a.status),
+                sanitize(&a.severity),
+                sanitize(&a.kind),
                 sanitize(&a.anchor.to_string()),
                 if a.orphaned == Some(true) { "orphaned".to_owned() } else { String::new() },
                 sanitize(a.text.lines().next().unwrap_or_default()),
@@ -488,9 +492,9 @@ mod tests {
         let annotation = |id: &str, anchor: Anchor, text: &str| AnnotationReply {
             id: id.into(),
             anchor,
-            kind: AnnotationKind::Risk,
-            severity: AnnotationSeverity::Must,
-            status: AnnotationStatus::Open,
+            kind: "risk".into(),
+            severity: "must".into(),
+            status: "open".into(),
             text: text.into(),
             author: "ann".into(),
             created_at: 1,

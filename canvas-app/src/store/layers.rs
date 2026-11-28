@@ -335,13 +335,39 @@ struct DescriptionV1 {
 struct AnnotationV1 {
     id: Id,
     anchor: AnchorV1,
-    kind: AnnotationKind,
-    severity: AnnotationSeverity,
-    status: AnnotationStatus,
+    kind: KindV1,
+    severity: SeverityV1,
+    status: StatusV1,
     text: String,
     author: String,
     created_at: u64,
     updated_at: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum KindV1 {
+    Gap,
+    Risk,
+    Question,
+    Decision,
+    Note,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SeverityV1 {
+    Info,
+    Should,
+    Must,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum StatusV1 {
+    Open,
+    Resolved,
+    Dismissed,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -368,6 +394,58 @@ fn anchor_from_wire(anchor: AnchorV1) -> Anchor {
     }
 }
 
+fn kind_to_wire(kind: AnnotationKind) -> KindV1 {
+    match kind {
+        AnnotationKind::Gap => KindV1::Gap,
+        AnnotationKind::Risk => KindV1::Risk,
+        AnnotationKind::Question => KindV1::Question,
+        AnnotationKind::Decision => KindV1::Decision,
+        AnnotationKind::Note => KindV1::Note,
+    }
+}
+
+fn kind_from_wire(kind: KindV1) -> AnnotationKind {
+    match kind {
+        KindV1::Gap => AnnotationKind::Gap,
+        KindV1::Risk => AnnotationKind::Risk,
+        KindV1::Question => AnnotationKind::Question,
+        KindV1::Decision => AnnotationKind::Decision,
+        KindV1::Note => AnnotationKind::Note,
+    }
+}
+
+fn severity_to_wire(severity: AnnotationSeverity) -> SeverityV1 {
+    match severity {
+        AnnotationSeverity::Info => SeverityV1::Info,
+        AnnotationSeverity::Should => SeverityV1::Should,
+        AnnotationSeverity::Must => SeverityV1::Must,
+    }
+}
+
+fn severity_from_wire(severity: SeverityV1) -> AnnotationSeverity {
+    match severity {
+        SeverityV1::Info => AnnotationSeverity::Info,
+        SeverityV1::Should => AnnotationSeverity::Should,
+        SeverityV1::Must => AnnotationSeverity::Must,
+    }
+}
+
+fn status_to_wire(status: AnnotationStatus) -> StatusV1 {
+    match status {
+        AnnotationStatus::Open => StatusV1::Open,
+        AnnotationStatus::Resolved => StatusV1::Resolved,
+        AnnotationStatus::Dismissed => StatusV1::Dismissed,
+    }
+}
+
+fn status_from_wire(status: StatusV1) -> AnnotationStatus {
+    match status {
+        StatusV1::Open => AnnotationStatus::Open,
+        StatusV1::Resolved => AnnotationStatus::Resolved,
+        StatusV1::Dismissed => AnnotationStatus::Dismissed,
+    }
+}
+
 fn narration_to_wire(narration: &Narration) -> (Option<DescriptionV1>, Vec<AnnotationV1>) {
     let description = narration.description.as_ref().map(|d| DescriptionV1 {
         text: d.text.clone(),
@@ -381,9 +459,9 @@ fn narration_to_wire(narration: &Narration) -> (Option<DescriptionV1>, Vec<Annot
         .map(|a| AnnotationV1 {
             id: a.id.clone(),
             anchor: anchor_to_wire(&a.anchor),
-            kind: a.kind,
-            severity: a.severity,
-            status: a.status,
+            kind: kind_to_wire(a.kind),
+            severity: severity_to_wire(a.severity),
+            status: status_to_wire(a.status),
             text: a.text.clone(),
             author: a.author.clone(),
             created_at: a.created_at,
@@ -412,9 +490,9 @@ fn narration_from_wire(
         converted.push(Annotation {
             id: a.id,
             anchor: anchor_from_wire(a.anchor),
-            kind: a.kind,
-            severity: a.severity,
-            status: a.status,
+            kind: kind_from_wire(a.kind),
+            severity: severity_from_wire(a.severity),
+            status: status_from_wire(a.status),
             text: a.text,
             author: a.author,
             created_at: a.created_at,

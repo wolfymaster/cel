@@ -2,7 +2,6 @@ use std::fmt;
 use std::str::FromStr;
 
 use canvas_core::Id;
-use serde::{Deserialize, Serialize};
 
 use crate::config::NarrationLimits;
 use crate::error::Error;
@@ -63,8 +62,7 @@ impl fmt::Display for Anchor {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnnotationKind {
     Gap,
     Risk,
@@ -74,16 +72,14 @@ pub enum AnnotationKind {
 }
 
 /// Ordered by urgency, so the most urgent of a set is its `max`: `Must > Should > Info`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AnnotationSeverity {
     Info,
     Should,
     Must,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnnotationStatus {
     Open,
     Resolved,
