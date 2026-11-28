@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Barrier};
 
 use canvas_app::{
-    AppConfig, Error, FileLayerStore, GitLayerStore, GitRepo, LayerOrigin, LayerRecord, LayerStore, RepoConfig,
-    Services, StoreConfig,
+    Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, AppConfig, Description, Error,
+    FileLayerStore, GitLayerStore, GitRepo, LayerOrigin, LayerRecord, LayerStore, Narration, RepoConfig, Services,
+    StoreConfig,
 };
 use canvas_core::{LifecycleState, diff};
 use common::*;
@@ -54,6 +55,7 @@ fn fresh(name: &str) -> LayerRecord {
         spec_base: None,
         created_at: 1_700_000_000_000,
         updated_at: 1_700_000_000_000,
+        narration: Default::default(),
         version: 0,
     }
 }
@@ -95,6 +97,49 @@ fn test_layer_store_put_round_trips_every_field_through_another_handle() {
         let without = (place.open)().put(LayerRecord { spec: None, ..stored }).expect(label);
         assert_eq!(without.version, 2, "{label}");
         assert_eq!((place.open)().get("feat/x").expect(label).expect("some").spec, None, "{label}");
+    }
+}
+
+fn narrated(name: &str) -> LayerRecord {
+    let annotation = |raw: &str, anchor| Annotation {
+        id: id(raw),
+        anchor,
+        kind: AnnotationKind::Gap,
+        severity: AnnotationSeverity::Must,
+        status: AnnotationStatus::Open,
+        text: "No cache invalidation\non write.".to_owned(),
+        author: "reviewer".to_owned(),
+        created_at: 1_700_000_001_000,
+        updated_at: 1_700_000_002_000,
+    };
+    LayerRecord {
+        narration: Narration {
+            description: Some(Description {
+                text: "Adds a cache.".to_owned(),
+                author: "agent-1".to_owned(),
+                updated_at: 1_700_000_003_000,
+                changes_digest: "xxh3:000000000000002a".to_owned(),
+            }),
+            annotations: vec![annotation("a1", Anchor::Layer), annotation("a2", Anchor::Node(id("cache")))],
+        },
+        ..busy(name)
+    }
+}
+
+#[test]
+fn test_layer_store_put_round_trips_narration_and_keeps_the_version_contract() {
+    for (label, make) in PLACES {
+        let place = make();
+        let store = (place.open)();
+        let one = store.put(narrated("feat/x")).expect(label);
+        assert_eq!((place.open)().get("feat/x").expect(label), Some(one.clone()), "{label}");
+
+        let two = store.put(LayerRecord { narration: Narration::default(), ..one.clone() }).expect(label);
+        let stale = store.put(LayerRecord { narration: narrated("feat/x").narration, ..one });
+        assert!(matches!(stale, Err(Error::StaleVersion { expected: 1, actual: 2, .. })), "{label}: {stale:?}");
+        let read = (place.open)().get("feat/x").expect(label).expect("some");
+        assert_eq!(read, two, "{label}: the refused write left the narration alone");
+        assert_eq!(read.narration, Narration::default(), "{label}");
     }
 }
 

@@ -123,6 +123,7 @@ fn fresh(name: &str) -> LayerRecord {
         spec_base: None,
         created_at: 1_700_000_000_000,
         updated_at: 1_700_000_000_000,
+        narration: Default::default(),
         version: 0,
     }
 }

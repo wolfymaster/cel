@@ -723,6 +723,7 @@ impl Dev {
             spec_base: None,
             created_at: 1,
             updated_at: 1,
+            narration: Default::default(),
             version,
         };
         layers.put(record).expect("put");

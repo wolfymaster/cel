@@ -17,6 +17,7 @@ use crate::diagram::{Diagram, build_diagram};
 use crate::error::Error;
 use crate::event::{AppChange, AppEvent};
 use crate::facts::FactSource;
+use crate::narration::Narration;
 use crate::search::{SearchHit, search_nodes};
 use crate::source::ModelSource;
 use crate::spec::build_spec;
@@ -279,6 +280,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             spec_base: None,
             created_at: now,
             updated_at: now,
+            narration: Narration::default(),
             version: 0,
         })
     }
@@ -337,7 +339,8 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
                 let same = seed.changes == fresh.changes;
                 let (spec, spec_base) = if same { (seed.spec, seed.spec_base) } else { (None, None) };
                 let updated_at = if same { seed.updated_at } else { fresh.updated_at };
-                let started = LayerRecord { state: seed.state, created_at: seed.created_at, ..fresh };
+                let started =
+                    LayerRecord { state: seed.state, created_at: seed.created_at, narration: seed.narration, ..fresh };
                 return self.store.put(LayerRecord { spec, spec_base, updated_at, ..started });
             }
         };

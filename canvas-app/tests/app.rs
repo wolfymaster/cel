@@ -115,6 +115,7 @@ fn test_store_put_version_rules() {
         origin: LayerOrigin::Draft,
         created_at: 0,
         updated_at: 0,
+        narration: Default::default(),
         version,
     };
     store.put(record("a", 0)).expect("new");

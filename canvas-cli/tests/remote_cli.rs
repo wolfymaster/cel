@@ -85,6 +85,7 @@ impl Dev {
             spec_base: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
+            narration: Default::default(),
             version,
         };
         layers.put(record).expect("put");
@@ -450,6 +451,7 @@ fn in_repo_project() -> Fixture {
             spec_base: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
+            narration: Default::default(),
             version: 0,
         },
     )
