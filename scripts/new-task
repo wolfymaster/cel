@@ -4,7 +4,7 @@
 #
 # Usage: scripts/new-task <branch> [<base>]
 #   <branch>  new branch name, such as feat/sidebar-filter
-#   <base>    branch to start from (default: main)
+#   <base>    branch to start from (default: master)
 #
 # The worktree lands in $CEL_WORKTREES/<slug>, where <slug> is the branch with every "/"
 # turned into "-". CEL_WORKTREES defaults to wt/<repo folder name> beside this repo.
@@ -16,7 +16,7 @@ if [[ $# -lt 1 || $# -gt 2 ]]; then
 fi
 
 branch="$1"
-base="${2:-main}"
+base="${2:-master}"
 repo="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 worktrees="${CEL_WORKTREES:-$(dirname "$repo")/wt/$(basename "$repo")}"
 slug="${branch//\//-}"

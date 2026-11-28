@@ -16,7 +16,7 @@ cel-server --repo /path/to/repo [--default-branch NAME] [--include-worktrees] [-
 cel-server --project /path/to/repo [--store SPEC] [--branch NAME] ...
 
 # fixed sources: a directory holding .cel/, or <repo-dir>@<rev>
-cel-server --base /path/to/repo@main --layer feat/x=/path/to/repo@feat/x
+cel-server --base /path/to/repo@master --layer feat/x=/path/to/repo@feat/x
 ```
 
 Common flags: `--bind ADDR` (default `127.0.0.1:7878`), `--allow-host HOST` (extra `Host` values
@@ -26,7 +26,7 @@ gracefully. The log level comes from `RUST_LOG`.
 ## Repo mode
 
 The default branch is `--default-branch`, else the manifest's `project.default_branch`, else git's
-`origin/HEAD`, else `main` or `master`. Every other branch whose `.cel/` differs from it and is not
+`origin/HEAD`, else `master` or `main`. Every other branch whose `.cel/` differs from it and is not
 merged into it is a read-only layer. The repository is polled every `--poll-interval` seconds (1 to
 3600, default 2); layers appear, update and retire as branches are created, changed, merged or
 deleted.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the cel, cel-server and cel-mcp binaries from a GitHub release.
 #
-#   curl -fsSL https://raw.githubusercontent.com/wolfymaster/cel/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/wolfymaster/cel/master/install.sh | sh
 #
 # Environment:
 #   CEL_VERSION        release to install, e.g. v0.1.0 (default: the latest release)

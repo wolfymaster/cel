@@ -19,7 +19,7 @@
   },
   "format_version": 1,
   "project": {
-    "default_branch": "main",
+    "default_branch": "master",
     "description": "A toy shop used as a format example.",
     "name": "Shop"
   },

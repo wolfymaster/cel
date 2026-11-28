@@ -34,7 +34,7 @@ cel-mcp --base SOURCE [--layer NAME=SOURCE]...
 ```
 
 - `--base SOURCE`: the base model, either a directory holding `.cel/` or `<repo-dir>@<rev>` for
-  `.cel/` as committed at a revision (`/path/to/repo@main`).
+  `.cel/` as committed at a revision (`/path/to/repo@master`).
 - `--layer NAME=SOURCE`: a drafting layer loaded at startup, from the same kinds of source.
   Repeatable.
 
@@ -62,7 +62,7 @@ file it reads):
   "mcpServers": {
     "cel": {
       "command": "cel-mcp",
-      "args": ["--base", "/path/to/repo@main", "--layer", "feat/x=/path/to/repo@feat/x"]
+      "args": ["--base", "/path/to/repo@master", "--layer", "feat/x=/path/to/repo@feat/x"]
     }
   }
 }
