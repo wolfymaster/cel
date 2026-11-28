@@ -17,7 +17,7 @@
       "symbol": "live_repo_app"
     }
   ],
-  "contract": "Repo mode: the default branch as base and other branches as live read-only layers, polled and fetched; a branch checked out in a linked worktree is read from that worktree's uncommitted .canvas/, watched by a cheap stamp and debounced.",
+  "contract": "Repo mode: the default branch as base and other branches as live read-only layers, polled and fetched; a branch checked out in a linked worktree is read from that worktree's uncommitted .canvas/, watched by a cheap stamp and debounced. Each fetch tick brings in the store's layer records and announces the layers whose record arrived, so the page re-renders their narration.",
   "id": "canvas-app-repository-watcher",
   "kind": "module",
   "name": "Repository watcher",

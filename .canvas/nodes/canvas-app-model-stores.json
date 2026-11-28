@@ -19,9 +19,13 @@
     {
       "path": "canvas-app/src/store/sync.rs",
       "symbol": "Syncer"
+    },
+    {
+      "path": "canvas-app/src/store/layer_merge.rs",
+      "symbol": "Unmergeable"
     }
   ],
-  "contract": "Where models are kept, one per branch, behind one interface: the project's own .canvas/, hidden git refs, a sidecar repository or a directory; the store choice from flags and config files; and remote state: fetch, pull with a three-way merge, push, tombstones and locks.",
+  "contract": "Where models are kept, one per branch, behind one interface: the project's own .canvas/, hidden git refs, a sidecar repository or a directory; the store choice from flags and config files; and remote state: fetch, pull with a three-way merge, push, tombstones and locks. Layer and draft records travel with the models; a record both sides changed is merged on fetch, pull and push, or left diverged with the reason.",
   "id": "canvas-app-model-stores",
   "kind": "store",
   "name": "Model stores",
