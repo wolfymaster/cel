@@ -1,0 +1,115 @@
+mod common;
+
+use common::Fixture;
+use serde_json::{Value, json};
+
+const BILLING: &str =
+    "export function charge(cents: number): number {\n  return cents * 2;\n}\nexport const FEE = 3;\n";
+
+/// `main` holds the model and the code; `feat` edits, adds, renames and deletes files without
+/// touching the model, so every owner comes from the unchanged node refs.
+fn repo_with_a_feature_branch() -> Fixture {
+    let repo = Fixture::new();
+    repo.write("src/auth.ts", "export function login(): void {}\n")
+        .write("src/billing.ts", BILLING)
+        .write("src/legacy.ts", "export const OLD = 1;\n")
+        .write("src/misc.ts", "export const M = 1;\n")
+        .write("docs/guide.md", "# Guide\n")
+        .write("notes.txt", "scratch\n");
+    repo.commit("code");
+    repo.init_cel();
+    repo.node("auth", "module", None, &[("src/auth.ts", "login")])
+        .node("billing", "module", None, &[("src/billing.ts", "")])
+        .node("legacy", "module", None, &[("src/legacy.ts", "")])
+        .node("docs", "module", None, &[("docs", "")]);
+    repo.commit("model");
+    repo.git(&["switch", "-q", "-c", "feat"]);
+    repo.write("src/auth.ts", "export function login(): void { /* changed */ }\n")
+        .write("src/new.ts", "export const N = 1;\n")
+        .write("src/misc.ts", "export const M = 2;\n")
+        .write("docs/guide.md", "# Guide\n\nMore.\n")
+        .write("notes.txt", "scratch 2\n");
+    std::fs::remove_file(repo.path().join("src/legacy.ts")).unwrap();
+    repo.git(&["mv", "src/billing.ts", "src/payments.ts"]);
+    repo.commit("feature code");
+    repo
+}
+
+fn files(node: &Value) -> Vec<String> {
+    node["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| match f["from"].as_str() {
+            Some(from) => format!("{} {from} -> {}", f["status"].as_str().unwrap(), f["path"].as_str().unwrap()),
+            None => format!("{} {}", f["status"].as_str().unwrap(), f["path"].as_str().unwrap()),
+        })
+        .collect()
+}
+
+#[test]
+fn test_impact_maps_changed_files_to_nodes_and_lists_the_unmapped() {
+    let repo = repo_with_a_feature_branch();
+    let run = repo.cel(&["impact", "main", "feat", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let got = run.json();
+    assert_eq!((got["base"].as_str(), got["head"].as_str()), (Some("main"), Some("feat")));
+    let nodes: Vec<(String, Vec<String>)> =
+        got["nodes"].as_array().unwrap().iter().map(|n| (n["node"].as_str().unwrap().to_string(), files(n))).collect();
+    let want: Vec<(String, Vec<String>)> = [
+        ("node:auth", vec!["modified src/auth.ts"]),
+        ("node:billing", vec!["renamed src/billing.ts -> src/payments.ts"]),
+        ("node:docs", vec!["modified docs/guide.md"]),
+        ("node:legacy", vec!["deleted src/legacy.ts"]),
+    ]
+    .into_iter()
+    .map(|(node, files)| (node.to_string(), files.into_iter().map(String::from).collect()))
+    .collect();
+    assert_eq!(nodes, want, "{}", run.stdout);
+    let unmapped: Vec<&str> = got["unmapped"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert_eq!(unmapped, ["src/misc.ts", "src/new.ts"], "notes.txt is outside the extract scope: {}", run.stdout);
+}
+
+#[test]
+fn test_impact_one_revision_compares_with_the_default_branch() {
+    let repo = repo_with_a_feature_branch();
+    let one = repo.cel(&["impact", "feat", "--json"]);
+    let two = repo.cel(&["impact", "main", "feat", "--json"]);
+    assert_eq!(one.code, 0, "{}", one.stderr);
+    assert_eq!(one.json(), two.json());
+}
+
+#[test]
+fn test_impact_no_code_change_is_empty() {
+    let repo = repo_with_a_feature_branch();
+    let run = repo.cel(&["impact", "feat", "feat", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let got = run.json();
+    assert_eq!(got["nodes"], json!([]));
+    assert_eq!(got["unmapped"], json!([]));
+}
+
+#[test]
+fn test_impact_text_names_nodes_files_and_unmapped_files() {
+    let repo = repo_with_a_feature_branch();
+    let run = repo.cel(&["impact", "main", "feat"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for line in [
+        "main..feat: 4 nodes touched, 2 unmapped files",
+        "node:auth",
+        "  M src/auth.ts",
+        "  R src/billing.ts -> src/payments.ts",
+        "  D src/legacy.ts",
+        "unmapped (no node covers these):",
+        "  A src/new.ts",
+    ] {
+        assert!(run.stdout.contains(line), "missing {line:?} in:\n{}", run.stdout);
+    }
+}
+
+#[test]
+fn test_impact_unknown_revision_fails_to_run() {
+    let repo = repo_with_a_feature_branch();
+    let run = repo.cel(&["impact", "main", "no-such-branch"]);
+    assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
+}

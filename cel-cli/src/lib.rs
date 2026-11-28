@@ -12,6 +12,7 @@ pub mod error;
 pub mod exit;
 pub mod facts;
 pub mod filter;
+pub mod impact;
 pub mod init;
 pub mod invariants;
 pub mod narrate;
@@ -153,6 +154,20 @@ pub fn run(
                 DiffFormat::Text => print_text(out, &report.render_text())?,
                 DiffFormat::Json => print_json(out, &report)?,
                 DiffFormat::Markdown => print_text(out, &report.render_markdown())?,
+            }
+            Ok(EXIT_OK)
+        }
+        Command::Impact(args) => {
+            let (base, head) = match args.revisions.as_slice() {
+                [head] => (None, head.as_str()),
+                [base, head] => (Some(base.as_str()), head.as_str()),
+                _ => return Err(Error::InvalidConfig("impact takes one or two revisions".into())),
+            };
+            let report = impact::impact_revisions(&repo, base, head, reporter)?;
+            if args.json {
+                print_json(out, &report)?;
+            } else {
+                print_text(out, &report.render_text())?;
             }
             Ok(EXIT_OK)
         }

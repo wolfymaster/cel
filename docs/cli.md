@@ -50,6 +50,10 @@ itself is rejected. Without a config file, `curate` exits 2 naming the file it l
 
 - `check [--json]`: format, vocabulary, container bounds, invariant rules and code references at
   `HEAD`.
+  It also warns about every extracted module inside the manifest's `extract` scope that no
+  node's code refs cover (rule `unowned-module`), so code the model forgot to mention shows up. A
+  ref covers a module when it names the file, a directory above it or a glob matching it,
+  whatever symbol it carries; exclude what should not be described in `extract.exclude`.
 - `check --ci`: on top of that, every file in `.cel/` must be exactly what cel itself would write
   (sorted keys, two-space indent, a final newline), so a hand edit or a stray reformat fails and
   names the file (rule `not-canonical`). It works from the checked-out files only and never
@@ -62,6 +66,11 @@ itself is rejected. Without a config file, `curate` exits 2 naming the file it l
 - `diff REF [REF] [--format text|json|markdown]`: the layer between two refs (one ref: against the
   default branch), plus the rule violations the newer ref adds, judged by that ref's rules. It exits
   0 whenever the comparison ran. `--format markdown` prints it as a pull request comment.
+- `impact REF [REF] [--json]`: the nodes a code change touches. Each file that differs between
+  the two refs (one ref: against the default branch) is looked up in the model at the newer ref
+  through the same coverage rule as `unowned-module`; a deleted file, or the old path of a renamed
+  one, is looked up in the model at the older ref. Changed files inside the `extract` scope that
+  no node covers are listed as unmapped. It exits 0 whenever the comparison ran.
 - `sync [--apply]`: re-resolves code references after the default branch moved; `--apply`
   rewrites the refs that moved to exactly one place.
 - `schema [--kind manifest|node|edge|machine|ops|rule]`: the JSON Schemas of the format.
