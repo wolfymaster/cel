@@ -61,7 +61,7 @@ impl WireError {
             Self::BadDigest => "names a file by something that is not a SHA-256",
             Self::TooManyFiles => "names more files than a model may have",
             Self::TooDeep => "names a file nested deeper than a model may be",
-            Self::BadLock => "holds a lock with an invalid id, operation or owner",
+            Self::BadLock => "holds a lock with an invalid id, operation, owner or expiry",
             Self::BadMarker => "is a deletion marker that does not say deleted: true",
         }
     }
@@ -290,7 +290,7 @@ impl LockBody {
 
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, WireError> {
         let wire: LockWire = serde_json::from_slice(bytes).map_err(|_| WireError::Malformed)?;
-        if wire.owner.len() > MAX_OWNER_BYTES {
+        if wire.owner.len() > MAX_OWNER_BYTES || wire.expires_ms < wire.created_ms {
             return Err(WireError::BadLock);
         }
         Ok(Self {
@@ -483,6 +483,7 @@ mod tests {
             ("bad id", base.replace("0123456789abcdef0123456789abcdef", "nope"), WireError::BadLock),
             ("bad operation", base.replace("push", "rebase"), WireError::BadLock),
             ("long owner", long_owner, WireError::BadLock),
+            ("expires before it was created", base.replace("1700000300000", "1699999999999"), WireError::BadLock),
             ("negative time", base.replace("1700000000000", "-1"), WireError::Malformed),
         ];
         for (what, text, want) in table {
