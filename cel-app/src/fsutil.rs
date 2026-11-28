@@ -158,6 +158,17 @@ pub fn read_capped(path: &Path, max_bytes: u64) -> Result<Option<String>, Error>
     Ok(Some(text))
 }
 
+/// A `StoreLayout` error: the file or directory at `path` is not what a store keeps there.
+pub(crate) fn layout_error(path: &Path, reason: impl Into<String>) -> Error {
+    Error::StoreLayout { path: path.display().to_string(), reason: reason.into() }
+}
+
+/// Maps an I/O failure on `path` to `Error::Io`.
+pub(crate) fn io_error(path: &Path) -> impl FnOnce(io::Error) -> Error {
+    let path = path.display().to_string();
+    move |source| Error::Io { path, source }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -29,11 +29,11 @@ use super::layers::{
     LayerListing, LayerOrigin, LayerRecord, LayerStore, Pruned, RECORD_FILE, SPEC_FILE, check_expected,
     record_from_files, record_to_json, validate_layer_name,
 };
-use super::local_dir::{io_error, layout_error, plain_dir};
+use super::local_dir::plain_dir;
 use super::services::Services;
 use crate::config::StoreConfig;
 use crate::error::Error;
-use crate::fsutil::{commit_files, read_capped, write_atomic};
+use crate::fsutil::{commit_files, io_error, layout_error, read_capped, write_atomic};
 
 const VERSION_PREFIX: &str = "v";
 const STAGE_PREFIX: &str = ".stage-";

@@ -1,5 +1,6 @@
 //! Where models and layer records are kept.
 
+mod branch_key;
 mod bucket;
 mod discovery;
 mod file_layers;
@@ -21,6 +22,7 @@ mod staleness;
 mod sync;
 mod trailers;
 mod types;
+mod working_state;
 
 pub use bucket::{
     Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject, BucketReplace, BucketStore, CredentialSource, ETag,

@@ -24,7 +24,7 @@ use super::wire::{
 use crate::config::{NarrationLimits, StoreConfig};
 use crate::error::{Error, StoreOperation};
 use crate::repo::GitRepo;
-use crate::store::local_dir::{decode_branch, encode_branch};
+use crate::store::branch_key::{decode_branch, encode_branch};
 use crate::store::{
     BackendId, BranchName, CelFiles, ContentId, Expected, Fetched, LayerStore, LocalDirStore, LockId, LockInfo,
     LockMode, LockRequest, ModelAt, ModelStore, PushReceipt, RecordStanding, RecordsAdvance, RecordsReceipt,

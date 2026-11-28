@@ -26,9 +26,9 @@ use super::client::ETag;
 use super::wire::{Digest, Pointer, revision_of};
 use crate::config::{ModelLimits, StoreConfig};
 use crate::error::Error;
-use crate::fsutil::{CreateOutcome, link_new, read_capped, write_atomic};
-use crate::store::git_remote::{working_state_from_text, working_state_to_text};
-use crate::store::local_dir::{decode_branch, encode_branch, io_error, layout_error};
+use crate::fsutil::{CreateOutcome, io_error, layout_error, link_new, read_capped, write_atomic};
+use crate::store::branch_key::{decode_branch, encode_branch};
+use crate::store::working_state::{working_state_from_text, working_state_to_text};
 use crate::store::{BranchName, CelFiles, Revision, StateMeta, WorkingState};
 
 const FETCHED_DIR: &str = "fetched";
