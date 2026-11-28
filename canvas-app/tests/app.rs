@@ -1069,3 +1069,117 @@ fn test_narration_writes_emit_one_event_and_leave_the_spec_fresh() {
     assert!(after.has_spec, "narration does not stale the spec");
     assert_eq!((after.updated_at, after.change_count), (before.updated_at, before.change_count));
 }
+
+fn racing_app(
+    conflicts: usize,
+    rival: impl Fn(&mut LayerRecord) + Send + Sync + 'static,
+) -> (TestApp, Arc<racing_layers::RacingLayers>) {
+    let store: Arc<dyn LayerStore> = Arc::new(InMemoryLayerStore::new());
+    let racing = Arc::new(racing_layers::RacingLayers::new(store, conflicts, rival));
+    let clock = FakeClock::default();
+    clock.set(1_000);
+    let shared: Arc<dyn LayerStore> = racing.clone();
+    let app = App::new(shared, Arc::new(NeverMerged), clock, CountingEntropy(0), AppConfig::default()).expect("app");
+    app.set_base(base_model()).expect("base");
+    app.create_layer("l").expect("create");
+    (app, racing)
+}
+
+fn bump(record: &mut LayerRecord) {
+    record.updated_at += 1;
+}
+
+#[test]
+fn test_narration_write_retries_a_lost_race() {
+    let (app, racing) = racing_app(1, bump);
+    let mut events = app.subscribe();
+    let before = app.layer("l").expect("layer");
+    let annotation = app.annotate("l", note(Anchor::Layer, "t")).expect("lands after one retry");
+    let after = app.layer("l").expect("layer");
+    assert_eq!(after.version, before.version + 2, "the rival's write and ours");
+    assert_eq!(racing.puts_seen(), 2);
+    assert_eq!(app.narration("l").expect("read").annotations[0].annotation, annotation);
+    assert_eq!(events.try_recv().expect("one event").version, Some(after.version));
+    assert!(events.try_recv().is_err(), "the lost attempt announced nothing");
+}
+
+#[test]
+fn test_narration_write_gives_up_with_stale_version_after_its_attempts() {
+    let attempts = AppConfig::default().narration.write_attempts;
+    let (app, racing) = racing_app(attempts, bump);
+    let mut events = app.subscribe();
+    let err = app.annotate("l", note(Anchor::Layer, "t")).expect_err("every attempt lost");
+    assert!(matches!(err, Error::StaleVersion { .. }), "{err:?}");
+    assert_eq!(racing.puts_seen(), attempts);
+    assert!(app.narration("l").expect("read").annotations.is_empty(), "nothing half-written");
+    assert!(events.try_recv().is_err());
+
+    let (app, _) = racing_app(attempts - 1, bump);
+    app.annotate("l", note(Anchor::Layer, "t")).expect("the last attempt wins");
+}
+
+#[test]
+fn test_narration_retry_recomputes_the_edit_from_the_fresh_record() {
+    let (app, racing) = racing_app(0, |record| record.changes = canvas_core::Diff::new());
+    app.apply_ops("l", &[add_node_op("n1")]).expect("edit");
+    racing.arm(1);
+    app.set_layer_description("l", "adds n1", "agent").expect("describe");
+    let view = app.narration("l").expect("read");
+    assert!(!view.description.expect("description").stale, "digest taken from the record the write landed on");
+    assert_eq!(app.layer("l").expect("layer").change_count, 0, "the rival's change survived");
+}
+
+#[test]
+fn test_set_layer_description_with_the_same_text_is_a_no_op_until_it_goes_stale() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    h.app.set_layer_description("l", "same", "agent").expect("describe");
+    let mut events = h.app.subscribe();
+    let version = h.app.layer("l").expect("layer").version;
+    h.clock.set(5_000);
+
+    let again = h.app.set_layer_description("l", "same", "agent").expect("describe again");
+    assert_eq!(h.app.layer("l").expect("layer").version, version, "nothing written");
+    assert_eq!(again.description.expect("description").description.updated_at, 1_000);
+    assert!(events.try_recv().is_err(), "nothing announced");
+
+    h.app.set_layer_description("l", "same", "someone else").expect("another author");
+    h.app.set_layer_description("l", "other", "someone else").expect("another text");
+    assert_eq!(h.app.layer("l").expect("layer").version, version + 2);
+
+    h.app.apply_ops("l", &[add_node_op("n1")]).expect("edit makes it stale");
+    let version = h.app.layer("l").expect("layer").version;
+    let fresh = h.app.set_layer_description("l", "other", "someone else").expect("restate");
+    assert_eq!(h.app.layer("l").expect("layer").version, version + 1, "a stale description is rewritten");
+    assert!(!fresh.description.expect("description").stale);
+}
+
+#[test]
+fn test_set_annotation_status_to_the_same_status_is_a_no_op() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    let created = h.app.annotate("l", note(Anchor::Layer, "t")).expect("annotate");
+    let first = h.app.set_annotation_status("l", &created.id, AnnotationStatus::Resolved, "ann").expect("resolve");
+    let mut events = h.app.subscribe();
+    let version = h.app.layer("l").expect("layer").version;
+    h.clock.set(9_000);
+
+    let again = h.app.set_annotation_status("l", &created.id, AnnotationStatus::Resolved, "bob").expect("again");
+    assert_eq!(again, first, "who and when stay as they were");
+    assert_eq!(h.app.layer("l").expect("layer").version, version);
+    assert!(events.try_recv().is_err());
+    let open = h.app.set_annotation_status("l", &created.id, AnnotationStatus::Open, "bob").expect("not a no-op");
+    assert_eq!((open.status_by.as_deref(), open.updated_at), (Some("bob"), 9_000));
+}
+
+#[test]
+fn test_annotate_validates_before_reading_the_store_or_drawing_an_id() {
+    let h = harness();
+    let first_id = || harness().app.next_id().expect("id");
+    let blank = NewAnnotation { text: " ".to_owned(), ..note(Anchor::Layer, "t") };
+    let err = h.app.annotate("no-such-layer", blank).expect_err("refused");
+    assert!(matches!(err, Error::EmptyNarrationText { field: NarrationField::Annotation }), "{err:?}");
+    let err = h.app.set_layer_description("no-such-layer", "", "a").expect_err("refused");
+    assert!(matches!(err, Error::EmptyNarrationText { .. }), "{err:?}");
+    assert_eq!(h.app.next_id().expect("id"), first_id(), "a refused annotation draws no id");
+}

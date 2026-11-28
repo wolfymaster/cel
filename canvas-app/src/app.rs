@@ -660,21 +660,41 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     }
 
     /// Reads, edits and stores the narration of `layer` as one compare-and-swap write, and
-    /// announces it. Commentary, not structure: allowed in every lifecycle state and on read-only
-    /// layers, and it leaves the spec and `updated_at` of the layer alone. Fails with
-    /// `UnknownLayer`, with whatever `edit` refuses, and with `StaleVersion` when the layer
-    /// changed since it was read.
+    /// announces it, unless `edit` left the narration as it was: then nothing is written or
+    /// announced. Commentary, not structure: allowed in every lifecycle state and on read-only
+    /// layers, and it leaves the spec and `updated_at` of the layer alone.
+    ///
+    /// Narration is orthogonal to the structural writes that move a layer's version (the watcher
+    /// refreshing its changes), so a write that lost such a race reads again and runs `edit`
+    /// again on the fresh record, up to `NarrationLimits::write_attempts` times. Fails with
+    /// `UnknownLayer`, with whatever `edit` refuses, and with `StaleVersion` once every attempt
+    /// lost.
     fn write_narration<T>(
         &self,
         layer: &str,
-        edit: impl FnOnce(&LayerRecord, &mut Narration) -> Result<T, Error>,
+        edit: impl Fn(&LayerRecord, &mut Narration) -> Result<T, Error>,
     ) -> Result<(T, LayerRecord), Error> {
-        let record = self.record(layer)?;
-        let mut narration = record.narration.clone();
-        let out = edit(&record, &mut narration)?;
-        let stored = self.store.put(LayerRecord { narration, ..record })?;
-        self.emit(Some(&stored), AppChange::NarrationChanged);
-        Ok((out, stored))
+        let mut attempt = 1;
+        loop {
+            let record = self.record(layer)?;
+            let mut narration = record.narration.clone();
+            let out = edit(&record, &mut narration)?;
+            if narration == record.narration {
+                return Ok((out, record));
+            }
+            match self.store.put(LayerRecord { narration, ..record }) {
+                Ok(stored) => {
+                    self.emit(Some(&stored), AppChange::NarrationChanged);
+                    return Ok((out, stored));
+                }
+                Err(Error::StaleVersion { .. } | Error::RefMovedUnderVersion { .. })
+                    if attempt < self.config.narration.write_attempts =>
+                {
+                    attempt += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     fn narration_view(&self, record: &LayerRecord) -> Result<NarrationView, Error> {
@@ -708,31 +728,38 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     }
 
     /// Sets the layer's description, replacing the last one, and remembers the layer's changes of
-    /// this moment so `narration` can tell when the description no longer matches them. Fails
-    /// with `UnknownLayer`, with the text and author refusals of `NarrationLimits`, and with
-    /// `StaleVersion` when the layer was written meanwhile.
+    /// this moment so `narration` can tell when the description no longer matches them. The same
+    /// text by the same author on a description that is not stale changes nothing. Fails with
+    /// `UnknownLayer`, with the text and author refusals of `NarrationLimits`, and with
+    /// `StaleVersion` when the layer was written meanwhile and stayed so through every retry.
     pub fn set_layer_description(&self, layer: &str, text: &str, author: &str) -> Result<NarrationView, Error> {
+        let limits = &self.config.narration;
+        limits.check_description(text)?;
+        limits.check_author(author)?;
         let (_, stored) = self.write_narration(layer, |record, narration| {
-            let description = Description::new(
-                text,
-                author,
-                self.clock.now_millis(),
-                changes_digest(&record.changes)?,
-                &self.config.narration,
-            )?;
-            narration.description = Some(description);
+            let digest = changes_digest(&record.changes)?;
+            let unchanged = narration
+                .description
+                .as_ref()
+                .is_some_and(|d| d.text == text && d.author == author && d.changes_digest == digest);
+            if !unchanged {
+                narration.description = Some(Description::new(text, author, self.clock.now_millis(), digest, limits)?);
+            }
             Ok(())
         })?;
         self.narration_view(&stored)
     }
 
-    /// Adds an open annotation. Fails with `UnknownLayer`, with the text and author refusals of
-    /// `NarrationLimits`, with `TooManyAnnotations` at `max_annotations_per_layer`, with
-    /// `UnknownAnchor` when a node or edge anchor names an element of neither the base nor the
-    /// layer's branch (an anchor can only become orphaned later, when the model moves), and with
-    /// `StaleVersion` when the layer was written meanwhile.
+    /// Adds an open annotation. Fails with the text and author refusals of `NarrationLimits`,
+    /// `UnknownLayer`, `TooManyAnnotations` at `max_annotations_per_layer`, `UnknownAnchor` when a
+    /// node or edge anchor names an element of neither the base nor the layer's branch (an anchor
+    /// can only become orphaned later, when the model moves), and `StaleVersion` when the layer
+    /// was written meanwhile and stayed so through every retry.
     pub fn annotate(&self, layer: &str, new: NewAnnotation) -> Result<Annotation, Error> {
         let limits = &self.config.narration;
+        limits.check_annotation(&new.text)?;
+        limits.check_author(&new.author)?;
+        let id = self.next_id()?;
         let (annotation, _) = self.write_narration(layer, |record, narration| {
             if narration.annotations.len() >= limits.max_annotations_per_layer {
                 return Err(Error::TooManyAnnotations {
@@ -742,9 +769,9 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             }
             let base = self.base();
             if !anchor_resolves(&new.anchor, &base, &Self::branch_model(&base, record)) {
-                return Err(Error::UnknownAnchor { layer: record.name.clone(), anchor: new.anchor });
+                return Err(Error::UnknownAnchor { layer: record.name.clone(), anchor: new.anchor.clone() });
             }
-            let annotation = Annotation::new(self.next_id()?, new, self.clock.now_millis(), limits)?;
+            let annotation = Annotation::new(id.clone(), new.clone(), self.clock.now_millis(), limits)?;
             narration.annotations.push(annotation.clone());
             Ok(annotation)
         })?;
@@ -752,8 +779,9 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     }
 
     /// Resolves, dismisses or reopens an annotation and returns it as changed, recording `author`
-    /// as who changed its status. Fails with `UnknownLayer`, `UnknownAnnotation`, the author refusals of `NarrationLimits` and
-    /// `StaleVersion`.
+    /// as who changed its status. Setting the status it already has changes nothing. Fails with
+    /// `UnknownLayer`, `UnknownAnnotation`, the author refusals of `NarrationLimits` and
+    /// `StaleVersion` when the layer was written meanwhile and stayed so through every retry.
     pub fn set_annotation_status(
         &self,
         layer: &str,
@@ -768,9 +796,11 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
                 .iter_mut()
                 .find(|annotation| annotation.id == *id)
                 .ok_or_else(|| Error::UnknownAnnotation { layer: record.name.clone(), id: id.clone() })?;
-            annotation.status = status;
-            annotation.status_by = Some(author.to_owned());
-            annotation.updated_at = self.clock.now_millis();
+            if annotation.status != status {
+                annotation.status = status;
+                annotation.status_by = Some(author.to_owned());
+                annotation.updated_at = self.clock.now_millis();
+            }
             Ok(annotation.clone())
         })?;
         Ok(annotation)

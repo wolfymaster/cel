@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "each test binary uses a different subset")]
 
 pub mod fake_store;
+pub mod racing_layers;
 pub mod remote_rig;
 pub mod spy_store;
 pub mod store_support;
