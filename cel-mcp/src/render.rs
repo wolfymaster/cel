@@ -1,13 +1,15 @@
 //! Maps app results to the JSON the tools return. The wire shape is decided here, once, and named
-//! after what an agent reads; only the rule types, which exist for the wire, serialize themselves.
+//! after what an agent reads; only the rule types, which exist for the wire, and the impact report,
+//! which `cel impact --json` prints in the same shape, serialize themselves.
 
 use cel_app::{
-    Anchor, Annotation, ChangeStatus, DescriptionView, Diagram, DiagramEdge, DiagramNode, LayerInfo, NarrationView,
-    RuleReport, SearchField, SearchHit,
+    Anchor, Annotation, ChangeStatus, DescriptionView, Diagram, DiagramEdge, DiagramNode, ImpactOutcome, LayerInfo,
+    NarrationView, RuleReport, SearchField, SearchHit,
 };
 use cel_core::{Change, ChangeKind, Diff, Element};
 use serde_json::{Value, json};
 
+use crate::error::ToolError;
 use crate::wire::{AnchorWire, AnnotationReply, DescribeReply, DescriptionReply, ListReply};
 
 fn status_name(status: ChangeStatus) -> &'static str {
@@ -126,6 +128,18 @@ fn change_json(reference: &cel_core::Ref, change: &Change) -> Value {
         "kind": kind_name(change.kind),
         "after": change.after.as_ref().map(element_json),
     })
+}
+
+/// The impact report as the CLI prints it with `--json`, plus what reading the code skipped.
+pub fn impact_json(outcome: &ImpactOutcome) -> Result<Value, ToolError> {
+    let mut report = serde_json::to_value(&outcome.report).map_err(|error| {
+        tracing::error!(%error, "could not encode the impact report");
+        ToolError::internal()
+    })?;
+    if !outcome.warnings.is_empty() {
+        report["warnings"] = json!(outcome.warnings);
+    }
+    Ok(report)
 }
 
 pub fn diff_json(layer: &LayerInfo, diff: &Diff) -> Value {

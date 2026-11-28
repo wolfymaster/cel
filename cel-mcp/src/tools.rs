@@ -5,7 +5,7 @@
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cel_app::{Anchor, AnnotationStatus, App, Error as AppError, NewAnnotation};
+use cel_app::{Anchor, AnnotationStatus, App, Error as AppError, GitRepo, ImpactRequest, NewAnnotation, impact};
 use cel_core::{Clock, Entropy, Id, LifecycleEvent, RuleName};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 
 use crate::error::ToolError;
 use crate::render::{
-    annotation_json, describe_json, diagram_json, diff_json, hits_json, layer_json, narration_json, rule_report_json,
+    annotation_json, describe_json, diagram_json, diff_json, hits_json, impact_json, layer_json, narration_json,
+    rule_report_json,
 };
 use crate::wire::{AnchorWire, AnnotateArgs, ListAnnotationsArgs, ResolveAnnotationArgs, SetLayerDescriptionArgs};
 
@@ -27,6 +28,7 @@ pub const TOOL_DIAGRAM: &str = "diagram";
 pub const TOOL_SEARCH: &str = "search";
 pub const TOOL_CHECK_RULES: &str = "check_rules";
 pub const TOOL_DIFF: &str = "diff";
+pub const TOOL_IMPACT: &str = "impact";
 pub const TOOL_NEW_ID: &str = "new_id";
 pub const TOOL_APPLY_OPS: &str = "apply_ops";
 pub const TOOL_GENERATE_SPEC: &str = "generate_spec";
@@ -48,6 +50,18 @@ struct NoArgs {}
 struct LayerNameArgs {
     /// Layer name, e.g. `feat/billing`.
     name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ImpactArgs {
+    /// Git revision (branch, tag or commit) to compare from; omit for the repository's default branch.
+    base: Option<String>,
+    /// Git revision to compare to; omit for HEAD.
+    head: Option<String>,
+    /// Layers composed over the base model, in order; later layers win. Empty uses the base model alone.
+    #[serde(default)]
+    layers: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -131,6 +145,8 @@ impl From<AppError> for Failure {
 /// call: reads copy the name out, `set_active` replaces it.
 pub struct Ctx<'a, C: Clock + Clone, E: Entropy> {
     pub app: &'a App<C, E>,
+    /// The git repository holding the app's code; `None` for an app with no repository.
+    pub repo: Option<&'a GitRepo>,
     pub active: &'a Mutex<Option<String>>,
     /// Name the MCP client gave in `initialize`; the author of narration that names none.
     pub client_name: Option<&'a str>,
@@ -244,6 +260,15 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             description: "The elements a layer adds, modifies or removes against the base.",
             schema: schema::<DiffArgs>,
             handler: diff,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_IMPACT,
+            description: "The nodes a code change touches. Compares the code at two git revisions and maps each \
+                          changed file to the diagram's nodes that own it, or are nearest to it, with the symbols \
+                          and lines that changed; files no node has a place for come back as unmapped.",
+            schema: schema::<ImpactArgs>,
+            handler: impact_tool,
             shows: Shows::Always,
         },
         ToolSpec {
@@ -394,6 +419,23 @@ fn check_rules<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObje
 fn search<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     let SearchArgs { query, layers } = parse_args(args)?;
     Ok(Reply::Json(hits_json(&ctx.app.search(&query, &layers)?)))
+}
+
+/// Revision `impact` compares to when the call names none.
+const DEFAULT_HEAD: &str = "HEAD";
+
+fn impact_tool<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let ImpactArgs { base, head, layers } = parse_args(args)?;
+    let repo = ctx.repo.ok_or_else(ToolError::no_repository)?;
+    let base = match base {
+        Some(base) => base,
+        None => repo.default_branch(None, None)?,
+    };
+    let head = head.unwrap_or_else(|| DEFAULT_HEAD.to_string());
+    // The diagram's nodes are the only model there is here, so it judges both sides.
+    let model = ctx.app.composed_model(&layers)?;
+    let request = ImpactRequest { base: &base, head: &head, base_model: &model, head_model: &model, in_scope: None };
+    Ok(Reply::Json(impact_json(&impact(repo, &request)?)?))
 }
 
 fn diff<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {

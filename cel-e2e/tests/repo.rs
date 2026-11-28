@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-use cel_core::{AreaDef, Conventions, ExtractSettings, Manifest, Model, Node, Op, Project, Vocabulary};
+use cel_core::{AreaDef, CodeRef, Conventions, ExtractSettings, Manifest, Model, Node, Op, Project, Vocabulary};
 use common::*;
 use serde_json::{Value, json};
 
@@ -219,6 +219,61 @@ async fn test_repo_mode_drafted_layer_walks_the_lifecycle_and_survives_a_restart
     assert!(diff.contains("node:cache") && !diff.contains("node:branch-only"), "{diff}");
     agent.ok("apply_ops", add_node_ops(node("worker", "service", None, &[]))).await;
     assert_eq!(agent.layer_state("idea").await, "implementing");
+
+    agent.close().await;
+    served.stop(Vec::new()).await;
+}
+
+fn code_ref(path: &str) -> CodeRef {
+    CodeRef { path: path.to_owned(), symbol: String::new() }
+}
+
+#[tokio::test]
+async fn test_repo_mode_impact_tool_maps_a_code_change_to_the_diagram() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    git(repo, &["init", "--quiet", "-b", "main"]);
+    std::fs::create_dir_all(repo.join("src")).expect("src");
+    std::fs::write(repo.join("src/api.ts"), "export function route(): void {}\n").expect("api");
+    std::fs::write(repo.join("src/db.ts"), "export const TABLE = 1;\n").expect("db");
+    let mut model = base_model();
+    for (node, path) in [("api", "src/api.ts"), ("db", "src/db.ts")] {
+        model.nodes.get_mut(&id(node)).expect("node").code_refs.push(code_ref(path));
+    }
+    commit_model(repo, &model, "base");
+
+    // The feature branch edits one function of one file the diagram names.
+    let scratch = Scratch::new(repo);
+    let tree = scratch.dir.path();
+    git(tree, &["checkout", "--quiet", "-b", "feat", "main"]);
+    std::fs::write(tree.join("src/api.ts"), "export function route(): void { /* v2 */ }\n").expect("edit");
+    git(tree, &["add", "-A"]);
+    git(tree, &["commit", "--quiet", "-m", "edit the route"]);
+    git(tree, &["checkout", "--quiet", "--detach"]);
+
+    let repo_arg = repo.to_str().expect("utf8");
+    let served =
+        start(config_from(&["--repo", repo_arg, "--poll-interval", POLL_SECS, "--layer-store", "store"])).await;
+    let agent = Agent::connect(&served).await;
+    assert!(agent.tool_names().await.contains("impact"));
+
+    let report = agent.ok_json("impact", json!({"base": "main", "head": "feat"})).await;
+    assert_eq!((report["base"].as_str(), report["head"].as_str()), (Some("main"), Some("feat")), "{report}");
+    let nodes = report["nodes"].as_array().expect("nodes");
+    assert_eq!(nodes.len(), 1, "only api owns a changed file: {report}");
+    assert_eq!((nodes[0]["node"].as_str(), nodes[0]["name"].as_str()), (Some("node:api"), Some("api name")));
+    let file = &nodes[0]["files"][0];
+    assert_eq!((file["path"].as_str(), file["status"].as_str()), (Some("src/api.ts"), Some("modified")), "{report}");
+    let symbol = &file["symbols"][0];
+    assert_eq!((symbol["name"].as_str(), symbol["change"].as_str()), (Some("route"), Some("changed")), "{report}");
+    assert_eq!(symbol["edited"], json!([{"start": 1, "end": 1}]), "{report}");
+    assert_eq!(report["unmapped"], json!([]), "{report}");
+
+    // Comparing a revision with itself finds nothing; a name that is no revision is refused.
+    let same = agent.ok_json("impact", json!({"base": "main", "head": "main"})).await;
+    assert_eq!(same["nodes"], json!([]), "{same}");
+    assert_eq!(agent.error_code_with("impact", json!({"base": "main", "head": "no-such"})).await, "unknown_revision");
+    assert_eq!(agent.error_code_with("impact", json!({"head": "-x"})).await, "invalid_revision");
 
     agent.close().await;
     served.stop(Vec::new()).await;
