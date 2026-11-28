@@ -14,6 +14,7 @@ pub mod facts;
 pub mod filter;
 pub mod init;
 pub mod invariants;
+pub mod narrate;
 pub mod plan;
 pub mod prompt;
 pub mod remote;
@@ -66,6 +67,11 @@ pub fn run(
 ) -> Result<u8, Error> {
     if let Command::Schema(args) = &cli.command {
         return schema(args.kind, out);
+    }
+    if let Command::Describe(_) | Command::Annotate(_) | Command::Annotations(_) | Command::Annotation { .. } =
+        &cli.command
+    {
+        return narrate::run(&cli.command, out, &mut std::io::stdin().lock());
     }
     let store: Option<StoreSpec> = cli.store.as_deref().map(str::parse).transpose()?;
     if let Command::Backend { command } = &cli.command {
@@ -192,6 +198,9 @@ pub fn run(
         Command::Export(args) => remote::export(&repo, &args.dir, out, reporter),
         Command::Import(args) => remote::import(&repo, &owner, &args.dir, args.replace, out, reporter),
         Command::Schema(_) => Err(Error::InvalidConfig("schema is answered before the repository is opened".into())),
+        Command::Describe(_) | Command::Annotate(_) | Command::Annotations(_) | Command::Annotation { .. } => {
+            Err(Error::InvalidConfig("narration commands are answered before the repository is opened".into()))
+        }
     }
 }
 

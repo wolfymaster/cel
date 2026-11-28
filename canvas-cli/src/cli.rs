@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use crate::diff::DiffFormat;
+use crate::narrate::{DEFAULT_SERVER_URL, TextSource, parse_server_url};
 use crate::rules::RuleSelection;
+use canvas_app::{AnnotationKind, AnnotationSeverity, AnnotationStatus};
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Parser)]
@@ -104,6 +106,27 @@ pub enum Command {
     /// Options are checked and defaulted by the server itself. SIGINT and SIGTERM stop it
     /// gracefully and exit 0.
     Serve(ServeArgs),
+    /// Write or replace a layer's description on a running canvas server.
+    ///
+    /// The text comes from --text, from --file, or from standard input when neither is given
+    /// (--file - also reads standard input). Exit status: 0 when written; 1 when the server
+    /// refused, with its code and message; 2 when the server could not be reached or the
+    /// arguments are wrong.
+    Describe(DescribeArgs),
+    /// Add an annotation to a layer on a running canvas server and print its id.
+    ///
+    /// The anchor is the layer unless --node or --edge names an element. The text is read as for
+    /// describe. Exit status as for describe.
+    Annotate(AnnotateArgs),
+    /// List a layer's description and annotations from a running canvas server.
+    ///
+    /// Exit status as for describe.
+    Annotations(AnnotationsArgs),
+    /// Change the status of an annotation on a running canvas server.
+    Annotation {
+        #[command(subcommand)]
+        command: AnnotationCommand,
+    },
     /// Show or choose where the model is kept.
     Backend {
         #[command(subcommand)]
@@ -381,4 +404,156 @@ pub struct ServeArgs {
     /// alias of store.
     #[arg(long, value_name = "STORE")]
     pub layer_store: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ServerArgs {
+    /// MCP endpoint of the canvas server to talk to (http or https).
+    #[arg(long, value_name = "URL", default_value = DEFAULT_SERVER_URL, value_parser = parse_server_url)]
+    pub server: String,
+}
+
+#[derive(Debug, Args)]
+pub struct TextArgs {
+    /// The text itself.
+    #[arg(long, conflicts_with = "file")]
+    pub text: Option<String>,
+    /// Read the text from this file; `-` reads standard input.
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+}
+
+impl TextArgs {
+    /// `--text`, else `--file`, else standard input; `--file -` is standard input too.
+    pub fn source(&self) -> TextSource {
+        match (&self.text, &self.file) {
+            (Some(text), _) => TextSource::Inline(text.clone()),
+            (None, Some(path)) if path.as_os_str() != "-" => TextSource::File(path.clone()),
+            (None, _) => TextSource::Stdin,
+        }
+    }
+}
+
+fn parse_word<T: std::str::FromStr<Err = canvas_app::Error>>(raw: &str) -> Result<T, String> {
+    raw.parse().map_err(|e: canvas_app::Error| e.to_string())
+}
+
+#[derive(Debug, Args)]
+pub struct DescribeArgs {
+    /// Layer to describe, e.g. feat/billing.
+    pub layer: String,
+    #[command(flatten)]
+    pub text: TextArgs,
+    /// Who is writing; defaults to this client's name.
+    #[arg(long)]
+    pub author: Option<String>,
+    #[command(flatten)]
+    pub server: ServerArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct AnnotateArgs {
+    /// Layer to annotate.
+    pub layer: String,
+    /// One of gap, risk, question, decision, note.
+    #[arg(long, value_parser = parse_word::<AnnotationKind>)]
+    pub kind: AnnotationKind,
+    /// One of must, should, info.
+    #[arg(long, value_parser = parse_word::<AnnotationSeverity>)]
+    pub severity: AnnotationSeverity,
+    /// Anchor on this node instead of the layer.
+    #[arg(long, value_name = "ID", conflicts_with = "edge")]
+    pub node: Option<String>,
+    /// Anchor on this edge instead of the layer.
+    #[arg(long, value_name = "ID")]
+    pub edge: Option<String>,
+    #[command(flatten)]
+    pub text: TextArgs,
+    /// Who is writing; defaults to this client's name.
+    #[arg(long)]
+    pub author: Option<String>,
+    #[command(flatten)]
+    pub server: ServerArgs,
+}
+
+impl AnnotateArgs {
+    pub fn anchor(&self) -> crate::narrate::Anchor {
+        use crate::narrate::Anchor;
+        match (&self.node, &self.edge) {
+            (Some(id), _) => Anchor::Node { id: id.clone() },
+            (None, Some(id)) => Anchor::Edge { id: id.clone() },
+            (None, None) => Anchor::Layer,
+        }
+    }
+}
+
+/// Which annotations `canvas annotations` lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusFilter {
+    All,
+    Only(AnnotationStatus),
+}
+
+impl StatusFilter {
+    /// The status to ask the server for; none means every status.
+    pub fn filter(self) -> Option<AnnotationStatus> {
+        match self {
+            Self::All => None,
+            Self::Only(status) => Some(status),
+        }
+    }
+}
+
+fn parse_filter(raw: &str) -> Result<StatusFilter, String> {
+    match raw {
+        "all" => Ok(StatusFilter::All),
+        other => parse_word::<AnnotationStatus>(other)
+            .map(StatusFilter::Only)
+            .map_err(|_| format!("unknown status {other:?}: expected open, resolved, dismissed or all")),
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct AnnotationsArgs {
+    /// Layer to read.
+    pub layer: String,
+    /// open, resolved, dismissed or all.
+    #[arg(long, default_value = "open", value_parser = parse_filter)]
+    pub status: StatusFilter,
+    /// Print the server's JSON instead of a table.
+    #[arg(long)]
+    pub json: bool,
+    #[command(flatten)]
+    pub server: ServerArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AnnotationCommand {
+    /// Mark an annotation as dealt with.
+    Resolve(AnnotationTarget),
+    /// Mark an annotation as not worth acting on.
+    Dismiss(AnnotationTarget),
+    /// Open a resolved or dismissed annotation again.
+    Reopen(AnnotationTarget),
+}
+
+impl AnnotationCommand {
+    /// The annotation addressed and the status it gets.
+    pub fn target(&self) -> (&AnnotationTarget, AnnotationStatus) {
+        match self {
+            Self::Resolve(target) => (target, AnnotationStatus::Resolved),
+            Self::Dismiss(target) => (target, AnnotationStatus::Dismissed),
+            Self::Reopen(target) => (target, AnnotationStatus::Open),
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct AnnotationTarget {
+    /// Layer holding the annotation.
+    pub layer: String,
+    /// Id of the annotation, as annotate printed it.
+    pub id: String,
+    #[command(flatten)]
+    pub server: ServerArgs,
 }

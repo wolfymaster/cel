@@ -71,6 +71,10 @@ pub enum Error {
     Logging(#[from] canvas_server::LoggingError),
     #[error(transparent)]
     Server(#[from] canvas_server::ServerError),
+    #[error("cannot reach the canvas server at {url}: {reason}")]
+    ServerUnreachable { url: String, reason: String },
+    #[error("canvas server: {0}")]
+    ServerProtocol(String),
     #[error("cannot start the async runtime: {0}")]
     Runtime(#[source] io::Error),
 }
