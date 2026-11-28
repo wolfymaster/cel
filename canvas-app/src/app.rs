@@ -753,7 +753,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
 
     /// Resolves, dismisses or reopens an annotation and returns it as changed. `author` is
     /// validated like any author but not stored: an annotation records who wrote it, not who
-    /// closed it. Fails with `UnknownLayer`, `UnknownAnnotation`, `InvalidAuthor` and
+    /// closed it. Fails with `UnknownLayer`, `UnknownAnnotation`, the author refusals of `NarrationLimits` and
     /// `StaleVersion`.
     pub fn set_annotation_status(
         &self,

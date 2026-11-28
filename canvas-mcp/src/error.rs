@@ -136,7 +136,6 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::EmptyNarrationText { .. }
         | AppError::NarrationTextTooLong { .. }
         | AppError::NarrationControlChar { .. }
-        | AppError::InvalidAuthor { .. }
         | AppError::UnknownNarrationWord { .. } => "invalid_value",
         AppError::TooManyAnnotations { .. } => "too_many_annotations",
         AppError::UnknownAnnotation { .. } => "unknown_annotation",
@@ -204,7 +203,7 @@ impl From<AppError> for ToolError {
 
 #[cfg(test)]
 mod tests {
-    use canvas_app::Error as AppError;
+    use canvas_app::{Error as AppError, NarrationField};
     use canvas_core::{ApplyError, Guard, Id, LifecycleEvent, LifecycleState};
 
     use super::*;
@@ -263,9 +262,13 @@ mod tests {
             ("invalid_value", AppError::NoRemote { backend: "local-dir".into() }),
             ("invalid_value", AppError::LocksAtomic { backend: "sidecar".into() }),
             ("invalid_value", AppError::UnknownLock("0123456789abcdef0123456789abcdef".into())),
-            ("invalid_value", AppError::EmptyNarrationText { what: "annotation" }),
-            ("invalid_value", AppError::InvalidAuthor { author: String::new(), reason: "r" }),
-            ("invalid_value", AppError::UnknownNarrationWord { kind: "annotation kind", value: "x".into() }),
+            ("invalid_value", AppError::EmptyNarrationText { field: NarrationField::Annotation }),
+            ("invalid_value", AppError::NarrationTextTooLong { field: NarrationField::Author, size: 2, limit: 1 }),
+            (
+                "invalid_value",
+                AppError::NarrationControlChar { field: NarrationField::Description, character: '\u{7}' },
+            ),
+            ("invalid_value", AppError::UnknownNarrationWord { field: NarrationField::Kind, value: "x".into() }),
             ("too_many_annotations", AppError::TooManyAnnotations { layer: "x".into(), limit: 1 }),
             ("unknown_annotation", AppError::UnknownAnnotation { layer: "x".into(), id: id("a") }),
             (

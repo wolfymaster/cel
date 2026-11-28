@@ -44,7 +44,7 @@ pub use namespace::{
 };
 pub use narration::{
     Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, AnnotationView, Description,
-    DescriptionView, Narration, NarrationView, NewAnnotation,
+    DescriptionView, Narration, NarrationField, NarrationView, NewAnnotation,
 };
 pub use repo::{Branch, BranchListing, CanvasRef, CanvasRefKind, GitRepo, TreeEntry, TreeHash, TreeListing};
 pub use search::{SearchField, SearchHit};

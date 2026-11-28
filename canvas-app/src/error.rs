@@ -4,6 +4,8 @@ use std::time::Duration;
 use canvas_core::{ApplyError, LifecycleState};
 use thiserror::Error;
 
+use crate::narration::NarrationField;
+
 /// Every way the app layer can refuse a request. One enum for the crate, so adapters map it to
 /// transport errors in one place. Core refusals arrive wrapped in `Core` and `Apply`.
 #[derive(Debug, Error)]
@@ -162,16 +164,14 @@ pub enum Error {
     WorkingStateChanged { branch: String },
     #[error("commit {commit} carries unusable model metadata: {reason}")]
     InvalidTrailer { commit: String, reason: String },
-    #[error("{what} text must not be blank")]
-    EmptyNarrationText { what: &'static str },
-    #[error("{what} text is {bytes} bytes, over the limit of {limit}")]
-    NarrationTextTooLong { what: &'static str, bytes: usize, limit: usize },
-    #[error("{what} text holds the control character {character:?}: only newline and tab are allowed")]
-    NarrationControlChar { what: &'static str, character: char },
-    #[error("invalid author {author:?}: {reason}")]
-    InvalidAuthor { author: String, reason: &'static str },
-    #[error("unknown {kind} {value:?}")]
-    UnknownNarrationWord { kind: &'static str, value: String },
+    #[error("{field} must not be blank")]
+    EmptyNarrationText { field: NarrationField },
+    #[error("{field} is {size} {unit}, over the limit of {limit}", unit = field.unit())]
+    NarrationTextTooLong { field: NarrationField, size: usize, limit: usize },
+    #[error("{field} holds the control character {character:?}")]
+    NarrationControlChar { field: NarrationField, character: char },
+    #[error("unknown {field} {value:?}")]
+    UnknownNarrationWord { field: NarrationField, value: String },
     #[error("layer {layer} already has {limit} annotations")]
     TooManyAnnotations { layer: String, limit: usize },
     #[error("layer {layer} has no annotation {id}")]

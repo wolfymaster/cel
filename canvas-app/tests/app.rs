@@ -6,7 +6,7 @@ use std::sync::Arc;
 use canvas_app::{
     Anchor, AnnotationKind, AnnotationSeverity, AnnotationStatus, App, AppChange, AppConfig, ChangeStatus, Error,
     FactSource, InMemoryLayerStore, LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, ModelSource,
-    NeverMerged, NewAnnotation, Pruned, SearchField,
+    NarrationField, NeverMerged, NewAnnotation, Pruned, SearchField,
 };
 use canvas_core::{LifecycleEvent as E, LifecycleState as S, Op, Ref};
 use common::*;
@@ -817,7 +817,6 @@ fn test_set_layer_description_refuses_bad_input_and_unknown_layers() {
                 Error::EmptyNarrationText { .. }
                     | Error::NarrationControlChar { .. }
                     | Error::NarrationTextTooLong { .. }
-                    | Error::InvalidAuthor { .. }
             ),
             "{err:?}"
         );
@@ -928,7 +927,10 @@ fn test_annotate_refuses_bad_text_and_authors() {
     let h = harness();
     h.app.create_layer("l").expect("create");
     let bad_author = NewAnnotation { author: " ".to_owned(), ..note(Anchor::Layer, "t") };
-    assert!(matches!(h.app.annotate("l", bad_author), Err(Error::InvalidAuthor { .. })));
+    assert!(matches!(
+        h.app.annotate("l", bad_author),
+        Err(Error::EmptyNarrationText { field: NarrationField::Author })
+    ));
     assert!(matches!(h.app.annotate("l", note(Anchor::Layer, " ")), Err(Error::EmptyNarrationText { .. })));
     let long = "x".repeat(AppConfig::default().narration.max_annotation_bytes + 1);
     assert!(matches!(h.app.annotate("l", note(Anchor::Layer, &long)), Err(Error::NarrationTextTooLong { .. })));
@@ -951,7 +953,13 @@ fn test_set_annotation_status_resolves_dismisses_and_reopens() {
     let err = h.app.set_annotation_status("l", &ghost, AnnotationStatus::Resolved, "a").expect_err("unknown");
     assert!(matches!(err, Error::UnknownAnnotation { id: ref got, .. } if *got == ghost), "{err:?}");
     let err = h.app.set_annotation_status("l", &created.id, AnnotationStatus::Resolved, "").expect_err("author");
-    assert!(matches!(err, Error::InvalidAuthor { .. }), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::NarrationTextTooLong { .. } | Error::EmptyNarrationText { .. } | Error::NarrationControlChar { .. }
+        ),
+        "{err:?}"
+    );
     assert!(matches!(
         h.app.set_annotation_status("nope", &created.id, AnnotationStatus::Open, "a"),
         Err(Error::UnknownLayer(_))

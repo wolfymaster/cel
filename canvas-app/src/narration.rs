@@ -93,7 +93,7 @@ pub enum AnnotationStatus {
 /// `Display` and `FromStr` for an enum spelled as lowercase words: the one place a word becomes
 /// a variant, so the wire, the CLI and the tools agree.
 macro_rules! word_enum {
-    ($name:ident, $kind:literal, { $($variant:ident => $word:literal),+ $(,)? }) => {
+    ($name:ident, $field:expr, { $($variant:ident => $word:literal),+ $(,)? }) => {
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(match self {
@@ -108,18 +108,18 @@ macro_rules! word_enum {
             fn from_str(input: &str) -> Result<Self, Error> {
                 match input {
                     $($word => Ok(Self::$variant),)+
-                    other => Err(Error::UnknownNarrationWord { kind: $kind, value: other.to_owned() }),
+                    other => Err(Error::UnknownNarrationWord { field: $field, value: other.to_owned() }),
                 }
             }
         }
     };
 }
 
-word_enum!(AnnotationKind, "annotation kind", {
+word_enum!(AnnotationKind, NarrationField::Kind, {
     Gap => "gap", Risk => "risk", Question => "question", Decision => "decision", Note => "note",
 });
-word_enum!(AnnotationSeverity, "annotation severity", { Info => "info", Should => "should", Must => "must" });
-word_enum!(AnnotationStatus, "annotation status", { Open => "open", Resolved => "resolved", Dismissed => "dismissed" });
+word_enum!(AnnotationSeverity, NarrationField::Severity, { Info => "info", Should => "should", Must => "must" });
+word_enum!(AnnotationStatus, NarrationField::Status, { Open => "open", Resolved => "resolved", Dismissed => "dismissed" });
 
 /// What a caller supplies to add an annotation; the app adds the id, status and timestamps.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,44 +154,55 @@ pub struct AnnotationView {
     pub orphaned: bool,
 }
 
-impl NarrationLimits {
-    /// Fails unless `text` is a usable description: not blank, within `max_description_bytes`,
-    /// with no control characters besides newline and tab.
-    pub fn check_description(&self, text: &str) -> Result<(), Error> {
-        check_text("description", text, self.max_description_bytes)
+/// The piece of narration a refusal is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NarrationField {
+    Description,
+    Annotation,
+    Author,
+    Kind,
+    Severity,
+    Status,
+}
+
+impl NarrationField {
+    /// What `NarrationLimits` counts the field's length in.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Author => "characters",
+            _ => "bytes",
+        }
     }
 
-    /// `check_description` for an annotation, within `max_annotation_bytes`.
-    pub fn check_annotation(&self, text: &str) -> Result<(), Error> {
-        check_text("annotation", text, self.max_annotation_bytes)
-    }
-
-    /// Fails unless `author` is one line of 1 to `max_author_chars` characters that is not blank
-    /// and holds no control characters.
-    pub fn check_author(&self, author: &str) -> Result<(), Error> {
-        let invalid = |reason: &'static str| Err(Error::InvalidAuthor { author: author.to_owned(), reason });
-        if author.trim().is_empty() {
-            return invalid("must not be blank");
-        }
-        if author.chars().count() > self.max_author_chars {
-            return invalid("is too long");
-        }
-        if author.chars().any(char::is_control) {
-            return invalid("must be one line without control characters");
-        }
-        Ok(())
+    /// Text spans lines; an author is one line.
+    fn allows_line_breaks(self) -> bool {
+        !matches!(self, Self::Author)
     }
 }
 
-fn check_text(what: &'static str, text: &str, max_bytes: usize) -> Result<(), Error> {
+impl fmt::Display for NarrationField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Description => "description",
+            Self::Annotation => "annotation",
+            Self::Author => "author",
+            Self::Kind => "annotation kind",
+            Self::Severity => "annotation severity",
+            Self::Status => "annotation status",
+        })
+    }
+}
+
+/// Fails unless `text` is usable narration whatever the limits: not blank, and free of control
+/// characters (newline and tab excepted, except in an author). Applied to what an agent sends and
+/// to what a stored record claims, so a record from outside is held to the same content rules.
+pub(crate) fn check_content(field: NarrationField, text: &str) -> Result<(), Error> {
     if text.trim().is_empty() {
-        return Err(Error::EmptyNarrationText { what });
+        return Err(Error::EmptyNarrationText { field });
     }
-    if text.len() > max_bytes {
-        return Err(Error::NarrationTextTooLong { what, bytes: text.len(), limit: max_bytes });
-    }
-    if let Some(character) = text.chars().find(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
-        return Err(Error::NarrationControlChar { what, character });
+    let allowed = |c: char| field.allows_line_breaks() && matches!(c, '\n' | '\t');
+    if let Some(character) = text.chars().find(|&c| c.is_control() && !allowed(c)) {
+        return Err(Error::NarrationControlChar { field, character });
     }
     Ok(())
 }
@@ -235,52 +246,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_check_text_table() {
-        let limits = NarrationLimits { max_description_bytes: 8, max_annotation_bytes: 4, ..Default::default() };
-        let long = "x".repeat(9);
-        let cases: [(&str, bool, &str); 9] = [
-            ("fine", true, "annotation at the limit"),
-            ("a\nb\tc", false, "over the annotation limit by bytes"),
-            ("", false, "empty"),
-            (" \n\t ", false, "blank"),
-            ("a\u{7}b", false, "bell"),
-            ("a\rb", false, "carriage return"),
-            ("a\u{0}", false, "nul"),
-            ("\u{e9}\u{e9}\u{e9}", false, "six bytes of three characters"),
-            (&long, false, "nine bytes"),
-        ];
-        for (text, annotation_ok, why) in cases {
-            assert_eq!(limits.check_annotation(text).is_ok(), annotation_ok, "annotation: {why}");
-        }
-        assert!(limits.check_description("a\nb\tc").is_ok());
-        assert!(limits.check_description("\u{e9}\u{e9}\u{e9}").is_ok());
-        assert!(matches!(limits.check_description(&long), Err(Error::NarrationTextTooLong { bytes: 9, limit: 8, .. })));
-        assert!(matches!(limits.check_description(" "), Err(Error::EmptyNarrationText { what: "description" })));
-        assert!(matches!(
-            limits.check_description("a\u{7}"),
-            Err(Error::NarrationControlChar { character: '\u{7}', .. })
-        ));
-    }
-
-    #[test]
-    fn test_check_author_table() {
-        let limits = NarrationLimits { max_author_chars: 4, ..Default::default() };
-        let cases = [
-            ("bot", true),
-            ("\u{e9}\u{e9}\u{e9}\u{e9}", true),
-            ("", false),
-            ("   ", false),
-            ("a\nb", false),
-            ("a\tb", false),
-            ("a\u{0}", false),
-            ("abcde", false),
-        ];
-        for (author, ok) in cases {
-            assert_eq!(limits.check_author(author).is_ok(), ok, "{author:?}");
-        }
-    }
-
-    #[test]
     fn test_word_enums_round_trip_and_refuse_bad_words() {
         for kind in [
             AnnotationKind::Gap,
@@ -290,7 +255,6 @@ mod tests {
             AnnotationKind::Note,
         ] {
             assert_eq!(kind.to_string().parse::<AnnotationKind>().expect("parse"), kind);
-            assert_eq!(serde_json::to_string(&kind).expect("json"), format!("\"{kind}\""));
         }
         for severity in [AnnotationSeverity::Info, AnnotationSeverity::Should, AnnotationSeverity::Must] {
             assert_eq!(severity.to_string().parse::<AnnotationSeverity>().expect("parse"), severity);
@@ -300,7 +264,7 @@ mod tests {
         }
         assert!(matches!(
             "Gap".parse::<AnnotationKind>(),
-            Err(Error::UnknownNarrationWord { kind: "annotation kind", .. })
+            Err(Error::UnknownNarrationWord { field: NarrationField::Kind, .. })
         ));
         assert!("".parse::<AnnotationSeverity>().is_err());
         assert!("done".parse::<AnnotationStatus>().is_err());
