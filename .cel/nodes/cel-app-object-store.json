@@ -21,7 +21,7 @@
       "symbol": "BucketStore"
     }
   ],
-  "contract": "The object-store backend: models, state history, explicit per-branch locks and layer records in an S3-compatible bucket under one prefix, written with conditional puts (If-None-Match, If-Match) so a stale push is refused, with a local cache that keeps read_remote offline. Credentials come only from the environment and never appear in errors, logs or output.",
+  "contract": "The object-store backend: models, state history, per-branch locks and layer records in an S3-compatible bucket under one prefix, where the state pointer is the only compare-and-swap (If-None-Match, If-Match) and nothing is deleted but a conditions probe's scratch object; a lost answer is read back, a server that ignores the conditions is refused, and a branch whose objects are bad is reported without stopping the rest of a fetch. Credentials come only from the environment and never appear in errors, logs or output.",
   "id": "cel-app-object-store",
   "kind": "store",
   "name": "Object store",
