@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "canvas-mcp/src/wire.rs",
+      "symbol": "AnnotationReply"
+    }
+  ],
+  "contract": "The wire shapes of the narration tools, defined once: argument structs, reply structs and the kind, severity and status words as JSON-schema enums. The server builds them and the CLI client reads and writes the same types.",
+  "id": "canvas-mcp-narration-wire",
+  "kind": "module",
+  "name": "Narration wire types",
+  "parent_id": "canvas-mcp-mcp-adapter",
+  "tags": [
+    "area:mcp",
+    "level:2"
+  ]
+}
