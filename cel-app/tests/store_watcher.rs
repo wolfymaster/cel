@@ -15,7 +15,7 @@ use cel_app::{
 };
 use cel_core::{LifecycleState, deserialize_cel, serialize_cel};
 use cel_rules::EngineRegistry;
-use common::remote_rig::{GitKind, Peer, World, WorldKind, annotation, description, git_peer};
+use common::remote_rig::{BUCKET_PREFIX, GitKind, Peer, World, WorldKind, annotation, description, git_peer};
 use common::spy_store::SpyStore;
 use common::store_support::{branch, commit_file, git_in, model_files_with_elements};
 use common::{CountingEntropy, FakeClock, TestApp};
@@ -329,6 +329,27 @@ fn test_store_watcher_a_failed_pull_is_a_problem_in_the_standing_not_a_failed_re
     let healed = b.refresh();
     assert_eq!(healed.fast_forwarded, ["main"], "{healed:?}");
     assert_eq!(b.watcher.sync_status().problem, None);
+}
+
+#[test]
+fn test_store_watcher_a_record_the_bucket_will_not_serve_is_a_problem_naming_it() {
+    let (world, a, mut b) = shared(WorldKind::ObjectStore);
+    a.edit_draft("plan", |record| record.spec = Some("# Spec\n".to_owned()));
+    sync(&a).push(&branch("main")).expect("a sends the record");
+    world.s3().fail_prefix(&format!("{BUCKET_PREFIX}/objects/"), 403);
+
+    b.clock.set(100_000);
+    let report = b.refresh();
+    let problem = b.watcher.sync_status().problem.clone().expect("a problem");
+    assert!(problem.starts_with("pull failed") && problem.contains("drafts/plan"), "{problem}");
+    assert!(report.warnings.iter().any(|w| w.contains("drafts/plan")), "{report:?}");
+    assert!(b.peer.draft("plan").is_none());
+
+    world.s3().clear_faults();
+    b.clock.set(200_000);
+    b.refresh();
+    assert_eq!(b.watcher.sync_status().problem, None);
+    assert!(b.peer.draft("plan").is_some());
 }
 
 #[test]
