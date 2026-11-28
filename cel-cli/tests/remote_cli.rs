@@ -12,7 +12,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cel_app::{LayerOrigin, LayerRecord, Services, StoreEnv, StoreSpec};
+use std::time::Duration;
+
+use cel_app::{
+    BranchName, LayerOrigin, LayerRecord, LockId, LockOperation, LockRequest, Services, StoreEnv, StoreSpec,
+};
 use cel_cli::Repo;
 use cel_core::{Id, Kind, LifecycleState, Model, Node, deserialize_cel};
 use common::{Fixture, Run, cel_with_env, cel_with_home, ts_repo};
@@ -845,4 +849,97 @@ fn test_export_and_import_keep_narration_and_refuse_a_narration_only_difference(
     export_of(&dev, &third);
     let replaced = fs::read_to_string(exported_record(&third, "idea")).expect("record");
     assert!(replaced.contains("Explains it differently."), "{replaced}");
+}
+
+/// Two developers of one project sharing a fresh bucket, with the server that holds it.
+fn two_devs_over_a_bucket(parent: &Path) -> (Dev, Dev, S3Server) {
+    let server = S3Server::start(BUCKET).expect("s3 server");
+    let spec = object_spec(&server);
+    let (a, b) = two_devs(parent, |_| spec.clone());
+    (a, b, server)
+}
+
+/// Takes the lock on `main` in the bucket as another process would; `now_ms` is when it was taken,
+/// and it holds for `ttl` from then.
+fn hold_lock(dev: &Dev, owner: &str, now_ms: u64, ttl: Duration) -> LockId {
+    let id: LockId = dev.repo().services().lineage().to_string().parse().expect("a 32 hex id");
+    let on = BranchName::new("main").expect("branch");
+    let repo = dev.repo();
+    let remote = repo.store().remote().expect("a remote");
+    remote
+        .acquire(&LockRequest { id: &id, branch: &on, owner, operation: LockOperation::Push, now_ms, ttl })
+        .expect("acquire")
+        .expect("an explicit lock");
+    id
+}
+
+#[test]
+fn test_object_store_cli_publishes_then_a_second_developer_catches_up() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let (a, b, server) = two_devs_over_a_bucket(parent.path());
+    a.ok(&["init"]);
+    assert_eq!(status_json(&a, false)["sync"], "local-only");
+    let pushed = a.ok(&["push"]);
+    assert!(pushed.stdout.contains("push main: pushed"), "{}", pushed.stdout);
+    assert!(server.keys().iter().any(|key| key.starts_with("models/")), "the model is in the bucket");
+    assert_eq!(status_json(&a, false)["sync"], "in-sync");
+
+    assert_eq!(status_json(&b, true)["sync"], "remote-only");
+    assert!(b.ok(&["pull"]).stdout.contains("took the remote's model"));
+
+    a.edit(|m| set_node(m, "alpha", "Alpha"));
+    a.ok(&["push"]);
+    let behind = status_json(&b, true);
+    assert_eq!(behind["sync"], "behind", "{behind}");
+    assert!(b.ok(&["pull"]).stdout.contains("took the remote's model"));
+    assert_eq!(status_json(&b, true)["sync"], "in-sync");
+    assert_eq!(status_json(&b, true)["lock"], serde_json::Value::Null);
+}
+
+#[test]
+fn test_object_store_cli_a_held_lock_blocks_a_push_and_names_its_owner() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let (a, _b, _server) = two_devs_over_a_bucket(parent.path());
+    a.ok(&["init"]);
+    a.ok(&["push"]);
+    a.edit(|m| set_node(m, "alpha", "Alpha"));
+    let now = a.repo().services().now_millis();
+    hold_lock(&a, "ada", now, Duration::from_secs(600));
+
+    let status = a.ok(&["status"]);
+    assert!(status.stdout.contains("lock: held by ada for push"), "{}", status.stdout);
+    let blocked = a.run(&["push"]);
+    assert_ne!(blocked.code, 0, "{}{}", blocked.stdout, blocked.stderr);
+    assert!(blocked.stderr.contains("ada"), "{}", blocked.stderr);
+}
+
+#[test]
+fn test_object_store_cli_an_expired_lock_is_taken_over_by_the_next_push() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let (a, _b, _server) = two_devs_over_a_bucket(parent.path());
+    a.ok(&["init"]);
+    a.ok(&["push"]);
+    a.edit(|m| set_node(m, "alpha", "Alpha"));
+    hold_lock(&a, "ada", 1_000, Duration::from_secs(60));
+
+    let pushed = a.ok(&["push"]);
+    assert!(pushed.stdout.contains("pushed"), "{}", pushed.stdout);
+    assert_eq!(status_json(&a, true)["lock"], serde_json::Value::Null, "the push released what it took");
+}
+
+#[test]
+fn test_object_store_cli_force_unlock_clears_a_lock_and_says_what_it_was() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let (a, _b, _server) = two_devs_over_a_bucket(parent.path());
+    a.ok(&["init"]);
+    a.ok(&["push"]);
+    let now = a.repo().services().now_millis();
+    let id = hold_lock(&a, "ada", now, Duration::from_secs(600));
+
+    let cleared = a.ok(&["force-unlock", &id.to_string()]);
+    assert!(cleared.stdout.contains(&format!("cleared lock {id} on main: held by ada for push")), "{}", cleared.stdout);
+    assert_eq!(status_json(&a, false)["lock"], serde_json::Value::Null);
+    let again = a.run(&["force-unlock", &id.to_string()]);
+    assert_eq!(again.code, 2, "{}{}", again.stdout, again.stderr);
+    assert!(again.stderr.contains("no lock with id"), "{}", again.stderr);
 }
