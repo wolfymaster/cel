@@ -120,6 +120,10 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 | `duplicate_id` | an op adds an id that is already taken |
 | `invalid_value` | a value of the wrong shape: an invalid id or rule name, an unknown rule, a blank or too long narration text, a control character |
 | `empty_query` | `search` with a blank query |
+| `invalid_revision` | `impact` was given a revision that is empty or starts with `-` |
+| `unknown_revision` | `impact` was given a revision that names no commit |
+| `no_default_branch` | `impact` was given no `base` and the repository has no default branch to use |
+| `no_repository` | `impact` on a server that has no git repository |
 | `stale_version` | another write to the layer won a race; retry |
 | `model_conflict` | the model store refused the write (it moved, is locked or has unresolved conflicts) |
 | `unknown_annotation` | no annotation with that id on the layer |
@@ -185,6 +189,7 @@ prints the JSON Schema. `new_id` gives a fresh id when the element has no natura
 | `search` | `query`, `layers?` | `{hits: [{id, name, kind, parent_id, matched}]}`, matching ids, names, kinds and tags |
 | `diff` | `layer?` (default: the active layer) | `{layer: summary, changes: [{ref, kind, after}]}`, `kind` being `added`, `modified` or `removed` |
 | `check_rules` | `layers?`, `rules?` (names; empty runs all) | `{violations}`, plus `new_violations` (the ones the base does not have) when layers are given |
+| `impact` | `base?` (a git revision; default: the repository's default branch), `head?` (default: `HEAD`), `layers?` | what `cel impact --json` prints: `{base, head, nodes: [{node, name, files}], unmapped}`, plus `warnings` when some code could not be read. Files carry their changed `hunks`, their `symbols` with the lines they span and the lines `edited`, and `home: true` when no node names the file and it is listed under the nearest ones. The change is judged against the diagram with `layers` merged in. Needs a server over a git repository |
 | `new_id` | none | `{id}` |
 
 In `diagram`, each node entry is `{node, status, layers, area, child_count, changed_below,
