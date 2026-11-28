@@ -389,7 +389,8 @@ impl ServerState {
             .layers
             .iter()
             .zip(introduced)
-            .map(|(name, violations)| {
+            .enumerate()
+            .map(|(at, (name, violations))| {
                 let unknown = || AppError::UnknownLayer(name.clone());
                 Ok(LayerInput {
                     info: infos.get(name).ok_or_else(unknown)?.clone(),
@@ -398,6 +399,7 @@ impl ServerState {
                     rules,
                     violations,
                     mark: marks.get(name).cloned(),
+                    narration: narrations[at].clone(),
                 })
             })
             .collect::<Result<_, ViewError>>()?;

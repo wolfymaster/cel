@@ -151,6 +151,15 @@ const STYLE: &str = r#"
   .badge-must circle { fill: #ff4fd8; }
   .badge-should circle { fill: #e3b341; }
   .badge-info circle { fill: #8b949e; }
+  .swatch.sev-must { border-color: #ff4fd8; border-width: 3px; border-radius: 6px; }
+  .swatch.sev-should { border-color: #e3b341; border-width: 3px; border-style: dashed; border-radius: 6px; }
+  .swatch.sev-info { border-color: #8b949e; border-radius: 6px; }
+  .filter { display: flex; gap: 4px; margin-bottom: 4px; }
+  .filter-btn { background: #161b22; color: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 1px 8px; font: inherit; cursor: pointer; }
+  .filter-btn.active { border-color: #58a6ff; background: #1f2d3d; }
+  .row.annotation .sev-label { font-size: 11px; text-transform: uppercase; color: #8b949e; }
+  .row.ann-resolved, .row.ann-dismissed { opacity: .6; }
+  div.row.annotation { cursor: default; }
   .worktree-mark { color: #d29922; }
   .model-invalid { color: #f85149; }
   .worktree-place { color: #8b949e; }
@@ -389,6 +398,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
         "_sidebarLayer": "",
         "_sidebarCollapsed": false,
         "_bannerHidden": false,
+        "annotationFilter": "open",
     });
     format!(
         r##"<!doctype html>

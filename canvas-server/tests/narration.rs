@@ -68,3 +68,20 @@ async fn test_narration_badges_ride_with_their_elements_and_patch_on_change() {
     assert!(patched.contains("data: namespace svg") && patched.contains("badge-must"), "{patched}");
     assert!(patched.contains(">2</text>") && !patched.contains(r#"id="n-api""#), "only the touched node: {patched}");
 }
+
+#[tokio::test]
+async fn test_narration_sidebar_lists_annotations_escaped_and_updates_on_status_change() {
+    let app = app_with_base();
+    app.create_layer("rel").expect("layer");
+    let added = app.annotate("rel", note(Anchor::Node(id("db")), AnnotationSeverity::Must, HOSTILE)).expect("note");
+    let served = serve(app.clone()).await;
+    let mut sse = SseReader::open(&served, json!({"layers": ["rel"], "focus": ""})).await;
+    let sidebar = sse.until(r#"id="sidebar-body""#).await;
+    assert!(sidebar.contains(r#"<div class="annotations">"#) && sidebar.contains("node:db"), "{sidebar}");
+    assert!(sidebar.contains("&lt;script&gt;alert(&quot;x&quot;)"), "{sidebar}");
+    assert!(!sidebar.contains("<script>") && !sidebar.contains("namespace svg"), "{sidebar}");
+
+    app.set_annotation_status("rel", &added.id, canvas_app::AnnotationStatus::Resolved, "bob").expect("resolve");
+    let patched = sse.until("resolved by bob").await;
+    assert!(patched.contains(r#"id="sidebar-body""#), "{patched}");
+}
