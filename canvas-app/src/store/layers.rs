@@ -8,7 +8,8 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::error::Error;
 use crate::narration::{
-    Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, Description, Narration,
+    Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, Description, Narration, NarrationField,
+    check_content,
 };
 use crate::repo::{CanvasRef, CanvasRefKind, GitRepo, RefEdit, RefSwap, TreeKind};
 
@@ -474,22 +475,53 @@ fn narration_to_wire(narration: &Narration) -> (Option<DescriptionV1>, Vec<Annot
     (description, annotations)
 }
 
-/// Fails with `CorruptRecord` when two annotations share an id: a later write would not know which
-/// one a status change meant.
+/// Largest description or annotation text a stored record may hold, in bytes. A record is read
+/// from a store anyone may have pushed to, so reading holds it to caps well above what
+/// `NarrationLimits` lets an agent write: a layer saved under looser limits still loads, a hostile
+/// record cannot make a reader allocate without bound.
+const STORED_TEXT_MAX_BYTES: usize = 1 << 20;
+/// Most annotations a stored record may hold; see `STORED_TEXT_MAX_BYTES`.
+const STORED_ANNOTATIONS_MAX: usize = 10_000;
+/// Longest author a stored record may name, in characters; see `STORED_TEXT_MAX_BYTES`.
+const STORED_AUTHOR_MAX_CHARS: usize = 256;
+
+fn check_stored(field: NarrationField, text: &str, size: usize, limit: usize) -> Result<(), Error> {
+    check_content(field, text)?;
+    if size > limit {
+        return Err(Error::NarrationTextTooLong { field, size, limit });
+    }
+    Ok(())
+}
+
+fn check_stored_text(field: NarrationField, text: &str, author: &str) -> Result<(), Error> {
+    check_stored(field, text, text.len(), STORED_TEXT_MAX_BYTES)?;
+    check_stored(NarrationField::Author, author, author.chars().count(), STORED_AUTHOR_MAX_CHARS)
+}
+
+/// Fails with `CorruptRecord` when the narration breaks the content rules of an agent's own writes
+/// (at the stored caps instead of the configured limits), or when two annotations share an id: a
+/// later write would not know which one a status change meant.
 fn narration_from_wire(
     layer: &str,
     description: Option<DescriptionV1>,
     annotations: Vec<AnnotationV1>,
 ) -> Result<Narration, Error> {
+    let corrupt = |reason: String| Error::CorruptRecord { layer: layer.to_owned(), reason };
+    if annotations.len() > STORED_ANNOTATIONS_MAX {
+        return Err(corrupt(format!("{} annotations, over the limit of {STORED_ANNOTATIONS_MAX}", annotations.len())));
+    }
+    if let Some(d) = &description {
+        check_stored_text(NarrationField::Description, &d.text, &d.author)
+            .map_err(|e| corrupt(format!("description: {e}")))?;
+    }
     let mut seen = BTreeSet::new();
     let mut converted = Vec::with_capacity(annotations.len());
     for a in annotations {
         if !seen.insert(a.id.clone()) {
-            return Err(Error::CorruptRecord {
-                layer: layer.to_owned(),
-                reason: format!("annotation {} appears more than once", a.id.as_str()),
-            });
+            return Err(corrupt(format!("annotation {} appears more than once", a.id.as_str())));
         }
+        check_stored_text(NarrationField::Annotation, &a.text, &a.author)
+            .map_err(|e| corrupt(format!("annotation {}: {e}", a.id.as_str())))?;
         converted.push(Annotation {
             id: a.id,
             anchor: anchor_from_wire(a.anchor),
@@ -511,8 +543,9 @@ fn narration_from_wire(
     Ok(Narration { description, annotations: converted })
 }
 
-/// Identifies `changes` by hashing their canonical wire JSON (XXH3-64, fixed by its specification,
-/// so the digest is the same in every process and build). A description is stale once the layer's
+/// Identifies `changes` by hashing their canonical wire JSON (XXH3-64, fixed by its specification).
+/// The digest is the same in every process and build for a given record schema version; a schema
+/// change restales descriptions, which is acceptable. A description is stale once the layer's
 /// changes digest differently from when it was written. Not a security boundary.
 pub(crate) fn changes_digest(changes: &Diff) -> Result<String, Error> {
     let wire: Vec<ChangeV1> = changes.iter().map(|(reference, change)| change_to_wire(reference, change)).collect();
@@ -1216,6 +1249,34 @@ mod tests {
             ("bad anchor type", with(&|v| v["annotations"][0]["anchor"] = serde_json::json!({"type": "machine"}))),
             ("node anchor without id", with(&|v| v["annotations"][0]["anchor"] = serde_json::json!({"type": "node"}))),
             ("annotations not a list", with(&|v| v["annotations"] = "none".into())),
+            ("blank annotation text", with(&|v| v["annotations"][0]["text"] = " \n".into())),
+            ("control character in annotation text", with(&|v| v["annotations"][0]["text"] = "a\u{1b}[2J".into())),
+            (
+                "oversize annotation text",
+                with(&|v| v["annotations"][0]["text"] = "x".repeat(STORED_TEXT_MAX_BYTES + 1).into()),
+            ),
+            ("blank description", with(&|v| v["description"]["text"] = "".into())),
+            ("control character in description", with(&|v| v["description"]["text"] = "a\u{7}".into())),
+            (
+                "oversize description",
+                with(&|v| v["description"]["text"] = "x".repeat(STORED_TEXT_MAX_BYTES + 1).into()),
+            ),
+            ("blank author", with(&|v| v["annotations"][0]["author"] = " ".into())),
+            ("multi-line author", with(&|v| v["annotations"][0]["author"] = "a\nb".into())),
+            ("oversize author", with(&|v| v["description"]["author"] = "a".repeat(STORED_AUTHOR_MAX_CHARS + 1).into())),
+            (
+                "too many annotations",
+                with(&|v| {
+                    v["annotations"] = (0..=STORED_ANNOTATIONS_MAX)
+                        .map(|n| {
+                            let mut annotation = annotation(0);
+                            annotation["id"] = format!("a{n}").into();
+                            annotation
+                        })
+                        .collect::<Vec<_>>()
+                        .into();
+                }),
+            ),
         ];
         for (why, json) in cases {
             let result = record_from_files("feat/x", &json, None);
@@ -1226,6 +1287,7 @@ mod tests {
     #[test]
     fn test_changes_digest_follows_the_changes() {
         let digest = changes_digest(&golden_record().changes).expect("digest");
+        assert_eq!(digest, "xxh3:d3ffdb46ba6dcc72", "the wire form of the golden record's changes moved");
         assert_eq!(digest, changes_digest(&golden_record().changes).expect("digest"));
         assert!(digest.starts_with("xxh3:") && digest.len() == 5 + 16, "{digest}");
         let mut other = golden_record().changes;
