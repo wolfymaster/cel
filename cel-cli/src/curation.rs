@@ -228,8 +228,15 @@ pub fn canonicalise(
                 continue;
             }
         };
+        // An edge the model already holds under another id (one minted before ids of shortened
+        // labels carried a hash) is the same edge, so restating it stays a no-op.
+        let restated =
+            || base.edges.values().find(|e| e.from == from && e.to == to && e.kind == edge.kind).map(|e| e.id.clone());
         if edges.contains_key(&edge.id) {
             errors.push(format!("op {index}: temporary id {} is used by two added edges", edge.id));
+        } else if let Some(existing_id) = restated().filter(|existing| idempotent && *existing != id) {
+            edges.insert(edge.id.clone(), existing_id);
+            dropped.insert(index);
         } else if let Some(existing) = base.edges.get(&id) {
             let same = existing.from == from && existing.to == to && existing.kind == edge.kind;
             if idempotent && same {
@@ -647,6 +654,37 @@ mod tests {
         };
         assert_eq!(edge_id(in_order), "src-order-api-calls-util");
         assert_eq!(edge_id(edge_first), "src-order-api-calls-util");
+    }
+
+    #[test]
+    fn test_canonicalise_long_edge_labels_sharing_their_start_get_distinct_ids() {
+        let long = "Narration Banner And Badges For The Live Page";
+        let ops = ops_of(vec![
+            node_op("a", long, None),
+            node_op("b", &format!("{long} Header"), None),
+            node_op("c", &format!("{long} Footer"), None),
+            edge_op("e1", "a", "b"),
+            edge_op("e2", "a", "c"),
+        ]);
+        let got = canonicalise(ops, &Model::new(), "cel-server", &IdRules::default(), false).expect("no collision");
+        let ids: BTreeSet<&str> = got
+            .iter()
+            .filter_map(|op| match op {
+                Op::AddEdge { edge } => Some(edge.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+    }
+
+    #[test]
+    fn test_canonicalise_idempotent_add_matches_an_edge_kept_under_an_older_id() {
+        let mut base = apply_ops(&Model::new(), &ops_of(vec![node_op("p-a", "A", None), node_op("p-b", "B", None)]))
+            .expect("nodes");
+        let old = ops_of(vec![edge_op("p-a-calls-b-shortened-long-ago", "p-a", "p-b")]);
+        base = apply_ops(&base, &old).expect("edge");
+        let again = canonicalise(ops_of(vec![edge_op("t", "p-a", "p-b")]), &base, "p", &IdRules::default(), true);
+        assert_eq!(again.expect("restated"), Vec::new());
     }
 
     #[test]
