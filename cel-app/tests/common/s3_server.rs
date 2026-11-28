@@ -44,6 +44,7 @@ struct Faults {
     missing_if_match_status: Option<u16>,
     delay: Duration,
     page_size: Option<usize>,
+    lost_answers: Vec<String>,
 }
 
 #[derive(Default)]
@@ -122,6 +123,15 @@ impl S3Server {
         self.shared.lock().objects.get(key).map(|stored| stored.etag.clone())
     }
 
+    /// Removes every object whose key starts with `key_prefix` and returns how many there were: an
+    /// operator clearing old objects out of the bucket.
+    pub fn remove_prefix(&self, key_prefix: &str) -> usize {
+        let mut state = self.shared.lock();
+        let before = state.objects.len();
+        state.objects.retain(|key, _| !key.starts_with(key_prefix));
+        before - state.objects.len()
+    }
+
     pub fn keys(&self) -> Vec<String> {
         self.shared.lock().objects.keys().cloned().collect()
     }
@@ -134,6 +144,12 @@ impl S3Server {
     /// Answers every request on a key (or listing prefix) starting with `key_prefix` with `status`.
     pub fn fail_prefix(&self, key_prefix: &str, status: u16) {
         self.shared.lock().faults.by_prefix.push((key_prefix.to_owned(), status));
+    }
+
+    /// Applies the next successful write to a key starting with `key_prefix`, then answers 500: the
+    /// write landed and the client never learns it.
+    pub fn lose_next_answer(&self, key_prefix: &str) {
+        self.shared.lock().faults.lost_answers.push(key_prefix.to_owned());
     }
 
     /// Accepts writes whose `If-None-Match` or `If-Match` condition fails, like a server that does
@@ -270,7 +286,16 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
             ),
             None => error_reply(404, "NoSuchKey", &parts.headers),
         },
-        (&Method::PUT, false) => put(&mut state, key, &bytes, &parts.headers),
+        (&Method::PUT, false) => {
+            let answer = put(&mut state, key, &bytes, &parts.headers);
+            match state.faults.lost_answers.iter().position(|prefix| key.starts_with(prefix)) {
+                Some(at) if answer.status().is_success() => {
+                    state.faults.lost_answers.remove(at);
+                    error_reply(500, "InternalError", &parts.headers)
+                }
+                _ => answer,
+            }
+        }
         (&Method::DELETE, false) => {
             state.objects.remove(key);
             reply(204, &[], Vec::new())

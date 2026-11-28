@@ -612,7 +612,25 @@ fn test_remote_an_edge_into_a_node_the_other_side_removed_keeps_the_node_as_a_co
 
 #[test]
 fn test_remote_a_pruned_base_makes_one_sided_elements_conflicts() {
-    let world = World::new(WorldKind::Fake);
+    for kind in [WorldKind::Fake, WorldKind::ObjectStore] {
+        pruned_base_makes_one_sided_elements_conflicts(kind);
+    }
+}
+
+/// Clears the history of `branch` out of the remote, as an operator who prunes would.
+fn prune_history(world: &World, branch: &BranchName) {
+    match world.kind {
+        WorldKind::Fake => world.fake_remote().prune_history(branch),
+        WorldKind::ObjectStore => {
+            let cleared = world.s3().remove_prefix(&format!("models/states/{branch}/"));
+            assert!(cleared > 0, "the bucket held history to prune");
+        }
+        other => panic!("{other:?} keeps its history in git"),
+    }
+}
+
+fn pruned_base_makes_one_sided_elements_conflicts(kind: WorldKind) {
+    let world = World::new(kind);
     let (a, b) = (Dev::new(world.peer(), "a", "main"), Dev::new(world.peer(), "b", "main"));
     a.init("guide");
     a.edit(|cel| {
@@ -624,7 +642,7 @@ fn test_remote_a_pruned_base_makes_one_sided_elements_conflicts() {
     remove_cache(&b);
     a.rename("api", "api by a");
     a.sync().push(&a.main).expect("push");
-    world.fake_remote().prune_history(&a.main);
+    prune_history(&world, &a.main);
 
     let pull = b.sync().pull(&b.main, false).expect("pull without a base");
     let found = rows(&pull.conflicts);
@@ -865,7 +883,13 @@ fn test_remote_working_state_is_saved_only_over_what_was_read() {
 
 #[test]
 fn test_remote_a_lock_is_released_and_taken_over_only_at_the_version_seen() {
-    let (_world, a, b) = synced(WorldKind::Fake);
+    for kind in [WorldKind::Fake, WorldKind::ObjectStore] {
+        lock_is_released_and_taken_over_only_at_the_version_seen(kind);
+    }
+}
+
+fn lock_is_released_and_taken_over_only_at_the_version_seen(kind: WorldKind) {
+    let (_world, a, b) = synced(kind);
     let remote = a.peer.store.remote().expect("remote");
     let ttl = Duration::from_secs(60);
     let id_a: LockId = a.peer.services.lineage().to_string().parse().expect("id");
@@ -880,6 +904,24 @@ fn test_remote_a_lock_is_released_and_taken_over_only_at_the_version_seen() {
     assert_eq!(remote.current_lock(&a.main).expect("lock"), Some(second.clone()));
     remote.release(&second).expect("b releases");
     assert_eq!(remote.current_lock(&a.main).expect("lock"), None);
+}
+
+#[test]
+fn test_remote_a_teammate_push_after_the_fetch_is_a_stale_push_on_a_bucket() {
+    let (_world, a, b) = synced(WorldKind::ObjectStore);
+    let remote = b.peer.store.remote().expect("remote");
+    b.rename("db", "db by b");
+    remote.fetch().expect("fetch");
+    let seen = remote.read_remote(&b.main).expect("read").expect("remote model");
+    a.rename("api", "api by a");
+    a.sync().push(&a.main).expect("the teammate's push lands after b's fetch");
+
+    let refused = remote.push(&b.main, &b.model().expect("model"), Some(&seen.revision));
+    assert!(matches!(refused, Err(Error::StalePush { .. })), "{refused:?}");
+    let still = remote.read_remote(&b.main).expect("read").expect("remote model");
+    assert_eq!(still.revision, seen.revision, "a refused push leaves the cache as it was");
+    b.sync().pull(&b.main, false).expect("pull");
+    assert_eq!(b.sync().push(&b.main).expect("then push").outcome, PushOutcome::Pushed);
 }
 
 const DB_ONLY_RULE: &str = r#"{
