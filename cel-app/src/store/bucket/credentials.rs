@@ -14,6 +14,16 @@ use crate::error::Error;
 /// Looks a variable up; `None` when it is unset.
 pub type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
+/// The text of the variable `name`: `None` when it is unset or empty. A value that is set but not
+/// UTF-8 is an error, never a silent fallback to another source.
+pub(super) fn env_text(get: EnvLookup<'_>, name: &'static str) -> Result<Option<String>, Error> {
+    match get(name).map(OsString::into_string) {
+        None => Ok(None),
+        Some(Ok(text)) => Ok(Some(text).filter(|text| !text.is_empty())),
+        Some(Err(_)) => Err(Error::EnvNotUnicode { name }),
+    }
+}
+
 const ACCESS_KEY_ID: &str = "AWS_ACCESS_KEY_ID";
 const SECRET_ACCESS_KEY: &str = "AWS_SECRET_ACCESS_KEY";
 const SESSION_TOKEN: &str = "AWS_SESSION_TOKEN";
@@ -45,27 +55,29 @@ impl fmt::Debug for Credentials {
 
 impl Credentials {
     /// The first source that is fully set: access keys, a container credentials URI, then a web
-    /// identity token; `Instance` only when the spec says so. A variable that is unset, empty or
-    /// not UTF-8 counts as unset. Fails with `MissingCredentials` when nothing is complete, or
-    /// when one of the key pair is set without the other.
+    /// identity token; `Instance` only when the spec says so. A variable that is unset or empty
+    /// counts as unset; one that is not UTF-8 fails with `EnvNotUnicode`. Fails with
+    /// `MissingCredentials` when nothing is complete, or when one of the key pair, or a session
+    /// token without the pair, is set.
     pub(super) fn resolve(source: CredentialSource, store: &str, get: EnvLookup<'_>) -> Result<Self, Error> {
         if source == CredentialSource::Instance {
             return Ok(Self::Instance);
         }
-        let var = |name: &str| get(name).and_then(|value| value.into_string().ok()).filter(|value| !value.is_empty());
+        let var = |name: &'static str| env_text(get, name);
         let missing = || Error::MissingCredentials { store: store.to_owned() };
-        match (var(ACCESS_KEY_ID), var(SECRET_ACCESS_KEY)) {
-            (Some(key_id), Some(secret)) => return Ok(Self::Static { key_id, secret, token: var(SESSION_TOKEN) }),
-            (None, None) => {}
+        let token = var(SESSION_TOKEN)?;
+        match (var(ACCESS_KEY_ID)?, var(SECRET_ACCESS_KEY)?) {
+            (Some(key_id), Some(secret)) => return Ok(Self::Static { key_id, secret, token }),
+            (None, None) if token.is_none() => {}
             _ => return Err(missing()),
         }
-        if let Some(uri) = var(CONTAINER_RELATIVE_URI) {
+        if let Some(uri) = var(CONTAINER_RELATIVE_URI)? {
             return Ok(Self::ContainerRelative { uri });
         }
-        if let (Some(uri), Some(token_file)) = (var(CONTAINER_FULL_URI), var(CONTAINER_TOKEN_FILE)) {
+        if let (Some(uri), Some(token_file)) = (var(CONTAINER_FULL_URI)?, var(CONTAINER_TOKEN_FILE)?) {
             return Ok(Self::ContainerFull { uri, token_file });
         }
-        if let (Some(token_file), Some(role_arn)) = (var(WEB_IDENTITY_TOKEN_FILE), var(ROLE_ARN)) {
+        if let (Some(token_file), Some(role_arn)) = (var(WEB_IDENTITY_TOKEN_FILE)?, var(ROLE_ARN)?) {
             return Ok(Self::WebIdentity { token_file, role_arn });
         }
         Err(missing())
@@ -106,7 +118,7 @@ mod tests {
 
     #[test]
     fn test_credentials_pick_the_first_complete_source() {
-        let table: [Case; 10] = [
+        let table: [Case; 12] = [
             (&[("AWS_ACCESS_KEY_ID", "k"), ("AWS_SECRET_ACCESS_KEY", "s")], Some("Static")),
             (&[("AWS_ACCESS_KEY_ID", "k"), ("AWS_SECRET_ACCESS_KEY", "s"), ("AWS_SESSION_TOKEN", "t")], Some("Static")),
             (&[("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/creds")], Some("ContainerRelative")),
@@ -123,6 +135,8 @@ mod tests {
             (&[("AWS_SECRET_ACCESS_KEY", "s")], None),
             (&[("AWS_ACCESS_KEY_ID", ""), ("AWS_SECRET_ACCESS_KEY", "")], None),
             (&[("AWS_WEB_IDENTITY_TOKEN_FILE", "/t")], None),
+            (&[("AWS_SESSION_TOKEN", "t")], None),
+            (&[("AWS_SESSION_TOKEN", "t"), ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/creds")], None),
         ];
         for (env, want) in table {
             let got = Credentials::resolve(CredentialSource::Env, "s3://b", &lookup(env));
@@ -130,6 +144,30 @@ mod tests {
                 Some(name) => assert!(format!("{:?}", got.unwrap()).contains(name), "{env:?}"),
                 None => assert!(matches!(got, Err(Error::MissingCredentials { .. })), "{env:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn test_credentials_a_variable_that_is_not_utf8_is_an_error_naming_it() {
+        use std::os::unix::ffi::OsStringExt;
+        let table: [(&str, &[&str]); 6] = [
+            (ACCESS_KEY_ID, &[SECRET_ACCESS_KEY]),
+            (SECRET_ACCESS_KEY, &[ACCESS_KEY_ID]),
+            (SESSION_TOKEN, &[]),
+            (CONTAINER_RELATIVE_URI, &[]),
+            (CONTAINER_FULL_URI, &[CONTAINER_TOKEN_FILE]),
+            (ROLE_ARN, &[WEB_IDENTITY_TOKEN_FILE]),
+        ];
+        for (name, others) in table {
+            let env = move |asked: &str| {
+                if asked == name {
+                    Some(OsString::from_vec(vec![0xff, 0xfe]))
+                } else {
+                    others.contains(&asked).then(|| OsString::from("v"))
+                }
+            };
+            let got = Credentials::resolve(CredentialSource::Env, "s3://b", &env);
+            assert!(matches!(&got, Err(Error::EnvNotUnicode { name: got }) if *got == name), "{name}: {got:?}");
         }
     }
 

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io;
 use std::time::Duration;
 
@@ -186,8 +187,18 @@ pub enum Error {
     MissingCredentials { store: String },
     #[error("{store} refused the credentials (HTTP {status}): check the access key, its permissions and the bucket")]
     StoreAuth { store: String, status: u16 },
-    #[error("{store} is unavailable: {operation} did not succeed after retrying")]
-    StoreUnavailable { store: String, operation: &'static str },
+    #[error("{store} is unavailable: {operation} did not succeed after {attempts} tries")]
+    StoreUnavailable { store: String, operation: StoreOperation, attempts: u32 },
+    #[error("the client runtime of {store} failed")]
+    ClientRuntime {
+        store: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("the environment variable {name} is set but is not valid UTF-8")]
+    EnvNotUnicode { name: &'static str },
+    #[error("{store} holds {key:?}, which is over the limit of {limit} bytes: refusing to read it")]
+    ObjectTooLarge { store: String, key: String, limit: u64 },
     #[error("{store} refused the request (HTTP {status})")]
     StoreRefused { store: String, status: u16 },
     #[error("{store} is damaged at {key:?}: {reason}")]
@@ -198,6 +209,30 @@ pub enum Error {
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("fact source failed")]
     Facts(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// What a bucket client was doing when its retries ran out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreOperation {
+    Get,
+    Put,
+    List,
+    Remove,
+    TakeLock,
+    ClearLock,
+}
+
+impl fmt::Display for StoreOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Get => "get",
+            Self::Put => "put",
+            Self::List => "list",
+            Self::Remove => "remove",
+            Self::TakeLock => "take the lock",
+            Self::ClearLock => "clear the lock",
+        })
+    }
 }
 
 fn show_serial(serial: &Option<u64>) -> String {

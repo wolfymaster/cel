@@ -34,7 +34,7 @@ pub use config::{
     StoreConfig, WorktreeWatch,
 };
 pub use diagram::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, RuleMark, area_of};
-pub use error::Error;
+pub use error::{Error, StoreOperation};
 pub use event::{AppChange, AppEvent};
 pub use facts::{FactSource, GitFacts, NeverMerged};
 pub use fsutil::{CreateOutcome, commit_files, create_new, link_new, read_capped, write_atomic};

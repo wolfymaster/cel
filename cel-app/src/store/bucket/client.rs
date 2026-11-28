@@ -6,8 +6,18 @@
 //!
 //! object_store's own retry is switched off. This client retries a failed request itself, and only
 //! when the failure says nothing about the stored data: a 5xx answer, a timeout or a connection
-//! failure. Every other answer is final. object_store's error text can carry URLs and response
-//! bodies, so it is read for a status and dropped, never forwarded.
+//! failure. Every other answer is final, and a failure that is neither an answer nor a transport
+//! failure is a damaged server (`CorruptStore`), never retried. object_store's error text can carry
+//! URLs and response bodies, so it is read for a status and dropped, never forwarded.
+//!
+//! A write whose answer was lost (the request landed, the reply timed out) comes back from its
+//! retry as "exists" or "precondition failed". After any retried try the client reads the key and
+//! treats an object holding exactly the bytes it wrote as its own write. That is safe because every
+//! key it writes holds content that names its writer: objects are content-addressed, and states and
+//! locks carry a lineage and serial or a lock id.
+//!
+//! The underlying HTTP client reads `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from the process
+//! environment. A local endpoint behind such a variable needs its host in `NO_PROXY`.
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -18,17 +28,17 @@ use std::time::Duration;
 
 use futures_util::TryStreamExt;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
-use object_store::client::{ClientOptions, HttpError};
+use object_store::client::{ClientOptions, HttpError, HttpErrorKind};
 use object_store::path::Path;
 use object_store::{
     ObjectMeta, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, RetryConfig, UpdateVersion,
 };
 use tokio::runtime::{Builder, Runtime};
 
-use super::credentials::{Credentials, EnvLookup};
+use super::credentials::{Credentials, EnvLookup, env_text};
 use super::spec::{Endpoint, S3Location, validate_region};
 use crate::config::ObjectStoreConfig;
-use crate::error::Error;
+use crate::error::{Error, StoreOperation};
 use crate::store::{BackendId, Services};
 
 const DEFAULT_REGION: &str = "us-east-1";
@@ -39,8 +49,17 @@ const ENV_DEFAULT_REGION: &str = "AWS_DEFAULT_REGION";
 const PROBE_DIR: &str = "probe";
 /// An ETag no object has, so a conditional write against it must be refused.
 const PROBE_MISMATCH_ETAG: &str = "\"cel-probe-mismatch\"";
-/// object_store's `Display` of a failed request carries this before the status.
+/// Each probe write has its own bytes, so reading the key back after a retried try can tell
+/// which of them landed.
+const PROBE_CREATE_BODY: &[u8] = b"probe-create";
+const PROBE_CREATE_AGAIN_BODY: &[u8] = b"probe-create-again";
+const PROBE_MISMATCH_BODY: &[u8] = b"probe-mismatch";
+const PROBE_MATCH_BODY: &[u8] = b"probe-match";
+/// object_store's `Display` of a failed request carries this before the status; it must match the
+/// `RequestError::Status` message in object_store's client/retry.rs, which `object_store = "=0.14.2"`
+/// pins.
 const STATUS_MARKER: &str = "non-2xx status code: ";
+const UNREADABLE_ANSWER: &str = "the server's answer could not be read";
 const CLIENT_WORKERS: usize = 1;
 
 /// How the bucket waits between two tries; tests record the durations instead of sleeping.
@@ -114,6 +133,13 @@ enum Answer {
     Exists,
 }
 
+/// What `call` returns: the outcome, and whether an earlier try failed transiently, so the request
+/// may have landed unseen.
+struct Called<T> {
+    outcome: Result<T, Answer>,
+    retried: bool,
+}
+
 enum Verdict {
     Answer(Answer),
     Transient,
@@ -162,18 +188,22 @@ impl Bucket {
             input: format!("{}:{label}", BackendId::OBJECT_STORE),
             reason,
         };
-        let var = |name: &str| env(name).and_then(|value| value.into_string().ok()).filter(|value| !value.is_empty());
-        let endpoint = match (location.endpoint(), var(ENV_ENDPOINT)) {
-            (Some(endpoint), _) => Some(endpoint.clone()),
-            (None, Some(text)) => Some(Endpoint::parse(&text, location.allow_http()).map_err(invalid)?),
-            (None, None) => None,
+        let var = |name: &'static str| env_text(env, name);
+        let endpoint = match location.endpoint() {
+            Some(endpoint) => Some(endpoint.clone()),
+            None => match var(ENV_ENDPOINT)? {
+                Some(text) => Some(Endpoint::parse(&text, location.allow_http()).map_err(invalid)?),
+                None => None,
+            },
         };
-        let region = match location
-            .region()
-            .map(str::to_owned)
-            .or_else(|| var(ENV_REGION))
-            .or_else(|| var(ENV_DEFAULT_REGION))
-        {
+        let region = match location.region() {
+            Some(region) => Some(region.to_owned()),
+            None => match var(ENV_REGION)? {
+                Some(region) => Some(region),
+                None => var(ENV_DEFAULT_REGION)?,
+            },
+        };
+        let region = match region {
             Some(region) => validate_region(&region).map_err(invalid)?,
             None => DEFAULT_REGION.to_owned(),
         };
@@ -209,7 +239,7 @@ impl Bucket {
             .worker_threads(CLIENT_WORKERS)
             .enable_all()
             .build()
-            .map_err(|_| Error::StoreUnavailable { store: label.clone(), operation: "start the client runtime" })?;
+            .map_err(|source| Error::ClientRuntime { store: label.clone(), source })?;
         Ok(Self {
             label,
             prefix: location.prefix().to_owned(),
@@ -228,11 +258,12 @@ impl Bucket {
     }
 
     /// The object at `key`, or `None` when there is none. An object over `max_object_bytes` is
-    /// refused with `ModelTooLarge` before its body is read.
+    /// refused with `ObjectTooLarge`: before its body is read when its Content-Length says so, and
+    /// otherwise as soon as the bytes received pass the limit.
     pub fn get(&self, key: &str) -> Result<Option<BucketObject>, Error> {
         let path = self.path(key)?;
         let max = self.config.max_object_bytes;
-        let fetched = self.call("get", |store| {
+        let fetched = self.call(StoreOperation::Get, key, |store| {
             let path = path.clone();
             async move {
                 let result = store.get(&path).await?;
@@ -240,15 +271,21 @@ impl Bucket {
                     return Ok(GetOutcome::TooLarge);
                 }
                 let etag = result.meta.e_tag.clone();
-                let bytes = result.bytes().await?;
-                if bytes.len() as u64 > max {
-                    return Ok(GetOutcome::TooLarge);
+                let mut chunks = result.into_stream();
+                let mut bytes = Vec::new();
+                while let Some(chunk) = chunks.try_next().await? {
+                    if (bytes.len() + chunk.len()) as u64 > max {
+                        return Ok(GetOutcome::TooLarge);
+                    }
+                    bytes.extend_from_slice(&chunk);
                 }
-                Ok(GetOutcome::Body(bytes.to_vec(), etag))
+                Ok(GetOutcome::Body(bytes, etag))
             }
         })?;
-        match fetched {
-            Ok(GetOutcome::TooLarge) => Err(Error::ModelTooLarge { what: "bytes in one object", limit: max }),
+        match fetched.outcome {
+            Ok(GetOutcome::TooLarge) => {
+                Err(Error::ObjectTooLarge { store: self.label.clone(), key: key.to_owned(), limit: max })
+            }
             Ok(GetOutcome::Body(bytes, etag)) => Ok(Some(BucketObject { bytes, etag: self.etag(key, etag)? })),
             Err(Answer::NotFound) => Ok(None),
             Err(_) => Err(self.unexpected(key)),
@@ -256,14 +293,16 @@ impl Bucket {
     }
 
     /// Writes `bytes` at `key` unless an object is there. The server's conditions are verified
-    /// first (see `probe`). After a retried failure `AlreadyExists` may be this very write having
-    /// landed before its answer was lost, so a caller that must know reads the object back.
+    /// first (see `probe`). A write that landed before its answer was lost is `Created`: after a
+    /// retried try, an object holding exactly `bytes` is this write. `AlreadyExists` therefore
+    /// means an object with other bytes is there.
     pub fn create(&self, key: &str, bytes: &[u8]) -> Result<BucketCreate, Error> {
         self.probe()?;
         self.create_unchecked(key, bytes)
     }
 
     /// Writes `bytes` at `key` if the object still has `etag`; `Stale` when it changed or is gone.
+    /// A write that landed before its answer was lost is `Replaced`, as for `create`.
     pub fn replace(&self, key: &str, bytes: &[u8], etag: &ETag) -> Result<BucketReplace, Error> {
         self.probe()?;
         self.replace_unchecked(key, bytes, etag)
@@ -272,22 +311,22 @@ impl Bucket {
     /// Every object whose key starts with the directory `prefix` (empty for all), at any depth.
     pub fn list(&self, prefix: &str) -> Result<Vec<BucketEntry>, Error> {
         let path = self.list_path(prefix)?;
-        let metas = self.call("list", |store| {
+        let metas = self.call(StoreOperation::List, prefix, |store| {
             let path = path.clone();
             async move { store.list(Some(&path)).try_collect::<Vec<ObjectMeta>>().await }
         })?;
-        let metas = metas.map_err(|_| self.unexpected(prefix))?;
+        let metas = metas.outcome.map_err(|_| self.unexpected(prefix))?;
         metas.into_iter().map(|meta| self.entry(meta)).collect()
     }
 
     /// The objects and sub-directories directly inside the directory `prefix` (empty for the root).
     pub fn list_dir(&self, prefix: &str) -> Result<BucketListing, Error> {
         let path = self.list_path(prefix)?;
-        let result = self.call("list", |store| {
+        let result = self.call(StoreOperation::List, prefix, |store| {
             let path = path.clone();
             async move { store.list_with_delimiter(Some(&path)).await }
         })?;
-        let result = result.map_err(|_| self.unexpected(prefix))?;
+        let result = result.outcome.map_err(|_| self.unexpected(prefix))?;
         let objects = result.objects.into_iter().map(|meta| self.entry(meta)).collect::<Result<Vec<_>, _>>()?;
         let directories =
             result.common_prefixes.iter().map(|path| self.relative(path, prefix)).collect::<Result<Vec<_>, _>>()?;
@@ -298,11 +337,11 @@ impl Bucket {
     /// cleans up with this, since the stores' own updates are never deletes.
     pub fn remove(&self, key: &str) -> Result<(), Error> {
         let path = self.path(key)?;
-        let removed = self.call("remove", |store| {
+        let removed = self.call(StoreOperation::Remove, key, |store| {
             let path = path.clone();
             async move { store.delete(&path).await }
         })?;
-        match removed {
+        match removed.outcome {
             Ok(()) | Err(Answer::NotFound) => Ok(()),
             Err(_) => Err(self.unexpected(key)),
         }
@@ -310,9 +349,11 @@ impl Bucket {
 
     /// Checks that the server honours `If-None-Match: *` and `If-Match`, once per client: it
     /// creates `probe/<token>`, creates it again (must be refused), replaces it against an ETag
-    /// it does not have (must be refused) and removes it: five requests, the first time only. A
-    /// server that accepts a write it should refuse would let two writers both win, so
-    /// `ConditionsIgnored` is returned and nothing may be written.
+    /// it does not have (must be refused), reads it (must be untouched), replaces it against its
+    /// real ETag (must succeed) and removes it: six requests, the first time only. A server that
+    /// accepts a write it should refuse would let two writers both win, and one that refuses a
+    /// matching `If-Match` could never update anything, so `ConditionsIgnored` is returned and
+    /// nothing may be written.
     pub fn probe(&self) -> Result<(), Error> {
         let mut honoured = self.conditions_honoured.lock().unwrap_or_else(PoisonError::into_inner);
         if *honoured {
@@ -330,20 +371,24 @@ impl Bucket {
 
     fn run_probe(&self, key: &str) -> Result<(), Error> {
         let ignored = || Error::ConditionsIgnored { store: self.label.clone() };
-        let BucketCreate::Created(etag) = self.create_unchecked(key, b"probe")? else {
+        let BucketCreate::Created(etag) = self.create_unchecked(key, PROBE_CREATE_BODY)? else {
             return Err(ignored());
         };
-        if self.create_unchecked(key, b"probe")? != BucketCreate::AlreadyExists {
+        if self.create_unchecked(key, PROBE_CREATE_AGAIN_BODY)? != BucketCreate::AlreadyExists {
             return Err(ignored());
         }
         let mismatch = ETag(PROBE_MISMATCH_ETAG.to_owned());
-        if self.replace_unchecked(key, b"probe", &mismatch)? != BucketReplace::Stale {
+        if self.replace_unchecked(key, PROBE_MISMATCH_BODY, &mismatch)? != BucketReplace::Stale {
             return Err(ignored());
         }
         // The object still has the ETag it was created with: nothing replaced it.
         match self.get(key)? {
-            Some(got) if got.etag == etag => Ok(()),
-            _ => Err(ignored()),
+            Some(got) if got.etag == etag => {}
+            _ => return Err(ignored()),
+        }
+        match self.replace_unchecked(key, PROBE_MATCH_BODY, &etag)? {
+            BucketReplace::Replaced(_) => Ok(()),
+            BucketReplace::Stale => Err(ignored()),
         }
     }
 
@@ -368,60 +413,75 @@ impl Bucket {
     }
 
     fn put(&self, key: &str, path: &Path, bytes: &[u8], mode: PutMode) -> Result<Result<ETag, Answer>, Error> {
-        let put = self.call("put", |store| {
+        let put = self.call(StoreOperation::Put, key, |store| {
             let path = path.clone();
             let payload = PutPayload::from(bytes.to_vec());
             let options = PutOptions { mode: mode.clone(), ..PutOptions::default() };
             async move { store.put_opts(&path, payload, options).await }
         })?;
-        match put {
+        match put.outcome {
             Ok(result) => Ok(Ok(self.etag(key, result.e_tag)?)),
+            Err(answer) if put.retried => match self.landed(key, bytes)? {
+                Some(etag) => Ok(Ok(etag)),
+                None => Ok(Err(answer)),
+            },
             Err(answer) => Ok(Err(answer)),
         }
     }
 
+    /// The ETag of the object at `key` when it holds exactly `bytes`: what tells a write of ours
+    /// that landed (before its answer was lost, or in an earlier attempt of the same operation)
+    /// from one somebody else made. Callers whose keys hold content that names its writer use it
+    /// after `AlreadyExists` or `Stale`; `create` and `replace` do so themselves after a retry.
+    pub fn landed(&self, key: &str, bytes: &[u8]) -> Result<Option<ETag>, Error> {
+        Ok(self.get(key)?.filter(|got| got.bytes == bytes).map(|got| got.etag))
+    }
+
     /// Sends the request `make` builds until it gets an answer, retrying what `classify` calls
-    /// transient: `Ok(Ok(value))` is a success, `Ok(Err(answer))` a status the caller interprets
-    /// (404, 412, 409), and `Err` a failure.
-    fn call<T, F, Fut>(&self, operation: &'static str, make: F) -> Result<Result<T, Answer>, Error>
+    /// transient: `outcome` is `Ok(value)` for a success or `Err(answer)` for a status the caller
+    /// interprets (404, 412, 409); a failure is `Err`. `key` names the object or listing prefix
+    /// for errors.
+    fn call<T, F, Fut>(&self, operation: StoreOperation, key: &str, make: F) -> Result<Called<T>, Error>
     where
         T: Send + 'static,
         F: Fn(Arc<AmazonS3>) -> Fut,
         Fut: Future<Output = object_store::Result<T>> + Send + 'static,
     {
-        for attempt in 0..self.config.retry_attempts {
-            match self.send(make(Arc::clone(&self.store)), operation)? {
-                Ok(value) => return Ok(Ok(value)),
-                Err(error) => match self.classify(&error) {
-                    Verdict::Answer(answer) => return Ok(Err(answer)),
+        let attempts = self.config.retry_attempts;
+        for attempt in 0..attempts {
+            match self.send(make(Arc::clone(&self.store)))? {
+                Ok(value) => return Ok(Called { outcome: Ok(value), retried: attempt > 0 }),
+                Err(error) => match self.classify(&error, key) {
+                    Verdict::Answer(answer) => return Ok(Called { outcome: Err(answer), retried: attempt > 0 }),
                     Verdict::Fail(error) => return Err(error),
                     Verdict::Transient => {
-                        if attempt + 1 < self.config.retry_attempts {
+                        if attempt + 1 < attempts {
                             self.pause.pause(self.pause_before_retry(attempt));
                         }
                     }
                 },
             }
         }
-        Err(Error::StoreUnavailable { store: self.label.clone(), operation })
+        Err(Error::StoreUnavailable { store: self.label.clone(), operation, attempts })
     }
 
-    /// Runs `future` on the client runtime and waits for it on this thread.
+    /// Runs `future` on the client runtime and waits for it on this thread. A task that is lost
+    /// (the runtime shut down under it) fails the request without a retry.
     fn send<T: Send + 'static>(
         &self,
         future: impl Future<Output = object_store::Result<T>> + Send + 'static,
-        operation: &'static str,
     ) -> Result<object_store::Result<T>, Error> {
-        let runtime =
-            self.runtime.as_ref().ok_or_else(|| Error::StoreUnavailable { store: self.label.clone(), operation })?;
+        let lost = |reason: &str| Error::ClientRuntime {
+            store: self.label.clone(),
+            source: std::io::Error::other(reason.to_owned()),
+        };
+        let runtime = self.runtime.as_ref().ok_or_else(|| lost("the client runtime is shut down"))?;
         let (sender, receiver) = mpsc::channel();
         runtime.spawn(async move {
             // The receiver is gone only when its thread stopped waiting, so nobody wants the result.
             let _ = sender.send(future.await);
         });
-        Ok(receiver.recv().unwrap_or_else(|_| {
-            Err(object_store::Error::Generic { store: "cel", source: "the request task was lost".into() })
-        }))
+        receiver.recv().map_err(|_| lost("the request task was lost"))
     }
 
     /// The pause after failed try `attempt` (from 0): `retry_base * 2^attempt` capped at
@@ -435,9 +495,11 @@ impl Bucket {
         Duration::from_nanos(floor + self.services.random_u64() % (spread + 1))
     }
 
-    fn classify(&self, error: &object_store::Error) -> Verdict {
+    fn classify(&self, error: &object_store::Error, key: &str) -> Verdict {
         use object_store::Error as E;
         let auth = |status| Verdict::Fail(Error::StoreAuth { store: self.label.clone(), status });
+        let unreadable =
+            |reason| Verdict::Fail(Error::CorruptStore { store: self.label.clone(), key: key.to_owned(), reason });
         match error {
             E::NotFound { .. } => Verdict::Answer(Answer::NotFound),
             E::Precondition { .. } => Verdict::Answer(Answer::Precondition),
@@ -445,23 +507,31 @@ impl Bucket {
             E::PermissionDenied { .. } => auth(403),
             E::Unauthenticated { .. } => auth(401),
             E::NotModified { .. } => Verdict::Fail(Error::StoreRefused { store: self.label.clone(), status: 304 }),
+            // Only a write the server cannot honour gets here: the client's conditional puts are
+            // ETag-match puts, so this means the server lacks the conditions.
             E::NotSupported { .. } | E::NotImplemented { .. } => {
                 Verdict::Fail(Error::ConditionsIgnored { store: self.label.clone() })
             }
-            E::InvalidPath { .. } => Verdict::Fail(Error::CorruptStore {
-                store: self.label.clone(),
-                key: String::new(),
-                reason: "the server listed a key this client cannot read",
-            }),
-            E::Generic { source, .. } => match status_of(source.as_ref()) {
-                Some(401) => auth(401),
-                Some(403) => auth(403),
-                Some(status) if status < 500 => {
-                    Verdict::Fail(Error::StoreRefused { store: self.label.clone(), status })
-                }
-                _ => Verdict::Transient,
+            E::InvalidPath { .. } => unreadable("the server listed a key this client cannot read"),
+            E::Generic { source, .. } => match transport_kind(source.as_ref()) {
+                Some(
+                    HttpErrorKind::Connect
+                    | HttpErrorKind::Request
+                    | HttpErrorKind::Timeout
+                    | HttpErrorKind::Interrupted,
+                ) => Verdict::Transient,
+                Some(_) => unreadable(UNREADABLE_ANSWER),
+                None => match status_of(source.as_ref()) {
+                    Some(401) => auth(401),
+                    Some(403) => auth(403),
+                    Some(status) if status < 500 => {
+                        Verdict::Fail(Error::StoreRefused { store: self.label.clone(), status })
+                    }
+                    Some(_) => Verdict::Transient,
+                    None => unreadable(UNREADABLE_ANSWER),
+                },
             },
-            _ => Verdict::Transient,
+            _ => unreadable(UNREADABLE_ANSWER),
         }
     }
 
@@ -530,17 +600,21 @@ impl Drop for Bucket {
     }
 }
 
-/// The HTTP status behind an object_store failure, or `None` when there was no answer (a
-/// timeout, a refused connection) or object_store's text does not say. A transport failure
-/// carries no status on purpose: it is retried like a 5xx.
-fn status_of(source: &(dyn StdError + 'static)) -> Option<u16> {
+/// The kind of transport failure in the chain behind an object_store failure, or `None` when the
+/// chain holds no `HttpError`, which is the case for an answer with a status.
+fn transport_kind(source: &(dyn StdError + 'static)) -> Option<HttpErrorKind> {
     let mut link: Option<&(dyn StdError + 'static)> = Some(source);
     while let Some(error) = link {
-        if error.downcast_ref::<HttpError>().is_some() {
-            return None;
+        if let Some(http) = error.downcast_ref::<HttpError>() {
+            return Some(http.kind());
         }
         link = error.source();
     }
+    None
+}
+
+/// The HTTP status object_store prints for a failed request, or `None` when its text does not say.
+fn status_of(source: &(dyn StdError + 'static)) -> Option<u16> {
     let text = source.to_string();
     let rest = &text[text.find(STATUS_MARKER)? + STATUS_MARKER.len()..];
     rest.get(..3)?.parse().ok()

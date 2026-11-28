@@ -22,7 +22,7 @@ use super::wire::{
     Deletion, Digest, LockBody, Pointer, StoreState, WireError, lock_version_of, revision_of, serial_of_revision,
 };
 use crate::config::{NarrationLimits, StoreConfig};
-use crate::error::Error;
+use crate::error::{Error, StoreOperation};
 use crate::repo::GitRepo;
 use crate::store::local_dir::{decode_branch, encode_branch};
 use crate::store::{
@@ -120,12 +120,6 @@ impl BucketStore {
 
     fn encoded<T>(&self, key: &str, encoded: Result<T, WireError>) -> Result<T, Error> {
         encoded.map_err(|e| self.wire_corrupt(key, e))
-    }
-
-    /// Whether the object at `key` holds exactly `bytes`: what tells a write of ours that landed
-    /// before its answer was lost from one somebody else made.
-    fn landed(&self, key: &str, bytes: &[u8]) -> Result<Option<ETag>, Error> {
-        Ok(self.bucket.get(key)?.filter(|got| got.bytes == bytes).map(|got| got.etag))
     }
 
     /// Makes sure the cache has the object `digest`, fetching it from the bucket if it lacks it or
@@ -400,7 +394,8 @@ impl RemoteState for BucketStore {
     /// the pointer with `If-Match` on the ETag last seen (or `If-None-Match` when the branch has no
     /// model, or `If-Match` on the deletion marker of a deleted one). A write that finds its key
     /// taken is a stale push, unless the key holds exactly the bytes being written: that is this
-    /// push having landed before an answer was lost. The cache changes only after the pointer
+    /// push having landed in an earlier, interrupted attempt (the client itself covers an answer
+    /// lost within one request). The cache changes only after the pointer
     /// landed, so a push that fails earlier leaves the old model usable.
     fn push(
         &self,
@@ -437,7 +432,7 @@ impl RemoteState for BucketStore {
         let history = history_key(branch, &state);
         let taken = match self.bucket.create(&history, text.as_bytes())? {
             BucketCreate::Created(_) => false,
-            BucketCreate::AlreadyExists => self.landed(&history, text.as_bytes())?.is_none(),
+            BucketCreate::AlreadyExists => self.bucket.landed(&history, text.as_bytes())?.is_none(),
         };
         if taken {
             return Err(stale_push());
@@ -446,11 +441,11 @@ impl RemoteState for BucketStore {
         let written = match condition {
             Condition::Create => match self.bucket.create(&key, text.as_bytes())? {
                 BucketCreate::Created(etag) => Some(etag),
-                BucketCreate::AlreadyExists => self.landed(&key, text.as_bytes())?,
+                BucketCreate::AlreadyExists => self.bucket.landed(&key, text.as_bytes())?,
             },
             Condition::Replace(etag) => match self.bucket.replace(&key, text.as_bytes(), &etag)? {
                 BucketReplace::Replaced(etag) => Some(etag),
-                BucketReplace::Stale => self.landed(&key, text.as_bytes())?,
+                BucketReplace::Stale => self.bucket.landed(&key, text.as_bytes())?,
             },
         };
         let etag = written.ok_or_else(stale_push)?;
@@ -498,7 +493,7 @@ impl RemoteState for BucketStore {
         let text = self.encoded(&key, marker.encode())?;
         let written = match self.bucket.replace(&key, text.as_bytes(), etag)? {
             BucketReplace::Replaced(etag) => Some(etag),
-            BucketReplace::Stale => self.landed(&key, text.as_bytes())?,
+            BucketReplace::Stale => self.bucket.landed(&key, text.as_bytes())?,
         };
         let etag = written.ok_or_else(stale_push)?;
         self.remember(branch, None, &etag, &text)
@@ -541,7 +536,7 @@ impl RemoteState for BucketStore {
                         continue;
                     };
                     if got.bytes == text.as_bytes() {
-                        // This very request landed before its answer was lost.
+                        // This very request landed in an earlier attempt.
                         got.etag
                     } else {
                         let held = self.parse_lock(&key, &got.bytes)?;
@@ -562,7 +557,11 @@ impl RemoteState for BucketStore {
         }
         match last_seen {
             Some(held) => Err(Self::locked_by(request, &held)),
-            None => Err(Error::StoreUnavailable { store: self.label.clone(), operation: "take the lock" }),
+            None => Err(Error::StoreUnavailable {
+                store: self.label.clone(),
+                operation: StoreOperation::TakeLock,
+                attempts: self.config.lock_attempts,
+            }),
         }
     }
 
@@ -626,6 +625,10 @@ impl RemoteState for BucketStore {
                 return self.lock_info(&branch, &body, &etag);
             }
         }
-        Err(Error::StoreUnavailable { store: self.label.clone(), operation: "clear the lock" })
+        Err(Error::StoreUnavailable {
+            store: self.label.clone(),
+            operation: StoreOperation::ClearLock,
+            attempts: self.config.lock_attempts,
+        })
     }
 }

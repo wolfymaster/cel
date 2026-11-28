@@ -20,7 +20,7 @@ sha2 = "0.11"
 toml = "1.2"
 toml_edit = "0.25"
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync", "time"] }
-object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
+object_store = { version = "=0.14.2", default-features = false, features = ["aws"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 
 [dev-dependencies]

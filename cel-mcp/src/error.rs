@@ -189,6 +189,9 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::MissingCredentials { .. }
         | AppError::StoreAuth { .. }
         | AppError::StoreUnavailable { .. }
+        | AppError::ClientRuntime { .. }
+        | AppError::EnvNotUnicode { .. }
+        | AppError::ObjectTooLarge { .. }
         | AppError::StoreRefused { .. }
         | AppError::CorruptStore { .. }
         | AppError::ConditionsIgnored { .. } => CODE_INTERNAL,
@@ -209,7 +212,7 @@ impl From<AppError> for ToolError {
 
 #[cfg(test)]
 mod tests {
-    use cel_app::{Error as AppError, NarrationField};
+    use cel_app::{Error as AppError, NarrationField, StoreOperation};
     use cel_core::{ApplyError, Guard, Id, LifecycleEvent, LifecycleState};
 
     use super::*;
@@ -282,7 +285,13 @@ mod tests {
             ("internal", AppError::Store("disk".into())),
             ("internal", AppError::MissingCredentials { store: "s3://b".into() }),
             ("internal", AppError::StoreAuth { store: "s3://b".into(), status: 403 }),
-            ("internal", AppError::StoreUnavailable { store: "s3://b".into(), operation: "get" }),
+            (
+                "internal",
+                AppError::StoreUnavailable { store: "s3://b".into(), operation: StoreOperation::Get, attempts: 3 },
+            ),
+            ("internal", AppError::ClientRuntime { store: "s3://b".into(), source: std::io::Error::other("x") }),
+            ("internal", AppError::EnvNotUnicode { name: "AWS_REGION" }),
+            ("internal", AppError::ObjectTooLarge { store: "s3://b".into(), key: "k".into(), limit: 1 }),
             ("internal", AppError::StoreRefused { store: "s3://b".into(), status: 400 }),
             ("internal", AppError::CorruptStore { store: "s3://b".into(), key: "k".into(), reason: "r" }),
             ("internal", AppError::ConditionsIgnored { store: "s3://b".into() }),
