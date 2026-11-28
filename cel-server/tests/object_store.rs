@@ -1,0 +1,238 @@
+//! The server over a model kept in an object-store bucket (the in-process S3 test server): the page
+//! header names the store, its location and how it stands, `--fetch-interval` brings in what another
+//! developer pushed without pushing anything itself, and the flags that need the project's own
+//! `.cel/` are refused. The server runs as a child process because the bucket's credentials come
+//! from its environment.
+
+mod common;
+#[allow(dead_code, reason = "each test binary uses a different subset of the test server")]
+#[path = "../../cel-app/tests/common/s3_server.rs"]
+mod s3_server;
+
+use std::ffi::OsString;
+use std::fs;
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use cel_app::{
+    AppConfig, BranchName, Expected, GitRepo, RepoConfig, Serial, Services, StateMeta, StoreConfig, StoreEnv,
+    StoreRegistry, StoreSpec, WriteRequest, load_store_choice,
+};
+use cel_core::{Cel, Conventions, ExtractSettings, Manifest, Model, Project, Vocabulary, serialize_cel};
+use cel_server::{Cli, ConfigError, ServerConfig};
+use clap::Parser;
+use common::{WAIT, base_model, node};
+use s3_server::S3Server;
+
+const BUCKET: &str = "cel-models";
+const KEY_ID: &str = "AKIADISTINCTIVEKEYID";
+const SECRET: &str = "distinctive-secret-access-key";
+/// Seconds between the served project's fetches.
+const FETCH_SECONDS: &str = "1";
+
+fn spec_for(server: &S3Server) -> String {
+    format!("object-store:s3://{BUCKET}/models?endpoint={}&path_style=true&allow_http=true", server.endpoint())
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// A repository with one commit and an origin, so each project has an identity of its own.
+fn project(origin: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temp dir");
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    fs::write(dir.path().join("a.txt"), "x").expect("write");
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-q", "-m", "code"]);
+    git(dir.path(), &["remote", "add", "origin", origin]);
+    dir
+}
+
+fn files_of(model: Model) -> cel_app::CelFiles {
+    let project = Project { name: "demo".to_owned(), description: String::new(), default_branch: None };
+    let manifest = Manifest::new(project, Vocabulary::default(), Conventions::default(), ExtractSettings::default())
+        .expect("manifest");
+    serialize_cel(&Cel { model, manifest: Some(manifest), guide: None, rules: Default::default() }).expect("serialize")
+}
+
+/// Another developer: publishes models to the bucket through the library.
+struct Publisher {
+    store: std::sync::Arc<dyn cel_app::ModelStore>,
+    services: Services,
+    _home: tempfile::TempDir,
+    _project: tempfile::TempDir,
+}
+
+impl Publisher {
+    fn new(spec: &str) -> Self {
+        let project = project("https://example.com/publisher.git");
+        let home = tempfile::tempdir().expect("temp dir");
+        let env = StoreEnv {
+            config_home: Some(home.path().to_path_buf()),
+            data_home: Some(home.path().to_path_buf()),
+            home: Some(home.path().to_path_buf()),
+            user: None,
+        };
+        let services = Services::system().expect("services").with_env(|name| match name {
+            "AWS_ACCESS_KEY_ID" => Some(OsString::from(KEY_ID)),
+            "AWS_SECRET_ACCESS_KEY" => Some(OsString::from(SECRET)),
+            _ => None,
+        });
+        let repo = GitRepo::new(project.path(), &AppConfig::default(), &RepoConfig::default()).expect("project");
+        let spec: StoreSpec = spec.parse().expect("spec");
+        let resolved = load_store_choice(Some(&spec), &repo, &env).expect("choice");
+        let store = StoreRegistry::builtin()
+            .open(&resolved.spec, repo, resolved.working_copy, StoreConfig::default(), services.clone())
+            .expect("store");
+        Self { store, services, _home: home, _project: project }
+    }
+
+    /// Stores `model` as the first model of `branch` and pushes it.
+    fn publish(&self, branch: &str, model: Model) {
+        let branch = BranchName::new(branch).expect("branch");
+        let files = files_of(model);
+        let meta = StateMeta { lineage: self.services.lineage(), serial: Serial::FIRST, describes: None };
+        self.store
+            .write(&WriteRequest {
+                branch: &branch,
+                files: &files,
+                meta: Some(&meta),
+                expected: &Expected::Absent,
+                merged_from: None,
+                when_ms: self.services.now_millis(),
+            })
+            .expect("write");
+        let stored =
+            self.store.read(&cel_app::ModelAt::Working { branch: &branch }).expect("read").expect("a stored model");
+        self.store.remote().expect("a remote").push(&branch, &stored, None).expect("push");
+    }
+}
+
+/// A `cel-server` child process serving `project` over the bucket, killed when dropped.
+struct ServerProcess {
+    child: Child,
+    port: u16,
+    _home: tempfile::TempDir,
+}
+
+impl ServerProcess {
+    fn start(project: &Path, spec: &str, extra: &[&str]) -> Self {
+        let port = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+        let home = tempfile::tempdir().expect("temp dir");
+        let child = Command::new(env!("CARGO_BIN_EXE_cel-server"))
+            .args(["--bind", &format!("127.0.0.1:{port}"), "--poll-interval", "1", "--project"])
+            .arg(project)
+            .args(["--store", spec])
+            .args(extra)
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path())
+            .env("XDG_DATA_HOME", home.path())
+            .env("AWS_ACCESS_KEY_ID", KEY_ID)
+            .env("AWS_SECRET_ACCESS_KEY", SECRET)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn cel-server");
+        Self { child, port, _home: home }
+    }
+
+    async fn page(&self) -> Option<String> {
+        reqwest::get(format!("http://127.0.0.1:{}/", self.port)).await.ok()?.text().await.ok()
+    }
+
+    /// Polls the page until `done` accepts it, for at most `WAIT`; returns that page.
+    async fn page_when(&mut self, what: &str, done: impl Fn(&str) -> bool) -> String {
+        let deadline = tokio::time::Instant::now() + WAIT * 4;
+        loop {
+            if let Some(page) = self.page().await.filter(|page| done(page)) {
+                return page;
+            }
+            assert!(self.child.try_wait().expect("wait").is_none(), "the server exited while waiting for {what}");
+            assert!(tokio::time::Instant::now() < deadline, "never saw {what}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[tokio::test]
+async fn test_object_store_server_header_names_the_store_and_a_fetch_brings_in_a_pushed_branch() {
+    let bucket = S3Server::start(BUCKET).expect("s3 server");
+    let spec = spec_for(&bucket);
+    let publisher = Publisher::new(&spec);
+    publisher.publish("main", base_model());
+
+    let served = project("https://example.com/served.git");
+    git(served.path(), &["branch", "feature"]);
+    let mut server = ServerProcess::start(served.path(), &spec, &["--fetch-interval", FETCH_SECONDS]);
+    let page = server.page_when("the store in the header", |page| page.contains(r#"<span id="store""#)).await;
+    assert!(page.contains("object-store s3://cel-models/models"), "{page}");
+    assert!(!page.contains(KEY_ID) && !page.contains(SECRET) && !page.contains("endpoint="), "{page}");
+    assert!(!page.contains("includes(&quot;feature&quot;)"), "nothing pushed yet");
+
+    let mut changed = base_model();
+    let extra = node("cache", None, &["area:core"]);
+    changed.nodes.insert(extra.id.clone(), extra);
+    publisher.publish("feature", changed);
+    server.page_when("the pushed branch as a layer", |page| page.contains("includes(&quot;feature&quot;)")).await;
+
+    let page = server.page().await.expect("page");
+    assert!(page.contains("in sync"), "the header says how the store stands: {page}");
+    let state_writes = bucket
+        .requests()
+        .iter()
+        .filter(|request| request.starts_with(&format!("PUT /{BUCKET}/models/states/")))
+        .count();
+    assert_eq!(state_writes, 4, "the server pushed nothing: a pointer and a history entry for each of two branches");
+}
+
+#[tokio::test]
+async fn test_object_store_server_refuses_the_flags_that_need_the_projects_own_model() {
+    let bucket = S3Server::start(BUCKET).expect("s3 server");
+    let spec = spec_for(&bucket);
+    let served = project("https://example.com/served.git");
+    let home = tempfile::tempdir().expect("temp dir");
+    let env = StoreEnv {
+        config_home: Some(home.path().to_path_buf()),
+        data_home: Some(home.path().to_path_buf()),
+        home: Some(home.path().to_path_buf()),
+        user: None,
+    };
+    for flag in ["--include-working-tree", "--include-worktrees"] {
+        let cli = Cli::try_parse_from([
+            "cel-server",
+            "--project",
+            served.path().to_str().expect("utf8"),
+            "--store",
+            &spec,
+            flag,
+        ])
+        .expect("cli parses");
+        let config = ServerConfig::from_cli(cli, env.clone()).expect("config validates");
+        let refused = cel_server::prepare(&config).await.err().expect("refused");
+        assert!(
+            matches!(refused, cel_server::ServerError::Config(ConfigError::FlagNeedsInRepo { .. })),
+            "{flag}: {refused}"
+        );
+        let said = refused.to_string();
+        assert!(said.contains(flag) && said.contains("object-store"), "{said}");
+        assert!(!said.contains(KEY_ID) && !said.contains(SECRET), "{said}");
+    }
+    assert_eq!(bucket.request_count(), 0, "refusing sends nothing: {:?}", bucket.requests());
+}
