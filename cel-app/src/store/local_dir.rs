@@ -295,7 +295,7 @@ impl LocalDirStore {
     fn lock(&self, branch: &BranchName, now_ms: u64) -> Result<BranchLock, Error> {
         let path = self.root.join(LOCKS_DIR).join(format!("{}{LOCK_SUFFIX}", encode_branch(branch)));
         let ttl_ms = u64::try_from(self.config.lock_ttl.as_millis()).unwrap_or(u64::MAX);
-        let token = self.services.token();
+        let token = self.services.token()?;
         let body = encode_state(&path, &LockWire { expires_ms: now_ms.saturating_add(ttl_ms), token: token.clone() })?;
         for _ in 0..self.config.lock_attempts {
             if link_new(&path, body.as_bytes())? == CreateOutcome::Created {
@@ -324,7 +324,7 @@ impl LocalDirStore {
     /// network file system cannot rely on.
     fn clear_expired(&self, path: &Path, expired: &str) -> Result<(), Error> {
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let parked = path.with_file_name(format!("{name}.stale-{}", self.services.token()));
+        let parked = path.with_file_name(format!("{name}.stale-{}", self.services.token()?));
         match fs::rename(path, &parked) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),

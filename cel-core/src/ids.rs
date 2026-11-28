@@ -16,8 +16,9 @@ pub trait Clock {
 
 /// Randomness source, injected so tests can pin the random part.
 pub trait Entropy {
-    /// Overwrites every byte of `buf` with uniformly random data.
-    fn fill(&mut self, buf: &mut [u8]);
+    /// Overwrites every byte of `buf` with uniformly random data. Fails with
+    /// `EntropyUnavailable` when the source cannot supply it; `buf` must not be used then.
+    fn fill(&mut self, buf: &mut [u8]) -> Result<(), Error>;
 }
 
 /// Hands out ULIDs that are strictly increasing within one generator: a repeated millisecond, or a
@@ -34,8 +35,9 @@ impl<C: Clock, E: Entropy> IdGenerator<C, E> {
         Self { clock, entropy, last: None }
     }
 
-    /// Fails with `ClockOutOfRange` when the clock exceeds 48 bits, and with `EntropyExhausted`
-    /// when the previous random part is all ones and cannot be incremented within its millisecond.
+    /// Fails with `ClockOutOfRange` when the clock exceeds 48 bits, with `EntropyExhausted` when
+    /// the previous random part is all ones and cannot be incremented within its millisecond, and
+    /// with the entropy source's error when it cannot draw.
     #[expect(
         clippy::should_implement_trait,
         reason = "fallible and not an iterator: it yields one id per call, never ends"
@@ -51,7 +53,7 @@ impl<C: Clock, E: Entropy> IdGenerator<C, E> {
             }
             _ => {
                 let mut bytes = [0u8; ENTROPY_BYTES];
-                self.entropy.fill(&mut bytes);
+                self.entropy.fill(&mut bytes)?;
                 let random = bytes.iter().fold(0u128, |acc, byte| (acc << 8) | u128::from(*byte));
                 Ulid::from_parts(now, random)
             }
@@ -85,18 +87,20 @@ mod tests {
     struct CountingEntropy(u8);
 
     impl Entropy for CountingEntropy {
-        fn fill(&mut self, buf: &mut [u8]) {
+        fn fill(&mut self, buf: &mut [u8]) -> Result<(), Error> {
             buf.fill(0);
             buf[0] = self.0;
             self.0 = self.0.wrapping_add(1);
+            Ok(())
         }
     }
 
     struct FixedEntropy(u8);
 
     impl Entropy for FixedEntropy {
-        fn fill(&mut self, buf: &mut [u8]) {
+        fn fill(&mut self, buf: &mut [u8]) -> Result<(), Error> {
             buf.fill(self.0);
+            Ok(())
         }
     }
 
@@ -107,6 +111,20 @@ mod tests {
 
     fn next_str<C: Clock, E: Entropy>(generator: &mut IdGenerator<C, E>) -> String {
         generator.next().expect("id").as_str().to_owned()
+    }
+
+    struct BrokenEntropy;
+
+    impl Entropy for BrokenEntropy {
+        fn fill(&mut self, _: &mut [u8]) -> Result<(), Error> {
+            Err(Error::EntropyUnavailable("gone".into()))
+        }
+    }
+
+    #[test]
+    fn test_next_reports_a_failed_entropy_source() {
+        let (mut generator, _) = generator(1_469_918_176_385, BrokenEntropy);
+        assert!(matches!(generator.next(), Err(Error::EntropyUnavailable(_))));
     }
 
     #[test]

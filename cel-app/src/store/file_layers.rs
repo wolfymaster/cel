@@ -190,7 +190,7 @@ impl FileLayerStore {
     /// that loses nothing yet cannot undo itself: the moved directory stays as `.trash-*`.
     fn delete_layer(&self, seen: &LayerRecord, keep: impl Fn(&LayerRecord) -> bool) -> Result<LayerRecord, Error> {
         let layer_dir = self.layer_dir(&seen.name);
-        let trash = self.dir.join(format!("{TRASH_PREFIX}{}", self.services.token()));
+        let trash = self.dir.join(format!("{TRASH_PREFIX}{}", self.services.token()?));
         match fs::rename(&layer_dir, &trash) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => return Err(Error::UnknownLayer(seen.name.clone())),
@@ -244,7 +244,7 @@ impl LayerStore for FileLayerStore {
         };
         let stored = LayerRecord { version: last + 1, ..record };
         let layer_dir = self.layer_dir(&stored.name);
-        let stage = self.dir.join(format!("{STAGE_PREFIX}{}", self.services.token()));
+        let stage = self.dir.join(format!("{STAGE_PREFIX}{}", self.services.token()?));
         let mut writes = vec![(stage.join(RECORD_FILE), record_to_json(&stored)?.into_bytes())];
         if let Some(spec) = &stored.spec {
             writes.push((stage.join(SPEC_FILE), spec.clone().into_bytes()));

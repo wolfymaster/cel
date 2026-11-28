@@ -496,7 +496,7 @@ fn lock_request<'a>(id: &'a LockId, on: &'a BranchName, owner: &'a str, now_ms: 
 }
 
 fn lock_id(peer: &Peer) -> LockId {
-    peer.services.lineage().to_string().parse().expect("a 32 hex id")
+    peer.services.lineage().expect("lineage").to_string().parse().expect("a 32 hex id")
 }
 
 #[test]

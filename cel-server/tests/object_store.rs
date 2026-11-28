@@ -103,7 +103,8 @@ impl Publisher {
     fn publish(&self, branch: &str, model: Model) {
         let branch = BranchName::new(branch).expect("branch");
         let files = files_of(model);
-        let meta = StateMeta { lineage: self.services.lineage(), serial: Serial::FIRST, describes: None };
+        let meta =
+            StateMeta { lineage: self.services.lineage().expect("lineage"), serial: Serial::FIRST, describes: None };
         self.store
             .write(&WriteRequest {
                 branch: &branch,

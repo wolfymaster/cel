@@ -515,7 +515,7 @@ pub fn export(repo: &Repo, dir: &Path, out: &mut dyn Write, reporter: &Reporter)
     // looks like a finished export.
     let parent = dir.parent().ok_or_else(|| Error::Usage(format!("{} has no parent directory", dir.display())))?;
     fs::create_dir_all(parent).map_err(|source| Error::Io { path: parent.to_path_buf(), source })?;
-    let staging = parent.join(format!(".cel-export-{}", repo.services().lineage()));
+    let staging = parent.join(format!(".cel-export-{}", repo.services().lineage()?));
     let exported = write_export(repo, &staging, reporter);
     let finished = exported.and_then(|exported| {
         fs::rename(&staging, &dir).map_err(|source| Error::Io { path: dir.clone(), source })?;
@@ -555,7 +555,7 @@ struct Exported {
 fn write_export(repo: &Repo, staging: &Path, reporter: &Reporter) -> Result<Exported, Error> {
     let target = open_local_dir(repo, staging)?;
     // One lineage for every branch of a source that keeps none, so the copies belong together.
-    let lineage = repo.services().lineage();
+    let lineage = repo.services().lineage()?;
     let branches = model_branches(repo)?;
     for branch in &branches {
         let model = read_branch(repo, branch)?;
@@ -741,7 +741,8 @@ fn write_imported(
 ) -> Result<(), Error> {
     let meta = if repo.store().keeps_meta() {
         let kept = existing.and_then(|found| found.meta.as_ref());
-        let lineage = kept.or(incoming.meta.as_ref()).map_or_else(|| repo.services().lineage(), |m| m.lineage.clone());
+        let lineage =
+            kept.or(incoming.meta.as_ref()).map_or_else(|| repo.services().lineage(), |m| Ok(m.lineage.clone()))?;
         let serial = [kept, incoming.meta.as_ref()].into_iter().flatten().map(|m| m.serial).max();
         let serial = serial.map_or(Ok(Serial::FIRST), Serial::next)?;
         Some(StateMeta { lineage, serial, describes: repo.describes_of(branch)? })

@@ -325,7 +325,7 @@ fn local_dir_models(repo: &Path, dir: &Path) {
     let services = Services::system().expect("services");
     let store =
         StoreRegistry::builtin().open(&spec, project, None, StoreConfig::default(), services.clone()).expect("store");
-    let lineage: Lineage = services.lineage();
+    let lineage: Lineage = services.lineage().expect("lineage");
     let mut changed = base_model();
     let extra = node("cache", None, &["area:core"]);
     changed.nodes.insert(extra.id.clone(), extra);

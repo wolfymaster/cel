@@ -74,6 +74,7 @@ fn core_code(error: &CoreError) -> &'static str {
         CoreError::GuardFailed { .. } => "guard_failed",
         CoreError::ClockOutOfRange(_)
         | CoreError::EntropyExhausted(_)
+        | CoreError::EntropyUnavailable(_)
         | CoreError::UnexpectedPath(_)
         | CoreError::BadJson { .. }
         | CoreError::IdMismatch { .. }
@@ -160,7 +161,6 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::NotUtf8(_)
         | AppError::UnsupportedEntry(_)
         | AppError::ClockBeforeEpoch
-        | AppError::EntropyUnavailable(_)
         | AppError::Store(_)
         | AppError::UnsupportedRecord { .. }
         | AppError::CorruptRecord { .. }

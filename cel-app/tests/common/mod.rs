@@ -117,10 +117,11 @@ impl Clock for FakeClock {
 pub struct CountingEntropy(pub u8);
 
 impl Entropy for CountingEntropy {
-    fn fill(&mut self, buf: &mut [u8]) {
+    fn fill(&mut self, buf: &mut [u8]) -> Result<(), cel_core::Error> {
         buf.fill(0);
         buf[0] = self.0;
         self.0 = self.0.wrapping_add(1);
+        Ok(())
     }
 }
 

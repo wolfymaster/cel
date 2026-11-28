@@ -80,7 +80,11 @@ impl Dev {
 
     /// Creates the model with a fresh lineage, like `cel init` does.
     fn init(&self, guide: &str) {
-        let meta = StateMeta { lineage: self.peer.services.lineage(), serial: cel_app::Serial::FIRST, describes: None };
+        let meta = StateMeta {
+            lineage: self.peer.services.lineage().expect("lineage"),
+            serial: cel_app::Serial::FIRST,
+            describes: None,
+        };
         self.write(&model_files_with_elements(guide), &meta, &Expected::Absent);
     }
 
@@ -439,7 +443,7 @@ fn test_remote_locks_contend_expire_and_can_be_forced() {
     for kind in WorldKind::ALL {
         let (_world, a, b) = synced(kind);
         let name = kind.name();
-        let id: LockId = a.peer.services.lineage().to_string().parse().expect("a 32 hex id");
+        let id: LockId = a.peer.services.lineage().expect("lineage").to_string().parse().expect("a 32 hex id");
         let ttl = Duration::from_secs(60);
         let take = |dev: &Dev| {
             let request = LockRequest {
@@ -515,7 +519,11 @@ fn test_remote_a_branch_name_that_clashes_is_refused_clearly_on_pull() {
         let nested = branch("topic/part");
         a.init("guide");
         let files = model_files_with_elements("nested");
-        let meta = StateMeta { lineage: a.peer.services.lineage(), serial: cel_app::Serial::FIRST, describes: None };
+        let meta = StateMeta {
+            lineage: a.peer.services.lineage().expect("lineage"),
+            serial: cel_app::Serial::FIRST,
+            describes: None,
+        };
         let write = |dev: &Dev, on: &BranchName| {
             dev.peer
                 .store
@@ -979,8 +987,8 @@ fn lock_is_released_and_taken_over_only_at_the_version_seen(kind: WorldKind) {
     let (_world, a, b) = synced(kind);
     let remote = a.peer.store.remote().expect("remote");
     let ttl = Duration::from_secs(60);
-    let id_a: LockId = a.peer.services.lineage().to_string().parse().expect("id");
-    let id_b: LockId = b.peer.services.lineage().to_string().parse().expect("id");
+    let id_a: LockId = a.peer.services.lineage().expect("lineage").to_string().parse().expect("id");
+    let id_b: LockId = b.peer.services.lineage().expect("lineage").to_string().parse().expect("id");
     let request =
         |id, owner, now_ms| LockRequest { id, branch: &a.main, owner, operation: LockOperation::Push, now_ms, ttl };
     let first = remote.acquire(&request(&id_a, "a", 1_000)).expect("acquire").expect("explicit lock");

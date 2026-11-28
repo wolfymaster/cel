@@ -114,7 +114,7 @@ impl SidecarClone {
         })?;
         fs::create_dir_all(parent).map_err(self.io(parent))?;
         let name = self.clone_dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let staging = parent.join(format!(".{name}.new-{}", self.services.token()));
+        let staging = parent.join(format!(".{name}.new-{}", self.services.token()?));
         fs::DirBuilder::new().mode(CLONE_DIR_MODE).create(&staging).map_err(self.io(&staging))?;
         let made = self.project.init_sibling(&staging, &self.location, CLONE_HEAD_BRANCH, &self.marker);
         let placed = made.and_then(|()| match fs::rename(&staging, &self.clone_dir) {

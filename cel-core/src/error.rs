@@ -47,6 +47,8 @@ pub enum Error {
     ClockOutOfRange(u64),
     #[error("random part exhausted within millisecond {0}")]
     EntropyExhausted(u64),
+    #[error("randomness is unavailable: {0}")]
+    EntropyUnavailable(String),
     #[error("malformed op: {0}")]
     InvalidOp(String),
     #[error("unexpected path {0}")]

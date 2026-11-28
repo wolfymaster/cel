@@ -278,10 +278,10 @@ impl fmt::Display for Revision {
 pub struct Lineage(String);
 
 impl Lineage {
-    pub fn from_entropy(entropy: &mut (impl Entropy + ?Sized)) -> Self {
+    pub fn from_entropy(entropy: &mut (impl Entropy + ?Sized)) -> Result<Self, cel_core::Error> {
         let mut bytes = [0u8; LINEAGE_BYTES];
-        entropy.fill(&mut bytes);
-        Self(to_hex(&bytes))
+        entropy.fill(&mut bytes)?;
+        Ok(Self(to_hex(&bytes)))
     }
 
     pub fn as_str(&self) -> &str {
@@ -814,11 +814,12 @@ mod tests {
     fn test_lineage_from_entropy_uses_every_byte() {
         struct Fixed;
         impl Entropy for Fixed {
-            fn fill(&mut self, buf: &mut [u8]) {
+            fn fill(&mut self, buf: &mut [u8]) -> Result<(), cel_core::Error> {
                 buf.fill(0xab);
+                Ok(())
             }
         }
-        assert_eq!(Lineage::from_entropy(&mut Fixed).as_str(), "ab".repeat(16));
+        assert_eq!(Lineage::from_entropy(&mut Fixed).expect("lineage").as_str(), "ab".repeat(16));
     }
 
     #[test]

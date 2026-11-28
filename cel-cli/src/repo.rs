@@ -311,7 +311,7 @@ impl Repo {
     pub fn create_cel(&self, files: &CelFiles) -> Result<(), Error> {
         let branch = self.working_branch()?;
         let meta = if self.store.keeps_meta() {
-            Some(StateMeta { lineage: self.services.lineage(), serial: Serial::FIRST, describes: self.describes()? })
+            Some(StateMeta { lineage: self.services.lineage()?, serial: Serial::FIRST, describes: self.describes()? })
         } else {
             None
         };
