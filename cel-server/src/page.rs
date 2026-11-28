@@ -487,6 +487,12 @@ mod tests {
     }
 
     #[test]
+    fn test_page_never_subscripts_a_signal() {
+        let html = page(&layers(&["rel/1.0", "exp"]), &BTreeMap::new(), None);
+        assert_eq!(crate::testing::signal_subscripts(&html), Vec::<String>::new());
+    }
+
+    #[test]
     fn test_page_header_shows_the_store_escaped_and_with_a_short_location() {
         use cel_app::StoreStanding;
 

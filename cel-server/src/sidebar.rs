@@ -514,8 +514,13 @@ fn nav_handler(target: &NavTarget, reference: &Ref) -> String {
 }
 
 /// Whether a layer is the open one: the chosen layer if it is still active, else the first.
+///
+/// `.at(0)`, never `[0]`: Datastar's signal proxy creates any key it is asked for, so reading
+/// `$layers[0]` while the last layer is being turned off writes `""` into `$layers`. The page then
+/// asks for the layer `""`, the server resets it to no layers, the read runs again, and the
+/// stream never settles, leaving the old diagram on screen.
 fn open_expr(literal: &str) -> String {
-    format!("(($layers.includes($_sidebarLayer) ? $_sidebarLayer : $layers[0]) === {literal})")
+    format!("(($layers.includes($_sidebarLayer) ? $_sidebarLayer : $layers.at(0)) === {literal})")
 }
 
 /// A DOM id made of `prefix` and a hash of `parts`, so it is the same for the same place on every
@@ -1079,6 +1084,15 @@ mod tests {
     }
 
     #[test]
+    fn test_sidebar_html_never_subscripts_a_signal() {
+        let base = base();
+        let layer = layer_of("rel", &base, |m| add_node(m, child("n", None, "New")));
+        let html = html_of(&base, vec![plain(&base, layer)]);
+        assert!(html.contains("$layers.at(0)"), "{html}");
+        assert_eq!(crate::testing::signal_subscripts(&html), Vec::<String>::new(), "{html}");
+    }
+
+    #[test]
     fn test_sidebar_view_navigates_to_a_removed_element_in_its_base_container() {
         let base = base();
         let layer = layer_of("rel", &base, |m| {
@@ -1100,7 +1114,7 @@ mod tests {
         let base = base();
         let layer = layer_of("rel", &base, |m| add_node(m, child("n", None, "New")));
         let html = html_of(&base, vec![plain(&base, layer)]);
-        let open = "(($layers.includes($_sidebarLayer) ? $_sidebarLayer : $layers[0]) === &quot;rel&quot;)";
+        let open = "(($layers.includes($_sidebarLayer) ? $_sidebarLayer : $layers.at(0)) === &quot;rel&quot;)";
         for expected in [
             r#"<div id="sidebar-body">"#,
             r#"<section class="layer-section" data-layer="rel">"#,
