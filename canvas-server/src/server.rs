@@ -48,9 +48,9 @@ use crate::badge::StoreBadge;
 use crate::config::StreamConfig;
 use crate::layered::LayeredEngine;
 use crate::layout::{Drawing, Layout, LayoutConfig, LayoutEngine, LayoutError, LayoutTree};
-use crate::narration::{LayerNarration, banner_html};
+use crate::narration::{LayerNarration, badge_notes, banner_html};
 use crate::page;
-use crate::render::{Fragments, RenderError, render};
+use crate::render::{Fragments, Overlays, RenderError, render};
 use crate::runtime::ServerError;
 use crate::scene::{Role, World, scene};
 use crate::sidebar::{
@@ -369,7 +369,9 @@ impl ServerState {
         shown.extend(levels);
         let shown: Vec<Option<&Id>> = shown.iter().map(Option::as_ref).collect();
         let diagrams = self.app.diagrams(&shown, &view.layers, view.rules)?;
-        let mut fragments = render(&view_scene, &drawing, &diagrams, focus, view.selected.as_ref(), config, &colours)?;
+        let badges = badge_notes(&view_scene, &view_world, &narrated);
+        let overlays = Overlays { selected: view.selected.as_ref(), badges: &badges };
+        let mut fragments = render(&view_scene, &drawing, &diagrams, focus, overlays, config, &colours)?;
         let rules = if !view.rules {
             RulesState::Off
         } else if !self.app.rules_loaded() {

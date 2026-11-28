@@ -42,3 +42,29 @@ async fn test_narration_banner_is_empty_without_active_layers() {
     let banner = sse.until(r#"id="narration-banner""#).await;
     assert!(banner.contains(r#"<div id="narration-banner"></div>"#), "{banner}");
 }
+
+const HOSTILE: &str = "<script>alert(\"x\")</script></title>'&\nsecond line";
+
+#[tokio::test]
+async fn test_narration_badges_ride_with_their_elements_and_patch_on_change() {
+    let app = app_with_base();
+    app.create_layer("rel").expect("layer");
+    app.annotate("rel", note(Anchor::Node(id("db")), AnnotationSeverity::Should, HOSTILE)).expect("node note");
+    app.annotate("rel", note(Anchor::Edge(id("e1")), AnnotationSeverity::Must, "edge risk")).expect("edge note");
+    let served = serve(app.clone()).await;
+    let mut sse = SseReader::open(&served, json!({"layers": ["rel"], "focus": ""})).await;
+    let edges = sse.until(r#"<g id="edges">"#).await;
+    let nodes = sse.until(r#"<g id="nodes">"#).await;
+    assert!(nodes.contains("badge-should") && nodes.contains(">1</text>"), "{nodes}");
+    assert!(
+        nodes.contains("should risk: &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&lt;/title&gt;&#39;&amp;"),
+        "{nodes}"
+    );
+    assert!(!nodes.contains("<script>") && !nodes.contains("second line"), "{nodes}");
+    assert!(edges.contains("badge-must") && edges.contains("must risk: edge risk"), "{edges}");
+
+    app.annotate("rel", note(Anchor::Node(id("db")), AnnotationSeverity::Must, "second")).expect("another");
+    let patched = sse.until(r#"id="n-db""#).await;
+    assert!(patched.contains("data: namespace svg") && patched.contains("badge-must"), "{patched}");
+    assert!(patched.contains(">2</text>") && !patched.contains(r#"id="n-api""#), "only the touched node: {patched}");
+}

@@ -146,6 +146,11 @@ const STYLE: &str = r#"
   .note-should .severity { color: #e3b341; }
   .note .note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .note .note-author { margin-left: 6px; color: #8b949e; font-size: 11px; }
+  .badge circle { stroke: #0d1117; stroke-width: 1.5; }
+  .badge text { fill: #0d1117; font-family: system-ui, sans-serif; font-size: 10px; font-weight: 700; text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+  .badge-must circle { fill: #ff4fd8; }
+  .badge-should circle { fill: #e3b341; }
+  .badge-info circle { fill: #8b949e; }
   .worktree-mark { color: #d29922; }
   .model-invalid { color: #f85149; }
   .worktree-place { color: #8b949e; }

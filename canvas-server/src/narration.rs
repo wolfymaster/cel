@@ -5,10 +5,14 @@
 //! Descriptions and annotations are written by agents, so every string in them is untrusted and
 //! goes through `esc`. Nothing of them is used as a DOM id.
 
-use canvas_app::{Anchor, Annotation, AnnotationStatus, NarrationView};
+use std::collections::BTreeMap;
+
+use canvas_app::{Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, NarrationView};
+use canvas_core::Ref;
 
 use crate::page::{banner_toggle_handler, utc_time_of_day};
 use crate::render::esc;
+use crate::scene::{Scene, World};
 
 /// DOM id of the banner, the only element of it the server patches.
 pub const BANNER_ID: &str = "narration-banner";
@@ -16,11 +20,28 @@ pub const BANNER_ID: &str = "narration-banner";
 const BANNER_BODY_ID: &str = "banner-body";
 /// What the stale marker says when hovered.
 const STALE_TITLE: &str = "the layer changed after this was written";
+/// Longest first line of an annotation shown in a tooltip before it is cut.
+pub(crate) const FIRST_LINE_MAX_CHARS: usize = 120;
+/// Radius of a badge's circle.
+const BADGE_RADIUS: f64 = 9.0;
+/// Most annotations a badge's tooltip lists; the rest are counted.
+const BADGE_TITLE_LINES: usize = 8;
+
 /// A layer in the view and what was said about it.
 #[derive(Clone, Copy, Debug)]
 pub struct LayerNarration<'a> {
     pub name: &'a str,
     pub view: &'a NarrationView,
+}
+
+/// The first non-blank line of `text`, cut to `FIRST_LINE_MAX_CHARS` with an ellipsis.
+pub(crate) fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    if line.chars().count() <= FIRST_LINE_MAX_CHARS {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(FIRST_LINE_MAX_CHARS).collect();
+    format!("{cut}\u{2026}")
 }
 
 fn is_open_layer_note(annotation: &Annotation) -> bool {
@@ -88,6 +109,67 @@ pub fn banner_html(layers: &[LayerNarration]) -> String {
         body = BANNER_BODY_ID,
         toggle = esc(&banner_toggle_handler()),
         blocks = blocks,
+    )
+}
+
+/// One open annotation as a badge's tooltip lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub kind: AnnotationKind,
+    pub severity: AnnotationSeverity,
+    pub first_line: String,
+}
+
+/// The open annotations on drawn elements, keyed by the DOM id of the element that draws them.
+/// A node whose own box is not drawn here (it sits inside a container the depth cuts off) counts
+/// toward its nearest drawn ancestor; an edge counts only where it is drawn itself, since several
+/// edges fold into one link and the fold has no single owner to credit. Orphaned annotations and
+/// annotations on the layer itself belong to no element.
+pub fn badge_notes(scene: &Scene, world: &World, layers: &[LayerNarration]) -> BTreeMap<String, Vec<Note>> {
+    let mut notes: BTreeMap<String, Vec<Note>> = BTreeMap::new();
+    for annotation in layers.iter().flat_map(|layer| &layer.view.annotations) {
+        if annotation.orphaned || annotation.annotation.status != AnnotationStatus::Open {
+            continue;
+        }
+        let drawn = match &annotation.annotation.anchor {
+            Anchor::Layer => None,
+            Anchor::Node(id) => std::iter::once(id.clone())
+                .chain(world.ancestors(id))
+                .find_map(|candidate| scene.drawn(&Ref::Node(candidate))),
+            Anchor::Edge(id) => scene.drawn(&Ref::Edge(id.clone())),
+        };
+        let Some(dom) = drawn.and_then(|drawn| scene.dom_id(&drawn)) else {
+            continue;
+        };
+        let source = &annotation.annotation;
+        notes.entry(dom).or_default().push(Note {
+            kind: source.kind,
+            severity: source.severity,
+            first_line: first_line(&source.text),
+        });
+    }
+    notes
+}
+
+/// The badge for `notes` centred on `(x, y)`: a circle with the count, classed by the highest
+/// severity, and a tooltip with each annotation's first line. Empty for no notes. Positions are
+/// absolute, like every other coordinate in the drawing.
+pub fn badge_markup(x: f64, y: f64, notes: &[Note]) -> String {
+    let Some(highest) = notes.iter().map(|note| note.severity).max() else {
+        return String::new();
+    };
+    let mut lines: Vec<String> = notes
+        .iter()
+        .take(BADGE_TITLE_LINES)
+        .map(|note| format!("{} {}: {}", note.severity, note.kind, note.first_line))
+        .collect();
+    if notes.len() > BADGE_TITLE_LINES {
+        lines.push(format!("+{} more", notes.len() - BADGE_TITLE_LINES));
+    }
+    format!(
+        r#"<g class="badge badge-{highest}"><title>{title}</title><circle cx="{x:.1}" cy="{y:.1}" r="{BADGE_RADIUS:.1}"/><text x="{x:.1}" y="{y:.1}">{count}</text></g>"#,
+        title = esc(&lines.join("\n")),
+        count = notes.len(),
     )
 }
 
@@ -233,5 +315,113 @@ mod tests {
             3,
             "{html}"
         );
+    }
+
+    use canvas_app::AnnotationKind;
+    use canvas_core::{Edge, Kind, Model};
+
+    use crate::scene::scene;
+    use crate::testing::{id, node};
+
+    fn note(severity: AnnotationSeverity, first_line: &str) -> Note {
+        Note { kind: AnnotationKind::Risk, severity, first_line: first_line.to_owned() }
+    }
+
+    #[test]
+    fn test_badge_markup_counts_and_takes_the_highest_severity() {
+        use AnnotationSeverity::{Info, Must, Should};
+        let cases = [
+            (vec![note(Info, "a")], "badge-info", ">1</text>"),
+            (vec![note(Info, "a"), note(Should, "b")], "badge-should", ">2</text>"),
+            (vec![note(Should, "a"), note(Must, "b"), note(Info, "c")], "badge-must", ">3</text>"),
+        ];
+        for (notes, class, count) in cases {
+            let html = badge_markup(10.0, 20.0, &notes);
+            assert!(html.starts_with(&format!(r#"<g class="badge {class}">"#)), "{html}");
+            assert!(html.contains(count) && html.contains(r#"cx="10.0" cy="20.0""#), "{html}");
+        }
+        assert_eq!(badge_markup(0.0, 0.0, &[]), "");
+    }
+
+    #[test]
+    fn test_badge_markup_title_lists_first_lines_escaped_and_capped() {
+        let hostile = note(AnnotationSeverity::Must, &first_line(HOSTILE));
+        let html = badge_markup(0.0, 0.0, &[hostile]);
+        assert!(!html.contains("<script>") && html.matches("</title>").count() == 1, "{html}");
+        assert!(
+            html.contains("must risk: &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&lt;/title&gt;&#39;&amp;"),
+            "{html}"
+        );
+        assert!(!html.contains("second line"), "only the first line: {html}");
+
+        let many: Vec<Note> =
+            (0..BADGE_TITLE_LINES + 3).map(|n| note(AnnotationSeverity::Info, &n.to_string())).collect();
+        let html = badge_markup(0.0, 0.0, &many);
+        assert!(html.contains("+3 more") && html.contains(&format!(">{}</text>", many.len())), "{html}");
+    }
+
+    #[test]
+    fn test_first_line_cases() {
+        let long = "x".repeat(FIRST_LINE_MAX_CHARS + 5);
+        let cases = [
+            ("one line", "one line".to_owned()),
+            ("\n  \n  padded  \nsecond", "padded".to_owned()),
+            ("", String::new()),
+            (long.as_str(), format!("{}\u{2026}", "x".repeat(FIRST_LINE_MAX_CHARS))),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(first_line(input), expected);
+        }
+    }
+
+    /// sys holds svc, which holds m; ext sits at the top; ext calls sys and m calls ext.
+    fn world() -> World {
+        let mut model = Model::new();
+        let child = |raw: &str, parent: Option<&str>| canvas_core::Node { parent_id: parent.map(id), ..node(raw) };
+        for n in [child("sys", None), child("svc", Some("sys")), child("m", Some("svc")), child("ext", None)] {
+            model.nodes.insert(n.id.clone(), n);
+        }
+        for (raw, from, to) in [("e-in", "ext", "sys"), ("e-deep", "m", "svc")] {
+            let edge = Edge {
+                id: id(raw),
+                from: id(from),
+                to: id(to),
+                kind: Kind::new("calls").expect("kind"),
+                label: String::new(),
+            };
+            model.edges.insert(edge.id.clone(), edge);
+        }
+        World::compose(&model, &[])
+    }
+
+    #[test]
+    fn test_badge_notes_count_open_annotations_on_the_nearest_drawn_element() {
+        use AnnotationSeverity::{Info, Must};
+        let world = world();
+        let mut resolved = annotation("r", Anchor::Node(id("ext")), Must, "done");
+        resolved.status = AnnotationStatus::Resolved;
+        let mut orphan = viewed(annotation("o", Anchor::Node(id("ext")), Must, "gone"));
+        orphan.orphaned = true;
+        let view = narration(
+            None,
+            vec![
+                viewed(annotation("a", Anchor::Node(id("ext")), Info, "on ext")),
+                viewed(annotation("b", Anchor::Node(id("m")), Must, "deep inside sys")),
+                viewed(annotation("c", Anchor::Edge(id("e-in")), Info, "on the edge")),
+                viewed(annotation("d", Anchor::Edge(id("e-deep")), Info, "folded away")),
+                viewed(annotation("e", Anchor::Layer, Must, "layer wide")),
+                viewed(resolved),
+                orphan,
+            ],
+        );
+        let layers = [LayerNarration { name: "rel", view: &view }];
+        let top = badge_notes(&scene(&world, None, 1), &world, &layers);
+        let keys: Vec<&str> = top.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["e-e-in", "n-ext", "n-sys"], "{top:?}");
+        assert_eq!(top["n-ext"].len(), 1, "resolved and orphaned annotations are not counted");
+        assert_eq!(top["n-sys"][0].first_line, "deep inside sys");
+
+        let deeper = badge_notes(&scene(&world, None, 3), &world, &layers);
+        assert!(deeper.contains_key("n-m") && !deeper.contains_key("n-sys"), "{deeper:?}");
     }
 }

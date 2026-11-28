@@ -414,6 +414,17 @@ mod tests {
     }
 
     #[test]
+    fn test_patches_badge_change_morphs_only_the_touched_node() {
+        let plain = r#"<g id="n-a">1</g>"#;
+        let badged = r#"<g id="n-a">1<g class="badge badge-must"></g></g>"#;
+        let other = r#"<g id="n-b">1</g>"#;
+        let prev = frags("s", &[], &[("n-a", plain), ("n-b", other)]);
+        let next = frags("s", &[], &[("n-a", badged), ("n-b", other)]);
+        assert_eq!(describe(&patches(&prev, &next)), vec![format!("Outer - {badged}")]);
+        assert_eq!(patches(&prev, &next)[0].namespace, Namespace::Svg);
+    }
+
+    #[test]
     fn test_patches_every_non_remove_patch_is_svg() {
         let prev = frags("s", &[("e-1", "x")], &[("n-a", "1"), ("n-b", "1")]);
         let next = frags("t", &[("e-2", "y")], &[("n-a", "2"), ("n-c", "1")]);
