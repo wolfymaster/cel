@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Debug info for the S3 client's dependency tree overflows the runner's disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 jobs:
   check:
     runs-on: ubuntu-22.04
