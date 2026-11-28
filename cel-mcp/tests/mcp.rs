@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use cel_app::{App, AppConfig, FactSource, InMemoryLayerStore, NeverMerged};
+use cel_app::{App, AppConfig, FactSource, InMemoryLayerStore, LayerSeed, NeverMerged};
 use cel_core::{Cel, Clock, Entropy, LifecycleEvent, Model, RuleDef, RuleName};
 use cel_mcp::{CelMcp, TOOL_APPLY_OPS, TOOL_GENERATE_SPEC};
 use rmcp::model::{
@@ -118,6 +118,16 @@ async fn session() -> Session {
     session_with(Arc::new(NeverMerged)).await
 }
 
+/// A session whose active layer `LAYER` mirrors a branch: only such a layer can merge, because
+/// a draft has no branch head for the facts to place in main.
+async fn branch_session(facts: Arc<dyn FactSource>) -> Session {
+    let app = new_app(facts);
+    app.load_read_only_layer(LAYER, &Model::new(), &LayerSeed::default()).expect("branch layer");
+    let s = connect(&app).await;
+    s.ok("select_layer", json!({ "name": LAYER })).await;
+    s
+}
+
 fn object(value: Value) -> JsonObject {
     match value {
         Value::Object(map) => map,
@@ -162,6 +172,10 @@ impl Session {
 
     async fn walk(&self, steps: &[&'static str]) {
         self.ok("create_layer", json!({ "name": LAYER })).await;
+        self.take(steps).await;
+    }
+
+    async fn take(&self, steps: &[&'static str]) {
         for step in steps {
             self.ok(step, json!({})).await;
         }
@@ -174,7 +188,7 @@ fn expected(extra: &[&str]) -> Vec<String> {
 
 #[tokio::test]
 async fn test_tool_list_per_lifecycle_state() {
-    let cases: [(&str, &[&'static str], &[&str]); 9] = [
+    let cases: [(&str, &[&'static str], &[&str]); 8] = [
         ("drafting", &[], &[TOOL_APPLY_OPS, TOOL_GENERATE_SPEC, "propose", "abandon"]),
         ("proposed without spec", &["propose"], &[TOOL_GENERATE_SPEC, "reject", "abandon"]),
         ("proposed with spec", &["propose", "generate_spec"], &[TOOL_GENERATE_SPEC, "reject", "approve", "abandon"]),
@@ -187,9 +201,8 @@ async fn test_tool_list_per_lifecycle_state() {
         (
             "in review",
             &["propose", "generate_spec", "approve", "start", "request_review"],
-            &[TOOL_GENERATE_SPEC, "changes_requested", "merge", "abandon"],
+            &[TOOL_GENERATE_SPEC, "changes_requested", "abandon"],
         ),
-        ("merged", &["propose", "generate_spec", "approve", "start", "request_review", "merge"], &[]),
         ("abandoned", &["abandon"], &[]),
         (
             "rejected back to drafting",
@@ -203,6 +216,16 @@ async fn test_tool_list_per_lifecycle_state() {
         assert_eq!(s.tool_names().await, expected(extra), "{label}");
         s.finish().await;
     }
+}
+
+#[tokio::test]
+async fn test_tool_list_offers_merge_for_a_branch_layer_in_main() {
+    let s = branch_session(Arc::new(MergedFacts)).await;
+    s.take(&["propose", "generate_spec", "approve", "start", "request_review"]).await;
+    assert_eq!(s.tool_names().await, expected(&[TOOL_GENERATE_SPEC, "changes_requested", "merge", "abandon"]));
+    s.take(&["merge"]).await;
+    assert_eq!(s.tool_names().await, expected(&[]));
+    s.finish().await;
 }
 
 #[tokio::test]
@@ -245,16 +268,24 @@ async fn test_tool_schemas_are_strict_objects() {
 #[tokio::test]
 async fn test_event_tools_describe_their_event() {
     let mut seen = std::collections::BTreeSet::new();
-    let paths: [&[&'static str]; 5] = [
-        &[],
-        &["propose", "generate_spec"],
-        &["propose", "generate_spec", "approve", "start", "request_review"],
-        &["propose", "generate_spec", "approve", "start"],
-        &["propose", "generate_spec", "approve"],
+    let in_review: &[&'static str] = &["propose", "generate_spec", "approve", "start", "request_review"];
+    let paths: [(bool, &[&'static str]); 5] = [
+        (false, &[]),
+        (false, &["propose", "generate_spec"]),
+        (true, in_review),
+        (false, &["propose", "generate_spec", "approve", "start"]),
+        (false, &["propose", "generate_spec", "approve"]),
     ];
-    for steps in paths {
-        let s = session_with(Arc::new(MergedFacts)).await;
-        s.walk(steps).await;
+    for (branch, steps) in paths {
+        let s = if branch {
+            let s = branch_session(Arc::new(MergedFacts)).await;
+            s.take(steps).await;
+            s
+        } else {
+            let s = session_with(Arc::new(MergedFacts)).await;
+            s.walk(steps).await;
+            s
+        };
         for tool in s.client.list_all_tools().await.expect("list") {
             if let Ok(event) = tool.name.parse::<LifecycleEvent>() {
                 let description = tool.description.as_deref().unwrap_or_default();
@@ -444,8 +475,8 @@ async fn test_abandoned_call_still_commits_and_notifies() {
         entered: Mutex::new(entered_tx),
         release: Mutex::new(release_rx),
     });
-    let s = Arc::new(session_with(gate.clone()).await);
-    s.ok("create_layer", json!({ "name": LAYER })).await;
+    // A branch layer, so the step asks the fact source.
+    let s = Arc::new(branch_session(gate.clone()).await);
     wait_for_notifications(&s, 1).await;
 
     gate.armed.store(true, Ordering::SeqCst);

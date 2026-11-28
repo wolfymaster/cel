@@ -528,11 +528,15 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         self.edit(name, |model| apply_raw_ops(model, raw))
     }
 
+    /// A draft has no branch, so it has no head to be merged into main: `head_is_ancestor_of_main`
+    /// never holds for it and `Merge` fails its guard, even when a branch of the same name exists
+    /// (that branch is a different line of work, which the watcher keeps out of the layer list).
     fn facts_for(&self, record: &LayerRecord) -> Result<Facts, Error> {
-        Ok(Facts {
-            has_spec: has_fresh_spec(record, &self.current_identity()),
-            head_is_ancestor_of_main: self.facts.head_is_ancestor_of_main(&record.name)?,
-        })
+        let head_is_ancestor_of_main = match record.origin {
+            LayerOrigin::Draft => false,
+            LayerOrigin::Branch => self.facts.head_is_ancestor_of_main(&record.name)?,
+        };
+        Ok(Facts { has_spec: has_fresh_spec(record, &self.current_identity()), head_is_ancestor_of_main })
     }
 
     /// Takes one lifecycle step and returns the new state. Fails with the core's

@@ -113,7 +113,7 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 | `layer_not_editable` | `apply_ops` on a layer that does not accept edits: a read-only branch layer, or a drafted layer outside `drafting` and `implementing` |
 | `layer_terminal` | `generate_spec` on a `merged` or `abandoned` layer |
 | `invalid_transition` | the lifecycle step is not allowed from the current state |
-| `guard_failed` | the step is allowed but its guard does not hold (`approve` without a current spec, `merge` before the branch is in main) |
+| `guard_failed` | the step is allowed but its guard does not hold (`approve` without a current spec, `merge` before the branch is in main, or on a drafted layer, which has no branch) |
 | `invalid_op` | an op in `apply_ops` was rejected; the message names its index |
 | `invalid_model` | the change would leave the model inconsistent (dangling edge, cycle, a parent that does not exist, ...) |
 | `unknown_node`, `unknown_edge`, `unknown_machine` | an op names an element that does not exist |
@@ -135,6 +135,12 @@ the default branch is a layer whose truth is the branch. These layers are read-o
 changing `.cel/` on the branch (or in its worktree) and committing. Everything else works on them:
 reading (`diagram`, `search`, `diff`, `check_rules`), `generate_spec`, the lifecycle steps (with
 `merge` guarded by "the branch is merged into the default branch") and all narration tools.
+
+`create_layer` works in repo mode too: the new layer is a draft with no branch, editable in
+`drafting` and `implementing` and able to take every step up to `in_review`. Its `merge` is always
+refused with `guard_failed`, because there is no branch head to be in the default branch. With
+`--layer-store store` the draft survives a restart. A branch created later under a draft's name is
+not a layer until one of them is renamed.
 
 ## Tools
 

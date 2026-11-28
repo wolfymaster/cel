@@ -12,7 +12,7 @@ use cel_app::{
     LayerListing, LayerRecord, LayerStore, Pruned, RefreshReport, RepoConfig, RepoWatcher, RetireReason,
     WORKING_TREE_LAYER,
 };
-use cel_core::{Model, Op};
+use cel_core::{LifecycleEvent, LifecycleState, Model, Op};
 use common::*;
 
 const TRUNK_MANIFEST: &str = r#"{"format_version": 1, "project": {"name": "demo", "default_branch": "trunk"}}"#;
@@ -639,6 +639,17 @@ fn test_git_facts_reports_ancestry_of_the_default_branch() {
 
     rig.fixture.git(&["merge", "-q", "--no-ff", "-m", "merge", "feat"]);
     assert!(facts.head_is_ancestor_of_main("feat").expect("merged"));
+}
+
+#[test]
+fn test_drafted_layer_in_repo_mode_takes_steps_without_a_branch() {
+    let fixture = Fixture::new("main", None);
+    let mut rig = Rig::new(fixture, RepoConfig::default());
+    rig.refresh();
+
+    rig.app.create_layer("mine").expect("create");
+    assert_eq!(rig.app.valid_events("mine").expect("events"), [LifecycleEvent::Propose, LifecycleEvent::Abandon]);
+    assert_eq!(rig.app.transition("mine", LifecycleEvent::Propose).expect("propose"), LifecycleState::Proposed);
 }
 
 #[test]

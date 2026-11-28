@@ -86,11 +86,22 @@ fn test_transition_approve_needs_generated_spec() {
 fn test_transition_merge_follows_fact_source() {
     for (merged_into_main, expected) in [(false, false), (true, true)] {
         let h = harness_with(Arc::new(FixedFacts(merged_into_main)));
-        h.app.create_layer("l").expect("create");
+        h.app.load_read_only_layer("l", &base_model(), &LayerSeed::default()).expect("branch layer");
         set_state(&h, "l", S::InReview);
         assert_eq!(h.app.valid_events("l").expect("events").contains(&E::Merge), expected);
         assert_eq!(h.app.transition("l", E::Merge).is_ok(), expected);
     }
+}
+
+#[test]
+fn test_transition_merge_never_holds_for_a_draft() {
+    let h = harness_with(Arc::new(FixedFacts(true)));
+    h.app.create_layer("l").expect("create");
+    set_state(&h, "l", S::InReview);
+    assert!(!h.app.valid_events("l").expect("events").contains(&E::Merge));
+    let err = h.app.transition("l", E::Merge).expect_err("a draft has no branch to merge");
+    let guard = cel_core::Guard::HeadIsAncestorOfMain;
+    assert!(matches!(err, Error::Core(cel_core::Error::GuardFailed { guard: g, .. }) if g == guard), "{err:?}");
 }
 
 #[test]
@@ -653,7 +664,7 @@ impl FactSource for BrokenFacts {
 #[test]
 fn test_fact_source_failure_blocks_transitions_without_events() {
     let h = harness_with(Arc::new(BrokenFacts));
-    h.app.create_layer("l").expect("create");
+    h.app.load_read_only_layer("l", &base_model(), &LayerSeed::default()).expect("branch layer");
     let mut rx = h.app.subscribe();
     assert!(matches!(h.app.transition("l", E::Propose), Err(Error::Facts(_))));
     assert!(matches!(h.app.valid_events("l"), Err(Error::Facts(_))));
