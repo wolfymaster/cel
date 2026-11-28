@@ -1,41 +1,75 @@
 # Object-store backend: wire protocol
 
-Status: designed, not built. No backend speaks this protocol yet. It is written down so that a
-backend over an HTTP object store (S3-compatible storage, a plain HTTP service) can be added by
-implementing the store interfaces and passing the conformance suite below, without touching the CLI
-or the sync logic. Everything here is the contract such a backend implements; the behaviour the
-rest of cel expects from any remote is in [stores.md](stores.md).
+Status: built. The backend id is `object-store`; its code is `cel-app/src/store/bucket/`. It talks
+to any S3-compatible service through the `object_store` crate (version pinned exactly, because the
+client reads a status out of that crate's error text). This page is the contract the backend
+implements and a later backend over another HTTP object store would implement too; the behaviour
+the rest of cel expects from any remote is in [stores.md](stores.md), and a setup walkthrough for
+users is in [where-the-model-lives.md](where-the-model-lives.md).
 
 The protocol needs only four things from the server: put and get an object by key, create an object
-only if the key is free, replace an object only if it still has the version the caller saw, and list
-keys under a prefix. It needs no server code of cel's own.
+only if the key is free (`If-None-Match: *`), replace an object only if it still has the ETag the
+caller saw (`If-Match`), and list keys under a prefix. It needs no server code of cel's own.
+
+## The spec
+
+```text
+object-store:s3://<bucket>[/<prefix>][?<key>=<value>[&<key>=<value>]...]
+```
+
+| Query key | Values | Meaning |
+| --- | --- | --- |
+| `endpoint` | `https://host[:port]`, or `http://host[:port]` for a loopback host with `allow_http=true` | the service address, for a service that is not AWS. No userinfo, path, query or fragment. |
+| `region` | 1 to 64 of `a-z`, `0-9`, `-` | the signing region. Default: `AWS_REGION`, else `AWS_DEFAULT_REGION`, else `us-east-1`. R2 wants `auto`. |
+| `path_style` | `true`, `false` | address the bucket in the path (`host/bucket/key`) instead of the host (`bucket.host/key`). Default `false`. |
+| `allow_http` | `true`, `false` | permit a plain-HTTP `endpoint`. Only valid with a loopback endpoint (`localhost`, `127.0.0.0/8`, `[::1]`); with any other host the spec is refused whatever the scheme. |
+| `credentials` | `env`, `instance` | where credentials come from (see [Credentials](#credentials)). Default `env`. |
+
+A key given twice, an unknown key, and an item that is not `key=value` are refused. The parser
+(`cel-app/src/store/bucket/spec.rs`) is pure; it reads no environment.
+
+- **Bucket**: 3 to 63 of `a-z`, `0-9`, `.`, `-`, starting and ending with a letter or digit, no `..`,
+  not shaped like an IPv4 address, not starting with `xn--`, not ending with `-s3alias`. A bucket
+  name with a `.` needs `path_style=true`, because a virtual-hosted certificate would not match it.
+- **Prefix**: at most 512 bytes; `/`-separated segments of `A-Za-z0-9._-`, none empty, `.` or `..`.
+  A trailing `/` is dropped. Every key below is under the prefix.
+- **Endpoint from the environment**: when the spec has no `endpoint`, `AWS_ENDPOINT_URL` is used and
+  checked by the same rules (including `allow_http` from the spec). An endpoint that is an IP
+  address needs `path_style=true`, since a host name cannot be put in front of it.
+- **What is shown**: errors and logs name the store `s3://<bucket>/<prefix>`; the query is never
+  echoed. `cel backend show` and the badges show the location without its query.
 
 ## Object layout
 
-All keys are under one prefix chosen by the store's location (for example
-`https://models.example.com/team-a/`). `<branch>` is a branch name with `%` written `%25` and `/`
-written `%2F`; `<layer>` is a layer name encoded the same way.
+All keys are under the prefix of the spec. `<branch>` is a branch name with `%` written `%25` and
+`/` written `%2F`; `<layer>` is a layer name encoded the same way.
 
 ```text
-objects/<sha256>                          one model file, named by the hex SHA-256 of its bytes
-states/<branch>.json                      the current state of a branch's model: the pointer writes compare against
-states/<branch>/<lineage>-<serial>.json   one immutable state per saved version: the history a merge reads its base from
-locks/<branch>.json                       the lock on a branch, when one is held
-layers/<layer>/v<n>/record.json           one immutable version of a layer record
+objects/<sha256>                                           one model file or layer spec, named by the hex SHA-256 of its bytes
+states/<branch>.json                                       the pointer: the current state of a branch's model, or a deletion marker
+states/<branch>/<lineage>-<serial>.json                    one immutable state per saved version: the history a merge reads its base from
+locks/<branch>.json                                        the lock on a branch
+records/<kind>/<layer>/v<20 digits>/record.json            one immutable version of a layer record
+probe/<token>                                              scratch object of the conditions probe, removed right after
 ```
+
+`<kind>` in a record key is `layers` for a branch layer's record and `drafts` for a draft's.
 
 ### Objects
 
-An object is the exact bytes of one file of the model (`.cel/nodes/api.json`, `.cel/guide.md`,
-and so on), keyed by its SHA-256. Objects are immutable and content-addressed, so:
+An object is the exact bytes of one file of the model (`.cel/nodes/api.json`, `.cel/guide.md`, and
+so on) or of a layer spec, keyed by its SHA-256. Objects are immutable and content-addressed, so:
 
-- A writer uploads every object a state names before it writes the state, and uploading an object
-  that already exists is a no-op (create with `If-None-Match: *`; a `412` means it is already there
-  and is success).
+- A writer uploads every object a state names that the last seen pointer did not already name before
+  it writes the pointer. Uploading an object that exists is a no-op: a create that finds the key
+  taken is success, since the name is the hash.
 - A reader verifies that the bytes it received hash to the key it asked for, and treats a mismatch
-  as a corrupt store.
-- Objects are never overwritten and never deleted by a push. Garbage collection of objects no state
+  as a corrupt store. The local cache verifies on write and on read, and repairs a damaged copy
+  from the bucket.
+- An object is never overwritten and never deleted by cel. Garbage collection of objects no state
   names is a maintenance task of the store's operator.
+- A read refuses an object larger than `max_object_bytes` (`ObjectTooLarge`), before the body is
+  read when `Content-Length` says so, and otherwise as soon as the bytes received pass the limit.
 
 ### State file
 
@@ -70,43 +104,111 @@ newline.
 | `files` | path to SHA-256 of the file's bytes. Every key is a safe `.cel/...` path with `/` separators, and the set must load as a model |
 
 Clients treat the state as untrusted, like any stored model: they refuse unknown keys, a model over
-the file, size or depth limits, a path that is not a plain `.cel/` path, and an object that does
-not hash to its name, before anything is written locally.
+the file, size or depth limits, a path that is not a plain `.cel/` path, a digest that is not 64
+lowercase hex digits, and an object that does not hash to its name, before anything is written
+locally. A refused object is `CorruptStore`; the reason names what was wrong, never the stored text.
+
+### Deletion marker
+
+A branch's model is never deleted with a `DELETE`. `cel push` of a deletion replaces the pointer,
+under `If-Match`, with a marker:
+
+```json
+{
+  "deleted": true,
+  "lineage": "<lineage of the deleted model>",
+  "schema": "cel.store-state",
+  "serial": 8,
+  "version": 1
+}
+```
+
+The marker has the deleted model's lineage and one serial above it. No history object is written
+for it, and the history of the deleted versions stays. A fetch that finds a marker treats the branch
+as having no model (it is not listed by `remote_branches`). A model created again over a marker
+replaces the marker with `If-Match`, and the push is refused as stale when it has the marker's
+lineage and a serial below the marker's; any other lineage, or a serial equal to or above the
+marker's, is accepted. Equal is allowed because a model edited while a teammate deleted it is one
+serial past the common version, exactly like the marker.
 
 ### State history
 
-`states/<branch>.json` is a pointer: it always holds the same bytes as the newest history object. Each
-save also writes `states/<branch>/<lineage>-<serial>.json` (the same state, immutable), so an older
-version of the model stays readable and a merge can find the version two sides last agreed on
-(`read_remote_at`). The lineage in the key keeps a model deleted and created again from ever
-colliding with the history of the one before it.
+`states/<branch>.json` is the pointer: while the branch has a model it holds the same bytes as the
+newest history object. Each save also writes `states/<branch>/<lineage>-<serial>.json` (the same
+state, immutable), so an older version of the model stays readable and a merge can find the version
+two sides last agreed on (`read_remote_at`). The lineage in the key keeps a model deleted and
+created again from ever colliding with the history of the one before it.
 
-A push writes in this order: upload the objects the state names; create the history object with
-`If-None-Match: *`; then replace the pointer with `If-Match` (or create it with `If-None-Match: *`). A
-`412` on the history object means another writer took that serial: the push is stale. A `412` on the
-pointer is a stale push too, and the history object it leaves behind is harmless. History objects
-are not deleted by a push or a delete; the operator's garbage collection may remove old ones, and a
-merge whose base is gone treats every element only one side has as a conflict.
+**Push order.** A push writes in this order:
 
-The **revision** the sync logic calls a model's version is `<serial>-<etag>`: the state's own serial
-and the ETag the server returned for the pointer, joined by the client. The serial in front means
-two versions of one lineage never share a revision, whatever a server does with ETags, and a model
+1. upload the objects the state names that the pointer last seen did not;
+2. replace the pointer with `If-Match: <ETag last seen>`, or create it with `If-None-Match: *`
+   when the branch has no pointer, or replace the deletion marker with `If-Match`;
+3. create the history object with `If-None-Match: *`;
+4. send the layer records that are ahead (see [Layer records](#layer-records)).
+
+The pointer is the only compare-and-swap. A push that dies after step 1 leaves objects nobody
+names, which is harmless. A `412` (or `409`) on the pointer is a stale push, unless the pointer
+holds exactly the bytes this push wrote, which is the push having landed in an earlier interrupted
+attempt. A push is also refused as stale, before any write of the pointer, when it would not move the
+branch forward: the pointer last seen has another lineage or a serial not below the new one, or the
+marker rule above applies.
+
+The history object only serves as a merge base, so once the pointer has landed the push has
+succeeded. A history object that cannot be written, or whose key already holds other bytes (the
+bucket was edited by hand), is a **warning** on the push receipt, and the cache is updated to what
+the push wrote. A lost history object costs only a merge base: `read_remote_at` returns `None`, and
+a merge without a base treats every element only one side has as a conflict. History objects are
+not deleted by cel; an operator's cleanup may remove old ones.
+
+### Revision
+
+The **revision** the sync logic calls a model's version is `<serial>-<16 hex digits>`: the state's
+serial, and the xxh3-64 hash of the pointer's ETag as the server sent it (quotes included). The
+ETag itself has characters a revision refuses and stays in the local cache, with the pointer's
+bytes. The serial in front means two versions of one lineage never share a revision whatever a
+server does with ETags (some servers give two writes of the same bytes the same ETag), and a model
 deleted and created again starts a new lineage, so its revisions differ from the old ones' too.
-The sync logic never interprets a revision; `read_remote_at` splits it to find the history object.
+
+The sync logic never interprets a revision; `read_remote_at` splits it to find the history object. It
+returns `None` when the cached pointer has that serial under another ETag (an earlier write of the
+same serial, not this model), when the history object is gone, or when an object it names is gone.
 
 ## Compare-and-swap
 
-Writes to `states/<branch>.json` are conditional, which is what makes a push safe without a server
-that understands cel:
+Writes are conditional, which is what makes a push safe without a server that understands cel:
 
-- **Create** (the branch has no state): `PUT` with `If-None-Match: *`.
-- **Replace**: `PUT` with `If-Match: <ETag>` where the ETag is the one the client's last read (the
-  last pull or push) returned.
-- **Delete** (a pushed deletion): `DELETE` with `If-Match: <ETag>`.
+- **Create**: `PUT` with `If-None-Match: *`.
+- **Replace**: `PUT` with `If-Match: <ETag>` where the ETag is the one the client last read.
 
-Reads (`GET`) return the ETag. A server that cannot honour `If-Match` and `If-None-Match` on writes
-cannot back this protocol, and a client that finds the header ignored (a write succeeds against a
-stale ETag in the conformance test) refuses the store.
+There is no conditional `DELETE` in the client library, so the backend never deletes except for the
+probe's scratch object. Reads (`GET`, `LIST`) return the ETag.
+
+### Conditions probe
+
+A server that ignores `If-None-Match` or `If-Match` would let two writers both win. Before its
+first write, once per client, the client probes the server on `probe/<token>` (a fresh token each
+time), with six requests:
+
+1. create the key (must succeed);
+2. create it again with other bytes (must be refused);
+3. replace it with `If-Match` on an ETag it does not have (must be refused);
+4. read it back (must still have the ETag of step 1);
+5. replace it with `If-Match` on its real ETag (must succeed);
+6. delete it.
+
+Any other outcome is `ConditionsIgnored` and nothing is written. A server that answers `501` or
+"not supported" to a conditional write is the same error. The `DELETE` is the one a bucket policy
+must allow on `probe/*`; if the delete fails (`403`), the probe fails, and so does the first write.
+Reads, listings and local commands never probe.
+
+### Lost answers
+
+A write whose answer was lost (the request landed, the reply timed out) comes back from its retry as
+"exists" or "precondition failed". After any retried try the client reads the key back, and an object
+holding exactly the bytes it wrote counts as its own write. That is safe because every key it writes
+holds content that names its writer: objects are content-addressed, and states and locks carry a
+lineage and serial or a lock id.
 
 ## Locks
 
@@ -121,93 +223,153 @@ this backend uses explicit locks (`LockMode::Explicit`), one per branch.
   "expires_ms": 1700000300000,
   "id": "<32 lowercase hex digits>",
   "operation": "push",
-  "owner": "<who took it>"
+  "owner": "<who took it>",
+  "released": false
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
 | `id` | drawn by the holder when it takes the lock; what `cel status` prints and `cel force-unlock` takes |
-| `owner` | the login name of the holder; untrusted text on a shared store, escaped before it is shown |
+| `owner` | the login name of the holder, at most 256 bytes; untrusted text on a shared store, escaped before it is shown |
 | `operation` | `pull` or `push` |
-| `created_ms`, `expires_ms` | milliseconds since the Unix epoch on the holder's clock; the lifetime defaults to five minutes |
+| `created_ms`, `expires_ms` | milliseconds since the Unix epoch on the holder's clock; the lifetime is `StoreConfig::lock_ttl`, default five minutes. A lock that expires before it was created is refused as corrupt. |
+| `released` | `true` once the holder (or `force-unlock`) let go. A released lock stays in the bucket and counts as no lock. |
 
-The lock's version (`LockVersion`, what a release or a takeover must still find) is the ETag the
-server returns from the `PUT` that took the lock or from a `GET` of it. It is never a field of the
-body, so it cannot disagree with the object the server holds.
+The lock's version (`LockVersion`, what a release or a takeover must still find) is derived from the
+ETag the server returns for the lock object. It is never a field of the body, so it cannot disagree
+with the object the server holds.
 
-- **Take**: `PUT` with `If-None-Match: *`. A `412` means the lock exists: the client reads it, and
-  if it has not expired fails with "locked" (naming the owner and the time left).
-- **Take over an expired lock**: `PUT` with `If-Match: <ETag of the expired lock that was read>`. Two
-  clients that both saw it expire cannot both win, because only the first `If-Match` still matches.
-- **Release**: `DELETE` with `If-Match: <ETag of the lock this client took>`. Releasing a lock that is
-  gone, or that expired and was taken over by someone else (the ETag no longer matches), succeeds and
-  touches nothing.
-- **Force-unlock** `<id>`: reads the lock, checks its `id`, and deletes it with `If-Match`. An `id`
-  that no lock holds is the error "no lock with id ... is held".
-- A lock is held for the length of one pull or push and is released afterwards, also when the work
-  failed. The lock is advisory beyond that: correctness of the model comes from the conditional state
-  write, never from the lock alone.
+Nothing deletes a lock: letting go is a write.
+
+- **Take**: `PUT` with `If-None-Match: *`. If the key exists, the client reads it. Its own bytes mean
+  the request already landed. A lock that is not released and has not expired fails with "locked"
+  (naming the owner and the time left). A released or expired lock is taken over with `PUT` and
+  `If-Match: <ETag read>`, so two clients that both saw it free cannot both win; the loser reads again.
+  The client tries `StoreConfig::lock_attempts` times (default 3) before it gives up.
+- **Release**: reads the lock; if its version is still the one this client took and it is not
+  released, `PUT` the same body with `released: true` under `If-Match`. A lock that is gone, was taken
+  over, or changed under the write is left alone and the release succeeds.
+- **Force-unlock** `<id>`: lists `locks/`, reads each lock, and writes the unreleased one with that
+  `id` back as released under `If-Match`. An `id` that no live lock holds is the error "no lock with
+  id ... is held".
+- A lock is held for the length of one pull or push and released afterwards, also when the work
+  failed. The lock is advisory beyond that: correctness of the model comes from the conditional
+  pointer write, never from the lock alone. A pull takes the lock too, so a credential that can only
+  read cannot pull.
 
 ## Layer records
 
-A layer record is stored as immutable version directories: `layers/<layer>/v<n>/record.json`. The
-body is the record, canonical JSON, with its spec (when it has one) referenced by hash instead of
-embedded:
+A layer record is stored as immutable version directories:
+`records/<kind>/<layer>/v<n>/record.json`, with `<n>` zero-padded to exactly 20 digits
+(`v00000000000000000003`), so the lexical order of the keys is the numeric order of the versions. A
+key with another width is not a record. The body is canonical JSON:
 
 ```json
 {
+  "record": { "...": "the layer record, as cel.layer-record JSON" },
   "removed": false,
+  "schema": "cel.store-record",
   "spec": "<sha256 of the spec's bytes, or null>",
-  "...": "the record's other fields"
+  "version": 1
 }
 ```
 
-The other fields, including `version` 1 or 2 and the optional `description` and `annotations` of a
-narrated record, are described under [Layer records](stores.md#layer-records) in the stores guide.
+`record` is the record as the local layer store writes it (including the optional `description` and
+`annotations` of a narrated record, see [Layer records](stores.md#layer-records)), with its local
+version counter replaced by `0`: the counter means nothing to another store. `spec` names an
+ordinary object, `objects/<sha256>`, uploaded first and idempotently. A removal has `"removed": true`,
+`"record": null` and no spec; any other combination is refused.
 
-The spec is an ordinary object, `objects/<sha256>`, uploaded first and idempotently, so writing a
-record is one conditional write: a writer based on version `n` creates `v<n+1>/record.json` with
-`If-None-Match: *`. A `412` means another writer won, and the loser sees the stale-record error. A
-reader lists `layers/<layer>/` and takes the highest version that has a `record.json`.
+A writer based on the highest version `n` it saw creates `v<n+1>/record.json` with
+`If-None-Match: *`. A write that finds the key taken, holding other bytes, lost the race: the record is
+skipped with a warning and merged after the next fetch. A reader takes the highest version of each
+record and ignores the older ones.
 
-**Removal** is a version too: a record that was removed gets a new version with `"removed": true`
-and no spec, and readers treat a highest version that says so as no record. This is the tombstone:
-a client that last matched version `n` does not send its older copy back over a remote that has
-moved to the tombstone `n+1`, and one that never saw `n+1` finds out on the next fetch. Creating the
-record again writes a version above the tombstone. Versions and the objects they reference are
-never deleted by a client; clearing old ones is the operator's maintenance.
+Semantics worth knowing:
 
-Records are not read or written on the model's compare-and-swap path: they travel with a push and
-arrive with a pull, and a record that both sides advanced is merged by the client, as with git stores.
+- **Independent counters.** The bucket's version numbers and the local layer store's are unrelated.
+  What ties a local record to the bucket is its **mark** in the local working copy: the bucket
+  version it last matched, the local version it had then, and the text of that bucket version. The
+  local record is *ahead* when it changed since the mark and the bucket's highest version is still
+  the marked one, *behind* in the opposite case, and *diverged* when both moved.
+- **Merge base.** The marked bucket text is the common ancestor of a merge. The merge is the one
+  git stores do (see [Layer records on pull and push](stores.md#layer-records-on-pull-and-push)).
+  A record that cannot be merged is left alone on both sides and named with the reason.
+- **Merged records are sent on the next push.** `advance_records` never writes to the bucket. A
+  merged record is written locally, ahead of the bucket, and the next push sends it as the version
+  above the highest the bucket or the mark has seen, so versions never go backwards, even if the
+  bucket lost the record.
+- **Remote-only drafts are materialised.** A draft that only the bucket has is written into the local
+  layer store by `advance_records` and reported as advanced, so reads never touch the bucket. A branch
+  layer's record that only the bucket has stays in the fetched cache and seeds a branch layer started
+  from it (`LayerStore::seed_from_remote`); it is not a layer of this store.
+- **Branch-layer removals are not sent.** Only a draft's removal becomes a tombstone version. A branch
+  layer's record is retired locally by the watcher when its branch goes away, which is one
+  developer's housekeeping and not a decision about the teammates' copies, and the bucket's copy
+  seeds any branch layer later started from it. This differs from the git stores, which send both.
+- **Isolation.** One record that cannot be fetched, decoded or sent never stops the others: a fetch
+  keeps the copy it held and reports the record (`records_failed`, shown as records unfetched), a
+  version that is not a record or is too large is kept as a refusal that reads as unreadable, and a
+  send failure is a warning.
+- **No deletion.** Versions and the objects they reference are never deleted by a client.
 
 ## Mapping to the remote-state interface
 
-What a client does for each operation of `RemoteState` (see `cel-app/src/store/remote.rs`):
+What the backend does for each operation of `RemoteState` (see `cel-app/src/store/remote.rs`):
 
 | Operation | On the wire |
 | --- | --- |
-| `fetch` | `LIST states/` and `GET` the pointer of every branch whose ETag changed, then `GET` the objects of a changed state that the local cache lacks. Everything lands in a **local fetched cache**, which is what makes `read_remote` work offline. Layer records are fetched the same way (`LIST layers/`, newest version of each) and a fetch also notices a deleted pointer. |
+| `fetch` | `LIST states/` (one level), then for each branch whose pointer ETag differs from the cached one, or whose cached objects are missing or damaged, `GET` the pointer and the objects the cache lacks; a pointer gone from the listing leaves the cache. Then `LIST records/` recursively, and `GET` the newest version of each record whose newest version changed, with its spec. Everything lands in a **local fetched cache**, which is what makes `read_remote` work offline. |
 | `read_remote` | none: reads the fetched cache. |
-| `remote_branches` | none: the branches whose pointer the last fetch saw. `LIST states/` is how a fetch learns them. |
-| `read_remote_at` | `GET states/<branch>/<lineage>-<serial>.json` for the serial in the revision, then its objects. `None` when the history object is gone. |
-| `adopt` | none: local only. Makes the local model the very version `read_remote` sees (its files from the cache, its revision, its serial), if the local model is still at the revision the caller expected. A local change in between is a stale model, not an HTTP answer. |
+| `remote_branches` | none: the branches whose cached pointer holds a model. |
+| `read_remote_at` | `GET states/<branch>/<lineage>-<serial>.json` for the serial in the revision, in the cached pointer's lineage, then the objects the cache lacks. `None` when the history is gone. |
+| `adopt` | none: local only. Makes the local model the very version `read_remote` sees, if the local model is still at the revision the caller expected. |
 | `push` | the ordered writes of [State history](#state-history). |
-| `push_delete` | `DELETE states/<branch>.json` with `If-Match`; the history stays. |
-| `working_state`, `set_working_state` | none: the local bookkeeping (pulled revision, content and serial, open conflicts, tombstone) is never uploaded. |
-| `push_records` | for each record that is new or ahead of what was fetched, create its next version. Sends nothing, and makes no request, when no record is ahead. |
-| `advance_records` | brings each local record level with a fetched one that is ahead of it, and merges a record both advanced (see [Layer records](#layer-records)): the merged record is written as the next version above both, as one conditional write with `If-None-Match: *` like any record write. A `412` means another writer won; the record is skipped and the next fetch retries. |
-| `record_standing` | none: the local records that are ahead, behind or both advanced, from the local bookkeeping and the fetched cache. |
+| `push_delete` | the marker write of [Deletion marker](#deletion-marker). |
+| `working_state`, `set_working_state` | none: local bookkeeping, never uploaded. |
+| `push_records` | for each record that is ahead, its next version. Makes no request when none is ahead. |
+| `advance_records` | none: brings each local record level with the fetched one, merges one both sides advanced, and materialises remote-only drafts. |
+| `record_standing` | none: the local records that are ahead, behind or diverged, from the marks and the fetched cache. |
 | `acquire`, `release`, `current_lock`, `force_unlock` | the lock operations under [Locks](#locks). |
 
-A record is **ahead** when its local version has no counterpart on the remote, **behind** when the
-fetched version is above the local one, and **both advanced** when the local record changed since
-the version the client last matched and the remote has a newer version too. A client keeps, per
-record, the version it last matched. A record both advanced is merged from that version, which is the
-base: the version directories are the history, so the client reads `v<matched>/record.json` as the
-common ancestor and the two newer versions as the sides. The merge is the one git stores do. A record
-that cannot be merged (a lifecycle state changed on both sides, a removed record, an unreadable
-version) is left alone on both sides and named in the output with the reason.
+### Fetch isolation and cost
+
+A branch whose pointer, history or objects are refused (`CorruptStore`, `ObjectTooLarge`) keeps what
+the cache had for it and is reported in `Fetched::branches_failed`; the other branches are still
+fetched. A record that cannot be fetched is reported the same way in `records_failed`. Any other
+failure, authentication, an unavailable server or a failed listing, fails the whole fetch, and
+nothing local changes when a listing fails. The CLI shows both as branches the fetch could not bring
+in and records unfetched, and what was fetched earlier is still served.
+
+A fetch costs one `LIST` of `states/`, one `GET` per changed pointer and per missing object, and a
+**full recursive `LIST` of `records/`**: its cost grows with the number of record versions ever
+written, until an operator prunes old versions. Only the newest version of each record is ever
+read. A listing pages at the server's page size (1,000 keys for S3), so a long history costs one
+request per page.
+
+## Local working copy
+
+The backend keeps a working copy on this machine at
+`<data home>/cel/object-stores/<key>`, where the data home is `XDG_DATA_HOME` or `~/.local/share`, and
+`<key>` is the xxh3-128 (hex) of the project identity and the spec's location, so every command finds
+the same one and each project and bucket pair has its own. Nothing exists until the first write.
+
+```text
+local/                      the models and layer records a developer works with (a local-dir store)
+fetched/objects/<sha256>    model files and specs, verified against their name
+fetched/pointers/<branch>.json   each pointer's bytes and real ETag, as last seen
+fetched/records/<kind>/<layer>/v<n>   the newest version of each record, as received
+records/<kind>/<layer>.json the marks: what each record last matched in the bucket
+work/<branch>/<n>.json      the working state of a branch (pulled revision, conflicts, tombstone), mode 0700
+```
+
+The fetched copy is derived data: a damaged pointer file counts as none and the next fetch replaces
+it. The working state changes by compare-and-swap without a lock: generation `n` is the file with
+the highest number, and a change creates file `n + 1` exclusively, so of two processes that read
+generation `n` only one creates `n + 1`. Half-written staging files older than `staging_ttl` are
+removed by the next save. The client is built lazily, so a command that never reaches the bucket
+(`cel check --ci`, `cel backend show`, reading the cached remote) needs no credentials.
 
 ## Errors
 
@@ -216,18 +378,44 @@ A client maps what the server answers to errors the sync logic already understan
 | Answer | Meaning | Reported as |
 | --- | --- | --- |
 | `412` on a state write | the state is not what the client expected | a stale push: the remote moved, pull first |
-| `412` on a lock create | the lock exists | the branch is locked until `expires_ms` |
-| `404` on a state read | the branch has no stored model | no stored model |
+| `409` on a write | a concurrent conditional write; treated like `412` | the same, never retried |
+| `412` or `409` on a lock create | the lock exists | the branch is locked until `expires_ms`, if it is live |
+| `404` on a read | the key does not exist | absent: no stored model, no lock, no history |
 | `404` on an object a state names | the store is damaged | an unusable store, naming the key |
 | `401`, `403` | the credentials are missing or refused | an authentication error that names the store and the status, never a header, a token or the URL's userinfo |
-| `409` | the model changed under the request (a server that reports a conflicting write this way) | a stale model |
-| `5xx`, timeouts, connection failures | the server is unavailable | an unavailable error, retried (below) |
-| any other `4xx` | the request is refused | an error carrying the status and nothing from the request |
+| `501`, "not supported" | the server cannot do conditional writes | `ConditionsIgnored` |
+| `5xx`, connection failure, request failure, timeout, interrupted body | the server is unavailable | retried (below); then an unavailable error naming the operation and the number of tries |
+| `429`, `408`, any other `4xx` | the request is refused | an error carrying the status and nothing from the request; **final, not retried** |
+| a body or status the client cannot read (a decode error, an answer with no status, a status this request cannot get) | the server is not speaking S3 | a corrupt-store error, never retried |
+| an object over `max_object_bytes` | too large to trust | `ObjectTooLarge` |
+
+`429` is final because the client cannot tell a throttle from a refusal and does not guess how long
+to wait. R2 throttles with `429`, so a burst against R2 can fail an operation that a later run of the
+same command completes.
 
 Only the failures that say nothing about the stored data are retried: `5xx`, connection failures and
-timeouts, with exponential backoff capped at a maximum (it stays at the cap), with jitter, reset on
-success, and a bounded number of attempts. Every request has a deadline set on the HTTP client
-itself. A `412` is never retried: it is an answer.
+timeouts. `object_store`'s own retry is switched off; the client retries itself, with exponential
+backoff from `retry_base`, doubling per try and capped at `retry_cap` (it stays at the cap), each
+pause drawn uniformly from half its length to all of it from the injected entropy, and the pause itself
+injected, so tests record durations instead of sleeping. Every request has a deadline set on the HTTP
+client. A `412` or `409` is never retried: it is an answer.
+
+The tunables are `StoreConfig::object_store` (`ObjectStoreConfig`) and are validated at startup:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `request_timeout` | 30 s | deadline for each request |
+| `connect_timeout` | 5 s | deadline for opening a connection |
+| `retry_attempts` | 4 | tries per operation, the first included |
+| `retry_base` | 200 ms | pause before the second try |
+| `retry_cap` | 5 s | longest pause between two tries |
+| `max_object_bytes` | 8 MiB | largest object a read accepts |
+| `staging_ttl` | 1 h | age at which a leftover staging file in the working state is removed |
+
+`StoreConfig::lock_ttl` (5 minutes) and `lock_attempts` (3) are shared with the other stores. A zero
+deadline, attempt count or size, or a cap below the base pause, is refused. The HTTP client reads
+`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from the process environment; a local endpoint behind such
+a variable needs its host in `NO_PROXY`.
 
 A client that gives up reports the operation it was doing and that the store is unreachable. Local
 state (the local copy, the pulled revision, open conflicts) is untouched by a failed request, so the
@@ -235,15 +423,24 @@ same command can be run again.
 
 ## Credentials
 
-- Credentials come from the environment of the process, from a credential helper, or from the OS
-  keychain: never from the store spec, `cel.toml` or `stores.toml`. A spec with a password in the
-  URL is refused, as for every backend.
-- A credential is sent only in a request header over `https`. A plain `http` store is refused except
-  for a loopback address used for tests.
-- A credential is never written to disk by cel, to a log, to an error message or to a lock or
-  state object. Errors that carry a URL carry it without userinfo and without a query string.
-- A settings screen that lets a user supply a credential can write it to the keychain but never reads
-  it back; it shows only that one is set.
+- Credentials come only from the environment of the process: never from the store spec, `cel.toml`
+  or `stores.toml`. A spec with a password in the URL is refused, as for every backend.
+- With `credentials=env` (the default) the first complete source wins: `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` when the keys are temporary); then
+  `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`; then `AWS_CONTAINER_CREDENTIALS_FULL_URI` with
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`; then `AWS_WEB_IDENTITY_TOKEN_FILE` with `AWS_ROLE_ARN`.
+  A variable that is empty counts as unset. Only one of the key pair, or a session token without the
+  pair, is `MissingCredentials`, as is nothing complete. A value that is not UTF-8 is an error, not a
+  fallback.
+- The EC2 instance metadata service is used only with `credentials=instance`. The client never falls
+  back to anonymous access.
+- A credential is sent only in a signed request, over `https`; a plain `http` endpoint is refused
+  except for a loopback address with `allow_http=true`. `Debug` output of a credential is redacted.
+- A credential is never written to disk, to a log, to an error message or to a lock or state object.
+  The text of a failed request is read for its status and dropped, because the library's error text
+  can carry URLs and response bodies.
+- A settings screen that lets a user supply a credential can write it to the keychain but never
+  reads it back; it shows only that one is set.
 
 ## Conformance
 
@@ -251,7 +448,7 @@ A backend is correct when it passes the same suites as the shipped ones. They li
 `cel-app/tests` and each runs over a table of backends, so adding a backend is adding a row, not
 writing tests around it: a row in `backends()` of `store_conformance.rs`, and a `WorldKind` variant
 in `common/remote_rig.rs` (with its arm in `World::peer`, its entry in `WorldKind::ALL` and its
-answers for `explicit_locks` and `is_git`) for the remote suites.
+answers for `explicit_locks`, `shares_records` and `is_git`) for the remote suites.
 
 - `store_conformance.rs`: the `ModelStore` contract, run over every row of `backends()`. A row names
   the backend, a constructor and its capability flags:
@@ -266,25 +463,50 @@ answers for `explicit_locks` and `is_git`) for the remote suites.
   The suite covers the round trip, a missing model, writes that change nothing, stale and
   already-existing writes (nothing changes), revisions that are never reused after a delete, two
   writers racing with one winner, models refused before being stored, and reads that stop at the
-  size limits. An object-store backend sets `multi_branch` and `keeps_meta`, and sets `keeps_history`
-  only if it keeps old states.
-- `sync_remotes.rs`: one table of remote semantics, run over each `WorldKind` (the in-memory remote
-  and both git remotes): pulling and fast-forwarding, merges and conflicts, stale and raced pushes,
-  lineage mismatch, every status state, deletions and tombstones, lock contention, expiry, takeover
-  and force-unlock, layer records on both sides, and a pruned merge base. A kind says whether its
-  remote has explicit locks (`explicit_locks`) and whether it shares records and refuses clashing
-  branch names (`is_git`). An object-store world has explicit locks and is not git. Its remote may
-  prune history: when the base of a merge is gone, every element only one side has is reported as a
-  conflict, which is the case the suite pins down.
+  size limits. The `object-store` row sets `multi_branch` and `keeps_meta`.
+- `sync_remotes.rs`: one table of remote semantics, run over each `WorldKind` (`Fake`, `HiddenRefs`,
+  `Sidecar` and `ObjectStore`): pulling and fast-forwarding, merges and conflicts, stale and raced
+  pushes, lineage mismatch, every status state, deletions and tombstones, lock contention, expiry,
+  takeover and force-unlock, layer records on both sides, and a pruned merge base. A kind answers
+  three questions: whether its remote has explicit locks (`explicit_locks`: `Fake` and
+  `ObjectStore`), whether it carries layer and draft records between developers (`shares_records`:
+  both git kinds and `ObjectStore`), and whether it is a git repository (`is_git`: the two git
+  kinds). `is_git` is the stricter of the last two: a git remote refuses a branch name that clashes
+  with another and its records are commits a test can inspect with git, which neither holds for
+  `ObjectStore`. The `ObjectStore` world has explicit locks, shares records and is not git. Its
+  remote may prune history: when the base of a merge is gone, every element only one side has is
+  reported as a conflict, which is the case the suite pins down.
 - `layer_store_contract.rs`: what every layer store that outlives the process promises, run over each
-  of them.
+  of them, the bucket's layer store included.
 - `common/fake_store.rs`: `FakeStore` and `FakeRemote`, the in-memory implementation with explicit
-  locks that the suites use as the reference for a remote that is not git. It is the model for an
-  implementation of this protocol.
+  locks that the suites use as the reference for a remote that is not git.
+- `object_store_wire.rs` and `store_object.rs` test what is specific to the object store against a
+  real HTTP server on a local port (never the network): a write with a stale `If-Match` is refused,
+  a server that ignores the conditions is detected, a lost answer is read back, an object that does
+  not hash to its key is refused, and every row of the error table maps as written.
 - `store_git.rs`, `store_git_remote.rs` and `git_store.rs` test what is specific to git and are not
   part of the suite a new backend must pass.
 
-On top of the suites, an object-store backend needs tests for its own wire behaviour against a real
-HTTP server on a local port (never the network): a write with a stale `If-Match` is refused with
-`412`, a server that ignores the condition is detected, an object that does not hash to its key is
-refused, and every row of the error table maps as written.
+### The test S3 server
+
+The object-store worlds talk to an in-process S3 server, `cel-app/tests/common/s3_server.rs`: path-style
+`GET`, `HEAD`, `PUT` (with `If-None-Match: *` and `If-Match`), `DELETE` and `ListObjectsV2` over
+HTTP on `127.0.0.1`, in its own thread and runtime, with every read-modify-write under one mutex so the
+conditional writes are atomic. It does not verify signatures: the tests prove how the client reacts
+to answers, not that AWS accepts its signing. `cargo run -p cel-app --example s3_test_server -- <port>
+<bucket>` runs it in the foreground for trying the backend by hand; it is development-only and not
+part of any shipped binary.
+
+It was written, rather than taken from a crate, for its fault knobs, which the error table needs and
+a stock server cannot give: force a status for the next N requests or for a key prefix, accept writes
+whose condition fails (a server without the conditions), answer late, apply a write and then answer
+`500` (a lost answer), cap the page size, and give objects content-hash ETags as S3 and R2 do. Error
+bodies echo the request's `Authorization` header the way S3 echoes an access key id, so a client that
+forwarded a response body would show up in the tests.
+
+The two obvious alternatives do not fit. `object_store`'s `InMemory` store is not a server: it
+bypasses HTTP, so the status mapping, retries, timeouts and ETag and header handling of the real
+client would go untested, and it has no way to inject a fault. A filesystem-backed S3 server crate
+such as `s3s-fs` would exercise the client over HTTP, but the error table needs the fault knobs
+above, which the in-process server provides by construction. The repository records no measured
+comparison with `s3s-fs`.
