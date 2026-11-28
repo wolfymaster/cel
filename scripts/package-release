@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Packages built release binaries into dist/cel-<version>-<target>.tar.gz with checksums.
+# usage: scripts/package-release <version> <target> [bin-dir]
+#   version  without the leading v, e.g. 0.1.0
+#   bin-dir  where cel, cel-server and cel-mcp live (default target/release)
+# Environment: DIST_DIR overrides the output directory (default dist).
+set -euo pipefail
+
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+  echo "usage: $0 <version> <target> [bin-dir]" >&2
+  exit 2
+fi
+version=$1
+target=$2
+bin_dir=${3:-target/release}
+dist=${DIST_DIR:-dist}
+bins="cel cel-server cel-mcp"
+
+name="cel-${version}-${target}"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+
+mkdir -p "$stage/$name" "$dist"
+for bin in $bins; do
+  if [ ! -x "$bin_dir/$bin" ]; then
+    echo "missing binary: $bin_dir/$bin" >&2
+    exit 1
+  fi
+  install -m 755 "$bin_dir/$bin" "$stage/$name/$bin"
+  strip "$stage/$name/$bin"
+done
+cp README.md "$stage/$name/"
+
+tar -C "$stage" -czf "$dist/$name.tar.gz" "$name"
+(cd "$dist" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" && cat ./*.tar.gz.sha256 > SHA256SUMS)
+echo "packaged $dist/$name.tar.gz"

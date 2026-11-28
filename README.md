@@ -11,6 +11,19 @@ repository or in a separate store, shared like Terraform remote state.
 The name comes from animation: a cel is a transparent sheet laid over a background, and a layer
 here is exactly that.
 
+- [How it works](#how-it-works)
+- [Install](#install)
+- [Set up a project](#set-up-a-project)
+- [MCP](#mcp)
+- [Agent instructions](#agent-instructions)
+- [Architecture model (cel)](#architecture-model-cel)
+- [Where the model lives](#where-the-model-lives)
+- [Build, test, lint](#build-test-lint)
+- [Crates](#crates)
+- [Docs](#docs)
+- [Status and limits](#status-and-limits)
+- [Releases](#releases)
+
 ## How it works
 
 ```text
@@ -73,7 +86,31 @@ You need:
 - for `cel curate` and `cel invariants import`, an agent command that reads a prompt on stdin and
   prints its answer on stdout (see [The agent for curation](#the-agent-for-curation)).
 
-Install the three binaries from a clone:
+Install the latest release (Linux x86_64) with the installer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wolfymaster/cel/main/install.sh | sh
+```
+
+It checks the download against its sha256 and puts `cel`, `cel-server` and `cel-mcp` in
+`~/.local/bin`. Set `CEL_VERSION=v0.1.0` to pin a release and `CEL_INSTALL_DIR` to choose another
+directory.
+
+While the repository is private, the raw URL and the release assets need authentication. Set
+`GITHUB_TOKEN` (the installer sends it), and fetch the script with the GitHub CLI:
+
+```sh
+gh api -H 'Accept: application/vnd.github.raw' repos/wolfymaster/cel/contents/install.sh \
+  | GITHUB_TOKEN=$(gh auth token) sh
+```
+
+or download a release by hand and unpack it:
+
+```sh
+gh release download v0.1.0 --repo wolfymaster/cel --pattern '*.tar.gz*'
+```
+
+Other platforms build from source. Install the three binaries from a clone:
 
 ```sh
 git clone https://github.com/wolfymaster/cel
@@ -406,3 +443,10 @@ cel is early and unreleased; formats carry version numbers but may still change.
   path ([details](docs/where-the-model-lives.md#choosing-a-store)).
 - Code is extracted for TypeScript, Go and Rust; other languages can be described, but their code
   refs resolve only as paths and text.
+
+## Releases
+
+A release is cut by pushing a `vX.Y.Z` tag that matches the version in `[workspace.package]` in
+`Cargo.toml`. The release workflow builds Linux x86_64 binaries, checks them, and publishes
+`cel-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` with its `.sha256` and a `SHA256SUMS` file. Running
+the workflow by hand builds without publishing.

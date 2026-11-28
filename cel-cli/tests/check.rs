@@ -410,3 +410,10 @@ fn test_check_ci_help_says_it_is_offline() {
     let help = repo.cel(&["check", "--help"]).stdout;
     assert!(help.contains("never fetches"), "{help}");
 }
+
+#[test]
+fn test_version_flag_prints_the_workspace_version() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_cel")).arg("--version").output().expect("run cel");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("cel {}", env!("CARGO_PKG_VERSION")));
+}
