@@ -568,7 +568,10 @@ impl<'a> Syncer<'a> {
     fn push_locked(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<PushReport, Error> {
         remote.fetch()?;
         // Records are brought in only once the push is known not to be refused as stale, so a
-        // refused push changes nothing and the pull that follows reports the merges.
+        // refused push merges nothing and the pull that follows reports the merges. A push that
+        // passes this check but loses the lease to a teammate after the merge leaves the merged
+        // records local (the next push sends them), and its notes go unreported: the error it
+        // returns has nowhere to carry them, and a later pull reports only what it merges itself.
         let outcome =
             |outcome, records| PushReport { outcome, records_pushed: Vec::new(), records, warnings: Vec::new() };
         let state = remote.working_state(branch)?;
@@ -577,8 +580,8 @@ impl<'a> Syncer<'a> {
         }
         let theirs = remote.read_remote(branch)?;
         let Some(local) = self.local(branch)? else {
-            let records = remote.advance_records(self.narration)?;
-            return self.push_deletion(remote, branch, &state, theirs.as_ref()).map(|done| outcome(done, records));
+            let done = self.push_deletion(remote, branch, &state, theirs.as_ref())?;
+            return Ok(outcome(done, remote.advance_records(self.narration)?));
         };
         let ours_meta = meta_of(&local, "the local model")?;
         let pulled_serial = state.pulled.as_ref().map(|p| p.serial.get());
