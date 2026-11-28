@@ -15,7 +15,7 @@ use std::sync::{Mutex, PoisonError};
 
 use super::git_models::{GitModelStore, RepoSource};
 use super::git_remote::GitRemote;
-use super::resolve::sidecar_key;
+use super::resolve::working_copy_key;
 use super::services::Services;
 use super::types::{BackendId, ProjectIdentity, strip_userinfo};
 use crate::error::Error;
@@ -44,7 +44,7 @@ pub(super) fn open(
         project: project.clone(),
         location: location.to_owned(),
         clone_dir: clone_dir.to_path_buf(),
-        marker: sidecar_key(&identity, location),
+        marker: working_copy_key(&identity, location),
         services,
         opened: Mutex::new(None),
     };

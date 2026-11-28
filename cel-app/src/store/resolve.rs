@@ -41,8 +41,11 @@ const USER_CONFIG_FILE: &str = "stores.toml";
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 /// How many trailing path segments `display_location` keeps for a path under the home directory.
 const SHOWN_SEGMENTS: usize = 2;
-/// Under the data directory: where sidecar working copies live when no `clone` says otherwise.
-const SIDECAR_DATA_DIR: [&str; 2] = ["cel", "sidecars"];
+/// Under the data directory: where the working copies of the backends that keep one live when no
+/// `clone` says otherwise.
+const DATA_DIR_ROOT: &str = "cel";
+const SIDECAR_DATA_DIR: &str = "sidecars";
+const OBJECT_STORE_DATA_DIR: &str = "object-stores";
 /// Under the home directory, the XDG default of the data directory.
 const DEFAULT_DATA_HOME: [&str; 2] = [".local", "share"];
 
@@ -250,26 +253,42 @@ pub fn resolve_store(
     default_choice()
 }
 
-/// The working copy of a sidecar that has no configured `clone`: one directory per project and
-/// sidecar, `<data home>/cel/sidecars/<xxh3-128 of identity and location>`, where the data home
-/// is `XDG_DATA_HOME` or `~/.local/share`. Deterministic, so every command finds the same clone.
-pub fn sidecar_dir(env: &StoreEnv, identity: &ProjectIdentity, location: &str) -> Result<PathBuf, Error> {
+/// The directory under the data directory that holds `backend`'s working copies; `None` for a
+/// backend that keeps none.
+fn data_subdir(backend: &str) -> Option<&'static str> {
+    match backend {
+        b if b == BackendId::SIDECAR.as_str() => Some(SIDECAR_DATA_DIR),
+        b if b == BackendId::OBJECT_STORE.as_str() => Some(OBJECT_STORE_DATA_DIR),
+        _ => None,
+    }
+}
+
+/// The working copy of a store that has no configured `clone`: one directory per project and
+/// location, `<data home>/cel/<sidecars|object-stores>/<xxh3-128 of identity and location>`, where
+/// the data home is `XDG_DATA_HOME` or `~/.local/share`. Deterministic, so every command finds the
+/// same copy. Fails with `InvalidStoreSpec` when `backend` keeps no working copy or no data home
+/// can be found.
+pub fn working_copy_dir(
+    env: &StoreEnv,
+    backend: BackendId,
+    identity: &ProjectIdentity,
+    location: &str,
+) -> Result<PathBuf, Error> {
+    let invalid = |reason| Error::InvalidStoreSpec { input: format!("{backend}:{}", strip_userinfo(location)), reason };
+    let subdir = data_subdir(backend.as_str()).ok_or_else(|| invalid("this backend keeps no working copy"))?;
     let base = env
         .data_home
         .clone()
         .or_else(|| {
             env.home.as_ref().map(|home| DEFAULT_DATA_HOME.iter().fold(home.clone(), |path, part| path.join(part)))
         })
-        .ok_or_else(|| Error::InvalidStoreSpec {
-            input: format!("{}:{}", BackendId::SIDECAR, strip_userinfo(location)),
-            reason: "no working copy directory: set clone, XDG_DATA_HOME or HOME",
-        })?;
-    Ok(SIDECAR_DATA_DIR.iter().fold(base, |path, part| path.join(part)).join(sidecar_key(identity, location)))
+        .ok_or_else(|| invalid("no working copy directory: set clone, XDG_DATA_HOME or HOME"))?;
+    Ok(base.join(DATA_DIR_ROOT).join(subdir).join(working_copy_key(identity, location)))
 }
 
-/// Names one project's use of one sidecar: the xxh3-128 of identity and location, in hex. It is
-/// the working copy's directory name and the marker inside it.
-pub(super) fn sidecar_key(identity: &ProjectIdentity, location: &str) -> String {
+/// Names one project's use of one store location: the xxh3-128 of identity and location, in hex. It
+/// is the working copy's directory name and, for a sidecar, the marker inside it.
+pub(super) fn working_copy_key(identity: &ProjectIdentity, location: &str) -> String {
     let key = format!("{identity}\0{location}");
     xxh3_128(key.as_bytes()).to_be_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -309,8 +328,12 @@ pub fn load_store_choice(flag: Option<&StoreSpec>, project: &GitRepo, env: &Stor
             }
         }
     };
-    if resolved.spec.backend() == BackendId::SIDECAR.as_str() && resolved.working_copy.is_none() {
-        resolved.working_copy = Some(sidecar_dir(env, &identity()?, resolved.spec.location())?);
+    if let Some(backend) = [BackendId::SIDECAR, BackendId::OBJECT_STORE]
+        .into_iter()
+        .find(|backend| backend.as_str() == resolved.spec.backend())
+        && resolved.working_copy.is_none()
+    {
+        resolved.working_copy = Some(working_copy_dir(env, backend, &identity()?, resolved.spec.location())?);
     }
     Ok(resolved)
 }
@@ -549,19 +572,25 @@ mod tests {
     }
 
     #[test]
-    fn test_sidecar_dir_is_deterministic_and_separates_projects_and_sidecars() {
+    fn test_working_copy_dir_is_deterministic_and_separates_projects_locations_and_backends() {
         let env = StoreEnv { data_home: Some("/data".into()), home: Some("/home/me".into()), ..StoreEnv::default() };
         let home_only = StoreEnv { home: Some("/home/me".into()), ..StoreEnv::default() };
         let (a, b): (ProjectIdentity, ProjectIdentity) =
             ("github.com/o/a".parse().unwrap(), "github.com/o/b".parse().unwrap());
-        let dir = sidecar_dir(&env, &a, "/srv/x.git").unwrap();
-        assert_eq!(dir, sidecar_dir(&env, &a, "/srv/x.git").unwrap());
+        let sidecar = BackendId::SIDECAR;
+        let dir = working_copy_dir(&env, sidecar, &a, "/srv/x.git").unwrap();
+        assert_eq!(dir, working_copy_dir(&env, sidecar, &a, "/srv/x.git").unwrap());
         assert!(dir.starts_with("/data/cel/sidecars"), "{dir:?}");
-        assert_ne!(dir, sidecar_dir(&env, &b, "/srv/x.git").unwrap());
-        assert_ne!(dir, sidecar_dir(&env, &a, "/srv/y.git").unwrap());
-        assert!(sidecar_dir(&home_only, &a, "/srv/x.git").unwrap().starts_with("/home/me/.local/share/cel/sidecars"));
-        let result = sidecar_dir(&StoreEnv::default(), &a, "/srv/x.git");
-        assert!(matches!(result, Err(Error::InvalidStoreSpec { .. })), "{result:?}");
+        assert_ne!(dir, working_copy_dir(&env, sidecar, &b, "/srv/x.git").unwrap());
+        assert_ne!(dir, working_copy_dir(&env, sidecar, &a, "/srv/y.git").unwrap());
+        let home = working_copy_dir(&home_only, sidecar, &a, "/srv/x.git").unwrap();
+        assert!(home.starts_with("/home/me/.local/share/cel/sidecars"), "{home:?}");
+        let bucket = working_copy_dir(&env, BackendId::OBJECT_STORE, &a, "s3://b/p").unwrap();
+        assert!(bucket.starts_with("/data/cel/object-stores"), "{bucket:?}");
+        for (env, backend) in [(&StoreEnv::default(), sidecar), (&env, BackendId::LOCAL_DIR)] {
+            let result = working_copy_dir(env, backend, &a, "/srv/x.git");
+            assert!(matches!(result, Err(Error::InvalidStoreSpec { .. })), "{backend}: {result:?}");
+        }
     }
 
     #[test]
