@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use cel_rules::{EngineRegistry, Violation};
 
 use super::model_merge::{Keep, merge_models, take_theirs};
-use super::remote::{RecordStanding, RecordsAdvance, RemoteState, layer_of};
+use super::remote::{Fetched, RecordStanding, RecordsAdvance, RemoteState, layer_of};
 use super::staleness::{Freshness, freshness};
 use super::types::{
     BranchName, CelFiles, ElementConflict, Expected, LockId, LockInfo, LockMode, LockOperation, LockRequest, ModelAt,
@@ -56,6 +56,8 @@ pub struct Status {
     pub records: RecordStanding,
     /// Branches the fetch could not bring in, each with why; what was fetched for them earlier is still served.
     pub branches_failed: Vec<(BranchName, String)>,
+    /// Records the fetch could not bring in, each with why; the copy fetched earlier is still served.
+    pub records_unfetched: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +94,8 @@ pub struct PullReport {
     pub records_failed: Option<String>,
     /// Branches the fetch could not bring in, each with why; what was fetched for them earlier is still served.
     pub branches_failed: Vec<(BranchName, String)>,
+    /// Records the fetch could not bring in, each with why; the copy fetched earlier is still served.
+    pub records_unfetched: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -108,6 +112,8 @@ pub struct PushReport {
     pub warnings: Vec<String>,
     /// Branches the fetch could not bring in, each with why; what was fetched for them earlier is still served.
     pub branches_failed: Vec<(BranchName, String)>,
+    /// Records the fetch could not bring in, each with why; the copy fetched earlier is still served.
+    pub records_unfetched: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +151,8 @@ pub struct FastForward {
     /// Branches the fetch could not bring in, each with why; what was fetched for them earlier is
     /// still served.
     pub branches_failed: Vec<(BranchName, String)>,
+    /// Records the fetch could not bring in, each with why; the copy fetched earlier is still served.
+    pub records_unfetched: Vec<(String, String)>,
 }
 
 impl FastForward {
@@ -304,7 +312,7 @@ impl<'a> Syncer<'a> {
     /// for `Status::freshness`.
     pub fn status(&self, branch: &BranchName, fetch: bool, code_head: Option<&str>) -> Result<Status, Error> {
         let remote = self.remote()?;
-        let branches_failed = if fetch { remote.fetch()?.branches_failed } else { Vec::new() };
+        let fetched = if fetch { remote.fetch()? } else { Fetched::default() };
         let state = remote.working_state(branch)?;
         let local = self.local(branch)?;
         let theirs = remote.read_remote(branch)?;
@@ -323,7 +331,8 @@ impl<'a> Syncer<'a> {
             lock_mode: remote.lock_mode(),
             conflicts: state.conflicts,
             records: remote.record_standing()?,
-            branches_failed,
+            branches_failed: fetched.branches_failed,
+            records_unfetched: fetched.records_failed,
         })
     }
 
@@ -350,6 +359,7 @@ impl<'a> Syncer<'a> {
         let mut done = FastForward {
             records_moved: fetched.records_moved,
             branches_failed: fetched.branches_failed,
+            records_unfetched: fetched.records_failed,
             ..FastForward::default()
         };
         (done.records, done.records_failed) = self.bring_in_records(remote);
@@ -402,7 +412,13 @@ impl<'a> Syncer<'a> {
         // After the model step, so a pull that fails merges nothing and the next one reports the merges.
         let report = self.pull_model(remote, branch, keep)?;
         let (records, records_failed) = self.bring_in_records(remote);
-        Ok(PullReport { records, records_failed, branches_failed: fetched.branches_failed, ..report })
+        Ok(PullReport {
+            records,
+            records_failed,
+            branches_failed: fetched.branches_failed,
+            records_unfetched: fetched.records_failed,
+            ..report
+        })
     }
 
     /// Never fails: records are independent of the model, so a record failure is reported beside
@@ -423,6 +439,7 @@ impl<'a> Syncer<'a> {
             records: RecordsAdvance::default(),
             records_failed: None,
             branches_failed: Vec::new(),
+            records_unfetched: Vec::new(),
         };
         match (self.local(branch)?, remote.read_remote(branch)?) {
             (None, None) if state.tombstone => {
@@ -451,6 +468,7 @@ impl<'a> Syncer<'a> {
                 records: RecordsAdvance::default(),
                 records_failed: None,
                 branches_failed: Vec::new(),
+                records_unfetched: Vec::new(),
             });
         }
         meta_of(theirs, "the remote model")?;
@@ -468,6 +486,7 @@ impl<'a> Syncer<'a> {
             records: RecordsAdvance::default(),
             records_failed: None,
             branches_failed: Vec::new(),
+            records_unfetched: Vec::new(),
         })
     }
 
@@ -485,6 +504,7 @@ impl<'a> Syncer<'a> {
             records: RecordsAdvance::default(),
             records_failed: None,
             branches_failed: Vec::new(),
+            records_unfetched: Vec::new(),
         };
         let Some(pulled) = &state.pulled else {
             return Ok(report(PullOutcome::UpToDate, state.conflicts.clone()));
@@ -583,6 +603,7 @@ impl<'a> Syncer<'a> {
             records: RecordsAdvance::default(),
             records_failed: None,
             branches_failed: Vec::new(),
+            records_unfetched: Vec::new(),
         })
     }
 
@@ -609,6 +630,7 @@ impl<'a> Syncer<'a> {
             records_failed,
             warnings: Vec::new(),
             branches_failed: fetched.branches_failed.clone(),
+            records_unfetched: fetched.records_failed.clone(),
         };
         let state = remote.working_state(branch)?;
         if !state.conflicts.is_empty() {

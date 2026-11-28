@@ -1508,6 +1508,26 @@ fn test_remote_a_damaged_local_draft_is_never_sent_as_a_removal() {
 }
 
 #[test]
+fn test_remote_a_spec_that_cannot_be_fetched_keeps_the_record_out_and_a_later_fetch_brings_it() {
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    a.peer.store.layer_store().expect("layers").put(fresh_record("plan")).expect("put");
+    a.sync().push(&a.main).expect("push");
+    let spec_key = format!("{BUCKET_PREFIX}/objects/{}", sha256_hex(b"# Spec\n"));
+    world.s3().fail_prefix(&spec_key, 403);
+
+    let pull = b.sync().pull(&b.main, false).expect("a record that cannot be fetched does not fail the pull");
+    assert!(matches!(pull.records_unfetched.as_slice(), [(record, _)] if record == "drafts/plan"), "{pull:?}");
+    assert!(b.peer.draft("plan").is_none());
+    let status = b.sync().status(&b.main, true, None).expect("status");
+    assert_eq!(status.records_unfetched.len(), 1, "{status:?}");
+
+    world.s3().clear_faults();
+    let pull = b.sync().pull(&b.main, false).expect("pull");
+    assert!(pull.records_unfetched.is_empty(), "{pull:?}");
+    assert_eq!(b.peer.draft("plan").expect("arrived").spec.as_deref(), Some("# Spec\n"));
+}
+
+#[test]
 fn test_remote_a_damaged_mark_stops_only_its_own_record() {
     let (_world, a, b) = synced(WorldKind::ObjectStore);
     a.peer.edit_draft("plan", annotated("a1", "a", 10));

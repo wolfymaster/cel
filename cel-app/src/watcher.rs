@@ -1290,6 +1290,9 @@ impl<C: Clock> RepoWatcher<C> {
                 failures.extend(
                     done.branches_failed.iter().map(|(branch, why)| format!("fetch {branch}: {}", redact(why))),
                 );
+                failures.extend(
+                    done.records_unfetched.iter().map(|(record, why)| format!("fetch {record}: {}", redact(why))),
+                );
                 failures.extend(done.records_failed.iter().map(|e| format!("layer records: {}", redact(e))));
                 (!failures.is_empty()).then(|| format!("pull failed: {}", failures.join("; ")))
             }
