@@ -324,10 +324,14 @@ impl GitModelStore {
             (Err(reason), _) | (_, Err(reason)) => return Ok(Combined::Left(reason)),
             (Ok(None), _) | (_, Ok(None)) => return Ok(Combined::Left(DivergedReason::RemovedOnOneSide)),
         };
-        // Without a readable base every difference counts as a change on both sides, which only
-        // makes the merge more cautious.
+        // With no common version every difference counts as a change on both sides, which only
+        // makes the merge more cautious. A common version that cannot be read is not the same: it
+        // would make an unchanged side look changed, so the record is left as it is.
         let base: Option<LayerRecord> = match models.merge_base(local, theirs)? {
-            Some(commit) => record_at(models, layer, &commit).ok().flatten(),
+            Some(commit) => match read(&commit) {
+                Ok(base) => base,
+                Err(reason) => return Ok(Combined::Left(reason)),
+            },
             None => None,
         };
         let (merged, notes) = match merge_records(base.as_ref(), &ours, &theirs_record, limits) {
@@ -759,5 +763,23 @@ mod tests {
         parents.sort_unstable();
         let line = git(dir.path(), &["rev-list", "--parents", "-n", "1", &tip]);
         assert_eq!(line, format!("{tip} {} {}", parents[0], parents[1]));
+    }
+
+    #[test]
+    fn test_merge_diverged_leaves_a_record_whose_common_version_is_unreadable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = scratch_repo(dir.path());
+        let empty = repo.write_tree(&[]).expect("tree");
+        let base = repo.write_commit(&empty, &[], 1, "not a record").expect("base");
+        let ours = write_record_commit(&repo, &narrated("a1", 10), &[&base]).expect("ours");
+        let theirs = write_record_commit(&repo, &narrated("b1", 20), &[&base]).expect("theirs");
+        let record = record_of(&ours, &theirs);
+        let edit = RefEdit::Set { refname: &record.local_ref, new: &ours, expected: None };
+        assert_eq!(repo.transact(&[edit]).expect("transact"), RefSwap::Done);
+
+        let limits = NarrationLimits::default();
+        let combined = GitModelStore::merge_diverged(&repo, &record, &ours, &theirs, &limits).expect("merge");
+        assert!(matches!(combined, Combined::Left(DivergedReason::Unreadable(_))));
+        assert_eq!(repo.ref_commit(&record.local_ref).expect("ref"), Some(ours), "nothing was written");
     }
 }
