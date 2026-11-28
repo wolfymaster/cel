@@ -10,6 +10,7 @@ mod config;
 mod layered;
 mod layout;
 mod logging;
+mod narration;
 mod page;
 mod refresh;
 mod render;
@@ -30,6 +31,7 @@ pub use layout::{
     Route,
 };
 pub use logging::{LOG_ENV, LoggingError, init_tracing};
+pub use narration::{LayerNarration, banner_html};
 pub use refresh::area_colours;
 pub use render::{AREA_PALETTE, Fragments, RenderError, area_colour, area_slug};
 pub use runtime::{

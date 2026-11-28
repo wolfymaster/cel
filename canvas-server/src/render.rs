@@ -103,6 +103,9 @@ pub struct Fragments {
     pub selection: String,
     /// The whole `<div id="sidebar-body">`, an HTML element: the changes of every active layer.
     pub sidebar: String,
+    /// The whole `<div id="narration-banner">` or `<section id="narration-banner">`, an HTML
+    /// element: what the active layers' descriptions and layer-level annotations say.
+    pub banner: String,
     /// The whole header badge `<span id="rule-problems">`, an HTML element rather than SVG: how
     /// many rule violations flag no element, empty when none do.
     pub problems: String,

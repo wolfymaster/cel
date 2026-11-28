@@ -33,6 +33,7 @@ pub fn snapshot(fragments: &Fragments) -> Vec<PatchElements> {
     out.extend(fragments.group_elements().into_iter().map(svg));
     out.push(PatchElements::new(fragments.problems.clone()));
     out.push(PatchElements::new(fragments.sidebar.clone()));
+    out.push(PatchElements::new(fragments.banner.clone()));
     out
 }
 
@@ -46,7 +47,9 @@ pub fn patches(prev: &Fragments, next: &Fragments) -> Vec<PatchElements> {
             out.push(svg(after.clone()));
         }
     }
-    for (before, after) in [(&prev.problems, &next.problems), (&prev.sidebar, &next.sidebar)] {
+    for (before, after) in
+        [(&prev.problems, &next.problems), (&prev.sidebar, &next.sidebar), (&prev.banner, &next.banner)]
+    {
         if before != after {
             out.push(PatchElements::new(after.clone()));
         }
@@ -322,6 +325,7 @@ mod tests {
             extent: "x".to_owned(),
             selection: String::new(),
             sidebar: String::new(),
+            banner: String::new(),
             problems: String::new(),
             containers: BTreeMap::new(),
             edges: map(edges),
@@ -381,6 +385,7 @@ mod tests {
             ),
             ("selection changed", Fragments { selection: "sel".to_owned(), ..base.clone() }, vec!["Outer - sel"]),
             ("sidebar changed", Fragments { sidebar: "side".to_owned(), ..base.clone() }, vec!["Outer - side"]),
+            ("banner changed", Fragments { banner: "words".to_owned(), ..base.clone() }, vec!["Outer - words"]),
             (
                 "style changed",
                 frags(
@@ -395,6 +400,17 @@ mod tests {
             let out = patches(&base, &next);
             assert_eq!(describe(&out), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn test_patches_banner_change_is_one_html_patch() {
+        let prev = frags("s", &[], &[("n-a", "<g id=\"n-a\">1</g>")]);
+        let next = Fragments { banner: "<div id=\"narration-banner\">hi</div>".to_owned(), ..prev.clone() };
+        let out = patches(&prev, &next);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].namespace, Namespace::Html);
+        assert_eq!(out[0].mode, ElementPatchMode::Outer);
+        assert!(patches(&next, &next).is_empty());
     }
 
     #[test]
@@ -417,7 +433,11 @@ mod tests {
         let next =
             frags("<style id=\"area-style\"></style>", &[("e-1", "<g id=\"e-1\"/>")], &[("n-a", "<g id=\"n-a\"/>")]);
         let out = describe(&snapshot(&next));
-        assert_eq!(out.len(), 8, "style, extent, selection, three groups, the header badge and the sidebar");
+        assert_eq!(
+            out.len(),
+            9,
+            "style, extent, selection, three groups, the header badge, the sidebar and the banner"
+        );
         assert!(out[3].ends_with(r#"<g id="containers"></g>"#), "{}", out[3]);
         assert!(out[4].ends_with(r#"<g id="edges"><g id="e-1"/></g>"#), "{}", out[4]);
         assert!(out[5].ends_with(r#"<g id="nodes"><g id="n-a"/></g>"#), "{}", out[5]);
@@ -486,7 +506,7 @@ mod tests {
         while out.recv().await.is_some() {
             frames += 1;
         }
-        assert_eq!(frames, 9, "snapshot (8) and layers panel, then the stream closes");
+        assert_eq!(frames, 10, "snapshot (9) and layers panel, then the stream closes");
     }
 
     #[tokio::test]
