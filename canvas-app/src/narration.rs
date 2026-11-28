@@ -15,6 +15,12 @@ pub struct Narration {
     pub annotations: Vec<Annotation>,
 }
 
+impl Narration {
+    pub fn is_empty(&self) -> bool {
+        self.description.is_none() && self.annotations.is_empty()
+    }
+}
+
 /// The plain-text account of what a layer is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Description {

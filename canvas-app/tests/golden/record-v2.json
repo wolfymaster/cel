@@ -1,6 +1,6 @@
 {
   "schema": "canvas.layer-record",
-  "version": 1,
+  "version": 2,
   "name": "feat/x",
   "origin": "branch",
   "state": "proposed",

@@ -220,8 +220,12 @@ impl LayerStore for InMemoryLayerStore {
 
 /// `schema` tag of a stored record.
 const RECORD_SCHEMA: &str = "canvas.layer-record";
-/// The only `version` of `RECORD_SCHEMA` this build reads and writes.
-const RECORD_VERSION: u64 = 1;
+/// `version` of a record without narration. Such a record is written exactly as it always was, so
+/// a build that predates narration still reads every layer nobody narrated.
+const RECORD_VERSION_PLAIN: u64 = 1;
+/// `version` of a record with a description or annotations, which an older build refuses as
+/// unsupported rather than reading it as a record whose extra fields are corrupt.
+const RECORD_VERSION_NARRATED: u64 = 2;
 pub(super) const RECORD_FILE: &str = "record.json";
 pub(super) const SPEC_FILE: &str = "spec.md";
 /// The only file of the commit that marks a layer as removed; see `GitLayerStore::remove`.
@@ -265,8 +269,7 @@ struct RecordV1 {
     /// `LayerRecord::version`, the optimistic-lock counter.
     record_version: u64,
     changes: Vec<ChangeV1>,
-    /// Absent from records of layers without narration, which stay byte-identical to records
-    /// written before narration existed.
+    /// Only in version 2 records, which are the ones with narration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     description: Option<DescriptionV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -566,7 +569,7 @@ pub(super) fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
     let (description, annotations) = narration_to_wire(&record.narration);
     let wire = RecordV1 {
         schema: RECORD_SCHEMA.to_owned(),
-        version: RECORD_VERSION,
+        version: if record.narration.is_empty() { RECORD_VERSION_PLAIN } else { RECORD_VERSION_NARRATED },
         name: record.name.clone(),
         origin: match record.origin {
             LayerOrigin::Branch => OriginV1::Branch,
@@ -588,12 +591,12 @@ pub(super) fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
 }
 
 /// The record layer `layer` stored as `json` and `spec`. Fails with `UnsupportedRecord` for another
-/// schema or version, and with `CorruptRecord` for anything else that does not parse or names a
-/// different layer.
+/// schema or version, and with `CorruptRecord` for anything else that does not parse, names a
+/// different layer, or carries narration in a version 1 record.
 pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>) -> Result<LayerRecord, Error> {
     let corrupt = |reason: String| Error::CorruptRecord { layer: layer.to_owned(), reason };
     let header: RecordHeader = serde_json::from_slice(json).map_err(|e| corrupt(format!("{RECORD_FILE}: {e}")))?;
-    if header.schema != RECORD_SCHEMA || header.version != RECORD_VERSION {
+    if header.schema != RECORD_SCHEMA || !matches!(header.version, RECORD_VERSION_PLAIN | RECORD_VERSION_NARRATED) {
         return Err(Error::UnsupportedRecord {
             layer: layer.to_owned(),
             schema: header.schema,
@@ -605,6 +608,9 @@ pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>)
         return Err(corrupt(format!("{RECORD_FILE} names layer {:?}", wire.name)));
     }
     let spec = spec.map(String::from_utf8).transpose().map_err(|_| corrupt(format!("{SPEC_FILE} is not UTF-8")))?;
+    if wire.version == RECORD_VERSION_PLAIN && (wire.description.is_some() || !wire.annotations.is_empty()) {
+        return Err(corrupt(format!("{RECORD_FILE} is version {RECORD_VERSION_PLAIN} but carries narration")));
+    }
     let narration = narration_from_wire(layer, wire.description, wire.annotations)?;
     Ok(LayerRecord {
         name: wire.name,
@@ -631,7 +637,7 @@ pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>)
 /// exists is irrelevant, so a draft that shares a name with a branch stays a draft, and only
 /// branch records are ever pruned (see `prune_orphans`). A name never has live records in both
 /// namespaces: creating one checks the other namespace in the same ref transaction. The commit's
-/// tree holds `record.json` (schema `canvas.layer-record`, version 1) and, when the layer has one,
+/// tree holds `record.json` (schema `canvas.layer-record`, version 1, or 2 when the layer has narration) and, when the layer has one,
 /// `spec.md`. Every `put` is a new commit whose parent is the previous one, so the history of a
 /// layer is its audit trail and nothing is ever rewritten; commits carry a fixed identity and the
 /// record's `updated_at` as their date.
@@ -1141,32 +1147,56 @@ mod tests {
     }
 
     #[test]
-    fn test_record_to_json_matches_the_golden_narration_file() {
+    fn test_record_to_json_matches_the_golden_v2_file() {
         let json = record_to_json(&narrated_record()).expect("encode");
-        assert_eq!(
-            json,
-            include_str!("../../tests/golden/record-v1-narration.json"),
-            "the record.json of a version 1 record with narration changed"
-        );
+        assert_eq!(json, include_str!("../../tests/golden/record-v2.json"), "the record.json of version 2 changed");
     }
 
     #[test]
-    fn test_record_from_files_reads_the_golden_narration_file() {
-        let golden = include_str!("../../tests/golden/record-v1-narration.json");
+    fn test_record_from_files_reads_the_golden_v2_file() {
+        let golden = include_str!("../../tests/golden/record-v2.json");
         let read = record_from_files("feat/x", golden.as_bytes(), Some(b"# Spec\n".to_vec())).expect("decode");
         assert_eq!(read, narrated_record());
     }
 
     #[test]
-    fn test_record_to_json_omits_empty_narration() {
+    fn test_record_to_json_omits_empty_narration_and_stays_version_1() {
         let json = record_to_json(&golden_record()).expect("encode");
         assert!(!json.contains("description") && !json.contains("annotations"), "{json}");
+        assert!(json.contains("\"version\": 1,"), "{json}");
+        let only_description = LayerRecord {
+            narration: Narration { annotations: Vec::new(), ..narrated_record().narration },
+            ..golden_record()
+        };
+        assert!(record_to_json(&only_description).expect("encode").contains("\"version\": 2,"));
+    }
+
+    #[test]
+    fn test_record_from_files_version_contract_table() {
+        let golden: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/golden/record-v2.json")).expect("json");
+        let plain: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/golden/record-v1.json")).expect("json");
+        let versioned = |base: &serde_json::Value, version: u64| {
+            let mut value = base.clone();
+            value["version"] = version.into();
+            serde_json::to_vec(&value).expect("json")
+        };
+        assert!(record_from_files("feat/x", &versioned(&plain, 1), None).is_ok());
+        assert!(record_from_files("feat/x", &versioned(&plain, 2), None).is_ok(), "version 2 may be empty");
+        assert!(record_from_files("feat/x", &versioned(&golden, 2), None).is_ok());
+        let v1_with_narration = record_from_files("feat/x", &versioned(&golden, 1), None);
+        assert!(matches!(v1_with_narration, Err(Error::CorruptRecord { .. })), "{v1_with_narration:?}");
+        for version in [0, 3] {
+            let result = record_from_files("feat/x", &versioned(&golden, version), None);
+            assert!(matches!(result, Err(Error::UnsupportedRecord { version: v, .. }) if v == version), "{result:?}");
+        }
     }
 
     #[test]
     fn test_record_from_files_refuses_bad_narration() {
         let golden: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/golden/record-v1-narration.json")).expect("json");
+            serde_json::from_str(include_str!("../../tests/golden/record-v2.json")).expect("json");
         let annotation = |index: usize| golden["annotations"][index].clone();
         let with = |edit: &dyn Fn(&mut serde_json::Value)| {
             let mut value = golden.clone();
