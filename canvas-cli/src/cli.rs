@@ -6,6 +6,7 @@ use crate::diff::DiffFormat;
 use crate::narrate::{DEFAULT_SERVER_URL, TextSource, parse_server_url};
 use crate::rules::RuleSelection;
 use canvas_app::{AnnotationKind, AnnotationSeverity, AnnotationStatus};
+use canvas_mcp::AnchorWire;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Parser)]
@@ -109,9 +110,10 @@ pub enum Command {
     /// Write or replace a layer's description on a running canvas server.
     ///
     /// The text comes from --text, from --file, or from standard input when neither is given
-    /// (--file - also reads standard input). Exit status: 0 when written; 1 when the server
-    /// refused, with its code and message; 2 when the server could not be reached or the
-    /// arguments are wrong.
+    /// (--file - also reads standard input; a terminal is not read). Exit status: 0 when written; 1
+    /// when the server refused, with its code and message, including text or an author it finds
+    /// invalid; 2 when the server could not be reached or did not answer in time, or the command
+    /// line is wrong.
     Describe(DescribeArgs),
     /// Add an annotation to a layer on a running canvas server and print its id.
     ///
@@ -477,12 +479,34 @@ pub struct AnnotateArgs {
 }
 
 impl AnnotateArgs {
-    pub fn anchor(&self) -> crate::narrate::Anchor {
-        use crate::narrate::Anchor;
+    pub fn anchor(&self) -> AnchorWire {
         match (&self.node, &self.edge) {
-            (Some(id), _) => Anchor::Node { id: id.clone() },
-            (None, Some(id)) => Anchor::Edge { id: id.clone() },
-            (None, None) => Anchor::Layer,
+            (Some(id), _) => AnchorWire::Node { id: id.clone() },
+            (None, Some(id)) => AnchorWire::Edge { id: id.clone() },
+            (None, None) => AnchorWire::Layer,
+        }
+    }
+}
+
+/// A narration command, borrowed from the `Command` it was parsed into.
+#[derive(Clone, Copy, Debug)]
+pub enum NarrationCommand<'a> {
+    Describe(&'a DescribeArgs),
+    Annotate(&'a AnnotateArgs),
+    Annotations(&'a AnnotationsArgs),
+    Annotation(&'a AnnotationCommand),
+}
+
+impl Command {
+    /// The command as a narration command, or `None` for any other. The narration commands talk
+    /// to a running server and never open the repository, so callers answer them first.
+    pub fn narration(&self) -> Option<NarrationCommand<'_>> {
+        match self {
+            Self::Describe(args) => Some(NarrationCommand::Describe(args)),
+            Self::Annotate(args) => Some(NarrationCommand::Annotate(args)),
+            Self::Annotations(args) => Some(NarrationCommand::Annotations(args)),
+            Self::Annotation { command } => Some(NarrationCommand::Annotation(command)),
+            _ => None,
         }
     }
 }
@@ -554,6 +578,9 @@ pub struct AnnotationTarget {
     pub layer: String,
     /// Id of the annotation, as annotate printed it.
     pub id: String,
+    /// Who is changing the status; defaults to this client's name.
+    #[arg(long)]
+    pub author: Option<String>,
     #[command(flatten)]
     pub server: ServerArgs,
 }

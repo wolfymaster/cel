@@ -6,17 +6,21 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use canvas_app::{AnnotationKind, AnnotationSeverity, AnnotationStatus};
-use canvas_mcp::{TOOL_ANNOTATE, TOOL_LIST_ANNOTATIONS, TOOL_RESOLVE_ANNOTATION, TOOL_SET_LAYER_DESCRIPTION};
+use canvas_mcp::{
+    AnnotateArgs, AnnotationReply, DescribeReply, DescriptionReply, ListAnnotationsArgs, ListReply,
+    ResolveAnnotationArgs, SetLayerDescriptionArgs, StatusWord, TOOL_ANNOTATE, TOOL_LIST_ANNOTATIONS,
+    TOOL_RESOLVE_ANNOTATION, TOOL_SET_LAYER_DESCRIPTION,
+};
 use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
 use rmcp::service::RunningService;
 use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{RoleClient, ServiceExt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::cli::{AnnotateArgs, AnnotationCommand, AnnotationsArgs, Command, DescribeArgs};
+use crate::cli::{AnnotateArgs as AnnotateOptions, AnnotationsArgs, DescribeArgs, NarrationCommand};
 use crate::error::Error;
 use crate::exit::EXIT_OK;
 use crate::{print_json, print_text};
@@ -26,6 +30,10 @@ pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:7878/mcp";
 /// Name the client announces in `initialize`; the server records it as the author of narration
 /// that names none.
 const CLIENT_NAME: &str = "canvas-cli";
+/// How much longer than `request_timeout` the HTTP client waits on a silent socket. A call is
+/// bounded by `request_timeout` first, so that it can name the tool that timed out; the client's own
+/// deadline is the backstop for the transport's background tasks.
+const TRANSPORT_BACKSTOP: Duration = Duration::from_secs(5);
 /// What stands in for a control character of agent text when it is shown to a person.
 const REPLACEMENT: char = '\u{FFFD}';
 
@@ -36,6 +44,8 @@ pub struct NarrateConfig {
     pub connect_timeout: Duration,
     /// How long one tool call may take.
     pub request_timeout: Duration,
+    /// How long ending the session may take.
+    pub close_timeout: Duration,
     /// Largest text accepted from a file or stdin, so a wrong file cannot fill memory.
     pub max_text_bytes: u64,
 }
@@ -45,19 +55,21 @@ impl Default for NarrateConfig {
         Self {
             connect_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(30),
+            close_timeout: Duration::from_secs(2),
             max_text_bytes: 1 << 20,
         }
     }
 }
 
-/// Checks that `raw` is an http or https URL; clap runs it on `--server`.
+/// Checks that `raw` is an http or https URL with a host; clap runs it on `--server`.
 pub fn parse_server_url(raw: &str) -> Result<String, String> {
-    let rest = raw.strip_prefix("http://").or_else(|| raw.strip_prefix("https://"));
-    match rest {
-        Some(rest) if !rest.is_empty() && !rest.starts_with('/') && !raw.contains(char::is_whitespace) => {
-            Ok(raw.to_owned())
-        }
-        _ => Err(format!("{raw:?} is not an http:// or https:// URL")),
+    let invalid = || format!("{raw:?} is not an http:// or https:// URL");
+    let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
+    // The URL parser forgives `http:///host`; a person who typed it made a mistake.
+    let forgiven = raw.split_once("://").is_some_and(|(_, rest)| rest.starts_with('/'));
+    match url.scheme() {
+        "http" | "https" if url.host_str().is_some() && !forgiven => Ok(raw.to_owned()),
+        _ => Err(invalid()),
     }
 }
 
@@ -82,8 +94,17 @@ pub enum TextSource {
     Stdin,
 }
 
-/// The text of `source`, refused when blank or over `max_bytes`.
-pub fn read_text(source: &TextSource, stdin: &mut dyn Read, max_bytes: u64) -> Result<String, Error> {
+/// The text of `source`, refused when blank or over `max_bytes`, or when it is standard input and
+/// `stdin_is_terminal`: a person at the prompt would wait on a command that looks hung.
+pub fn read_text(
+    source: &TextSource,
+    stdin: &mut dyn Read,
+    stdin_is_terminal: bool,
+    max_bytes: u64,
+) -> Result<String, Error> {
+    if *source == TextSource::Stdin && stdin_is_terminal {
+        return Err(Error::Usage("pass --text, --file, or pipe the text".into()));
+    }
     let (name, mut reader): (String, Box<dyn Read + '_>) = match source {
         TextSource::Inline(text) => return non_blank(text.clone(), "--text"),
         TextSource::File(path) => {
@@ -109,99 +130,6 @@ fn non_blank(text: String, name: &str) -> Result<String, Error> {
     Ok(text)
 }
 
-/// What an annotation is about, as the tools spell it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum Anchor {
-    Layer,
-    Node { id: String },
-    Edge { id: String },
-}
-
-impl std::fmt::Display for Anchor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Layer => f.write_str("layer"),
-            Self::Node { id } => write!(f, "node:{id}"),
-            Self::Edge { id } => write!(f, "edge:{id}"),
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct SetDescriptionCall<'a> {
-    layer: &'a str,
-    text: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    author: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct AnnotateCall<'a> {
-    layer: &'a str,
-    anchor: &'a Anchor,
-    kind: String,
-    severity: String,
-    text: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    author: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct ListCall<'a> {
-    layer: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<String>,
-}
-
-#[derive(Serialize)]
-struct ResolveCall<'a> {
-    layer: &'a str,
-    id: &'a str,
-    status: String,
-}
-
-/// A layer's description as `set_layer_description` and `list_annotations` return it.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct DescriptionReply {
-    pub text: String,
-    pub author: String,
-    pub updated_at: u64,
-    pub stale: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct SetDescriptionReply {
-    description: DescriptionReply,
-}
-
-/// An annotation as `annotate`, `resolve_annotation` and `list_annotations` return it, with the
-/// kind, severity and status as the server spells them; `orphaned` only comes with a listing.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct AnnotationReply {
-    pub id: String,
-    pub anchor: Anchor,
-    pub kind: String,
-    pub severity: String,
-    pub status: String,
-    #[serde(default)]
-    pub status_by: Option<String>,
-    pub text: String,
-    pub author: String,
-    pub created_at: u64,
-    pub updated_at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub orphaned: Option<bool>,
-}
-
-/// What `list_annotations` returns.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ListReply {
-    pub layer: String,
-    pub description: Option<DescriptionReply>,
-    pub annotations: Vec<AnnotationReply>,
-}
-
 #[derive(Deserialize)]
 struct Envelope {
     error: Refusal,
@@ -221,14 +149,21 @@ pub struct Connection {
 
 impl Connection {
     /// Connects to the MCP endpoint at `url`. Fails with `ServerUnreachable` when the server does
-    /// not answer the handshake within `config.connect_timeout`.
+    /// not answer the handshake within `config.connect_timeout`. The HTTP client carries its own
+    /// connect and read deadlines too, so a stalled socket cannot outlive the command.
     pub async fn open(url: &str, config: NarrateConfig) -> Result<Self, Error> {
         let unreachable = |reason: String| Error::ServerUnreachable { url: url.to_owned(), reason };
+        let http = reqwest::Client::builder()
+            .connect_timeout(config.connect_timeout)
+            .read_timeout(config.request_timeout + TRANSPORT_BACKSTOP)
+            .build()
+            .map_err(|e| unreachable(e.to_string()))?;
+        let transport =
+            StreamableHttpClientTransport::with_client(http, StreamableHttpClientTransportConfig::with_uri(url));
         let info = ClientConfig::new(
             ClientCapabilities::default(),
             Implementation::new(CLIENT_NAME, env!("CARGO_PKG_VERSION")),
         );
-        let transport = StreamableHttpClientTransport::from_uri(url.to_owned());
         let client = tokio::time::timeout(config.connect_timeout, info.serve(transport))
             .await
             .map_err(|_| unreachable(format!("no answer within {:?}", config.connect_timeout)))?
@@ -236,10 +171,10 @@ impl Connection {
         Ok(Self { client, config })
     }
 
-    /// Ends the session.
+    /// Ends the session, waiting at most `config.close_timeout` for the server to hear it.
     pub async fn close(mut self) {
-        // The command has its answer; a failure to say goodbye changes nothing.
-        let _ = self.client.close().await;
+        // The command has its answer; a goodbye that fails or never arrives changes nothing.
+        let _ = tokio::time::timeout(self.config.close_timeout, self.client.close()).await;
     }
 
     async fn call<A: Serialize, R: DeserializeOwned>(&self, tool: &'static str, args: &A) -> Result<R, Error> {
@@ -249,7 +184,7 @@ impl Connection {
         let params = CallToolRequestParams::new(tool).with_arguments(arguments);
         let result = tokio::time::timeout(self.config.request_timeout, self.client.call_tool(params))
             .await
-            .map_err(|_| Error::ServerProtocol(format!("{tool}: no answer within {:?}", self.config.request_timeout)))?
+            .map_err(|_| Error::ServerTimeout { tool })?
             .map_err(|e| Error::ServerProtocol(format!("{tool}: {e}")))?;
         let text = result
             .content
@@ -260,84 +195,74 @@ impl Connection {
         if result.is_error == Some(true) {
             let Envelope { error } = serde_json::from_str(text)
                 .map_err(|e| Error::ServerProtocol(format!("{tool}: unreadable refusal: {e}")))?;
-            return Err(Error::Refused(format!("{}: {}", error.code, error.message)));
+            return Err(Error::ServerRefused { code: error.code, message: error.message });
         }
         serde_json::from_str(text).map_err(|e| Error::ServerProtocol(format!("{tool}: unreadable reply: {e}")))
     }
 
-    pub async fn set_layer_description(
-        &self,
-        layer: &str,
-        text: &str,
-        author: Option<&str>,
-    ) -> Result<DescriptionReply, Error> {
-        let reply: SetDescriptionReply =
-            self.call(TOOL_SET_LAYER_DESCRIPTION, &SetDescriptionCall { layer, text, author }).await?;
-        Ok(reply.description)
+    pub async fn set_layer_description(&self, args: &SetLayerDescriptionArgs) -> Result<DescriptionReply, Error> {
+        let reply: DescribeReply = self.call(TOOL_SET_LAYER_DESCRIPTION, args).await?;
+        reply
+            .description
+            .ok_or_else(|| Error::ServerProtocol(format!("{TOOL_SET_LAYER_DESCRIPTION}: the reply has no description")))
     }
 
-    pub async fn annotate(
-        &self,
-        layer: &str,
-        anchor: &Anchor,
-        kind: AnnotationKind,
-        severity: AnnotationSeverity,
-        text: &str,
-        author: Option<&str>,
-    ) -> Result<AnnotationReply, Error> {
-        self.call(
-            TOOL_ANNOTATE,
-            &AnnotateCall { layer, anchor, kind: kind.to_string(), severity: severity.to_string(), text, author },
-        )
-        .await
+    pub async fn annotate(&self, args: &AnnotateArgs) -> Result<AnnotationReply, Error> {
+        self.call(TOOL_ANNOTATE, args).await
     }
 
-    pub async fn list_annotations(&self, layer: &str, status: Option<AnnotationStatus>) -> Result<ListReply, Error> {
-        self.call(TOOL_LIST_ANNOTATIONS, &ListCall { layer, status: status.map(|status| status.to_string()) }).await
+    pub async fn list_annotations(&self, args: &ListAnnotationsArgs) -> Result<ListReply, Error> {
+        self.call(TOOL_LIST_ANNOTATIONS, args).await
     }
 
-    pub async fn set_annotation_status(
-        &self,
-        layer: &str,
-        id: &str,
-        status: AnnotationStatus,
-    ) -> Result<AnnotationReply, Error> {
-        self.call(TOOL_RESOLVE_ANNOTATION, &ResolveCall { layer, id, status: status.to_string() }).await
+    pub async fn set_annotation_status(&self, args: &ResolveAnnotationArgs) -> Result<AnnotationReply, Error> {
+        self.call(TOOL_RESOLVE_ANNOTATION, args).await
     }
 }
 
-/// Runs a narration command against the server it names; the caller has checked that `command`
-/// is one. Returns the exit code: 0 on success.
-pub fn run(command: &Command, out: &mut dyn Write, stdin: &mut dyn Read) -> Result<u8, Error> {
-    let config = NarrateConfig::default();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(Error::Runtime)?;
-    runtime.block_on(dispatch(command, out, stdin, config))
-}
-
-async fn dispatch(
-    command: &Command,
+/// Runs a narration command against the server it names. Returns the exit code: 0 on success.
+pub fn run(
+    command: NarrationCommand<'_>,
     out: &mut dyn Write,
     stdin: &mut dyn Read,
-    config: NarrateConfig,
+    stdin_is_terminal: bool,
 ) -> Result<u8, Error> {
-    match command {
-        Command::Describe(args) => describe(args, out, stdin, config).await,
-        Command::Annotate(args) => annotate(args, out, stdin, config).await,
-        Command::Annotations(args) => annotations(args, out, config).await,
-        Command::Annotation { command } => set_status(command, out, config).await,
-        _ => Err(Error::InvalidConfig("not a narration command".into())),
+    let config = NarrateConfig::default();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(Error::Runtime)?;
+    let text = TextInput { stdin, is_terminal: stdin_is_terminal, max_bytes: config.max_text_bytes };
+    runtime.block_on(async {
+        match command {
+            NarrationCommand::Describe(args) => describe(args, out, text, config).await,
+            NarrationCommand::Annotate(args) => annotate(args, out, text, config).await,
+            NarrationCommand::Annotations(args) => annotations(args, out, config).await,
+            NarrationCommand::Annotation(command) => set_status(command, out, config).await,
+        }
+    })
+}
+
+/// Where a command may read its text from, and how much of it.
+struct TextInput<'a> {
+    stdin: &'a mut dyn Read,
+    is_terminal: bool,
+    max_bytes: u64,
+}
+
+impl TextInput<'_> {
+    fn read(self, source: &TextSource) -> Result<String, Error> {
+        read_text(source, self.stdin, self.is_terminal, self.max_bytes)
     }
 }
 
 async fn describe(
     args: &DescribeArgs,
     out: &mut dyn Write,
-    stdin: &mut dyn Read,
+    text: TextInput<'_>,
     config: NarrateConfig,
 ) -> Result<u8, Error> {
-    let text = read_text(&args.text.source(), stdin, config.max_text_bytes)?;
+    let text = text.read(&args.text.source())?;
+    let call = SetLayerDescriptionArgs { layer: Some(args.layer.clone()), text, author: args.author.clone() };
     let connection = Connection::open(&args.server.server, config).await?;
-    let outcome = connection.set_layer_description(&args.layer, &text, args.author.as_deref()).await;
+    let outcome = connection.set_layer_description(&call).await;
     connection.close().await;
     outcome?;
     print_text(out, &format!("described {}\n", sanitize(&args.layer)))?;
@@ -345,23 +270,31 @@ async fn describe(
 }
 
 async fn annotate(
-    args: &AnnotateArgs,
+    args: &AnnotateOptions,
     out: &mut dyn Write,
-    stdin: &mut dyn Read,
+    text: TextInput<'_>,
     config: NarrateConfig,
 ) -> Result<u8, Error> {
-    let text = read_text(&args.text.source(), stdin, config.max_text_bytes)?;
+    let text = text.read(&args.text.source())?;
+    let call = AnnotateArgs {
+        layer: Some(args.layer.clone()),
+        anchor: args.anchor(),
+        kind: args.kind.into(),
+        severity: args.severity.into(),
+        text,
+        author: args.author.clone(),
+    };
     let connection = Connection::open(&args.server.server, config).await?;
-    let outcome =
-        connection.annotate(&args.layer, &args.anchor(), args.kind, args.severity, &text, args.author.as_deref()).await;
+    let outcome = connection.annotate(&call).await;
     connection.close().await;
-    print_text(out, &format!("{}\n", sanitize(&outcome?.id)))?;
+    print_text(out, &format!("{}\n", sanitize(outcome?.id.as_str())))?;
     Ok(EXIT_OK)
 }
 
 async fn annotations(args: &AnnotationsArgs, out: &mut dyn Write, config: NarrateConfig) -> Result<u8, Error> {
+    let call = ListAnnotationsArgs { layer: Some(args.layer.clone()), status: args.status.filter().map(Into::into) };
     let connection = Connection::open(&args.server.server, config).await?;
-    let outcome = connection.list_annotations(&args.layer, args.status.filter()).await;
+    let outcome = connection.list_annotations(&call).await;
     connection.close().await;
     let reply = outcome?;
     if args.json {
@@ -372,22 +305,41 @@ async fn annotations(args: &AnnotationsArgs, out: &mut dyn Write, config: Narrat
     Ok(EXIT_OK)
 }
 
-async fn set_status(command: &AnnotationCommand, out: &mut dyn Write, config: NarrateConfig) -> Result<u8, Error> {
+async fn set_status(
+    command: &crate::cli::AnnotationCommand,
+    out: &mut dyn Write,
+    config: NarrateConfig,
+) -> Result<u8, Error> {
     let (target, status) = command.target();
+    let call = ResolveAnnotationArgs {
+        layer: Some(target.layer.clone()),
+        id: target.id.clone(),
+        status: status.into(),
+        author: target.author.clone(),
+    };
     let connection = Connection::open(&target.server.server, config).await?;
-    let outcome = connection.set_annotation_status(&target.layer, &target.id, status).await;
+    let outcome = connection.set_annotation_status(&call).await;
     connection.close().await;
     let annotation = outcome?;
-    print_text(out, &format!("{} {}\n", sanitize(&annotation.id), status_label(&annotation)))?;
+    print_text(out, &format!("{} {}\n", sanitize(annotation.id.as_str()), status_label(&annotation)))?;
     Ok(EXIT_OK)
 }
 
 /// The status as a person reads it: "resolved by ann" once someone changed it.
 fn status_label(annotation: &AnnotationReply) -> String {
-    match annotation.status_by.as_deref().filter(|_| annotation.status != "open") {
-        Some(by) => format!("{} by {}", sanitize(&annotation.status), sanitize(by)),
-        None => sanitize(&annotation.status),
+    match annotation.status_by.as_deref().filter(|_| annotation.status != StatusWord::Open) {
+        Some(by) => format!("{} by {}", annotation.status, sanitize(by)),
+        None => annotation.status.to_string(),
     }
+}
+
+/// Columns of a listing row that are padded to the widest cell; the annotation's text is the last
+/// column and runs on.
+const ALIGNED_COLUMNS: usize = 6;
+
+struct ListingRow {
+    aligned: [String; ALIGNED_COLUMNS],
+    text: String,
 }
 
 /// The human view of a listing: the description, then one line per annotation.
@@ -403,37 +355,40 @@ pub fn render_listing(reply: &ListReply) -> String {
         }
         None => text.push_str("no description\n"),
     }
-    let rows: Vec<[String; 7]> = reply
+    let rows: Vec<ListingRow> = reply
         .annotations
         .iter()
-        .map(|a| {
-            [
-                sanitize(&a.id),
+        .map(|a| ListingRow {
+            aligned: [
+                sanitize(a.id.as_str()),
                 status_label(a),
-                sanitize(&a.severity),
-                sanitize(&a.kind),
+                a.severity.to_string(),
+                a.kind.to_string(),
                 sanitize(&a.anchor.to_string()),
                 if a.orphaned == Some(true) { "orphaned".to_owned() } else { String::new() },
-                sanitize(a.text.lines().next().unwrap_or_default()),
-            ]
+            ],
+            text: sanitize(a.text.lines().next().unwrap_or_default()),
         })
         .collect();
-    let mut widths = [0usize; 6];
+    let mut widths = [0usize; ALIGNED_COLUMNS];
     for row in &rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
+        for (width, cell) in widths.iter_mut().zip(&row.aligned) {
             *width = (*width).max(cell.chars().count());
         }
     }
     for row in &rows {
         let cells: Vec<String> =
-            row.iter().take(6).zip(widths).map(|(cell, width)| format!("{cell:<width$}")).collect();
-        text.push_str(&format!("{} {}\n", cells.join(" "), row[6]));
+            row.aligned.iter().zip(widths).map(|(cell, width)| format!("{cell:<width$}")).collect();
+        text.push_str(&format!("{} {}\n", cells.join(" "), row.text));
     }
     text
 }
 
 #[cfg(test)]
 mod tests {
+    use canvas_core::Id;
+    use canvas_mcp::{AnchorWire, KindWord, SeverityWord};
+
     use super::*;
 
     #[test]
@@ -493,18 +448,43 @@ mod tests {
             (TextSource::File(dir.path().join("missing")), "", None),
         ];
         for (source, stdin, want) in cases {
-            let got = read_text(&source, &mut stdin.as_bytes(), 64).ok();
+            let got = read_text(&source, &mut stdin.as_bytes(), false, 64).ok();
             assert_eq!(got.as_deref(), want, "{source:?}");
         }
     }
 
+    #[test]
+    fn test_read_text_refuses_a_terminal_for_stdin_only() {
+        let refused = read_text(&TextSource::Stdin, &mut "typed".as_bytes(), true, 64);
+        assert!(matches!(&refused, Err(Error::Usage(message)) if message == "pass --text, --file, or pipe the text"));
+        assert_eq!(refused.expect_err("usage").exit_code(), 2);
+        let inline = read_text(&TextSource::Inline("hi".into()), &mut "".as_bytes(), true, 64);
+        assert_eq!(inline.ok().as_deref(), Some("hi"), "a terminal does not matter when the text is given");
+    }
+
+    #[test]
+    fn test_error_server_refused_prints_sanitized_and_exits_one() {
+        let error = Error::ServerRefused { code: "unknown_layer".into(), message: "no \u{1b}[31mlayer".into() };
+        assert_eq!(error.to_string(), "canvas server refused it: unknown_layer: no \u{FFFD}[31mlayer");
+        assert_eq!(error.exit_code(), 1);
+    }
+
+    #[test]
+    fn test_error_server_timeout_says_the_change_may_have_landed() {
+        let error = Error::ServerTimeout { tool: TOOL_ANNOTATE };
+        let message = error.to_string();
+        assert!(message.contains("annotate") && message.contains("may already be applied"), "{message}");
+        assert!(message.contains("canvas annotations"), "{message}");
+        assert_eq!(error.exit_code(), 2);
+    }
+
     fn reply(orphaned: Option<bool>, stale: bool) -> ListReply {
-        let annotation = |id: &str, anchor: Anchor, text: &str| AnnotationReply {
-            id: id.into(),
+        let annotation = |id: &str, anchor: AnchorWire, text: &str| AnnotationReply {
+            id: Id::new(id).expect("id"),
             anchor,
-            kind: "risk".into(),
-            severity: "must".into(),
-            status: "open".into(),
+            kind: KindWord::Risk,
+            severity: SeverityWord::Must,
+            status: StatusWord::Open,
             status_by: None,
             text: text.into(),
             author: "ann".into(),
@@ -512,8 +492,8 @@ mod tests {
             updated_at: 1,
             orphaned,
         };
-        let mut closed = annotation("a22", Anchor::Layer, "whole");
-        closed.status = "resolved".into();
+        let mut closed = annotation("a22", AnchorWire::Layer, "whole");
+        closed.status = StatusWord::Resolved;
         closed.status_by = Some("bob\u{1b}".into());
         ListReply {
             layer: "feat/x".into(),
@@ -523,7 +503,10 @@ mod tests {
                 updated_at: 1,
                 stale,
             }),
-            annotations: vec![annotation("a1", Anchor::Node { id: "api".into() }, "first\u{1b}[31m\nsecond"), closed],
+            annotations: vec![
+                annotation("a1", AnchorWire::Node { id: "api".into() }, "first\u{1b}[31m\nsecond"),
+                closed,
+            ],
         }
     }
 
@@ -537,5 +520,75 @@ mod tests {
         assert!(!text.contains("second"), "{text}");
         let fresh = render_listing(&reply(Some(false), false));
         assert!(!fresh.contains("stale") && !fresh.contains("orphaned"), "{fresh}");
+    }
+
+    /// A server that completes the MCP handshake and then never answers a tool call, so the call
+    /// deadline is the only thing that ends the command.
+    async fn serve_handshake_then_stall() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}/mcp", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut head = vec![0u8; 16 * 1024];
+                let read = socket.read(&mut head).await.expect("read request");
+                let request = String::from_utf8_lossy(&head[..read]).into_owned();
+                let body: Value = request
+                    .split_once("\r\n\r\n")
+                    .and_then(|(_, body)| serde_json::from_str(body).ok())
+                    .unwrap_or(Value::Null);
+                let answer = match body["method"].as_str() {
+                    Some("initialize") => {
+                        let result = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": body["id"],
+                            "result": {
+                                "protocolVersion": body["params"]["protocolVersion"],
+                                "capabilities": {},
+                                "serverInfo": {"name": "stall", "version": "0"},
+                            },
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nmcp-session-id: s\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{result}",
+                            result.len()
+                        )
+                    }
+                    Some("tools/call") => {
+                        held.push(socket);
+                        continue;
+                    }
+                    Some(_) => "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned(),
+                    None => {
+                        "HTTP/1.1 405 Method Not Allowed\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned()
+                    }
+                };
+                socket.write_all(answer.as_bytes()).await.expect("answer");
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn test_connection_call_that_is_never_answered_times_out_naming_the_tool() {
+        let url = serve_handshake_then_stall().await;
+        let config = NarrateConfig { request_timeout: Duration::from_millis(300), ..NarrateConfig::default() };
+        let connection = Connection::open(&url, config).await.expect("handshake");
+        let call = ListAnnotationsArgs { layer: Some("l".into()), status: None };
+        let outcome = connection.list_annotations(&call).await;
+        connection.close().await;
+        assert!(matches!(outcome, Err(Error::ServerTimeout { tool }) if tool == TOOL_LIST_ANNOTATIONS), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn test_connection_open_to_a_server_that_never_answers_is_unreachable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}/mcp", listener.local_addr().expect("addr"));
+        let config = NarrateConfig { connect_timeout: Duration::from_millis(200), ..NarrateConfig::default() };
+        let outcome = Connection::open(&url, config).await;
+        assert!(matches!(outcome, Err(Error::ServerUnreachable { .. })), "{:?}", outcome.err());
+        drop(listener);
     }
 }

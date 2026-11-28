@@ -1,7 +1,8 @@
 use canvas_app::{AnnotationKind, AnnotationSeverity, AnnotationStatus};
 use canvas_cli::Cli;
 use canvas_cli::cli::{AnnotationCommand, Command, StatusFilter};
-use canvas_cli::narrate::{Anchor, DEFAULT_SERVER_URL, TextSource};
+use canvas_cli::narrate::{DEFAULT_SERVER_URL, TextSource};
+use canvas_mcp::AnchorWire as Anchor;
 use clap::Parser;
 
 fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
@@ -93,6 +94,7 @@ fn test_annotation_status_subcommands() {
         };
         let (target, got) = command.target();
         assert_eq!((target.layer.as_str(), target.id.as_str(), got), ("l", "id1", status), "{word}");
+        assert_eq!(target.author, None, "{word}");
         assert!(matches!(
             command,
             AnnotationCommand::Resolve(_) | AnnotationCommand::Dismiss(_) | AnnotationCommand::Reopen(_)
@@ -116,5 +118,17 @@ fn test_server_option() {
             _ => None,
         });
         assert_eq!(got.as_deref(), want, "{args:?}");
+    }
+}
+
+#[test]
+fn test_annotation_status_subcommands_take_an_author() {
+    for word in ["resolve", "dismiss", "reopen"] {
+        let Command::Annotation { command } =
+            parse(&["annotation", word, "l", "id1", "--author", "ann"]).expect("parses").command
+        else {
+            panic!("not annotation");
+        };
+        assert_eq!(command.target().0.author.as_deref(), Some("ann"), "{word}");
     }
 }

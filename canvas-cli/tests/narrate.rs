@@ -133,7 +133,7 @@ fn canvas(args: &[&str], stdin: Option<&str>) -> Run {
 }
 
 #[test]
-fn test_describe_annotate_list_and_resolve_end_to_end() {
+fn test_narrate_describe_annotate_list_and_resolve_end_to_end() {
     let server = Server::start();
     let url = server.url();
     let with_server = |args: &[&str]| -> Vec<String> {
@@ -176,12 +176,15 @@ fn test_describe_annotate_list_and_resolve_end_to_end() {
     let all = run(&["annotations", LAYER, "--status", "all", "--json"], None);
     assert_eq!(serde_json::from_str::<Value>(&all.stdout).expect("json")["annotations"][0]["status"], "resolved");
 
-    let reopened = run(&["annotation", "reopen", LAYER, &id], None);
+    let reopened = run(&["annotation", "reopen", LAYER, &id, "--author", "bob"], None);
     assert_eq!(reopened.code, 0, "{}", reopened.stderr);
+    assert!(reopened.stdout.contains("open"), "{}", reopened.stdout);
+    let closed = run(&["annotation", "dismiss", LAYER, &id, "--author", "bob"], None);
+    assert!(closed.stdout.contains("dismissed by bob"), "{}", closed.stdout);
 }
 
 #[test]
-fn test_refusals_exit_one_and_usage_problems_exit_two() {
+fn test_narrate_refusals_exit_one_and_usage_problems_exit_two() {
     let server = Server::start();
     let url = server.url();
     let cases: [(Vec<&str>, Option<&str>, i32, &str); 6] = [
@@ -209,7 +212,7 @@ fn test_refusals_exit_one_and_usage_problems_exit_two() {
 }
 
 #[test]
-fn test_connection_refused_exits_two() {
+fn test_narrate_connection_refused_exits_two() {
     let port = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
     let url = format!("http://127.0.0.1:{port}/mcp");
     let run = canvas(&["annotations", LAYER, "--server", &url], None);

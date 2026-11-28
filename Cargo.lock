@@ -258,6 +258,7 @@ dependencies = [
  "canvas-server",
  "clap",
  "globset",
+ "reqwest 0.13.5",
  "rmcp",
  "serde",
  "serde_json",

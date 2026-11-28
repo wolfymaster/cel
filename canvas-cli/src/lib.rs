@@ -25,7 +25,7 @@ pub mod scan;
 pub mod serve;
 pub mod sync;
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 
 use canvas_app::{BranchName, Services, StoreEnv, StoreSpec};
@@ -68,10 +68,10 @@ pub fn run(
     if let Command::Schema(args) = &cli.command {
         return schema(args.kind, out);
     }
-    if let Command::Describe(_) | Command::Annotate(_) | Command::Annotations(_) | Command::Annotation { .. } =
-        &cli.command
-    {
-        return narrate::run(&cli.command, out, &mut std::io::stdin().lock());
+    if let Some(command) = cli.command.narration() {
+        let stdin = std::io::stdin();
+        let is_terminal = stdin.is_terminal();
+        return narrate::run(command, out, &mut stdin.lock(), is_terminal);
     }
     let store: Option<StoreSpec> = cli.store.as_deref().map(str::parse).transpose()?;
     if let Command::Backend { command } = &cli.command {
