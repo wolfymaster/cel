@@ -3,7 +3,6 @@ use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use crate::error::Error;
 use crate::schema::Id;
@@ -87,23 +86,6 @@ pub struct Statechart {
     pub root: State,
 }
 
-/// Why a state is structurally wrong.
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum StateFault {
-    #[error("a {0} state cannot have child states")]
-    ChildrenOnLeaf(StateKind),
-    #[error("a {0} state needs at least one child state")]
-    NoChildren(StateKind),
-    #[error("a compound state needs an initial child")]
-    MissingInitial,
-    #[error("only a compound state has an initial child")]
-    UnexpectedInitial,
-    #[error("initial {0} is not a direct child")]
-    InitialNotChild(Id),
-    #[error("a final state cannot have transitions")]
-    FinalWithTransitions,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlatState {
     pub id: Id,
@@ -151,27 +133,27 @@ impl Statechart {
 }
 
 fn flatten(state: &State, parent: Option<&Id>, flat: &mut Canonical) -> Result<(), Error> {
-    let fault = |fault: StateFault| Error::InvalidState { state: state.id.clone(), fault };
+    let id = || state.id.clone();
     let has_children = !state.states.is_empty();
     match state.kind {
         StateKind::Atomic | StateKind::Final if has_children => {
-            return Err(fault(StateFault::ChildrenOnLeaf(state.kind)));
+            return Err(Error::StateChildrenOnLeaf { state: id(), kind: state.kind });
         }
         StateKind::Compound | StateKind::Parallel if !has_children => {
-            return Err(fault(StateFault::NoChildren(state.kind)));
+            return Err(Error::StateWithoutChildren { state: id(), kind: state.kind });
         }
         _ => {}
     }
     if state.kind == StateKind::Final && !state.transitions.is_empty() {
-        return Err(fault(StateFault::FinalWithTransitions));
+        return Err(Error::StateFinalWithTransitions { state: id() });
     }
     match (&state.initial, state.kind) {
-        (None, StateKind::Compound) => return Err(fault(StateFault::MissingInitial)),
+        (None, StateKind::Compound) => return Err(Error::StateMissingInitial { state: id() }),
         (Some(_), kind) if kind != StateKind::Compound => {
-            return Err(fault(StateFault::UnexpectedInitial));
+            return Err(Error::StateUnexpectedInitial { state: id() });
         }
         (Some(initial), _) if !state.states.iter().any(|child| &child.id == initial) => {
-            return Err(fault(StateFault::InitialNotChild(initial.clone())));
+            return Err(Error::StateInitialNotChild { state: id(), initial: initial.clone() });
         }
         _ => {}
     }

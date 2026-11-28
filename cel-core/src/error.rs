@@ -4,7 +4,7 @@ use crate::lifecycle::{Guard, LifecycleEvent, LifecycleState};
 use crate::manifest::VocabularyList;
 use crate::rules::RuleName;
 use crate::schema::{Id, Issue, Ref, STATECHART_KIND};
-use crate::statechart::StateFault;
+use crate::statechart::StateKind;
 
 /// Every way the core can refuse input. One enum for the crate, so callers match in one place.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -115,8 +115,18 @@ pub enum Error {
     DuplicateTransitionId(Id),
     #[error("transition {transition} targets unknown state {target}")]
     UnknownTarget { transition: Id, target: Id },
-    #[error("state {state}: {fault}")]
-    InvalidState { state: Id, fault: StateFault },
+    #[error("state {state}: a {kind} state cannot have child states")]
+    StateChildrenOnLeaf { state: Id, kind: StateKind },
+    #[error("state {state}: a {kind} state needs at least one child state")]
+    StateWithoutChildren { state: Id, kind: StateKind },
+    #[error("state {state}: a compound state needs an initial child")]
+    StateMissingInitial { state: Id },
+    #[error("state {state}: only a compound state has an initial child")]
+    StateUnexpectedInitial { state: Id },
+    #[error("state {state}: initial {initial} is not a direct child")]
+    StateInitialNotChild { state: Id, initial: Id },
+    #[error("state {state}: a final state cannot have transitions")]
+    StateFinalWithTransitions { state: Id },
     #[error("unknown lifecycle state {0:?}")]
     UnknownState(String),
     #[error("unknown lifecycle event {0:?}")]

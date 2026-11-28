@@ -63,7 +63,12 @@ fn core_code(error: &CoreError) -> &'static str {
         | CoreError::DiffDoesNotFit(_)
         | CoreError::InvalidModel(_)
         | CoreError::UnknownTarget { .. }
-        | CoreError::InvalidState { .. } => "invalid_model",
+        | CoreError::StateChildrenOnLeaf { .. }
+        | CoreError::StateWithoutChildren { .. }
+        | CoreError::StateMissingInitial { .. }
+        | CoreError::StateUnexpectedInitial { .. }
+        | CoreError::StateInitialNotChild { .. }
+        | CoreError::StateFinalWithTransitions { .. } => "invalid_model",
         CoreError::InvalidOp(_) => "invalid_op",
         CoreError::InvalidTransition { .. } => "invalid_transition",
         CoreError::GuardFailed { .. } => "guard_failed",
