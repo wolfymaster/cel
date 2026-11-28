@@ -266,6 +266,34 @@ fn test_curate_update_keeps_ids_and_rewrites_only_changed_files() {
     assert_eq!((summary.nodes.added, summary.nodes.modified, summary.edges.added), (1, 1, 1));
 }
 
+/// A rule that no `calls` edge may leave the Web App node.
+const NO_CALLS_FROM_WEB_APP: &str = r#"{
+  "engine": "predicate",
+  "format": 1,
+  "message": "the web app calls nothing",
+  "name": "web-app-calls-nothing",
+  "severity": "must",
+  "spec": {"kind": "edge-filter", "when": [{"edge_kind": "calls", "src_under": "web-web-app"}]}
+}
+"#;
+
+#[test]
+fn test_curate_update_runs_the_architecture_rules() {
+    let repo = web_repo();
+    let first =
+        answer(&[add_node("t1", "Web App", "service", None, json!([{"path": "web/src/index.ts", "symbol": "run"}]))]);
+    let (written, _) = run(&repo, vec![first], &options(false, false, 1));
+    assert_eq!(written.units[0].status, UnitStatus::Written, "{:?}", written.units[0].errors);
+    repo.write(".cel/rules/web-app-calls-nothing.json", NO_CALLS_FROM_WEB_APP);
+    repo.commit("curated, with a rule");
+    let breaking = answer(&[add_node("t9", "Router", "module", None, json!([])), add_edge("e9", "web-web-app", "t9")]);
+    let (report, _) = run(&repo, vec![breaking], &options(true, false, 1));
+    let unit = &report.units[0];
+    assert_eq!(unit.status, UnitStatus::Failed);
+    assert!(unit.errors.iter().any(|e| e.contains("must[web-app-calls-nothing]")), "{:?}", unit.errors);
+    assert_eq!(node_files(&repo), ["web-web-app.json"], "nothing is written");
+}
+
 #[test]
 fn test_curate_dry_run_writes_nothing_and_reports_ops_and_gaps() {
     let repo = web_repo();

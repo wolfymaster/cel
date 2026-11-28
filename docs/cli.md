@@ -18,8 +18,9 @@ usage or environment error.
   files, and the module graph of every language the extractor reads).
 - `plan`: splits the repository into curation units, stored in `<git-dir>/cel/plan.json`.
 - `curate [UNIT | --all] [--update] [--dry-run] [--json]`: asks the configured agent for ops per
-  unit, assigns ids, validates against the manifest and conventions, feeds errors back for a
-  bounded number of attempts and writes only validated results. A unit already in the model needs
+  unit, assigns ids, validates against the manifest, the conventions and the rules in
+  `.cel/rules/` (a new `must` violation is an error, a new `should` one a warning), feeds errors
+  back for a bounded number of attempts and writes only validated results. A unit already in the model needs
   `--update`; `--all` reports such units as failed and exits 1.
 - `invariants import FILE`: the same loop for the rules written in a document such as AGENTS.md or
   CONTRIBUTING.md, recorded as invariant nodes.

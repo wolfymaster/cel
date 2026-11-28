@@ -5,8 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cel_core::{
-    ChangeKind, Edge, Id, IdRules, Manifest, Model, Node, Op, PROP_SOURCE, Ref, Severity, apply_ops, diff, slug_id,
+    ChangeKind, Edge, Id, IdRules, Layer, Manifest, Model, Node, Op, PROP_SOURCE, Ref, RuleDef, RuleName, RuleSeverity,
+    Severity, apply_ops, diff, slug_id,
 };
+use cel_rules::{EngineRegistry, RuleSet, merge_checked};
 use serde::Serialize;
 
 use crate::agent::AgentRunner;
@@ -15,6 +17,7 @@ use crate::error::Error;
 use crate::prompt::{MAX_SHOWN_ERRORS, Retry, capped_lines};
 use crate::repo::Repo;
 use crate::report::Reporter;
+use crate::rules::render_violation;
 
 /// Default number of times the agent may answer before a unit is given up on.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
@@ -47,6 +50,8 @@ pub struct Context<'a> {
     pub repo: &'a Repo,
     pub manifest: &'a Manifest,
     pub guide: &'a str,
+    /// The architecture rules of `.cel/rules/`, which every accepted change must keep.
+    pub rules: &'a BTreeMap<RuleName, RuleDef>,
     pub config: &'a CurateConfig,
 }
 
@@ -477,6 +482,28 @@ fn model_issues(
     Ok((errors, warnings))
 }
 
+/// The architecture rule violations `next` has and `base` does not, matched as a merge matches
+/// them: a `must` is an error, a `should` a warning.
+fn rule_issues(
+    ctx: &Context<'_>,
+    task: &dyn Task,
+    base: &Model,
+    next: &Model,
+) -> Result<(Vec<String>, Vec<String>), Error> {
+    let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+    let registry = EngineRegistry::with_defaults()?;
+    let rule_set = RuleSet::new(ctx.rules, ctx.manifest.conventions(), &registry);
+    let layer = Layer { name: task.label(), changes: diff(base, next) };
+    for violation in merge_checked(base, &[layer], &rule_set)?.new_violations {
+        let line = format!("rule {}", render_violation(&violation).trim_end());
+        match violation.severity {
+            RuleSeverity::Must => errors.push(line),
+            RuleSeverity::Should => warnings.push(line),
+        }
+    }
+    Ok((errors, warnings))
+}
+
 fn counts(base: &Model, next: &Model) -> (Counts, Counts) {
     let (mut nodes, mut edges) = (Counts::default(), Counts::default());
     for (reference, change) in diff(base, next) {
@@ -523,8 +550,11 @@ fn judge(
             return Ok(Err(errors));
         }
     };
-    let (model_errors, warnings) = model_issues(ctx, task, &prefix, base, &next, reporter)?;
+    let (model_errors, mut warnings) = model_issues(ctx, task, &prefix, base, &next, reporter)?;
     errors.extend(model_errors);
+    let (rule_errors, rule_warnings) = rule_issues(ctx, task, base, &next)?;
+    errors.extend(rule_errors);
+    warnings.extend(rule_warnings);
     errors.extend(task.validate(ctx, base, &next, &ops));
     let mut seen = BTreeSet::new();
     errors.retain(|e| seen.insert(e.clone()));
