@@ -670,6 +670,22 @@ pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>)
     })
 }
 
+/// Writes `record` (and its spec, when it has one) as a commit on top of `parents`: one for an
+/// ordinary write, two for the merge of diverged records. Dated by the record's `updated_at`, so
+/// the same record and parents always give the same commit.
+pub(super) fn write_record_commit(repo: &GitRepo, record: &LayerRecord, parents: &[&str]) -> Result<String, Error> {
+    let record_blob = repo.write_blob(record_to_json(record)?.as_bytes())?;
+    let mut files = vec![(RECORD_FILE, record_blob)];
+    if let Some(spec) = &record.spec {
+        files.push((SPEC_FILE, repo.write_blob(spec.as_bytes())?));
+    }
+    let files: Vec<(&str, TreeKind, &str)> =
+        files.iter().map(|(file, blob)| (*file, TreeKind::Blob, blob.as_str())).collect();
+    let tree = repo.write_tree(&files)?;
+    let message = format!("layer {}: version {}", record.name, record.version);
+    repo.write_commit(&tree, parents, record.updated_at, &message)
+}
+
 /// A `LayerStore` that keeps each layer as a commit in the repository, so layer state survives a
 /// restart and can be shared by pushing the hidden refs (a store with a remote pushes them along with its models).
 ///
@@ -861,16 +877,7 @@ impl GitLayerStore {
     }
 
     fn write_commit(&self, record: &LayerRecord, parent: Option<&str>) -> Result<String, Error> {
-        let record_blob = self.repo.write_blob(record_to_json(record)?.as_bytes())?;
-        let mut files = vec![(RECORD_FILE, record_blob)];
-        if let Some(spec) = &record.spec {
-            files.push((SPEC_FILE, self.repo.write_blob(spec.as_bytes())?));
-        }
-        let files: Vec<(&str, TreeKind, &str)> =
-            files.iter().map(|(file, blob)| (*file, TreeKind::Blob, blob.as_str())).collect();
-        let tree = self.repo.write_tree(&files)?;
-        let message = format!("layer {}: version {}", record.name, record.version);
-        self.repo.write_commit(&tree, parent.as_slice(), record.updated_at, &message)
+        write_record_commit(&self.repo, record, parent.as_slice())
     }
 
     /// Whether `kind`'s local ref of `name` is what keeps a fetched copy of it removed: only
