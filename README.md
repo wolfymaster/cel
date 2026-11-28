@@ -31,7 +31,7 @@ here is exactly that.
           |                                       |                       |
      extract + curate                      MCP (/mcp or stdio)      browser (/)
           v                                       v                       v
-   .cel/ model of main  <-- base --+--  cel-server: base + layers --> SVG page, SSE patches
+   .cel/ model of master <-- base --+--  cel-server: base + layers --> SVG page, SSE patches
    .cel/ model of feat/x --layer---+         rules, narration
    .cel/ in a worktree  --layer---+
 ```
@@ -89,7 +89,7 @@ You need:
 Install the latest release (Linux x86_64) with the installer:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wolfymaster/cel/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/wolfymaster/cel/master/install.sh | sh
 ```
 
 It checks the download against its sha256 and puts `cel`, `cel-server` and `cel-mcp` in
@@ -274,7 +274,7 @@ header must be loopback, the specific address the server is bound to, or a value
 ```
 
 ```json
-{"mcpServers": {"cel": {"command": "cel-mcp", "args": ["--base", "/path/to/repo@main"]}}}
+{"mcpServers": {"cel": {"command": "cel-mcp", "args": ["--base", "/path/to/repo@master"]}}}
 ```
 
 Each session has an active layer, set by `create_layer` or `select_layer`. The tool list follows
@@ -309,7 +309,7 @@ narration work on them. The arguments, result shapes, every error code and a cur
 For an agent working on a project that uses cel, and for the person wiring it up.
 
 **What it needs.** The `cel` binary on the `PATH`, `git`, and either a running server
-(`cel serve --include-worktrees` in the main checkout) with the agent connected to its `/mcp`, or
+(`cel serve --include-worktrees` in the primary checkout) with the agent connected to its `/mcp`, or
 `cel-mcp` over stdio. The HTTP route is better when a person reviews: the agent's layers,
 descriptions and annotations show on their page as they happen.
 
@@ -388,7 +388,7 @@ must be on the `PATH`.
 cel describes itself in `.cel/`. To work on it, `scripts/new-task feat/my-change` makes the branch
 and a worktree beside the repository (`$CEL_WORKTREES`, default `wt/<repo folder>`); keep the model
 in step with the change and make `cel check --ci --rules` pass on the branch;
-`cel-server --repo . --default-branch main --include-worktrees` shows the branch as a live layer.
+`cel-server --repo . --default-branch master --include-worktrees` shows the branch as a live layer.
 
 ## Crates
 
@@ -442,7 +442,11 @@ cel is early and unreleased; formats carry version numbers but may still change.
 
 ## Releases
 
-A release is cut by pushing a `vX.Y.Z` tag that matches the version in `[workspace.package]` in
-`Cargo.toml`. The release workflow builds Linux x86_64 binaries, checks them, and publishes
-`cel-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` with its `.sha256` and a `SHA256SUMS` file. Running
-the workflow by hand builds without publishing.
+Releases are automatic. Every push to `master` runs semantic-release over the conventional commit
+subjects since the last tag: `feat` makes a minor release, `fix` and `perf` a patch, and a
+breaking change is also a minor while cel is below 1.0. It tags `vX.Y.Z`, commits the bumped
+version in `Cargo.toml` and `Cargo.lock`, and creates the GitHub release. The workflow then
+builds Linux x86_64 binaries, checks them, and attaches
+`cel-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` with its `.sha256` and a `SHA256SUMS` file. Pushes
+with nothing releasable (docs, tests, chores) release nothing. Running the workflow by hand
+reports the next version and builds without releasing.

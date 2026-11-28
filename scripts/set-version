@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Sets the workspace version in Cargo.toml and refreshes Cargo.lock to match.
+# usage: scripts/set-version <version>   (without the leading v, e.g. 0.2.0)
+set -euo pipefail
+
+if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "usage: $0 <major.minor.patch>" >&2
+  exit 2
+fi
+
+# The first `version = ` line in the file is the one under [workspace.package].
+sed -i "0,/^version = \".*\"/s//version = \"$1\"/" Cargo.toml
+cargo update --workspace --offline
