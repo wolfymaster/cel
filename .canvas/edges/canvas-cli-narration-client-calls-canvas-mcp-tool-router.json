@@ -1,7 +1,0 @@
-{
-  "from": "canvas-cli-narration-client",
-  "id": "canvas-cli-narration-client-calls-canvas-mcp-tool-router",
-  "kind": "calls",
-  "label": "",
-  "to": "canvas-mcp-tool-router"
-}

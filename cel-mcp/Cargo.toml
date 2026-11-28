@@ -1,0 +1,33 @@
+[package]
+name = "cel-mcp"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lib]
+name = "cel_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cel-mcp"
+path = "src/main.rs"
+
+[dependencies]
+cel-app = { path = "../cel-app" }
+cel-core = { path = "../cel-core" }
+cel-rules = { path = "../cel-rules" }
+rmcp = { version = "=3.12.0", features = ["server", "client", "transport-io", "transport-streamable-http-server", "schemars"] }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+clap = { version = "4.6.8", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -1,4 +1,4 @@
-//! The rules of `rules.bend`, written twice more over the canvas-core `Model`: as plain Rust
+//! The rules of `rules.bend`, written twice more over the cel-core `Model`: as plain Rust
 //! predicates (`predicates`) and as Datalog (`datalog`, via `crepe`). Both answer the same
 //! `Violation` list so the three implementations can be compared on one model.
 
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use canvas_core::{Model, PROP_SEVERITY};
+use cel_core::{Model, PROP_SEVERITY};
 use serde::Serialize;
 
 pub const SVC_DB: &str = "svc-db";
@@ -29,8 +29,8 @@ pub enum Error {
     #[error("reading {path}: {source}")]
     Read { path: PathBuf, source: std::io::Error },
     #[error("loading the canvas: {0}")]
-    Load(#[from] canvas_core::Error),
-    #[error("{0} has no canvas.json")]
+    Load(#[from] cel_core::Error),
+    #[error("{0} has no cel.json")]
     NoManifest(PathBuf),
     #[error("invariant {0} has no severity prop")]
     NoSeverity(String),
@@ -113,7 +113,7 @@ pub struct Violation {
     pub message: String,
 }
 
-pub fn area_of(node: &canvas_core::Node) -> Option<&str> {
+pub fn area_of(node: &cel_core::Node) -> Option<&str> {
     node.tags.iter().find_map(|t| t.strip_prefix(AREA_TAG_PREFIX))
 }
 
@@ -151,7 +151,7 @@ pub fn report(model: &Model, mut hits: Vec<Hit>) -> Result<Vec<Violation>, Error
     Ok(out)
 }
 
-/// Reads `<dir>` (a `.canvas/` directory) through the canvas-core loader.
+/// Reads `<dir>` (a `.cel/` directory) through the cel-core loader.
 pub fn load(dir: &Path) -> Result<(Model, u32), Error> {
     let mut files = BTreeMap::new();
     for sub in ["", "nodes", "edges", "machines"] {
@@ -165,24 +165,24 @@ pub fn load(dir: &Path) -> Result<(Model, u32), Error> {
             let file = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             let keep =
-                if sub.is_empty() { name == "canvas.json" || name == "guide.md" } else { name.ends_with(".json") };
+                if sub.is_empty() { name == "cel.json" || name == "guide.md" } else { name.ends_with(".json") };
             if !keep {
                 continue;
             }
             let text = std::fs::read_to_string(&file).map_err(|source| Error::Read { path: file.clone(), source })?;
-            let key = if sub.is_empty() { format!(".canvas/{name}") } else { format!(".canvas/{sub}/{name}") };
+            let key = if sub.is_empty() { format!(".cel/{name}") } else { format!(".cel/{sub}/{name}") };
             files.insert(key, text);
         }
     }
-    let loaded = canvas_core::deserialize_canvas(&files)?;
-    let manifest = loaded.canvas.manifest.ok_or_else(|| Error::NoManifest(dir.to_owned()))?;
-    Ok((loaded.canvas.model, manifest.conventions().max_children))
+    let loaded = cel_core::deserialize_cel(&files)?;
+    let manifest = loaded.cel.manifest.ok_or_else(|| Error::NoManifest(dir.to_owned()))?;
+    Ok((loaded.cel.model, manifest.conventions().max_children))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use canvas_core::{Edge, Node};
+    use cel_core::{Edge, Node};
     use serde_json::json;
 
     fn node(id: &str, kind: &str, parent: Option<&str>, area: Option<&str>) -> Node {

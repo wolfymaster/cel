@@ -1,0 +1,7 @@
+{
+  "from": "cel-app-layer-store",
+  "id": "cel-app-layer-store-depends-cel-app-layer-narration",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-app-layer-narration"
+}

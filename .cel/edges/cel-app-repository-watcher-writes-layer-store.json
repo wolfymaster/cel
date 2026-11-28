@@ -1,0 +1,7 @@
+{
+  "from": "cel-app-repository-watcher",
+  "id": "cel-app-repository-watcher-writes-layer-store",
+  "kind": "writes",
+  "label": "",
+  "to": "cel-app-layer-store"
+}

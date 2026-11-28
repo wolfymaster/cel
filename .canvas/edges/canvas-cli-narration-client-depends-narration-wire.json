@@ -1,7 +1,0 @@
-{
-  "from": "canvas-cli-narration-client",
-  "id": "canvas-cli-narration-client-depends-narration-wire",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-mcp-narration-wire"
-}

@@ -1,0 +1,7 @@
+{
+  "from": "cel-rules-rule-engine",
+  "id": "cel-rules-rule-engine-depends-cel-core-core-model",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-core-core-model"
+}

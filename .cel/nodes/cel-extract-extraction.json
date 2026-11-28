@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-extract/Cargo.toml",
+      "symbol": ""
+    },
+    {
+      "path": "cel-extract/src/lib.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Turns a codebase into model facts, keeps element ids stable across commits and reports drift between model anchors and code.",
+  "id": "cel-extract-extraction",
+  "kind": "library",
+  "name": "Extraction",
+  "parent_id": null,
+  "tags": [
+    "area:extraction",
+    "level:1"
+  ]
+}

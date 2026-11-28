@@ -1,0 +1,7 @@
+{
+  "from": "cel-e2e-end-to-end-tests",
+  "id": "cel-e2e-end-to-end-tests-depends-cel-app-application",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-app-application"
+}

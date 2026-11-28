@@ -1,7 +1,0 @@
-{
-  "from": "inv-no-panics-outside-tests-and-startup",
-  "id": "inv-no-panics-outside-tests-and-startup-constrains-canvas-mcp",
-  "kind": "constrains",
-  "label": "",
-  "to": "canvas-mcp-mcp-adapter"
-}

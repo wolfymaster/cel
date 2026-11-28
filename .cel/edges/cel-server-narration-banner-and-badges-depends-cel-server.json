@@ -1,0 +1,7 @@
+{
+  "from": "cel-server-narration-banner-and-badges",
+  "id": "cel-server-narration-banner-and-badges-depends-cel-server",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-server-page-and-sidebar"
+}

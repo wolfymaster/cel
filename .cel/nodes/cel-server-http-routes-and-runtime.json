@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-server/src/server.rs",
+      "symbol": "router"
+    },
+    {
+      "path": "cel-server/src/runtime.rs",
+      "symbol": "PreparedServer"
+    },
+    {
+      "path": "cel-server/src/config.rs",
+      "symbol": "ServerConfig"
+    },
+    {
+      "path": "cel-server/src/main.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Config, routes, the server runtime and the binary entrypoint.",
+  "id": "cel-server-http-routes-and-runtime",
+  "kind": "module",
+  "name": "HTTP routes and runtime",
+  "parent_id": "cel-server-server-and-page",
+  "tags": [
+    "area:server",
+    "level:2"
+  ]
+}

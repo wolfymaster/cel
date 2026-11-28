@@ -1,7 +1,0 @@
-{
-  "from": "inv-one-error-enum-per-crate",
-  "id": "inv-one-error-enum-per-crate-constrains-canvas-extract",
-  "kind": "constrains",
-  "label": "",
-  "to": "canvas-extract-extraction"
-}

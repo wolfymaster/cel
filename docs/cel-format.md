@@ -1,0 +1,268 @@
+# The `.cel/` format, version 1
+
+A repository describes its architecture in a `.cel/` directory: a model of nodes, edges and
+statecharts, plus a manifest that fixes the project's vocabulary and conventions, and a guide for
+whoever curates the model. Everything is text, one element per file, so diffs and merges stay
+small. `cel-core` reads and writes it (`deserialize_cel`, `serialize_cel`).
+
+## Layout
+
+```
+.cel/
+  cel.json              the manifest (format v1)
+  guide.md              the curation guide, plain Markdown
+  nodes/<id>.json       one node per file
+  edges/<id>.json       one edge per file
+  machines/<node-id>.json   the statechart of a node of kind "statechart"
+  rules/<name>.json     one architecture rule per file (optional)
+```
+
+Those are the only paths. Anything else under `.cel/` (a stray file, a symlink, a plan or
+scratch notes) is rejected with `UnexpectedPath`, so keep plans and scratch files elsewhere. The
+loader works on a map of repo-relative path to text and never touches the file system; callers
+that read a directory must refuse symlinks before building that map.
+
+## Where the files live
+
+The `.cel/` file set is the stored model wherever it is kept. The project's own `.cel/`, a
+hidden ref of its repository, a sidecar repository and a local directory all hold exactly these
+files, with these names, in canonical form, and the same loader reads every one of them: the format
+does not change with the store. A stored model is read as untrusted input, so the loader's rules
+above (only these paths, no symlinks) apply to every store, together with limits on the number of
+files, their total size and their depth.
+
+A store other than the project's own `.cel/` adds a little metadata beside the files, never
+inside them: a lineage, a serial and the project commit the model describes. In a git-held store it
+is written as trailers in the commit message of each version of the model:
+
+```
+Cel-Lineage: <32 lowercase hex digits>
+Cel-Serial: <n>
+Cel-Describes: <project commit id>
+Cel-Project: <project identity>
+```
+
+Where stores live, how they are chosen and how a shared model is pulled and pushed is in
+[stores.md](stores.md).
+
+## Canonical JSON
+
+Every JSON file is written with keys sorted, 2-space indent and one trailing newline
+(`canonical`). Loading a canonical file and writing it back is byte-identical. `guide.md` is
+stored and written back verbatim.
+
+## The manifest: `cel.json`
+
+Unknown fields are rejected everywhere. A manifest that fails any rule below never becomes a
+`Manifest` value (its fields are private; read them through `project()`, `vocabulary()`, `conventions()`, `extract()` and `format_version()`); `Manifest::from_json` returns the specific error.
+
+| Field | Type | Default | Rule |
+| --- | --- | --- | --- |
+| `format_version` | integer | required | exactly `1` (`FORMAT_VERSION_V1`) |
+| `project.name` | string | required | not empty |
+| `project.description` | string | `""` | |
+| `project.default_branch` | string | absent | when present: only `A-Z a-z 0-9 . _ / -`, no `..`, no leading `-` or `/`, no trailing `/`, no `.lock` suffix |
+| `vocabulary.node_kinds[]` | `{name, shape, description}` | `[]` | names non-empty and unique |
+| `vocabulary.node_kinds[].shape` | `box`, `rounded`, `pill`, `cylinder`, `pipe`, `hexagon` | `box` | renderer outline |
+| `vocabulary.edge_kinds[]` | `{name, description}` | `[]` | names non-empty and unique (after trimming) |
+| `vocabulary.areas[]` | `{name, color, description}` | `[]` | names non-empty, unique (after trimming), only lowercase letters, digits and `-`; color is `#rrggbb` |
+| `vocabulary.levels[]` | `{depth, name}` | `[]` | depths unique, names not empty |
+| `conventions.min_children` | integer | `3` | `1 <= min <= max` |
+| `conventions.max_children` | integer | `8` | |
+| `conventions.ids.separator` | one character | `-` | `-` or `_` |
+| `extract.languages` | strings | `[]` | |
+| `extract.include`, `extract.exclude` | glob strings | `[]` | syntax is checked by the extractor, not here |
+
+A node tagged `area:<name>` belongs to a declared area, and to at most one. A node tagged `level:<depth>` sits at a
+declared level; the depth is written in plain decimal (`level:3`, not `level:03`).
+
+## Nodes
+
+`nodes/<id>.json` holds `id`, `kind`, `name`, `parent_id`, `tags`, `contract`, `code_refs` and two
+optional fields:
+
+- `notes`: Markdown design rationale. Omitted from the file when empty.
+- `props`: string-to-string map of kind-specific attributes. Omitted when empty.
+
+Because both are omitted when empty, files written before they existed load unchanged and write
+back byte-identical. In ops, `NodePatch` carries `notes` and `props`; a present `props` replaces
+the whole map. Edges hold `id`, `from`, `to`, `kind` and `label`. A machine file holds a
+`root` state; only a node of kind `statechart` can own one.
+
+A file's id must match its name, edges need both endpoints, parents must exist and must not form a
+cycle. Ids that differ only by case are rejected because they would share a file on
+case-insensitive file systems.
+
+## Code references
+
+A node's `code_refs` anchor it in the code. Each entry is `{path, symbol}`.
+
+- `path` is repo-relative: no absolute paths and no `..`.
+- An empty `symbol` means the path alone.
+- `cel check` resolves references at `HEAD`:
+
+| `path` is | It resolves when | The symbol, when not empty |
+| --- | --- | --- |
+| a file | it is a regular blob | for a source file of a registered language (TypeScript, Go or Rust), an extracted exported symbol (when it is defined in another file of the same Go package, or in the only other module with that name, the failure names where; a file the extractor skipped is searched as text); otherwise the symbol text occurs in the file (in a Markdown file, a heading) |
+| a directory | it is a tree | an extracted symbol of a source module under it, or text that occurs in a regular file under it |
+| a glob | it matches at least one file (`*` does not cross `/`, `**` does) | not checked |
+
+Extraction is per language: TypeScript (`.ts`, `.tsx`), Go and Rust, described below. `cel check` extracts the whole tree at `HEAD`, so Go packages and Rust crates are seen whole. Where a language's
+module is a directory rather than a file, a ref to any file in it resolves as that module. `.d.ts` files are not extracted, so a symbol in one resolves only as text. An invariant's
+`source` prop uses the same idea in the form `file#heading`.
+
+Go is extracted per package: the module is the directory of the `.go` files, named by its path from the
+repository root (`.` for the root package). Exported names (an upper-case first letter) of functions, types,
+constants and variables are symbols, and methods are named `Type.Method`. Each symbol keeps the file that
+declares it. An import becomes an edge when it names a package of the repository, found through the `module`
+line of every `go.mod` (the nearest enclosing `go.mod` owns a directory); an import below a module path that
+matches no package, or only files that were left out, is reported as unresolved, and everything else (standard
+library, third-party) is external. Test files, generated files (`// Code generated ... DO NOT EDIT.` in the header),
+paths the Go tool ignores (`vendor`, `testdata`, and names starting with `_` or `.`), files without a package line
+and files whose package name differs from the rest of their directory are left out and listed as skipped. A name
+declared twice in one package keeps the first file and is listed under `duplicates`. Build constraints and `replace` directives are not evaluated.
+
+Rust is extracted per file: the module is the `.rs` file, named by its path from the repository root. Each
+`Cargo.toml` with a package defines a crate (named as other crates write it: hyphens become underscores, or the
+`[lib]` name). Its library root and its binary, test, example and bench roots (the conventional ones, unless the
+package turns them off, plus every declared target) start the module tree, which follows every `mod x;` to `x.rs`,
+`x/mod.rs` or its `#[path]` file. A `mod x;` that names no file is reported as unresolved. A `.rs` file no root
+reaches, a build script (`build.rs`, or the file named by the package's `build` setting), and anything under the
+`target` directory beside a `Cargo.toml` are listed as skipped. Public items (`pub`, not `pub(crate)`, `pub(super)`,
+`pub(self)` or `pub(in ..)`) are symbols: functions, structs, unions, enums, traits, type aliases, constants,
+statics, the functions and statics of `extern` blocks, `pub mod` blocks and `#[macro_export]` macros (named
+`name!`). Items inside a `pub mod` block are named `module::item`, and the `pub` functions, constants and types of
+a plain `impl Type` block are named `Type::name`. Trait impls, `pub use` re-exports and items inside non-`pub`
+modules are not listed as symbols, and a function that shares its name with a type or module of the same file gets
+`()` added to its name; a symbol whose name carries `()` or `!` is also found by its plain name. A `mod`, `use` or `extern crate` becomes an edge between files when its path leads to a
+module of the repository. A path can start with `crate::`, `self::`, `super::`, a child module, a name the module
+imports (so a `pub use` of a module makes it reachable under the new name), or the name of a dependency that is
+another crate of the repository: dependencies are read from `[dependencies]` and target-specific tables, plus
+`[dev-dependencies]` for tests, examples and benches, including renamed packages and `workspace = true` entries. A
+crate that is not a declared dependency counts as external, as do the standard library and third-party crates. The
+rest of a path names items of the last module reached. A path through a lowercase name that is no module (and that
+no `use` or glob import supplies) is reported as unresolved. `#[cfg]` conditions are not evaluated (of two
+alternatives for one name the first is kept), items produced by macros (other than `macro_rules!` definitions) and
+files pulled in by `include!` are not seen, and `use` lines inside function bodies are not followed.
+
+## Invariants
+
+A node of kind `invariant` records a rule the code must keep:
+
+| Prop | Meaning |
+| --- | --- |
+| `severity` | `must` or `should` |
+| `source` | where the rule is written down, as `file#heading` |
+| `check` | how the rule is verified: `manual`, `rule:<name>` to link a rule file (see Rules), or a short description; only `rule:<name>` is checked |
+
+An invariant has a `constrains` edge from the invariant to each thing it governs.
+
+## Rules
+
+A rule is an architecture check that a program can run: "only the database service touches a
+store", "no two services call each other directly". Each rule is one file, `rules/<name>.json`.
+The file name must be the rule's name, which is lowercase letters and digits joined by single
+hyphens (at most 64 characters). A model without a `rules/` folder is fine, and older tools that
+do not know the folder reject a directory that has one.
+
+| Field | Meaning |
+| --- | --- |
+| `format` | always `1` |
+| `name` | the rule's name; must match the file name |
+| `engine` | which engine evaluates it; `predicate` is the built-in one |
+| `severity` | `must` or `should`; used when no invariant links to the rule |
+| `message` | what a violation says; not empty |
+| `spec` | what the rule checks, chosen by its `kind` |
+
+Unknown fields anywhere in the file are rejected.
+
+Spec kinds:
+
+| `kind` | Flags |
+| --- | --- |
+| `edge-filter` | an edge when some clause in `when` holds and no clause in `unless` does. `when` needs at least one clause; `unless` may be empty |
+| `service-has-area` | a `service` node with no `area:` tag |
+| `single-writer` | `writes` edges into a store that a different service also writes |
+| `max-children` | a node with more children than `conventions.max_children` |
+| `containment-acyclic` | a node that is its own ancestor |
+| `service-depends-acyclic` | a service that depends on itself through `depends` edges between services |
+
+A clause in an edge filter holds when every field it sets holds, and it must set at least one:
+
+| Field | Holds when |
+| --- | --- |
+| `edge_kind` | the edge has this kind |
+| `src_owner`, `dst_owner` | the outermost service containing the edge's start (or end) is this one. The value is a node id |
+| `dst_kind` | the end node has this kind |
+| `dst_area` | the end node has the tag `area:<value>` |
+| `src_under`, `dst_under` | the start (or end) is the named node or inside it. The value is a node id |
+| `cross_service` | `true`: both ends are inside a service and the services differ; `false`: the opposite |
+
+An element's owner is the outermost `service` node containing it, the element included, so for
+nested services the outer one owns everything inside. The node ids a clause names must exist in
+the model being checked, and an owner must be a `service`: otherwise the rule reports a
+`rule-unknown-node` violation (severity `must`, no element), once per invariant linked to the
+rule, instead of silently never matching. A rule cannot itself be named `rule-unknown-node` or
+`invariant-unknown-rule`; those names are reserved for violations the rule runner raises.
+
+To link an invariant to a rule, set its `check` prop to `rule:<name>`. Each violation of that rule
+is then reported against the invariant, with the invariant's `severity`; if the invariant has no
+usable `severity`, the rule's own is used. A rule no invariant links to reports with its own
+severity and no invariant. A `check` of `rule:<name>` with no matching rule file, or with a name
+that is not a valid rule name, is reported as an `invariant-unknown-rule` violation (severity
+`must`) on the invariant. Both kinds of unresolved reference are reported on every run, even when
+only some rules are selected.
+
+When layers are merged, `cel_core::merge` only composes them. Run the rules on the merged model
+as well (`cel_rules::merge_checked`): two layers that are each clean can break a rule together,
+and the violations that are not already in the base model are the ones the merge introduced. A
+violation counts as already there when the base has one for the same rule and the same flagged
+elements, whichever invariant reports it and however it is worded. So linking an invariant to a
+rule whose violations already exist does not make them new.
+
+## Check rules
+
+`check(&Manifest, &Model)` returns findings sorted by subject, rule and message. It is advice; it
+never rejects a model.
+
+| Rule | Severity | Fires when |
+| --- | --- | --- |
+| `unknown-node-kind` | error | a node's kind is not in `vocabulary.node_kinds` (`statechart` is not special) |
+| `unknown-edge-kind` | error | an edge's kind is not in `vocabulary.edge_kinds` |
+| `unknown-area` | error | a tag `area:<x>` names an undeclared area |
+| `unknown-level` | error | a tag `level:<n>` is not a declared depth in plain decimal |
+| `multiple-areas` | error | a node carries two different `area:` tags (repeating one tag is harmless) |
+| `container-too-small` | error | a node with children has fewer than `min_children` |
+| `container-too-large` | error | a node has more than `max_children` children |
+| `orphan` | warning | a node has no parent, no children and no edges |
+| `invariant-missing-source` | error | an invariant lacks a non-empty `source` prop |
+| `invariant-bad-severity` | error | `severity` is present and not `must` or `should` |
+| `invariant-bad-severity` | warning | `severity` is missing; only a warning because severity can be filled in later, while a source cannot be inferred |
+| `invariant-unconstrained` | error | an invariant has no outgoing `constrains` edge |
+| `constrains-from-non-invariant` | error | a `constrains` edge starts at a node that is not an invariant |
+
+Rule and severity names are kebab-case on every surface: `Rule` and `Severity` implement `Display` and serialize as the same text, `Rule` also implements `FromStr`, and a finding's subject serializes as `node:<id>` or `edge:<id>`.
+
+## Ids
+
+An id names a file, so it is path-safe: ASCII letters, digits, `_` and `-`, starting with a
+letter or digit, at most 64 characters, and not a Windows reserved stem (`con`, `nul`, `com1`...).
+
+`slug_id(prefix, name, rules)` builds an id deterministically: it lowercases ASCII letters,
+collapses every run of other characters (spaces, punctuation, non-ASCII text) into the
+separator, trims the ends and joins `prefix`, the separator and the slug. The prefix must already be lowercase and may contain the separator. A slug that would pass
+64 characters is cut at the last separator that fits, or mid-word when the first word alone is
+too long. `slug_id("svc", "Café Über", ..)` is `svc-caf-ber`. A name with no ASCII letters or
+digits fails with `EmptySlug`; an uppercase or otherwise invalid prefix fails with `InvalidId`.
+
+## Legacy v0
+
+A directory without `cel.json` is a v0 directory. It loads, with `Warning::LegacyV0`, a
+`manifest` of `None`, and writes back byte-identical. `deserialize` (model only) accepts v0 and v1
+directories alike and still validates the manifest when there is one.
+
+## Schemas
+
+`format_schemas()` returns JSON Schemas derived from the Rust types under the keys `manifest`,
+`node`, `edge`, `machine`, `rule` and `ops` (an array of ops). They describe structure only; the loader
+and `check` enforce the rules above.

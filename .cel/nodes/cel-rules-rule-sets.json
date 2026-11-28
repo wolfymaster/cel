@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-rules/src/ruleset.rs",
+      "symbol": "RuleSet"
+    },
+    {
+      "path": "cel-rules/src/violation.rs",
+      "symbol": "Violation"
+    }
+  ],
+  "contract": "Runs a set of rules over a model and resolves which invariant each violation reports against.",
+  "id": "cel-rules-rule-sets",
+  "kind": "module",
+  "name": "Rule sets",
+  "parent_id": "cel-rules-rule-engine",
+  "tags": [
+    "area:rules",
+    "level:2"
+  ]
+}

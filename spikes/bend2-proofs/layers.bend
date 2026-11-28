@@ -1,7 +1,7 @@
-# canvas-core's layer merge, restricted to edges, as Bend data.
+# cel-core's layer merge, restricted to edges, as Bend data.
 #
 # A model's edges are a list with one entry per edge id (the BTreeMap in
-# canvas-core). A layer is a list of changes with one entry per id (its Diff);
+# cel-core). A layer is a list of changes with one entry per id (its Diff);
 # a change is Put (ChangeKind Added or Modified, `after` = the new edge) or
 # Del (Removed). `merge` applies the layers in slice order, each change
 # replacing or removing the entry with its id, so the last layer to touch an

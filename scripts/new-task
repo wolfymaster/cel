@@ -6,8 +6,8 @@
 #   <branch>  new branch name, such as feat/sidebar-filter
 #   <base>    branch to start from (default: main)
 #
-# The worktree lands in $CANVAS_WORKTREES/<slug>, where <slug> is the branch with every "/"
-# turned into "-". CANVAS_WORKTREES defaults to the wt/canvas-spike folder beside this repo.
+# The worktree lands in $CEL_WORKTREES/<slug>, where <slug> is the branch with every "/"
+# turned into "-". CEL_WORKTREES defaults to wt/<repo folder name> beside this repo.
 set -euo pipefail
 
 if [[ $# -lt 1 || $# -gt 2 ]]; then
@@ -18,7 +18,7 @@ fi
 branch="$1"
 base="${2:-main}"
 repo="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-worktrees="${CANVAS_WORKTREES:-$(dirname "$repo")/wt/canvas-spike}"
+worktrees="${CEL_WORKTREES:-$(dirname "$repo")/wt/$(basename "$repo")}"
 slug="${branch//\//-}"
 dir="$worktrees/$slug"
 
@@ -37,4 +37,4 @@ git -C "$repo" worktree add -b "$branch" "$dir" "$base"
 # Every worktree shares the main checkout's target directory: one build cache, no second copy.
 echo "worktree: $dir"
 echo "build with: export CARGO_TARGET_DIR=$repo/target"
-echo "watch it live: canvas-server --repo $repo --default-branch main --include-worktrees"
+echo "watch it live: cel-server --repo $repo --default-branch main --include-worktrees"

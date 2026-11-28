@@ -1,7 +1,0 @@
-{
-  "from": "inv-one-error-enum-per-crate",
-  "id": "inv-one-error-enum-per-crate-constrains-canvas-server-server-and",
-  "kind": "constrains",
-  "label": "",
-  "to": "canvas-server-server-and-page"
-}

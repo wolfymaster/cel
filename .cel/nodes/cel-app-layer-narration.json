@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/narration.rs",
+      "symbol": "Narration"
+    },
+    {
+      "path": "cel-app/src/config.rs",
+      "symbol": "NarrationLimits"
+    },
+    {
+      "path": "cel-app/src/narration.rs",
+      "symbol": "NarrationMerge"
+    }
+  ],
+  "contract": "What agents say about a layer: a description that goes stale when the layer's changes move, and annotations anchored on the layer, a node or an edge, with kind, severity and status. Validated against NarrationLimits, kept in the layer's record, never in the shared model. Two sides' narration merges commutatively and idempotently: annotations per id by the latest change, colliding ids re-keyed, the description three-way with the newer winning.",
+  "id": "cel-app-layer-narration",
+  "kind": "module",
+  "name": "Layer narration",
+  "parent_id": "cel-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}

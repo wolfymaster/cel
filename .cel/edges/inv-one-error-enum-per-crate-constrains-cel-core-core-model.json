@@ -1,0 +1,7 @@
+{
+  "from": "inv-one-error-enum-per-crate",
+  "id": "inv-one-error-enum-per-crate-constrains-cel-core-core-model",
+  "kind": "constrains",
+  "label": "",
+  "to": "cel-core-core-model"
+}

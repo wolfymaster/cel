@@ -1,7 +1,0 @@
-{
-  "from": "canvas-app-model-sources",
-  "id": "canvas-app-model-sources-depends-layer-store",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-app-layer-store"
-}

@@ -1,0 +1,7 @@
+{
+  "from": "cel-cli-narration-client",
+  "id": "cel-cli-narration-client-depends-cel-cli-command-line-and",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-cli-command-line-and-serve"
+}

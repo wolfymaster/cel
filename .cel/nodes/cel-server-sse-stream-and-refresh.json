@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-server/src/stream.rs",
+      "symbol": "patches"
+    },
+    {
+      "path": "cel-server/src/refresh.rs",
+      "symbol": "apply_manifest"
+    },
+    {
+      "path": "cel-server/src/badge.rs",
+      "symbol": "StoreBadge"
+    }
+  ],
+  "contract": "Patches between rendered fragments, the repo-mode refresh loop and the store indicator the header shows, patched live.",
+  "id": "cel-server-sse-stream-and-refresh",
+  "kind": "module",
+  "name": "SSE stream and refresh",
+  "parent_id": "cel-server-server-and-page",
+  "tags": [
+    "area:server",
+    "level:2"
+  ]
+}

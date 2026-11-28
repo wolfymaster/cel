@@ -1,0 +1,7 @@
+{
+  "from": "inv-sorted-keys",
+  "id": "inv-sorted-keys-constrains-cel-core-cel-format",
+  "kind": "constrains",
+  "label": "",
+  "to": "cel-core-cel-format"
+}

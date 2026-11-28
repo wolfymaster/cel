@@ -1,0 +1,7 @@
+{
+  "from": "cel-server-server-and-page",
+  "id": "cel-server-server-and-page-depends-cel-core-core-model",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-core-core-model"
+}

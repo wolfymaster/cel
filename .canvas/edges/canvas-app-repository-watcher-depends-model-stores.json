@@ -1,7 +1,0 @@
-{
-  "from": "canvas-app-repository-watcher",
-  "id": "canvas-app-repository-watcher-depends-model-stores",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-app-model-stores"
-}

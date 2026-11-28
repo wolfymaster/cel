@@ -1,7 +1,0 @@
-{
-  "from": "canvas-server-sse-stream-and-refresh",
-  "id": "canvas-server-sse-stream-and-refresh-depends-layout-and",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-server-layout-and-rendering"
-}

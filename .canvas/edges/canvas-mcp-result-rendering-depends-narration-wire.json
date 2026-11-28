@@ -1,7 +1,0 @@
-{
-  "from": "canvas-mcp-result-rendering",
-  "id": "canvas-mcp-result-rendering-depends-narration-wire",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-mcp-narration-wire"
-}

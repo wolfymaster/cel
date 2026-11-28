@@ -1,0 +1,7 @@
+{
+  "from": "cel-app-application",
+  "id": "cel-app-application-depends-cel-extract-extraction",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-extract-extraction"
+}

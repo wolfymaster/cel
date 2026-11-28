@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-mcp/src/tools.rs",
+      "symbol": "Toolbox"
+    },
+    {
+      "path": "cel-mcp/src/lib.rs",
+      "symbol": "CelMcp"
+    }
+  ],
+  "contract": "The tools, their argument schemas and the lifecycle-aware tool list, including the narration tools set_layer_description, annotate, list_annotations and resolve_annotation, which work on a layer in any state.",
+  "id": "cel-mcp-tool-router",
+  "kind": "module",
+  "name": "Tool router",
+  "parent_id": "cel-mcp-mcp-adapter",
+  "tags": [
+    "area:mcp",
+    "level:2"
+  ]
+}

@@ -70,7 +70,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
-name = "canvas-core"
+name = "cel-core"
 version = "0.0.0"
 dependencies = [
  "schemars",
@@ -374,7 +374,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "rule-spec"
 version = "0.0.0"
 dependencies = [
- "canvas-core",
+ "cel-core",
  "proptest",
  "serde",
  "serde_json",

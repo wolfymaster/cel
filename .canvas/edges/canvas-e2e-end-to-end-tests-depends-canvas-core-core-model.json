@@ -1,7 +1,0 @@
-{
-  "from": "canvas-e2e-end-to-end-tests",
-  "id": "canvas-e2e-end-to-end-tests-depends-canvas-core-core-model",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-core-core-model"
-}

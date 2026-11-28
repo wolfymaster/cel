@@ -1,0 +1,33 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-cli/src/cli.rs",
+      "symbol": "Cli"
+    },
+    {
+      "path": "cel-cli/src/main.rs",
+      "symbol": ""
+    },
+    {
+      "path": "cel-cli/src/serve.rs",
+      "symbol": "serve"
+    },
+    {
+      "path": "cel-cli/src/repo.rs",
+      "symbol": "Repo"
+    },
+    {
+      "path": "cel-cli/src/remote.rs",
+      "symbol": "pull"
+    }
+  ],
+  "contract": "Argument parsing, the repository handle, reporting, exit codes, serve, and the store commands: backend, pull, push, status, delete-model, force-unlock, export and import.",
+  "id": "cel-cli-command-line-and-serve",
+  "kind": "module",
+  "name": "Command line and serve",
+  "parent_id": "cel-cli-cli",
+  "tags": [
+    "area:cli",
+    "level:2"
+  ]
+}

@@ -1,0 +1,235 @@
+# MCP
+
+cel speaks the Model Context Protocol so that agents can read the model, propose changes as
+layers and narrate them. The tools are the same everywhere; only the transport differs.
+
+## Connecting
+
+### Streamable HTTP, on the server's port
+
+`cel serve` and `cel-server` mount MCP at `/mcp` on the port the page uses (default
+`http://127.0.0.1:7878/mcp`). The endpoint shares the running server's model and layers, so what an
+agent does shows up on open pages at once.
+
+The `Host` header of every request must be one of:
+
+- a loopback name (`localhost`, `127.0.0.1`, `::1`),
+- the bind address, when it names a specific non-loopback interface (`--bind 192.168.1.20:7878`;
+  `0.0.0.0` names none),
+- a value given with `--allow-host HOST` (repeatable), for a server reached under another name.
+
+Any other `Host` is refused with HTTP 403. This is what stops a web page from reaching the server
+through DNS rebinding.
+
+A client that negotiates protocol version 2026-07-28 is served statelessly; one that negotiates an
+older version gets a session (`Mcp-Session-Id`). Both work.
+
+### stdio, as its own process
+
+`cel-mcp` serves one model over stdin and stdout, with no page. Stdout carries the protocol and logs
+go to stderr (level from `RUST_LOG`, default `info`).
+
+```sh
+cel-mcp --base SOURCE [--layer NAME=SOURCE]...
+```
+
+- `--base SOURCE`: the base model, either a directory holding `.cel/` or `<repo-dir>@<rev>` for
+  `.cel/` as committed at a revision (`/path/to/repo@main`).
+- `--layer NAME=SOURCE`: a drafting layer loaded at startup, from the same kinds of source.
+  Repeatable.
+
+The stdio process keeps its layers in memory: nothing it does is written back to the repository,
+and it has no git facts, so the `merge` step always fails its guard there.
+
+### Client configuration
+
+Most MCP clients take a configuration of this shape (check your client's documentation for the
+file it reads):
+
+```json
+{
+  "mcpServers": {
+    "cel": {
+      "type": "http",
+      "url": "http://127.0.0.1:7878/mcp"
+    }
+  }
+}
+```
+
+```json
+{
+  "mcpServers": {
+    "cel": {
+      "command": "cel-mcp",
+      "args": ["--base", "/path/to/repo@main", "--layer", "feat/x=/path/to/repo@feat/x"]
+    }
+  }
+}
+```
+
+Use HTTP when a person is watching the page: the agent and the page then share one model. Use
+stdio for a private sandbox.
+
+## Sessions and the active layer
+
+Each session has an **active layer**, set by `create_layer` or `select_layer`. Tools that act on
+"the layer" use it; the narration tools and `diff` also take an explicit `layer`.
+
+The tool list follows the active layer's lifecycle state:
+
+- with no active layer, only the fixed tools are listed;
+- `apply_ops` is listed while the active layer accepts edits (a layer drafted through MCP, in
+  `drafting` or `implementing`);
+- `generate_spec` is listed until the layer is `merged` or `abandoned`;
+- one tool per lifecycle step the layer can take next (`propose`, `approve`, ...).
+
+Whenever that list changes, for this session's own call or because another session or the
+repository moved the layer, the server sends `notifications/tools/list_changed`. Lifecycle steps
+are dispatched by name even when they are not listed, so calling one in the wrong state returns
+the app's refusal rather than "unknown tool".
+
+## Results and errors
+
+A successful call returns one text content item. It is JSON, except `generate_spec`, which returns
+Markdown.
+
+A refusal is a tool result with `isError: true` whose text is the error envelope:
+
+```json
+{"error": {"code": "layer_not_editable", "message": "layer feat/x is drafting: edits are only accepted while drafting or implementing"}}
+```
+
+An unknown tool name or arguments that do not match the tool's input schema (an unknown field, a
+word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid params`), not results.
+
+| Code | Meaning |
+| --- | --- |
+| `no_active_layer` | the tool needs an active layer: call `create_layer` or `select_layer` first |
+| `unknown_layer` | no layer has that name |
+| `invalid_layer_name` | the name is not a valid layer name |
+| `layer_exists` | `create_layer` with a name already in use |
+| `duplicate_layer` | the same layer named twice in `layers` |
+| `layer_not_editable` | `apply_ops` on a layer that does not accept edits: a read-only branch layer, or a drafted layer outside `drafting` and `implementing` |
+| `layer_terminal` | `generate_spec` on a `merged` or `abandoned` layer |
+| `invalid_transition` | the lifecycle step is not allowed from the current state |
+| `guard_failed` | the step is allowed but its guard does not hold (`approve` without a current spec, `merge` before the branch is in main) |
+| `invalid_op` | an op in `apply_ops` was rejected; the message names its index |
+| `invalid_model` | the change would leave the model inconsistent (dangling edge, cycle, a parent that does not exist, ...) |
+| `unknown_node`, `unknown_edge`, `unknown_machine` | an op names an element that does not exist |
+| `duplicate_id` | an op adds an id that is already taken |
+| `invalid_value` | a value of the wrong shape: an invalid id or rule name, an unknown rule, a blank or too long narration text, a control character |
+| `empty_query` | `search` with a blank query |
+| `stale_version` | another write to the layer won a race; retry |
+| `model_conflict` | the model store refused the write (it moved, is locked or has unresolved conflicts) |
+| `unknown_annotation` | no annotation with that id on the layer |
+| `unknown_anchor` | the anchor names an element in neither the base nor the layer's branch |
+| `too_many_annotations` | the layer holds its maximum number of annotations |
+| `internal` | the server's own failure; the detail is in the server log, not in the message |
+
+## Layers that come from branches
+
+In repo mode (`cel serve`, `cel-server --repo` or `--project`) every branch whose model differs from
+the default branch is a layer whose truth is the branch. These layers are read-only through MCP:
+`apply_ops` is never listed for them and is refused with `layer_not_editable`. Edit them by
+changing `.cel/` on the branch (or in its worktree) and committing. Everything else works on them:
+reading (`diagram`, `search`, `diff`, `check_rules`), `generate_spec`, the lifecycle steps (with
+`merge` guarded by "the branch is merged into the default branch") and all narration tools.
+
+## Tools
+
+Arguments marked `?` are optional. `layers` arguments are lists of layer names composed over the
+base in the order given; later layers win element values.
+
+### Layers and lifecycle
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `list_layers` | none | `{active_layer, layers: [summary]}` |
+| `create_layer` | `name` | the new layer's summary; it becomes the active layer, in `drafting` |
+| `select_layer` | `name` | the layer's summary; it becomes the active layer |
+| `apply_ops` | `ops` | `{layer: summary, touched: ["node:<id>", ...]}`; the ops apply to the active layer all or nothing |
+| `generate_spec` | none | the Markdown implementation spec of the active layer's changes; stored on the layer, so `approve` can pass |
+| `propose`, `approve`, `reject`, `start`, `request_review`, `merge`, `changes_requested`, `abandon` | none | `{layer: summary, valid_events: [...]}` after taking that step on the active layer |
+
+A layer summary is `{name, state, has_spec, change_count, open_annotations,
+highest_open_severity, description_stale, created_at, updated_at, version}`. Times are milliseconds
+since the Unix epoch. `highest_open_severity` is `null` without open annotations and
+`description_stale` is `null` without a description.
+
+An op is `{"op": "<name>", ...}` with the names `add_node` (`node`), `update_node` (`id`,
+`patch`), `remove_node` (`id`), `add_edge` (`edge`), `update_edge` (`id`, `patch`), `remove_edge`
+(`id`), `set_machine` (`node`, `chart`) and `remove_machine` (`node`). `cel schema --kind ops`
+prints the JSON Schema. `new_id` gives a fresh id when the element has no natural one.
+
+```json
+{"ops": [
+  {"op": "add_node", "node": {"id": "api-queue", "kind": "queue", "name": "Order queue", "parent_id": null,
+   "tags": [], "contract": "Buffers incoming orders.", "code_refs": []}},
+  {"op": "add_edge", "edge": {"id": "api-publishes-queue", "from": "api-api", "to": "api-queue",
+   "kind": "publishes", "label": ""}}
+]}
+```
+
+### Reading
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `diagram` | `focus?` (a node id; omit for the top level), `layers?` | one level of the composed model: `{focus, nodes, edges, conflicts, issues, rule_problems}` |
+| `search` | `query`, `layers?` | `{hits: [{id, name, kind, parent_id, matched}]}`, matching ids, names, kinds and tags |
+| `diff` | `layer?` (default: the active layer) | `{layer: summary, changes: [{ref, kind, after}]}`, `kind` being `added`, `modified` or `removed` |
+| `check_rules` | `layers?`, `rules?` (names; empty runs all) | `{violations}`, plus `new_violations` (the ones the base does not have) when layers are given |
+| `new_id` | none | `{id}` |
+
+In `diagram`, each node entry is `{node, status, layers, area, child_count, changed_below,
+conflicted, violations, violation_below}` and each edge entry `{edge, from, to, status, layers,
+conflicted, violations}`, `status` being `unchanged`, `added`, `modified` or `removed`.
+`conflicts` lists the elements more than one of the composed layers touches (`node:<id>`,
+`edge:<id>`, `machine:<id>`). A violation is `{rule, severity, invariant_id, element_refs,
+message}`. Rules always come from the base.
+
+### Narration
+
+Narration is what agents and people say about a layer: one description of what the layer is doing,
+and annotations anchored on the graph. These tools work on every layer in every lifecycle state,
+branch layers included. Each takes an optional `layer` (default: the active layer) and an optional
+`author` (default: the name the client gave in `initialize`, else `agent`).
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `set_layer_description` | `text`, `layer?`, `author?` | `{layer, description}`; replaces the previous description |
+| `annotate` | `anchor`, `kind`, `severity`, `text`, `layer?`, `author?` | the new annotation, `open`, with its id |
+| `list_annotations` | `layer?`, `status?` | `{layer, description, annotations}`, optionally only one status |
+| `resolve_annotation` | `id`, `status`, `layer?`, `author?` | the annotation with its new status |
+
+- `anchor` is `{"type": "layer"}`, `{"type": "node", "id": "..."}` or `{"type": "edge", "id": "..."}`.
+  It must name an element of the base or of the layer's branch when it is written; a later removal
+  only marks the annotation `orphaned`.
+- `kind` is `gap`, `risk`, `question`, `decision` or `note`; `severity` is `must`, `should` or
+  `info`; `status` is `open`, `resolved` or `dismissed`. `resolve_annotation` with `open` reopens
+  an annotation, and records who changed the status in `status_by`.
+- An annotation is `{id, anchor, kind, severity, status, status_by, text, author, created_at,
+  updated_at}`; `list_annotations` adds `orphaned`. Annotations come in the order they were added.
+- A description is `{text, author, updated_at, stale}`, or `null`. It is `stale` once the layer's
+  changes differ from the ones it was written against.
+- Limits (defaults): description 16 KiB, annotation 4 KiB, 500 annotations per layer, author 64
+  characters. Text may span lines; control characters other than newline and tab are refused.
+
+The `cel describe`, `cel annotate`, `cel annotations` and `cel annotation` commands are clients of
+these tools on a running server (`--server URL`, default `http://127.0.0.1:7878/mcp`).
+
+## Trying it with curl
+
+```sh
+URL=http://127.0.0.1:7878/mcp
+HDR=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
+curl -s -D headers.txt "${HDR[@]}" "$URL" -d '{"jsonrpc":"2.0","id":1,"method":"initialize",
+  "params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"me","version":"0"}}}'
+SID=$(awk 'tolower($1)=="mcp-session-id:" {print $2}' headers.txt | tr -d '\r')
+call() { curl -s "${HDR[@]}" -H "Mcp-Session-Id: $SID" -H 'MCP-Protocol-Version: 2025-06-18' "$URL" -d "$1"; }
+call '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+call '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+call '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_layers","arguments":{}}}'
+```
+
+Replies arrive as server-sent events (`data: {...}` lines).

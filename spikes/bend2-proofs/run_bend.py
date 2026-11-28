@@ -1,6 +1,6 @@
-"""Export a .canvas/ model, generate rules.bend from the spec, run it, print violations as JSON.
+"""Export a .cel/ model, generate rules.bend from the spec, run it, print violations as JSON.
 
-usage: python3 run_bend.py <rules.json> <path/to/.canvas> <work-dir> [--plant-bug]
+usage: python3 run_bend.py <rules.json> <path/to/.cel> <work-dir> [--plant-bug]
 
 BEND is the Bend command (default `bend`); on a CPU without AVX2 use
 BEND="bun /path/to/bend2/main.ts". Exit code: 0 with no violations, 1 with

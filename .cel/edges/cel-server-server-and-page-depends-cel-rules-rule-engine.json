@@ -1,0 +1,7 @@
+{
+  "from": "cel-server-server-and-page",
+  "id": "cel-server-server-and-page-depends-cel-rules-rule-engine",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-rules-rule-engine"
+}

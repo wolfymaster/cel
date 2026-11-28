@@ -1,7 +1,0 @@
-{
-  "from": "canvas-core-canvas-format",
-  "id": "canvas-core-canvas-format-depends-checks-and-rule-files",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-core-checks-and-rule-files"
-}

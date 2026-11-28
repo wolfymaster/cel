@@ -1,7 +1,0 @@
-{
-  "from": "canvas-cli-agent-curation",
-  "id": "canvas-cli-agent-curation-depends-adoption-commands",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-cli-adoption-commands"
-}

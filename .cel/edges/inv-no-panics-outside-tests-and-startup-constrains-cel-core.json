@@ -1,0 +1,7 @@
+{
+  "from": "inv-no-panics-outside-tests-and-startup",
+  "id": "inv-no-panics-outside-tests-and-startup-constrains-cel-core",
+  "kind": "constrains",
+  "label": "",
+  "to": "cel-core-core-model"
+}

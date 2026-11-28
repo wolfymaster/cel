@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use canvas_core::Model;
+use cel_core::Model;
 
 use crate::error::Error;
 use crate::store;
@@ -39,7 +39,7 @@ impl fmt::Display for Report {
     }
 }
 
-/// Loads and validates `<dir>/.canvas/` (load rejects an inconsistent model) and checks that every
+/// Loads and validates `<dir>/.cel/` (load rejects an inconsistent model) and checks that every
 /// code ref path exists under `dir`.
 pub fn check(dir: &Path) -> Result<Report, Error> {
     let model = store::load(dir)?;

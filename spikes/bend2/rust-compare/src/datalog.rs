@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use canvas_core::Model;
+use cel_core::Model;
 use crepe::crepe;
 
 use crate::{

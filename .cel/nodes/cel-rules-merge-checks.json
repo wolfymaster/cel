@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-rules/src/merge.rs",
+      "symbol": "merge_checked"
+    }
+  ],
+  "contract": "Runs the rules on a merged model and keeps only the violations the merge introduced.",
+  "id": "cel-rules-merge-checks",
+  "kind": "module",
+  "name": "Merge checks",
+  "parent_id": "cel-rules-rule-engine",
+  "tags": [
+    "area:rules",
+    "level:2"
+  ]
+}

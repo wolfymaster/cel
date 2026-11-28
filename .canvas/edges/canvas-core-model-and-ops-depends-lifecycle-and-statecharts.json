@@ -1,7 +1,0 @@
-{
-  "from": "canvas-core-model-and-ops",
-  "id": "canvas-core-model-and-ops-depends-lifecycle-and-statecharts",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-core-lifecycle-and-statecharts"
-}

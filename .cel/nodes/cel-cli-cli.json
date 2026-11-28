@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-cli/Cargo.toml",
+      "symbol": ""
+    },
+    {
+      "path": "cel-cli/src/lib.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "The cel binary: each command is a function from a repository to a result; the binary only parses arguments and maps the outcome to an exit code.",
+  "id": "cel-cli-cli",
+  "kind": "service",
+  "name": "CLI",
+  "parent_id": null,
+  "tags": [
+    "area:cli",
+    "level:1"
+  ]
+}

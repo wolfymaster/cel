@@ -1,0 +1,7 @@
+{
+  "from": "inv-one-git-runner",
+  "id": "inv-one-git-runner-constrains-cel-cli-cli",
+  "kind": "constrains",
+  "label": "",
+  "to": "cel-cli-cli"
+}

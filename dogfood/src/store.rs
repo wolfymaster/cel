@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use canvas_core::{Model, deserialize, serialize};
+use cel_core::{Model, deserialize, serialize};
 
 use crate::error::Error;
 
-const ROOT: &str = ".canvas";
+const ROOT: &str = ".cel";
 const SUBDIRS: [&str; 3] = ["nodes", "edges", "machines"];
 
-/// Reads `<dir>/.canvas/`. A missing directory is an empty model, so `apply` can seed a new repo.
+/// Reads `<dir>/.cel/`. A missing directory is an empty model, so `apply` can seed a new repo.
 pub fn load(dir: &Path) -> Result<Model, Error> {
     let mut files = BTreeMap::new();
     for sub in SUBDIRS {
@@ -27,7 +27,7 @@ pub fn load(dir: &Path) -> Result<Model, Error> {
     Ok(deserialize(&files)?)
 }
 
-/// Rewrites `<dir>/.canvas/` to hold exactly `model`: writes every element, then deletes the
+/// Rewrites `<dir>/.cel/` to hold exactly `model`: writes every element, then deletes the
 /// files of elements that no longer exist.
 pub fn save(dir: &Path, model: &Model) -> Result<(), Error> {
     let files = serialize(model)?;

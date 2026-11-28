@@ -1,0 +1,7 @@
+{
+  "from": "cel-app-app-and-diagrams",
+  "id": "cel-app-app-and-diagrams-depends-cel-app-layer-narration",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-app-layer-narration"
+}

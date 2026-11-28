@@ -1,12 +1,12 @@
 use std::fs;
 use std::path::Path;
 
-use canvas_core::apply_raw_ops;
+use cel_core::apply_raw_ops;
 
 use crate::error::Error;
 use crate::store;
 
-/// Applies the JSON array of ops in `ops_file` to `<dir>/.canvas/` atomically: a rejected batch
+/// Applies the JSON array of ops in `ops_file` to `<dir>/.cel/` atomically: a rejected batch
 /// leaves the directory untouched. Returns the number of ops applied.
 pub fn apply(dir: &Path, ops_file: &Path) -> Result<usize, Error> {
     let text = fs::read_to_string(ops_file).map_err(|e| Error::io(ops_file, e))?;

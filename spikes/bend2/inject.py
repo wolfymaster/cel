@@ -1,6 +1,6 @@
-"""Copy a .canvas/ directory and add three edges that break the rule pack.
+"""Copy a .cel/ directory and add three edges that break the rule pack.
 
-usage: python3 inject.py <path/to/.canvas> <copy-dir>
+usage: python3 inject.py <path/to/.cel> <copy-dir>
 
 The source is only read. The copy gets:
   spike-inject-1  scn-application writes db-store-system   (db-only, single-writer)

@@ -1,0 +1,7 @@
+{
+  "from": "cel-extract-git-runner",
+  "id": "cel-extract-git-runner-calls-git",
+  "kind": "calls",
+  "label": "",
+  "to": "cel-extract-git"
+}

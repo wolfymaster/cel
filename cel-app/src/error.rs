@@ -1,0 +1,189 @@
+use std::io;
+use std::time::Duration;
+
+use cel_core::{ApplyError, LifecycleState};
+use thiserror::Error;
+
+use crate::narration::NarrationField;
+
+/// Every way the app layer can refuse a request. One enum for the crate, so adapters map it to
+/// transport errors in one place. Core refusals arrive wrapped in `Core` and `Apply`.
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error(transparent)]
+    Core(#[from] cel_core::Error),
+    #[error(transparent)]
+    Apply(#[from] ApplyError),
+    #[error(transparent)]
+    Extract(#[from] cel_extract::Error),
+    #[error(transparent)]
+    Rules(#[from] cel_rules::Error),
+    #[error("invalid layer name {name:?}: {reason}")]
+    InvalidLayerName { name: String, reason: String },
+    #[error("unknown layer {0}")]
+    UnknownLayer(String),
+    #[error("layer {0} already exists")]
+    LayerExists(String),
+    #[error("layer {0} listed more than once")]
+    DuplicateLayer(String),
+    #[error("the ref of layer {layer} moved while its version stayed the same")]
+    RefMovedUnderVersion { layer: String },
+    #[error("layer {name} is at version {actual}, but the write was based on version {expected}")]
+    StaleVersion { name: String, expected: u64, actual: u64 },
+    #[error("layer {layer} is {state}: edits are only accepted while drafting or implementing")]
+    LayerNotEditable { layer: String, state: LifecycleState },
+    #[error("layer {layer} is {state}, which is terminal")]
+    LayerTerminal { layer: String, state: LifecycleState },
+    #[error("search query must not be empty")]
+    EmptyQuery,
+    #[error("invalid config: {0}")]
+    InvalidConfig(&'static str),
+    #[error("invalid source {input:?}: {reason}")]
+    InvalidSource { input: String, reason: &'static str },
+    #[error("{0:?} is not NAME=SOURCE: the '=' is missing")]
+    MissingSeparator(String),
+    #[error("loading the base failed")]
+    BaseSource(#[source] Box<Error>),
+    #[error("loading layer {layer} failed")]
+    LayerSource {
+        layer: String,
+        #[source]
+        source: Box<Error>,
+    },
+    #[error("no .cel directory in {0}")]
+    MissingCel(String),
+    #[error("could not run git: {0}")]
+    GitSpawn(#[source] io::Error),
+    #[error("git {command} exited with {code:?}: {stderr}")]
+    GitFailed { command: String, code: Option<i32>, stderr: String },
+    #[error("git {command} did not finish within {timeout:?}")]
+    GitTimeout { command: String, timeout: Duration },
+    #[error("{path}: {source}")]
+    Io { path: String, source: io::Error },
+    #[error("{0}: not valid UTF-8")]
+    NotUtf8(String),
+    #[error("system clock reads before the Unix epoch")]
+    ClockBeforeEpoch,
+    #[error("operating system randomness is unavailable: {0}")]
+    EntropyUnavailable(String),
+    #[error("{0}: only regular files and directories are allowed under .cel, not symlinks or special files")]
+    UnsupportedEntry(String),
+    #[error("{path}: not a usable git repository: {reason}")]
+    InvalidRepo { path: String, reason: String },
+    #[error("no default branch: none of the override, the manifest, origin/HEAD, main or master exists")]
+    NoDefaultBranch,
+    #[error("revision {rev:?} must not be empty or start with '-'")]
+    InvalidRev { rev: String },
+    #[error("path {path:?} {reason}")]
+    InvalidPath { path: String, reason: &'static str },
+    #[error("default branch names itself through manifests in a cycle: {0}")]
+    DefaultBranchCycle(String),
+    #[error("branch {0} does not exist")]
+    BranchNotFound(String),
+    #[error("{0:?} is not a git tree hash (40 or 64 lowercase hex digits)")]
+    InvalidTreeHash(String),
+    #[error("git {command} printed something unexpected: {reason}")]
+    GitOutput { command: String, reason: String },
+    #[error("layer record {layer} uses schema {schema:?} version {version}, which this build cannot read")]
+    UnsupportedRecord { layer: String, schema: String, version: u64 },
+    #[error("layer record {layer} is unusable: {reason}")]
+    CorruptRecord { layer: String, reason: String },
+    #[error("unknown layer store {0:?}: expected \"memory\", \"store\" or its alias \"git\"")]
+    UnknownLayerStore(String),
+    #[error("unknown store backend {backend:?}: expected one of {known}")]
+    UnknownBackend { backend: String, known: String },
+    #[error("store backend {0:?} is registered twice")]
+    DuplicateBackend(String),
+    #[error("invalid store spec {input:?}: {reason}")]
+    InvalidStoreSpec { input: String, reason: &'static str },
+    #[error("a store location must not contain a password: keep credentials in the keychain or a credential helper")]
+    SecretInLocation,
+    #[error("store config {path}: {reason}")]
+    StoreConfigFile { path: String, reason: String },
+    #[error("invalid {kind} {value:?}: {reason}")]
+    InvalidStoreValue { kind: &'static str, value: String, reason: &'static str },
+    #[error("invalid branch name {name:?}: {reason}")]
+    InvalidBranch { name: String, reason: String },
+    #[error("the model of branch {branch} changed since it was read; nothing was written")]
+    StaleModel { branch: String },
+    #[error("{0} already exists; the model is never overwritten")]
+    ModelExists(String),
+    #[error("no model is stored for branch {branch}")]
+    NoStoredModel { branch: String },
+    #[error(
+        "the model of branch {branch} cannot be changed through this store: only the checked-out branch's working \
+         tree is writable, and history is changed with git"
+    )]
+    ReadOnlyBranch { branch: String },
+    #[error("the {backend} store cannot read {what}")]
+    UnsupportedModelAt { backend: String, what: &'static str },
+    #[error("HEAD is detached: there is no current branch")]
+    DetachedHead,
+    #[error("{0} is not a plain directory; cel will not write through it")]
+    UnsafeCelDir(String),
+    #[error("no user config directory: set XDG_CONFIG_HOME or HOME")]
+    NoUserConfigDir,
+    #[error("store {path} is unusable: {reason}")]
+    StoreLayout { path: String, reason: String },
+    #[error("the model has more than {limit} {what}: refusing to read it")]
+    ModelTooLarge { what: &'static str, limit: u64 },
+    #[error("branch {branch} is being written by someone else (lock held until {expires_ms} ms since the epoch)")]
+    Locked { branch: String, expires_ms: u64 },
+    #[error(
+        "branch {branch} cannot be stored next to {existing}: git cannot hold the refs {branch} and {existing} at \
+         once because one would be a directory inside the other"
+    )]
+    BranchNameClash { branch: String, existing: String },
+    #[error("the {backend} store has no remote: there is nothing to pull from or push to")]
+    NoRemote { backend: String },
+    #[error(
+        "the remote moved on since this model was last pulled (pulled serial {}, remote serial {}): run cel pull \
+         first",
+        show_serial(.pulled_serial),
+        show_serial(.remote_serial)
+    )]
+    StalePush { pulled_serial: Option<u64>, remote_serial: Option<u64> },
+    #[error("the local and the remote model of {branch} have different lineages: they never shared a history")]
+    LineageMismatch { branch: String },
+    #[error("branch {branch} has {count} unresolved conflict(s): resolve them before pushing")]
+    UnresolvedConflicts { branch: String, count: usize },
+    #[error(
+        "branch {branch} is locked by {owner:?} for {operation:?} until {expires_ms} ms since the epoch: wait, or \
+         clear it with force-unlock"
+    )]
+    RemoteLocked { branch: String, owner: String, operation: String, expires_ms: u64 },
+    #[error("no lock with id {0} is held")]
+    UnknownLock(String),
+    #[error("the {backend} store takes no locks: its updates are atomic, so there is nothing to clear")]
+    LocksAtomic { backend: String },
+    #[error("the remote refused the push of {reference}: {reason}")]
+    PushRejected { reference: String, reason: String },
+    #[error("working state of {branch} is unusable: {reason}")]
+    InvalidWorkingState { branch: String, reason: String },
+    #[error("working state of {branch} changed while it was being saved: run the command again")]
+    WorkingStateChanged { branch: String },
+    #[error("commit {commit} carries unusable model metadata: {reason}")]
+    InvalidTrailer { commit: String, reason: String },
+    #[error("{field} must not be blank")]
+    EmptyNarrationText { field: NarrationField },
+    #[error("{field} is {size} {unit}, over the limit of {limit}", unit = field.unit())]
+    NarrationTextTooLong { field: NarrationField, size: usize, limit: usize },
+    #[error("{field} holds the control character {character:?}")]
+    NarrationControlChar { field: NarrationField, character: char },
+    #[error("unknown {field} {value:?}")]
+    UnknownNarrationWord { field: NarrationField, value: String },
+    #[error("layer {layer} already has {limit} annotations")]
+    TooManyAnnotations { layer: String, limit: usize },
+    #[error("layer {layer} has no annotation {id}")]
+    UnknownAnnotation { layer: String, id: cel_core::Id },
+    #[error("annotation anchor {anchor} is in neither the base nor the branch of layer {layer}")]
+    UnknownAnchor { layer: String, anchor: crate::narration::Anchor },
+    #[error("layer store failed")]
+    Store(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("fact source failed")]
+    Facts(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+fn show_serial(serial: &Option<u64>) -> String {
+    serial.map_or_else(|| "none".to_owned(), |serial| serial.to_string())
+}

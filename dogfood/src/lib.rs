@@ -1,4 +1,4 @@
-//! Dogfood tooling around canvas-core: check, apply and layer for a repo's `.canvas/` model.
+//! Dogfood tooling around cel-core: check, apply and layer for a repo's `.cel/` model.
 
 mod apply;
 mod check;

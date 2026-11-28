@@ -1,0 +1,7 @@
+{
+  "from": "cel-mcp-mcp-adapter",
+  "id": "cel-mcp-mcp-adapter-depends-cel-core-core-model",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-core-core-model"
+}

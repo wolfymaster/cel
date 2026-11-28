@@ -155,10 +155,10 @@ describe("serialization", () => {
 
   test("deserialize rejects bad input", () => {
     const bad = (p: string, t: string) => deserialize(new Map([[p, t]])).ok;
-    expect(bad(".canvas/nodes/a.json", "{")).toBe(false);
-    expect(bad(".canvas/nodes/a.json", canonical({ id: "b" }))).toBe(false);
+    expect(bad(".cel/nodes/a.json", "{")).toBe(false);
+    expect(bad(".cel/nodes/a.json", canonical({ id: "b" }))).toBe(false);
     expect(bad("other/x.json", "{}")).toBe(false);
-    expect(bad(".canvas/edges/x.json", canonical({ id: "x", from: "a", to: "b", kind: "k", label: "" }))).toBe(false); // dangling
+    expect(bad(".cel/edges/x.json", canonical({ id: "x", from: "a", to: "b", kind: "k", label: "" }))).toBe(false); // dangling
   });
 
   test("disk roundtrip", () => {
@@ -169,8 +169,8 @@ describe("serialization", () => {
       for (const [p, t] of serialize(m)) { mkdirSync(join(dir, p, ".."), { recursive: true }); writeFileSync(join(dir, p), t); }
       const read = new Map<string, string>();
       for (const sub of ["nodes", "edges"]) {
-        const d = join(dir, ".canvas", sub);
-        for (const f of (() => { try { return readdirSync(d); } catch { return []; } })()) { read.set(`.canvas/${sub}/${f}`, readFileSync(join(d, f), "utf8")); }
+        const d = join(dir, ".cel", sub);
+        for (const f of (() => { try { return readdirSync(d); } catch { return []; } })()) { read.set(`.cel/${sub}/${f}`, readFileSync(join(d, f), "utf8")); }
       }
       const back = deserialize(read);
       expect(back.ok).toBe(true);

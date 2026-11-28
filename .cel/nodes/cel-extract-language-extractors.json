@@ -1,0 +1,33 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-extract/src/language.rs",
+      "symbol": "Registry"
+    },
+    {
+      "path": "cel-extract/src/treesitter.rs",
+      "symbol": "TypeScriptExtractor"
+    },
+    {
+      "path": "cel-extract/src/go.rs",
+      "symbol": "GoExtractor"
+    },
+    {
+      "path": "cel-extract/src/rust.rs",
+      "symbol": "RustExtractor"
+    },
+    {
+      "path": "cel-extract/src/resolve.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "The language registry and the TypeScript, Go and Rust extractors with import resolution.",
+  "id": "cel-extract-language-extractors",
+  "kind": "module",
+  "name": "Language extractors",
+  "parent_id": "cel-extract-extraction",
+  "tags": [
+    "area:extraction",
+    "level:2"
+  ]
+}

@@ -1,8 +1,8 @@
-//! The rule pack as plain functions over the canvas-core `Model`.
+//! The rule pack as plain functions over the cel-core `Model`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use canvas_core::Model;
+use cel_core::Model;
 
 use crate::{
     AREA_STORAGE, EDGE_CALLS, EDGE_DEPENDS, EDGE_PUBLISHES, EDGE_WRITES, Hit, KIND_SERVICE, KIND_STORE, Rule,

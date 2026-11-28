@@ -1,0 +1,37 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/store/model_store.rs",
+      "symbol": "ModelStore"
+    },
+    {
+      "path": "cel-app/src/store/registry.rs",
+      "symbol": "StoreRegistry"
+    },
+    {
+      "path": "cel-app/src/store/resolve.rs",
+      "symbol": "resolve_store"
+    },
+    {
+      "path": "cel-app/src/store/remote.rs",
+      "symbol": "RemoteState"
+    },
+    {
+      "path": "cel-app/src/store/sync.rs",
+      "symbol": "Syncer"
+    },
+    {
+      "path": "cel-app/src/store/layer_merge.rs",
+      "symbol": "Unmergeable"
+    }
+  ],
+  "contract": "Where models are kept, one per branch, behind one interface: the project's own .cel/, hidden git refs, a sidecar repository or a directory; the store choice from flags and config files; and remote state: fetch, pull with a three-way merge, push, tombstones and locks. Layer and draft records travel with the models; a record both sides changed is merged on fetch, pull and push, or left diverged with the reason.",
+  "id": "cel-app-model-stores",
+  "kind": "store",
+  "name": "Model stores",
+  "parent_id": "cel-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}

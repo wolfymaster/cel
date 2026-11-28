@@ -1,7 +1,0 @@
-{
-  "from": "inv-one-error-enum-per-crate",
-  "id": "inv-one-error-enum-per-crate-constrains-canvas-rules-rule-engine",
-  "kind": "constrains",
-  "label": "",
-  "to": "canvas-rules-rule-engine"
-}

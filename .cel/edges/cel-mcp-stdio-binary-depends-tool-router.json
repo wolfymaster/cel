@@ -1,0 +1,7 @@
+{
+  "from": "cel-mcp-stdio-binary",
+  "id": "cel-mcp-stdio-binary-depends-tool-router",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-mcp-tool-router"
+}

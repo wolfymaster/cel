@@ -1,0 +1,7 @@
+{
+  "from": "cel-cli-command-line-and-serve",
+  "id": "cel-cli-command-line-and-serve-depends-checks-diff-and-sync",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-cli-checks-diff-and-sync"
+}

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-mcp/src/main.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "The cel-mcp binary: MCP over stdio with its own model.",
+  "id": "cel-mcp-stdio-binary",
+  "kind": "handler",
+  "name": "Stdio binary",
+  "parent_id": "cel-mcp-mcp-adapter",
+  "tags": [
+    "area:mcp",
+    "level:2"
+  ]
+}

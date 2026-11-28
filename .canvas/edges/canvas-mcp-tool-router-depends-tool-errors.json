@@ -1,7 +1,0 @@
-{
-  "from": "canvas-mcp-tool-router",
-  "id": "canvas-mcp-tool-router-depends-tool-errors",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-mcp-tool-errors"
-}

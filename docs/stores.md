@@ -1,9 +1,9 @@
 # Model stores
 
-canvas describes a project with a model: nodes, edges and statecharts, kept as the `.canvas/` file
-set described in [canvas-format.md](canvas-format.md). A **store** is the place that keeps that
-model. The default store is the project's own `.canvas/` directory, committed with the code. Other
-stores keep the model somewhere else, so a project that does not want canvas files in its tree (or
+cel describes a project with a model: nodes, edges and statecharts, kept as the `.cel/` file
+set described in [cel-format.md](cel-format.md). A **store** is the place that keeps that
+model. The default store is the project's own `.cel/` directory, committed with the code. Other
+stores keep the model somewhere else, so a project that does not want cel files in its tree (or
 cannot have them) can still be described, and a team can share a model through a remote the way it
 shares code.
 
@@ -22,7 +22,7 @@ code lives. They are chosen independently:
   default branch, which the first write copies under the new branch.
 
 Nothing about the model's format depends on the store. Every store holds the same files, down to the
-byte: `canvas.json`, `guide.md`, `nodes/`, `edges/`, `machines/` and `rules/` under a `.canvas/`
+byte: `cel.json`, `guide.md`, `nodes/`, `edges/`, `machines/` and `rules/` under a `.cel/`
 root, in canonical form. A model moves between stores unchanged (see
 [Moving between stores](#moving-between-stores)).
 
@@ -30,18 +30,18 @@ root, in canonical form. A model moves between stores unchanged (see
 
 | Backend | Spec | The model lives in | Shared with a team through |
 | --- | --- | --- | --- |
-| in-repo | `in-repo` | the project's `.canvas/`, committed with the code | the project's own branches |
+| in-repo | `in-repo` | the project's `.cel/`, committed with the code | the project's own branches |
 | hidden-refs | `hidden-refs` or `hidden-refs:<remote>` | hidden git refs inside the project's repository | the named remote of the project |
 | sidecar | `sidecar:<location>` | a separate git repository | that repository |
 | local-dir | `local-dir:<directory>` | a directory on disk | nothing: it is local to the machine |
 
 A store spec is `<backend>:<location>`, split at the first `:`. A backend id uses only `a-z`, `0-9`
 and `-`. A location that carries a password in a URL (`https://user:secret@host/...`) is refused
-everywhere a spec is accepted, and a user name in a URL is removed from anything canvas prints.
+everywhere a spec is accepted, and a user name in a URL is removed from anything cel prints.
 
 ### in-repo (the default)
 
-The model is the `.canvas/` directory of the working tree. Edits write files; history is the
+The model is the `.cel/` directory of the working tree. Edits write files; history is the
 project's git history. Nothing else is needed, and this is what every project had before stores
 existed.
 
@@ -50,10 +50,10 @@ requests as the code.
 
 - There is one model: the checked-out one. A detached `HEAD` works, because the model is addressed
   through the working tree and not by a branch name.
-- It is the only store that can read the model at any project revision (`canvas diff HEAD~3`).
-- Writes refuse to go through a symlinked `.canvas` or element directory.
+- It is the only store that can read the model at any project revision (`cel diff HEAD~3`).
+- Writes refuse to go through a symlinked `.cel` or element directory.
 - Layer records (the drafted and proposed layers of the app) live in the project's git as
-  `refs/canvas/layers/<branch>` and `refs/canvas/drafts/<name>`.
+  `refs/cel/layers/<branch>` and `refs/cel/drafts/<name>`.
 - The store records no lineage, serial or described commit: the commit that holds the model already
   says which code it goes with. There is nothing to pull or push; share the branch.
 
@@ -63,31 +63,31 @@ The model is kept in the project's own repository, on refs that branch listings 
 never show:
 
 ```text
-refs/canvas/models/<branch>        one commit per version of the branch's model
-refs/canvas/state/<branch>         local bookkeeping about the remote (see "The local copy")
-refs/canvas/layers/<branch>        layer records of branches
-refs/canvas/drafts/<name>          layer records of layers without a branch
-refs/canvas/remotes/<remote>/...   copies of the remote's models, layer and draft records
+refs/cel/models/<branch>        one commit per version of the branch's model
+refs/cel/state/<branch>         local bookkeeping about the remote (see "The local copy")
+refs/cel/layers/<branch>        layer records of branches
+refs/cel/drafts/<name>          layer records of layers without a branch
+refs/cel/remotes/<remote>/...   copies of the remote's models, layer and draft records
 ```
 
-A model commit has `.canvas/` at the root of its tree and nothing else, so `git diff`, `canvas diff`
+A model commit has `.cel/` at the root of its tree and nothing else, so `git diff`, `cel diff`
 and the loader read it like a project commit. Commits are written under a fixed identity
-(`canvas <canvas@localhost>`) and the caller's clock, so the same model written at the same time
+(`cel <cel@localhost>`) and the caller's clock, so the same model written at the same time
 is the same commit.
 
-Use it when the project's repository is shared but its tree must not hold canvas files: the model
+Use it when the project's repository is shared but its tree must not hold cel files: the model
 travels with the repository's remote and nothing shows up in a diff or a pull request.
 
 The location is empty (the models stay on this machine) or the name of a remote of the project that
 will share them (`hidden-refs:origin`). A remote name uses letters, digits, `.`, `_` and `-` and is at
 most 64 characters. Models and layer records go to the remote under the same ref names; the remote
-needs no setup beyond accepting pushes to `refs/canvas/*`. `canvas init` teaches git to fetch the
-layer and draft records on a normal `git fetch`; models are fetched by `canvas pull`.
+needs no setup beyond accepting pushes to `refs/cel/*`. `cel init` teaches git to fetch the
+layer and draft records on a normal `git fetch`; models are fetched by `cel pull`.
 
 ### sidecar
 
 The model is kept in a separate git repository, and the project's repository is not touched at all.
-Use it when the project cannot take any canvas data, even hidden refs, or when one repository holds
+Use it when the project cannot take any cel data, even hidden refs, or when one repository holds
 the models of many projects.
 
 The location is where git fetches the sidecar from: an absolute path, an `https://`, `ssh://`,
@@ -96,37 +96,37 @@ relative path (it would mean something different in every directory), another UR
 `::` remote-helper address (git runs programs for these), and a location starting with `-`.
 
 The sidecar's remote holds one branch per project branch. Each developer has a local **working
-copy**, a repository that canvas creates on the first write and never checks out:
+copy**, a repository that cel creates on the first write and never checks out:
 
 - It is a plain directory with its own repository whose `origin` is the sidecar's location. Inside it
   lie the model commits (branches named like the project's), the fetched copies under
   `refs/remotes/origin/`, the state refs and the layer records, as in hidden-refs.
 - Where it lives: the `clone` of the project's entry in `stores.toml` (an absolute path), else
-  `$XDG_DATA_HOME/canvas/sidecars/<key>` (default `~/.local/share/canvas/sidecars/<key>`). `<key>` is
+  `$XDG_DATA_HOME/cel/sidecars/<key>` (default `~/.local/share/cel/sidecars/<key>`). `<key>` is
   a hash of the project identity and the sidecar location, so each project and sidecar pair has its
   own directory and every command finds the same one.
 - It is created in a staging directory with mode `0700` and renamed into place, so a half-made copy is
   never at the final path, and two first writers racing make exactly one.
-- It carries a marker in its local git config (`canvas.sidecar`, holding that key). A directory that
+- It carries a marker in its local git config (`cel.sidecar`, holding that key). A directory that
   exists at the path but has no matching marker, a different `origin`, or a checked-out tree is
-  refused: canvas never moves refs in a repository it did not make, including your own clone of the
+  refused: cel never moves refs in a repository it did not make, including your own clone of the
   same sidecar.
 - Nothing exists on disk until the first write; reading a store that has no working copy yet finds no
   model.
 
-The `clone` setting is only honoured from `stores.toml`. A project's committed `canvas.toml` cannot
+The `clone` setting is only honoured from `stores.toml`. A project's committed `cel.toml` cannot
 set it, because a hostile checkout must not be able to choose where on your machine a repository is
 created.
 
 ### local-dir
 
 The model is a directory outside the project, with no git in it. Use it for a private model of a
-project you do not control, for backups (it is what `canvas export` writes) and for trying things out.
+project you do not control, for backups (it is what `cel export` writes) and for trying things out.
 
 ```text
-<dir>/canvas-store.json                      marker: {"schema": "canvas.local-store", "version": 1}
+<dir>/cel-store.json                      marker: {"schema": "cel.local-store", "version": 1}
 <dir>/branches/<branch>/current.json         the live version number and its metadata, written last
-<dir>/branches/<branch>/v<n>/.canvas/...     one immutable directory per saved version
+<dir>/branches/<branch>/v<n>/.cel/...     one immutable directory per saved version
 <dir>/branches/<branch>/floor.json           the last version number of a deleted model
 <dir>/locks/<branch>.lock                    a writer's short lock, with an expiry and a token
 <dir>/layers/<layer>/v<n>/record.json        layer records, one immutable directory per version
@@ -142,7 +142,7 @@ is never issued twice.
 
 `current.json` is `{"version": <n>, "meta": {"lineage": "...", "serial": <n>, "describes":
 {"project": "...", "commit": "..."}}}`; `meta` and `describes` may be `null`. The directory must be
-empty or already hold the marker when canvas first opens it; anything else is refused. It has no
+empty or already hold the marker when cel first opens it; anything else is refused. It has no
 remote: nothing to pull or push.
 
 A writer holds `locks/<branch>.lock` for the length of one write. A lock left behind by a crash
@@ -156,20 +156,20 @@ store, so they travel with the model:
 
 | Store | Records are kept in |
 | --- | --- |
-| in-repo | the project's git: `refs/canvas/layers/<branch>`, `refs/canvas/drafts/<name>` |
+| in-repo | the project's git: `refs/cel/layers/<branch>`, `refs/cel/drafts/<name>` |
 | hidden-refs | the project's git, the same refs |
 | sidecar | the working copy's git, the same refs |
 | local-dir | `<dir>/layers/` as above |
 
-`canvas serve --layer-store` takes `memory` (kept in the server's memory, lost on restart; the default)
+`cel serve --layer-store` takes `memory` (kept in the server's memory, lost on restart; the default)
 or `store` (the store's own place from the table above). `git` is accepted as another spelling of
 `store`. Choosing `store` does not make the server push anything. With hidden-refs and sidecar, records
-reach teammates when `canvas push` sends them (see below); with in-repo, push the refs yourself with
-`git push origin 'refs/canvas/layers/*' 'refs/canvas/drafts/*'`.
+reach teammates when `cel push` sends them (see below); with in-repo, push the refs yourself with
+`git push origin 'refs/cel/layers/*' 'refs/cel/drafts/*'`.
 
 #### The record file
 
-A record is `record.json` (canonical JSON, schema `canvas.layer-record`) plus, when the layer has
+A record is `record.json` (canonical JSON, schema `cel.layer-record`) plus, when the layer has
 one, its spec. Fields: `schema`, `version`, `name`, `origin` (`branch` or `draft`), `state`,
 `spec_base`, `created_at`, `updated_at`, `record_version` (the optimistic-lock counter), `changes`
 (the layer's structural diff against the base), and the narration fields below.
@@ -208,7 +208,7 @@ annotation text, 10,000 annotations, 256 characters per author or `status_by`). 
 or breaking a rule is corrupt and named as such, so a layer saved under looser limits still loads
 and a hostile record cannot make a reader allocate without bound.
 
-Narration travels with the rest of the record: `canvas export` and `canvas import` copy whole
+Narration travels with the rest of the record: `cel export` and `cel import` copy whole
 records, so it moves between stores, and importing a record that differs from the stored one only by
 its narration is refused without `--replace`. Push and pull send and bring in whole records
 too, and a record both sides changed is merged, so two people's annotations on one layer are
@@ -221,27 +221,27 @@ Stores other than in-repo keep a small amount of metadata with each version of e
 
 | Field | Meaning |
 | --- | --- |
-| lineage | 32 lowercase hex digits drawn once, when the model is first created. Two models with different lineages never shared a history, and canvas refuses to merge or push one over the other. |
+| lineage | 32 lowercase hex digits drawn once, when the model is first created. Two models with different lineages never shared a history, and cel refuses to merge or push one over the other. |
 | serial | How many times the model was saved in its lineage, counting from 1. Each save adds one; a merge is one above both sides. |
 | describes | The project commit the model was last brought up to date with, and the identity of the project that commit belongs to. |
 
 In the git-held stores these are trailers in the commit message of each model version:
 
 ```text
-canvas model <branch>: serial <n>
+cel model <branch>: serial <n>
 
-Canvas-Lineage: <32 hex digits>
-Canvas-Serial: <n>
-Canvas-Describes: <full project commit id>
-Canvas-Project: <project identity>
+Cel-Lineage: <32 hex digits>
+Cel-Serial: <n>
+Cel-Describes: <full project commit id>
+Cel-Project: <project identity>
 ```
 
-`Canvas-Lineage` and `Canvas-Serial` come together, as do `Canvas-Describes` and `Canvas-Project`
+`Cel-Lineage` and `Cel-Serial` come together, as do `Cel-Describes` and `Cel-Project`
 (the latter pair may be absent, for example in a repository with no commits yet). The commit is
 named in text and never as a git parent, so rewriting the project's history cannot rewrite the
 model's. A commit message is untrusted: each key may appear once, values are validated (the serial
-is a plain decimal number from 1, the commit id is 40 or 64 lowercase hex digits), and a `Canvas-`
-key canvas does not know is an error naming the commit. In local-dir the same values are in
+is a plain decimal number from 1, the commit id is 40 or 64 lowercase hex digits), and a `Cel-`
+key cel does not know is an error naming the commit. In local-dir the same values are in
 `current.json`.
 
 ### Project identity
@@ -260,12 +260,12 @@ clone and on any machine:
 
 Where the model is kept is decided in this order; the first match wins:
 
-1. `--repo PATH` keeps the model in that repository's own `.canvas/`, whatever the files below say.
+1. `--repo PATH` keeps the model in that repository's own `.cel/`, whatever the files below say.
    It cannot be combined with `--store`.
 2. `--store <backend>:<location>` on the command line.
-3. The `[store]` table of the project's `canvas.toml`.
+3. The `[store]` table of the project's `cel.toml`.
 4. The entry for the project in your `stores.toml`.
-5. The project's own `.canvas/`.
+5. The project's own `.cel/`.
 
 Global options, available on every command:
 
@@ -275,11 +275,11 @@ Global options, available on every command:
 - `--branch <BRANCH>`: the branch whose stored model to use, instead of the checked-out branch. It
   cannot be combined with `--repo`, whose model is the checked-out one.
 
-`canvas backend show` prints the store in use, which of the above chose it, the working copy of a
-sidecar, whether the store has a remote and what kind of locks it uses. `canvas backend set <SPEC>`
+`cel backend show` prints the store in use, which of the above chose it, the working copy of a
+sidecar, whether the store has a remote and what kind of locks it uses. `cel backend set <SPEC>`
 records a choice.
 
-### `canvas.toml`: the project's choice, committed
+### `cel.toml`: the project's choice, committed
 
 ```toml
 [store]
@@ -287,7 +287,7 @@ spec = "hidden-refs:origin"
 ```
 
 This file belongs to the project (the adopters), is committed, and applies to everyone who clones it.
-`canvas backend set --committed <SPEC>` writes it and leaves the rest of the file and its comments
+`cel backend set --committed <SPEC>` writes it and leaves the rest of the file and its comments
 alone. It is read strictly: an unknown key is an error naming the file. Because it is whatever the
 project's authors, or a hostile checkout, wrote, it is more restricted than your own file:
 
@@ -296,19 +296,19 @@ project's authors, or a hostile checkout, wrote, it is more restricted than your
   `..` is refused, and belongs in your `stores.toml`.
 - A spec with a password is refused, as everywhere.
 
-A `canvas.toml` without a `[store]` table does not choose a store; resolution goes on to the next
+A `cel.toml` without a `[store]` table does not choose a store; resolution goes on to the next
 step.
 
 ### `stores.toml`: your choice, on this machine
 
-`$XDG_CONFIG_HOME/canvas/stores.toml`, else `~/.config/canvas/stores.toml`. Each entry is keyed by
+`$XDG_CONFIG_HOME/cel/stores.toml`, else `~/.config/cel/stores.toml`. Each entry is keyed by
 the project, so one file serves every project you work on and the choice follows the project
 whatever directory it is cloned into:
 
 ```toml
 [projects."github.com/owner/repo"]
 spec = "sidecar:git@host:team/models.git"
-clone = "/home/me/canvas-clones/repo"   # optional, sidecar only, absolute path
+clone = "/home/me/cel-clones/repo"   # optional, sidecar only, absolute path
 
 [projects."/home/me/code/scratch"]       # a project with no remote: its path
 spec = "local-dir:/home/me/models/scratch"
@@ -317,10 +317,10 @@ spec = "local-dir:/home/me/models/scratch"
 A key may be a URL, an scp-style address, a bare `host/owner/repo`, or an absolute path; every spelling
 is normalised as described under [Project identity](#project-identity), so `git@github.com:owner/repo`
 and `https://github.com/owner/repo.git` find the same entry. Two keys that name one project are an
-error. `canvas backend set <SPEC>` writes the entry under the normalised key and keeps other entries,
+error. `cel backend set <SPEC>` writes the entry under the normalised key and keeps other entries,
 comments and layout.
 
-Both files are capped at 256 KiB and are never read through a symlink. `canvas backend set` checks the
+Both files are capped at 256 KiB and are never read through a symlink. `cel backend set` checks the
 spec (the backend exists, the store opens, a `hidden-refs` remote is one the project has) and
 fetches nothing.
 
@@ -330,7 +330,7 @@ A store with a remote (hidden-refs with a remote name, and sidecar) works like a
 file: you edit a **local copy**, and `pull` and `push` move it to and from the **remote**. Editing
 (curate, apply, the app) never needs the network; it writes the local copy only.
 
-For each branch, canvas remembers in `refs/canvas/state/<branch>` (a local commit holding one
+For each branch, cel remembers in `refs/cel/state/<branch>` (a local commit holding one
 sorted-key `state.json`; it is never fetched or pushed) what the model looked like when it last
 matched the remote:
 
@@ -345,7 +345,7 @@ characters in a target and oversized files are refused.
 ### status
 
 ```text
-canvas status [--json] [--fetch]
+cel status [--json] [--fetch]
 ```
 
 Without `--fetch` it uses what the last fetch saw and never touches the network. It prints how the
@@ -359,7 +359,7 @@ model stands against the remote:
 | `diverged` | both sides changed (or they were never matched and differ); `pull` merges them |
 | `local-only` | the remote has no model for this branch; `push` publishes it |
 | `remote-only` | only the remote has a model for this branch; `pull` brings it in |
-| `not-stored` | neither side has a model of this branch, as far as the last fetch saw: run `canvas status --fetch` or `canvas pull` |
+| `not-stored` | neither side has a model of this branch, as far as the last fetch saw: run `cel status --fetch` or `cel pull` |
 
 It also prints whether the model still describes the code at `HEAD` (see
 [Staleness](#staleness-against-the-code)), any live lock, the open conflicts and, when some layer
@@ -375,7 +375,7 @@ it does not judge; it is 2 when it could not run.
 ### pull
 
 ```text
-canvas pull [--theirs]
+cel pull [--theirs]
 ```
 
 Fetches, brings records level (below), and merges the remote's model into the local one:
@@ -394,7 +394,7 @@ Exit status: 0 when nothing is left in conflict, 1 when something is, 2 when it 
 ### push
 
 ```text
-canvas push
+cel push
 ```
 
 Fetches, then publishes the local model if the remote still has the version you last pulled and your
@@ -412,7 +412,7 @@ pull first. A model deleted here is deleted on the remote by a push (see [Delete
 ### Conflicts
 
 Elements are nodes, edges and statecharts (`node:<id>`, `edge:<id>`, `machine:<id>`), and the
-document files of the model, `canvas.json`, `guide.md` and each `rules/` file (`file:<path>`), merge
+document files of the model, `cel.json`, `guide.md` and each `rules/` file (`file:<path>`), merge
 separately. An element that both sides changed differently, or that one changed and the other
 removed, is a **conflict**. A pull keeps your version, records the conflict with what each side did
 (`added`, `modified` or `removed`), prints it and exits 1:
@@ -429,18 +429,18 @@ node) stays, as a conflict.
 
 Resolve in one of two ways:
 
-- `canvas pull --theirs` takes the remote's version of every conflicted element, including conflicts
+- `cel pull --theirs` takes the remote's version of every conflicted element, including conflicts
   an earlier pull left open. It does not choose per element.
 - Export the model, edit the files, and import them with `--replace`:
 
   ```sh
-  canvas export /tmp/mine
-  # edit /tmp/mine/branches/main/v<n>/.canvas/...
-  canvas import /tmp/mine --replace
+  cel export /tmp/mine
+  # edit /tmp/mine/branches/main/v<n>/.cel/...
+  cel import /tmp/mine --replace
   ```
 
   A replaced branch has its conflicts marked resolved, and so does importing the model you already
-  have with `--replace`: that is how "keep mine" is said. Run `canvas push` afterwards.
+  have with `--replace`: that is how "keep mine" is said. Run `cel push` afterwards.
 
 ### Layer records on pull and push
 
@@ -493,7 +493,7 @@ diverged never blocks a model push.
 The output of `pull` and `push` lists `merged layer record <name>` for each merge, what each merge
 decided as `layer record <name>: <note>`, and each record left as it is with its reason.
 
-With the in-repo store the records live in the project's git refs, but canvas does not sync them (you
+With the in-repo store the records live in the project's git refs, but cel does not sync them (you
 push the refs yourself), so no merge happens there. A local-dir store is one machine: there is nothing
 to share.
 
@@ -503,16 +503,16 @@ How two people (or two processes) are kept from overwriting each other depends o
 
 - **Atomic.** Git stores. The push is a compare-and-swap on a ref: it names the version it expects and
   the remote refuses it if someone else moved the ref. The update itself is the lock, so there is
-  never a lock to hold, show or clear. `canvas force-unlock` says so and exits 1.
+  never a lock to hold, show or clear. `cel force-unlock` says so and exits 1.
 - **Explicit.** A backend that cannot swap atomically (the one [store-protocol.md](store-protocol.md)
   specifies, and the in-memory remote of the test suite) keeps a lock object per branch with an owner, an operation
   (`pull` or `push`), a creation time and an expiry (five minutes by default). Pull and push take it
   first and release it afterwards. An expired lock is taken over only if it still carries the version
-  that was seen expired, so two takeovers cannot both win. `canvas status` shows a live lock with its
-  id; `canvas force-unlock <ID>` removes it, whoever holds it.
+  that was seen expired, so two takeovers cannot both win. `cel status` shows a live lock with its
+  id; `cel force-unlock <ID>` removes it, whoever holds it.
 
 The shipped backends are atomic (hidden-refs, sidecar) or have no remote (local-dir, in-repo), so
-`canvas force-unlock` always reports that there is nothing to clear, or that the store has no
+`cel force-unlock` always reports that there is nothing to clear, or that the store has no
 remote. The local-dir store's short per-write lock is internal to the store and is not shown by
 `status`.
 
@@ -533,20 +533,20 @@ the other side has not seen. So:
   changed it, a pull keeps it as a `local-only` model.
 
 ```text
-canvas delete-model [--branch <BRANCH>]
+cel delete-model [--branch <BRANCH>]
 ```
 
 deletes the model of the current branch (or of `--branch`) from the store. For a store with a remote
-it records the tombstone when the model was pulled or pushed, and the next `canvas push` deletes it
+it records the tombstone when the model was pulled or pushed, and the next `cel push` deletes it
 on the remote; it says which of the two happened. It is refused while a pull's conflicts are open,
-and for the in-repo store, whose model is the working tree: delete `.canvas/` with git instead. A
+and for the in-repo store, whose model is the working tree: delete `.cel/` with git instead. A
 sidecar remote can refuse to delete the branch its own `HEAD` names (git's
 `receive.denyDeleteCurrent`).
 
 ## Staleness against the code
 
-A model is a statement about code at some commit. The `describes` metadata records which. `canvas
-status` and `canvas check` compare it with the head of the code and report:
+A model is a statement about code at some commit. The `describes` metadata records which. `cel
+status` and `cel check` compare it with the head of the code and report:
 
 | State | Meaning |
 | --- | --- |
@@ -556,34 +556,34 @@ status` and `canvas check` compare it with the head of the code and report:
 | Foreign project | it describes another project |
 | Commit missing | the described commit is not in this clone: fetch it |
 | Not in history | the commit exists but not in the head's history, and no equivalent was found |
-| Shallow | the clone is shallow, so a missing commit may only be out of reach: canvas cannot tell |
+| Shallow | the clone is shallow, so a missing commit may only be out of reach: cel cannot tell |
 
 The search for a rebased copy looks at the newest 500 commits between the merge base and the head; a
-copy further back is reported as Not in history. `canvas check` reports anything but Current as a
+copy further back is reported as Not in history. `cel check` reports anything but Current as a
 warning with the rule name `stale-model`; freshness is advice and never fails the check. The in-repo
 store never has this to say, because the model is committed with its code.
 
-Every save by canvas records the code head at that moment as the `describes` commit. With `--branch`,
+Every save by cel records the code head at that moment as the `describes` commit. With `--branch`,
 that is the head of the named branch.
 
 ## Editing the model by hand
 
-`canvas curate` and the app write the model for you. To change one element yourself, edit the files:
+`cel curate` and the app write the model for you. To change one element yourself, edit the files:
 
-- With the in-repo store, edit the files under `.canvas/` and run `canvas check --ci`, which names any
+- With the in-repo store, edit the files under `.cel/` and run `cel check --ci`, which names any
   file that is not in canonical form (sorted keys, two-space indent, a final newline).
 - With any other store, export the model, edit the canonical JSON of the element, and import it with
   `--replace`:
 
   ```sh
-  canvas export /tmp/mine
-  # edit /tmp/mine/branches/main/v<n>/.canvas/nodes/api.json
-  canvas import /tmp/mine --replace
+  cel export /tmp/mine
+  # edit /tmp/mine/branches/main/v<n>/.cel/nodes/api.json
+  cel import /tmp/mine --replace
   ```
 
   The import checks that the edited set still loads as a model before it stores anything. In a store
   with a remote it also marks the branch's open conflicts resolved, so edit the files to settle a
-  conflict and then `canvas push`.
+  conflict and then `cel push`.
 
 ## Continuous integration
 
@@ -591,10 +591,10 @@ A CI checkout differs from a developer's in three ways that matter to stores:
 
 - **Detached `HEAD`.** CI usually checks out a commit, not a branch. A store that keeps models by
   branch name (everything except in-repo) cannot guess one, and fails with "HEAD is detached ... pass
-  --branch <name>". Pass the branch the pipeline is about: `canvas check --ci --branch "$BRANCH"`.
+  --branch <name>". Pass the branch the pipeline is about: `cel check --ci --branch "$BRANCH"`.
   With `--branch`, the code head used for staleness is the head of that local branch, which must exist.
 - **No model yet.** With hidden-refs and sidecar the model is not in the checkout, so a fresh clone
-  has none. `canvas check --ci` is offline by design (it never fetches), so run `canvas pull
+  has none. `cel check --ci` is offline by design (it never fetches), so run `cel pull
   --branch "$BRANCH"` first. For hidden-refs that fetches from the named remote; for a sidecar it
   creates the working copy and fetches the sidecar, so the job needs read access to it.
 - **Shallow clones.** A shallow clone cannot say whether a model's commit is in history, so staleness
@@ -602,8 +602,8 @@ A CI checkout differs from a developer's in three ways that matter to stores:
   answer.
 
 ```sh
-canvas pull --branch "$BRANCH"
-canvas check --ci --rules --branch "$BRANCH"
+cel pull --branch "$BRANCH"
+cel check --ci --rules --branch "$BRANCH"
 ```
 
 Credentials for the remote come from the CI environment in the usual git ways (see
@@ -611,36 +611,36 @@ Credentials for the remote come from the CI environment in the usual git ways (s
 
 ## Moving between stores
 
-`canvas export DIR` writes every branch's model and every layer record of the current store into a
+`cel export DIR` writes every branch's model and every layer record of the current store into a
 new local-dir store at `DIR` (which must not exist or must be empty). It is built beside `DIR` and
 renamed into place, so a failed export leaves nothing that looks finished. From a store that keeps no
 metadata (in-repo), the exported models get one fresh lineage, serial 1 and the code head as their
 described commit. A layer record that cannot be read is named, skipped and makes the exit status 1.
 
-`canvas import DIR` reads such an export into the store now in use. Each branch becomes a new local
+`cel import DIR` reads such an export into the store now in use. Each branch becomes a new local
 version, keeping the lineage of the model already stored, else the export's, with a serial above both.
 A branch the store already has with different content is refused (exit 1, nothing written) unless
 `--replace`. The in-repo store takes only the checked-out branch's model. An import is not atomic: what
 landed is printed even if a later step failed.
 
-Into a git-held shared store from `.canvas/`:
+Into a git-held shared store from `.cel/`:
 
 ```sh
-canvas export /tmp/models                          # from the in-repo model
-canvas backend set --committed hidden-refs:origin  # or: sidecar:git@host:team/models.git
-canvas import /tmp/models
-canvas push
+cel export /tmp/models                          # from the in-repo model
+cel backend set --committed hidden-refs:origin  # or: sidecar:git@host:team/models.git
+cel import /tmp/models
+cel push
 ```
 
 Out of a store back into the tree:
 
 ```sh
-canvas export /tmp/models
-canvas backend set in-repo     # or pass --repo .
-canvas import /tmp/models
+cel export /tmp/models
+cel backend set in-repo     # or pass --repo .
+cel import /tmp/models
 ```
 
-After moving a project into another store, remove the old `.canvas/` from the tree yourself when you
+After moving a project into another store, remove the old `.cel/` from the tree yourself when you
 no longer want it: a project whose store is not in-repo never reads it.
 
 ## Safety
@@ -650,14 +650,14 @@ backend, goes through the same loader as a working tree and is held to limits:
 
 - At most 20,000 files, 64 MiB in total and 16 directory levels (library defaults).
 - Only regular files and directories. A symlink or special file anywhere in a stored model is
-  refused. A model commit in a git store that holds anything besides `.canvas/` is refused. Paths
-  must be safe `.canvas/` paths and the whole set must load as a model, before anything is stored.
+  refused. A model commit in a git store that holds anything besides `.cel/` is refused. Paths
+  must be safe `.cel/` paths and the whole set must load as a model, before anything is stored.
 - Branch and layer names follow one strict rule (1 to 100 characters of `A-Z a-z 0-9 . _ / -`, no
   `..`, no segment starting with `.` or ending in `.lock`), so a name is safe in a ref, a directory
   name and a URL. Git cannot hold branches `a` and `a/b` at once; the second is refused with a
   message, and nothing is written.
 - Locations, lock owners, conflict targets and warnings from a remote are untrusted text. Anything
-  canvas prints from them has control characters replaced, so a hostile remote cannot move the cursor
+  cel prints from them has control characters replaced, so a hostile remote cannot move the cursor
   or retitle the terminal.
 - Working state and layer records read from a store are validated the same way.
 
@@ -674,14 +674,14 @@ Transport:
 
 ### Credentials
 
-Credentials are never part of configuration and canvas never stores, prints or logs one:
+Credentials are never part of configuration and cel never stores, prints or logs one:
 
 - A store spec with a password in a URL is refused (`a store location must not contain a password`),
   and the error does not echo it. Config-file errors report the line and column, never the line.
 - Remote access uses what git already has: your credential helpers, `ssh-agent`, `url.*.insteadOf`,
   `core.sshCommand`, and the environment of the process. In CI, give the job a deploy key or a token
   through git's usual means.
-- A user name in a URL is allowed in a spec, and is dropped from anything canvas shows.
+- A user name in a URL is allowed in a spec, and is dropped from anything cel shows.
 
 ## Limits
 
@@ -703,13 +703,13 @@ Credentials are never part of configuration and canvas never stores, prints or l
 
 ## Serving a store
 
-`canvas serve` shows the model and its layers as a live diagram. It takes the same `--project`,
+`cel serve` shows the model and its layers as a live diagram. It takes the same `--project`,
 `--store` and `--branch` options as every command and serves the model of the store in use. The
-`canvas-server` binary takes the same options (`--project`, `--store`, `--branch`), and `--repo`,
-which serves the project's own `.canvas/` and excludes `--store` and `--branch`.
+`cel-server` binary takes the same options (`--project`, `--store`, `--branch`), and `--repo`,
+which serves the project's own `.cel/` and excludes `--store` and `--branch`.
 
 ```sh
-canvas serve --project ~/code/app --store sidecar:git@host:team/models.git --fetch-interval 60
+cel serve --project ~/code/app --store sidecar:git@host:team/models.git --fetch-interval 60
 ```
 
 - The layers are the stored branches whose model differs from the default branch's model and whose
@@ -724,7 +724,7 @@ canvas serve --project ~/code/app --store sidecar:git@host:team/models.git --fet
   records the remote advanced are brought in, and a record both sides advanced is merged (see
   [Layer records on pull and push](#layer-records-on-pull-and-push)); the open page is refreshed for
   each and what the merge decided is logged as a warning once. Where a merge is needed, the header
-  says `diverged` and `canvas pull` does the merge. A fetch or a pull that fails is logged as a
+  says `diverged` and `cel pull` does the merge. A fetch or a pull that fails is logged as a
   warning once per message and the server carries on; each fast-forward is logged at info.
 - The header has an indicator. It names the backend and the location (shortened: a path under a home
   directory shows its last two segments and a URL shows no user name or query string), then, when the
@@ -733,8 +733,8 @@ canvas serve --project ~/code/app --store sidecar:git@host:team/models.git --fet
   describes older code than the branch head (stores that record it), and `error` with its text when
   the last pull failed or the standing could not be worked out. The indicator follows the branch
   `--branch` names, else the default branch. A store without a remote shows the backend, the
-  location and the staleness. The in-repo store shows the backend and `.canvas` alone. The
+  location and the staleness. The in-repo store shows the backend and `.cel` alone. The
   indicator changes live over the page's event stream, without a reload.
-- `--include-working-tree` shows the uncommitted `.canvas/` as a layer, which only the in-repo store
+- `--include-working-tree` shows the uncommitted `.cel/` as a layer, which only the in-repo store
   has: with another store the server refuses to start and says so.
 - `--layer-store memory|store` is described under [Layer records](#layer-records).

@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-rules/src/predicate.rs",
+      "symbol": "PredicateEngine"
+    }
+  ],
+  "contract": "The built-in engine: edge filters, area, writer, containment and dependency checks.",
+  "id": "cel-rules-predicate-engine",
+  "kind": "module",
+  "name": "Predicate engine",
+  "parent_id": "cel-rules-rule-engine",
+  "tags": [
+    "area:rules",
+    "level:2"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "cel-rules-rule-sets",
+  "id": "cel-rules-rule-sets-depends-engine-registry",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-rules-engine-registry"
+}

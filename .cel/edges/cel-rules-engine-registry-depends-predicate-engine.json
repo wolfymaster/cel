@@ -1,0 +1,7 @@
+{
+  "from": "cel-rules-engine-registry",
+  "id": "cel-rules-engine-registry-depends-predicate-engine",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-rules-predicate-engine"
+}

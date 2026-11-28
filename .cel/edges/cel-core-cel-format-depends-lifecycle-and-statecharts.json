@@ -1,0 +1,7 @@
+{
+  "from": "cel-core-cel-format",
+  "id": "cel-core-cel-format-depends-lifecycle-and-statecharts",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-core-lifecycle-and-statecharts"
+}

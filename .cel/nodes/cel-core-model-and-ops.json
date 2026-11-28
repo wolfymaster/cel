@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-core/src/schema.rs",
+      "symbol": "Model"
+    },
+    {
+      "path": "cel-core/src/ops.rs",
+      "symbol": "apply_ops"
+    },
+    {
+      "path": "cel-core/src/diff_ops.rs",
+      "symbol": "diff_to_ops"
+    },
+    {
+      "path": "cel-core/src/layers.rs",
+      "symbol": "merge"
+    }
+  ],
+  "contract": "Nodes, edges and statecharts, the ops that change them, and diff, compose and merge of layers.",
+  "id": "cel-core-model-and-ops",
+  "kind": "module",
+  "name": "Model and ops",
+  "parent_id": "cel-core-core-model",
+  "tags": [
+    "area:core",
+    "level:2"
+  ]
+}

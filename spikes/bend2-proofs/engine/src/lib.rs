@@ -1,4 +1,4 @@
-//! Edge rules read from a JSON spec (`../rules.json`) and evaluated over a canvas-core `Model`.
+//! Edge rules read from a JSON spec (`../rules.json`) and evaluated over a cel-core `Model`.
 //! The same spec is turned into Bend by `../gen_bend.py`; `../differential.py` runs both and
 //! fails on any disagreement.
 //!
@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use canvas_core::{Model, Node};
+use cel_core::{Model, Node};
 use serde::{Deserialize, Serialize};
 
 pub const SPEC_FORMAT: u32 = 1;
@@ -28,7 +28,7 @@ pub enum Error {
     #[error("rule {0} has a clause that sets no field, which would match every edge")]
     SpecEmptyClause(String),
     #[error("loading the canvas: {0}")]
-    Load(#[from] canvas_core::Error),
+    Load(#[from] cel_core::Error),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -163,7 +163,7 @@ impl<'a> Tree<'a> {
     }
 }
 
-fn holds(tree: &Tree<'_>, clause: &Clause, edge: &canvas_core::Edge) -> bool {
+fn holds(tree: &Tree<'_>, clause: &Clause, edge: &cel_core::Edge) -> bool {
     let (src, dst) = (edge.from.as_str(), edge.to.as_str());
     let target = tree.model.nodes.values().find(|n| n.id.as_str() == dst);
     let is = |want: &Option<String>, got: Option<&str>| want.as_deref().is_none_or(|w| got == Some(w));
@@ -202,7 +202,7 @@ pub fn check(spec: &Spec, model: &Model, plant: Plant) -> Vec<Violation> {
     out
 }
 
-/// Reads `<dir>` (a `.canvas/` directory) through the canvas-core loader.
+/// Reads `<dir>` (a `.cel/` directory) through the cel-core loader.
 pub fn load(dir: &Path) -> Result<Model, Error> {
     let mut files = BTreeMap::new();
     for sub in ["", "nodes", "edges", "machines"] {
@@ -215,17 +215,17 @@ pub fn load(dir: &Path) -> Result<Model, Error> {
             let entry = entry.map_err(|source| Error::Read { path: path.clone(), source })?;
             let name = entry.file_name().to_string_lossy().into_owned();
             let keep =
-                if sub.is_empty() { name == "canvas.json" || name == "guide.md" } else { name.ends_with(".json") };
+                if sub.is_empty() { name == "cel.json" || name == "guide.md" } else { name.ends_with(".json") };
             if !keep {
                 continue;
             }
             let file = entry.path();
             let text = std::fs::read_to_string(&file).map_err(|source| Error::Read { path: file.clone(), source })?;
-            let key = if sub.is_empty() { format!(".canvas/{name}") } else { format!(".canvas/{sub}/{name}") };
+            let key = if sub.is_empty() { format!(".cel/{name}") } else { format!(".cel/{sub}/{name}") };
             files.insert(key, text);
         }
     }
-    Ok(canvas_core::deserialize_canvas(&files)?.canvas.model)
+    Ok(cel_core::deserialize_cel(&files)?.cel.model)
 }
 
 #[cfg(test)]

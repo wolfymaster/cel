@@ -1,0 +1,7 @@
+{
+  "from": "cel-server-http-routes-and-runtime",
+  "id": "cel-server-http-routes-and-runtime-depends-layout-and",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-server-layout-and-rendering"
+}

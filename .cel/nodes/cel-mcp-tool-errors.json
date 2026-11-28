@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-mcp/src/error.rs",
+      "symbol": "ToolError"
+    }
+  ],
+  "contract": "The error envelope and the code of every refusal.",
+  "id": "cel-mcp-tool-errors",
+  "kind": "module",
+  "name": "Tool errors",
+  "parent_id": "cel-mcp-mcp-adapter",
+  "tags": [
+    "area:mcp",
+    "level:2"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "code_refs": [],
+  "contract": "The shared git runner of cel-extract is the one place that spawns git; other crates call it instead of running git themselves.",
+  "id": "inv-one-git-runner",
+  "kind": "invariant",
+  "name": "One git runner",
+  "parent_id": null,
+  "props": {
+    "check": "rule:git-runner-once",
+    "severity": "must",
+    "source": "README.md#Crates"
+  },
+  "tags": []
+}

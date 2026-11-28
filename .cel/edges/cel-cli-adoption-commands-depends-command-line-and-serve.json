@@ -1,0 +1,7 @@
+{
+  "from": "cel-cli-adoption-commands",
+  "id": "cel-cli-adoption-commands-depends-command-line-and-serve",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-cli-command-line-and-serve"
+}

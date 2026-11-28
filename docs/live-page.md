@@ -1,0 +1,99 @@
+# The server and the live page
+
+`cel-server` (and `cel serve`, which runs the same server for the CLI's project) serves the model
+as a live diagram at `/`, its SSE stream at `/stream` and MCP at `/mcp` ([mcp.md](mcp.md)). The page
+is server-rendered SVG driven by Datastar: the server lays the diagram out, and every change reaches
+open pages as an SSE patch, without a reload.
+
+## Starting it
+
+```sh
+# repo mode: the default branch is the base, every other branch a layer
+cel-server --repo /path/to/repo [--default-branch NAME] [--include-worktrees] [--include-working-tree] \
+  [--include-remote] [--poll-interval SECS] [--fetch-interval SECS] [--layer-store memory|store]
+
+# repo mode over a model kept in a store
+cel-server --project /path/to/repo [--store SPEC] [--branch NAME] ...
+
+# fixed sources: a directory holding .cel/, or <repo-dir>@<rev>
+cel-server --base /path/to/repo@main --layer feat/x=/path/to/repo@feat/x
+```
+
+Common flags: `--bind ADDR` (default `127.0.0.1:7878`), `--allow-host HOST` (extra `Host` values
+the MCP endpoint accepts), `--shutdown-timeout SECS` (default 10). SIGINT and SIGTERM stop it
+gracefully. The log level comes from `RUST_LOG`.
+
+## Repo mode
+
+The default branch is `--default-branch`, else the manifest's `project.default_branch`, else git's
+`origin/HEAD`, else `main` or `master`. Every other branch whose `.cel/` differs from it and is not
+merged into it is a read-only layer. The repository is polled every `--poll-interval` seconds (1 to
+3600, default 2); layers appear, update and retire as branches are created, changed, merged or
+deleted.
+
+- `--include-worktrees` reads every linked worktree (`git worktree add`) that has a branch checked
+  out: that branch's layer is the worktree's `.cel/`, uncommitted edits included, so a write there
+  reaches open pages within about a second. The layer says `uncommitted` while its files differ from
+  the branch tip, and its button pulses after each change. A model caught halfway through a write is
+  read again a moment later; if it still does not load, the layer keeps its last good model and says
+  `model invalid` with the reason.
+- `--include-working-tree` adds the uncommitted `.cel/` of the main checkout as a layer named `HEAD`.
+  This and `--include-worktrees` need the project's own `.cel/` (the in-repo store).
+- `--include-remote` adds remote-tracking branches (`origin/x`). A remote branch whose local branch
+  has the same commit, or is ahead of it, is shown once, as the local one.
+- `--fetch-interval SECS` fetches `origin` that often (0 to 86400; 0, the default, never fetches).
+  A fetch only downloads. It uses your own git setup but can never prompt, so `origin` must work
+  non-interactively. With a store that has a remote, each fetch also brings in teammates' models
+  where you have no changes of your own, and the header shows how the model stands.
+- `--layer-store store` (`git` is an alias) keeps layer state (lifecycle, specs, narration, drafted
+  layers) in the store's own place, so it survives restarts; the default, `memory`, loses it. Saved
+  layer records are not pushed for you (see [stores.md](stores.md)).
+
+## Layers
+
+A layer is the structural diff between its model and the base: the elements it adds, modifies and
+removes. Layers are composed over the base in the order you toggle them on, and later layers win
+element values. An element touched by more than one composed layer is a conflict, drawn with class
+`conflict`. Removed elements stay drawn from their base value.
+
+### Lifecycle
+
+States: `drafting`, `proposed`, `approved`, `implementing`, `in_review`, `merged`, `abandoned`.
+
+| From | Event | To | Guard |
+| --- | --- | --- | --- |
+| drafting | `propose` | proposed | |
+| proposed | `approve` | approved | a current spec exists (`generate_spec`) |
+| proposed | `reject` | drafting | |
+| approved | `start` | implementing | |
+| implementing | `request_review` | in_review | |
+| in_review | `merge` | merged | the branch is an ancestor of the default branch |
+| in_review | `changes_requested` | implementing | |
+| any state but merged and abandoned | `abandon` | abandoned | |
+
+`merged` and `abandoned` are terminal. A spec is current until the layer is edited or the base
+changes. Only layers drafted through MCP accept `apply_ops`, and only in `drafting` and
+`implementing`; branch layers change by committing to the branch. A server started with `--base`
+has no git facts, so `merge` always fails its guard there.
+
+## The page
+
+- **Drill down.** Click a box with children to open it; **Back** and the path beside it lead back
+  up. Drag to pan, scroll to zoom.
+- **Layer buttons** in the header toggle each layer on and off.
+- **Changes sidebar.** For the toggled layers: per layer, the counts of added, modified and removed
+  elements and the rule problems it brings in, then the changed boxes and lines grouped by where
+  they sit, each row saying in words what happened. Click a row to jump to the element, centred
+  and ringed. Rows that break a rule or conflict are marked. **Changes** collapses the sidebar; the
+  browser remembers the choice.
+- **Rule marks.** When the base has rules, a magenta ring marks what a `must` rule flags, a dashed
+  amber ring a `should` rule, and a glow a box with a flagged element inside. Hover to read the
+  rule and its invariant. **Rules** turns the marks on and off. Marks follow the toggled layers, so
+  a breakage that only appears when two layers combine is visible. Rules always come from the base.
+- **Description banner.** A toggled layer's description and open layer-level annotations show in a
+  banner above the drawing, with a marker when the description is stale. The toggle hides it.
+- **Annotations.** A drawn node or edge with open annotations carries a count badge coloured by the
+  most urgent severity. Each layer section of the sidebar has an **Annotations** block with
+  **Open / Resolved / All** filters; clicking a node or edge row navigates to it.
+- **Store badge.** With a store that has a remote, the header shows how the model stands (in sync,
+  ahead, behind, diverged, local only, remote only).

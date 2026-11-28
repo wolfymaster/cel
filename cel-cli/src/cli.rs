@@ -1,0 +1,586 @@
+//! Command line shape of `cel`. Parsing only; behaviour lives in the command modules.
+
+use std::path::PathBuf;
+
+use crate::diff::DiffFormat;
+use crate::narrate::{DEFAULT_SERVER_URL, TextSource, parse_server_url};
+use crate::rules::RuleSelection;
+use cel_app::{AnnotationKind, AnnotationSeverity, AnnotationStatus};
+use cel_mcp::AnchorWire;
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+
+#[derive(Debug, Parser)]
+#[command(name = "cel", version, about = "Describe a repository's architecture in .cel/")]
+pub struct Cli {
+    /// Any directory inside the repository to work on, keeping the model in its own .cel/
+    /// whatever cel.toml or the user's stores.toml say.
+    #[arg(long, global = true, conflicts_with_all = ["project", "store"])]
+    pub repo: Option<PathBuf>,
+    /// Any directory inside the project to describe (default: the current directory). Where its
+    /// model is kept comes from --store, else the project's cel.toml, else the user's
+    /// stores.toml, else the project's own .cel/.
+    #[arg(long, global = true)]
+    pub project: Option<PathBuf>,
+    /// Keep the model in <backend>:<location>, for example local-dir:/path/to/models; the code is
+    /// still read from the project. Backends: in-repo, local-dir, hidden-refs (location: empty, or
+    /// the name of a remote that will share the models) and sidecar (location: the path or URL of
+    /// the sidecar repository).
+    // A string, parsed by `run`: clap echoes a value it rejects, and a rejected spec may hold a password.
+    #[arg(long, global = true, value_name = "SPEC")]
+    pub store: Option<String>,
+    /// The branch whose stored model to use, instead of the checked-out branch. Needed when HEAD is
+    /// detached and the model is not in the project's own .cel/.
+    #[arg(long, global = true, value_name = "BRANCH", conflicts_with = "repo")]
+    pub branch: Option<String>,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Create .cel/cel.json and .cel/guide.md from the repository's facts.
+    Init,
+    /// Print deterministic facts about the repository as JSON.
+    Scan,
+    /// Split the repository into curation units and store the plan in the git directory.
+    Plan,
+    /// Validate .cel/ and resolve every code ref at HEAD.
+    ///
+    /// A code ref resolves when its path is a file at HEAD, or a directory holding a file; with a
+    /// symbol, the symbol must be an exported symbol of an extracted language (TypeScript, Go, Rust)
+    /// defined in that file, a markdown heading, or text in the file (any file under a directory). A glob path resolves when it matches a file.
+    ///
+    /// With --rules, the architecture rules of .cel/rules/ (all, or the comma-separated names given) also run
+    /// over the model. --json then prints {"findings": <the usual report>, "violations": [...]}.
+    ///
+    /// With --ci, every file under .cel/ must also be byte-identical to what the canonical
+    /// serializer writes (sorted keys, 2-space indent, trailing newline), with none missing or
+    /// extra; each difference is an error naming the file (rule not-canonical). --ci works offline
+    /// on the working tree and HEAD only: it never fetches or contacts a remote. With a store that
+    /// keeps the model outside the checkout (hidden-refs, sidecar) a fresh CI checkout has no
+    /// model yet: run `cel pull` first (and give --branch, since CI checkouts are detached).
+    ///
+    /// Exit status: 0 when nothing is at error severity (warnings are allowed); 1 otherwise, and
+    /// also when a `must` rule is violated (a `should` violation is only printed); 2 when the
+    /// command could not run, including an unknown rule name.
+    Check(CheckArgs),
+    /// Print the JSON schemas of the .cel/ format.
+    Schema(SchemaArgs),
+    /// Compare the model at one revision with another.
+    ///
+    /// Also lists the rule violations the head has and the base does not, judged by the rules in
+    /// the head's .cel/rules/. A head rule that names an engine this build lacks makes the
+    /// command fail (exit 2) rather than skip the rule.
+    ///
+    /// --format markdown prints a report for a pull request comment: new rule violations first,
+    /// then the added, modified and removed elements.
+    ///
+    /// Exit status: 0 whenever the comparison ran, whatever it found; 2 when it could not run.
+    Diff(DiffArgs),
+    /// Re-resolve code refs after the default branch moved.
+    ///
+    /// Compares the commit recorded in the git directory (cel/sync.json) with HEAD and reports
+    /// each code ref into an extracted language (TypeScript, Go, Rust) that drifted (body changed),
+    /// moved, became ambiguous or is missing. The first run records HEAD as the baseline and rewrites nothing.
+    ///
+    /// With --apply, refs that moved to exactly one certain place are rewritten in .cel/. The
+    /// baseline then moves to HEAD only if nothing is left unresolved; otherwise the same report
+    /// repeats on the next run until the remaining refs are fixed by hand.
+    ///
+    /// Exit status: 0 when no ref is missing, ambiguous or invalid; 1 when one is; 2 when the
+    /// command could not run.
+    Sync(SyncArgs),
+    /// Describe plan units in the model with an agent; only validated results are written.
+    ///
+    /// The agent is the command configured in the user-level config; it runs in the repository
+    /// with the user's own environment and permissions, and is expected only to print its answer.
+    /// A run that changes .cel/ is rejected. Each unit gets a few attempts, with the errors of
+    /// the last one fed back; a unit that never validates writes nothing and the exit status is 1.
+    Curate(CurateArgs),
+    /// Import and export invariants.
+    Invariants {
+        #[command(subcommand)]
+        command: InvariantsCommand,
+    },
+    /// Serve the repository's model and branch layers as a live diagram, with MCP at /mcp.
+    ///
+    /// Options are checked and defaulted by the server itself. SIGINT and SIGTERM stop it
+    /// gracefully and exit 0.
+    Serve(ServeArgs),
+    /// Write or replace a layer's description on a running cel server.
+    ///
+    /// The text comes from --text, from --file, or from standard input when neither is given
+    /// (--file - also reads standard input; a terminal is not read). Exit status: 0 when written; 1
+    /// when the server refused, with its code and message, including text or an author it finds
+    /// invalid; 2 when the server could not be reached or did not answer in time, or the command
+    /// line is wrong.
+    Describe(DescribeArgs),
+    /// Add an annotation to a layer on a running cel server and print its id.
+    ///
+    /// The anchor is the layer unless --node or --edge names an element. The text is read as for
+    /// describe. Exit status as for describe.
+    Annotate(AnnotateArgs),
+    /// List a layer's description and annotations from a running cel server.
+    ///
+    /// Exit status as for describe.
+    Annotations(AnnotationsArgs),
+    /// Change the status of an annotation on a running cel server.
+    Annotation {
+        #[command(subcommand)]
+        command: AnnotationCommand,
+    },
+    /// Show or choose where the model is kept.
+    Backend {
+        #[command(subcommand)]
+        command: BackendCommand,
+    },
+    /// Bring the remote's changes into this branch's model, merging when both sides changed.
+    ///
+    /// Only for a store with a remote (hidden-refs with a remote name, sidecar). Edits of
+    /// different elements merge; when both sides changed the same element the pull keeps your
+    /// version, records the conflict and exits 1, and a push stays blocked until the conflict is
+    /// resolved: pull --theirs takes the remote's version of every conflicted element, or export
+    /// the model, edit it and import it with --replace.
+    ///
+    /// Exit status: 0 when nothing is left in conflict; 1 when something is; 2 when it could not run.
+    Pull(PullArgs),
+    /// Publish this branch's model to the remote, when the remote has not moved since the last pull.
+    ///
+    /// A push that would overwrite someone else's work is refused (exit 1): run cel pull first.
+    /// Open conflicts also block it, and are named.
+    Push,
+    /// Show how this branch's model stands against the remote, without touching the network.
+    ///
+    /// Shows whether the model is in sync, ahead, behind, diverged, local-only or remote-only (as of
+    /// the last fetch; --fetch fetches first), whether it still describes the code at HEAD, the lock
+    /// on it and any open conflicts. Exit status: 0 whatever it shows; 2 when it could not run.
+    Status(StatusArgs),
+    /// Delete this branch's model from the store.
+    ///
+    /// For a store with a remote, a model that was pulled or pushed is deleted here and the deletion
+    /// is recorded: the next fetch does not bring it back and the next push deletes it on the remote,
+    /// unless the remote's model changed meanwhile (then a pull brings that version back). A model
+    /// that was never pulled or pushed is deleted here only. Refused while a pull's conflicts are
+    /// open. The in-repo store has no model apart from the working tree: delete .cel/ with git.
+    /// Use --branch to name the branch.
+    DeleteModel,
+    /// Clear a lock someone holds on a branch's model, by the id status shows.
+    ///
+    /// A store whose updates are atomic has no locks: the command says so and exits 1.
+    ForceUnlock(ForceUnlockArgs),
+    /// Copy every branch's model, and the layer records, into a new local-dir store at DIR.
+    ///
+    /// Works from any store, so it is the way out of one: import DIR elsewhere, or keep it as a
+    /// backup. DIR must not exist or must be empty.
+    Export(ExportModelArgs),
+    /// Copy the models and layer records of a local-dir store (as export writes it) into this store.
+    ///
+    /// Each branch becomes a new local version of the store's model. A branch the store already
+    /// has with other content is refused (exit 1, nothing written) unless --replace; replacing
+    /// also settles the branch's open conflicts, which is how an edited export resolves a pull.
+    /// The in-repo store takes only the checked-out branch's model.
+    Import(ImportModelArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BackendCommand {
+    /// Show the store in use, where that choice comes from and what it can do.
+    Show,
+    /// Choose the store for this project.
+    ///
+    /// Without --committed the choice goes into the user's stores.toml, keyed by the project, and
+    /// affects only this machine. With --committed it goes into the project's cel.toml, which
+    /// is committed and shared. The store's kind and location are checked; nothing is fetched.
+    /// Credentials never belong in the spec.
+    Set(BackendSetArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct BackendSetArgs {
+    /// <backend>:<location>, for example sidecar:git@host:team/models.git.
+    pub spec: String,
+    /// Write the project's cel.toml instead of the user's stores.toml.
+    #[arg(long)]
+    pub committed: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PullArgs {
+    /// Take the remote's version of every conflicted element instead of keeping yours.
+    #[arg(long)]
+    pub theirs: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+    /// Fetch from the remote first.
+    #[arg(long)]
+    pub fetch: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ForceUnlockArgs {
+    /// The lock id, as status prints it.
+    pub id: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ExportModelArgs {
+    /// Where to write the export: a directory that does not exist yet or is empty.
+    pub dir: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct ImportModelArgs {
+    /// The export to read: a directory `cel export` wrote.
+    pub dir: PathBuf,
+    /// Overwrite branches whose model differs, and settle their conflicts.
+    #[arg(long)]
+    pub replace: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InvariantsCommand {
+    /// Extract the invariants a document states into invariant nodes.
+    Import(ImportArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+    /// CI mode: also require every .cel/ file to be in canonical form. Offline: no fetch.
+    #[arg(long)]
+    pub ci: bool,
+    /// Also run architecture rules: all of them (bare --rules), or only the comma-separated names
+    /// (--rules=a,b).
+    #[arg(long, num_args = 0..=1, require_equals = true, value_name = "NAMES")]
+    pub rules: Option<Option<RuleSelection>>,
+    /// Load more rule files from this directory, same format as .cel/rules/. A rule name that
+    /// is also in .cel/rules/ is an error.
+    #[arg(long, requires = "rules", value_name = "DIR")]
+    pub rules_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SchemaKind {
+    Manifest,
+    Node,
+    Edge,
+    Machine,
+    Ops,
+    Rule,
+}
+
+impl SchemaKind {
+    /// The key `cel_core::format_schemas` files the schema under.
+    pub fn key(self) -> &'static str {
+        match self {
+            SchemaKind::Manifest => "manifest",
+            SchemaKind::Node => "node",
+            SchemaKind::Edge => "edge",
+            SchemaKind::Machine => "machine",
+            SchemaKind::Ops => "ops",
+            SchemaKind::Rule => "rule",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct SchemaArgs {
+    /// Print only this schema.
+    #[arg(long, value_enum)]
+    pub kind: Option<SchemaKind>,
+}
+
+#[derive(Debug, Args)]
+pub struct DiffArgs {
+    /// One revision (compared with the default branch) or two (base, then head).
+    #[arg(required = true, num_args = 1..=2)]
+    pub revisions: Vec<String>,
+    /// Same as --format json; kept so existing scripts keep working.
+    #[arg(long, hide = true, conflicts_with = "format")]
+    json: bool,
+    /// Output format: text (default), json or markdown.
+    #[arg(long, value_name = "FORMAT")]
+    format: Option<DiffFormat>,
+}
+
+impl DiffArgs {
+    /// The chosen format, with the `--json` alias folded in.
+    pub fn format(&self) -> DiffFormat {
+        match (self.format, self.json) {
+            (Some(format), _) => format,
+            (None, true) => DiffFormat::Json,
+            (None, false) => DiffFormat::Text,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    /// Rewrite refs that moved to exactly one certain place, then record HEAD as synced.
+    #[arg(long)]
+    pub apply: bool,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Where the agent command comes from.
+#[derive(Debug, Args)]
+pub struct AgentArgs {
+    /// Config file with the `[agent]` section; default `$XDG_CONFIG_HOME/cel/config.toml`,
+    /// else `~/.config/cel/config.toml`.
+    #[arg(long)]
+    pub agent_config: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("selection").required(true).args(["unit", "all"])))]
+pub struct CurateArgs {
+    /// A unit id (component:web) or id prefix (web) from the plan.
+    pub unit: Option<String>,
+    /// Curate every unit of the plan.
+    #[arg(long)]
+    pub all: bool,
+    /// The unit is already in the model: revise it and keep its ids.
+    #[arg(long)]
+    pub update: bool,
+    /// Print the summary and ops without writing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+    #[command(flatten)]
+    pub agent: AgentArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct ImportArgs {
+    /// A document in the repository (CLAUDE.md, AGENTS.md, CONTRIBUTING.md, ...).
+    pub file: PathBuf,
+    /// Print the summary and ops without writing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+    #[command(flatten)]
+    pub agent: AgentArgs,
+}
+
+/// The repo-mode options of the server, passed through to its own parser.
+#[derive(Debug, Args)]
+pub struct ServeArgs {
+    /// Address to listen on; default 127.0.0.1:7878.
+    #[arg(long, value_name = "ADDR")]
+    pub bind: Option<String>,
+    /// Seconds between two polls of the repository, 1 to 3600; default 2.
+    #[arg(long, value_name = "SECS")]
+    pub poll_interval: Option<String>,
+    /// Also offer remote-tracking branches as layers.
+    #[arg(long)]
+    pub include_remote: bool,
+    /// Also offer the uncommitted .cel/ of the working tree as a layer.
+    #[arg(long)]
+    pub include_working_tree: bool,
+    /// Also read every linked worktree, so a branch checked out in one shows its uncommitted .cel/ edits live.
+    #[arg(long)]
+    pub include_worktrees: bool,
+    /// Name of the default branch, overriding the manifest and git's own hints.
+    #[arg(long, value_name = "BRANCH")]
+    pub default_branch: Option<String>,
+    /// Seconds between two fetches of origin, 0 to 86400; default 0, which never fetches. A store
+    /// with a remote is also brought up to date then, but only where nothing local needs merging:
+    /// the server never merges, records a conflict or pushes.
+    #[arg(long, value_name = "SECS")]
+    pub fetch_interval: Option<String>,
+    /// Where layer state is kept: memory (lost on restart, the default) or store (the chosen model
+    /// store's own place, not necessarily the project's repository; survives restarts). git is an
+    /// alias of store.
+    #[arg(long, value_name = "STORE")]
+    pub layer_store: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ServerArgs {
+    /// MCP endpoint of the cel server to talk to (http or https).
+    #[arg(long, value_name = "URL", default_value = DEFAULT_SERVER_URL, value_parser = parse_server_url)]
+    pub server: String,
+}
+
+#[derive(Debug, Args)]
+pub struct TextArgs {
+    /// The text itself.
+    #[arg(long, conflicts_with = "file")]
+    pub text: Option<String>,
+    /// Read the text from this file; `-` reads standard input.
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+}
+
+impl TextArgs {
+    /// `--text`, else `--file`, else standard input; `--file -` is standard input too.
+    pub fn source(&self) -> TextSource {
+        match (&self.text, &self.file) {
+            (Some(text), _) => TextSource::Inline(text.clone()),
+            (None, Some(path)) if path.as_os_str() != "-" => TextSource::File(path.clone()),
+            (None, _) => TextSource::Stdin,
+        }
+    }
+}
+
+fn parse_word<T: std::str::FromStr<Err = cel_app::Error>>(raw: &str) -> Result<T, String> {
+    raw.parse().map_err(|e: cel_app::Error| e.to_string())
+}
+
+#[derive(Debug, Args)]
+pub struct DescribeArgs {
+    /// Layer to describe, e.g. feat/billing.
+    pub layer: String,
+    #[command(flatten)]
+    pub text: TextArgs,
+    /// Who is writing; defaults to this client's name.
+    #[arg(long)]
+    pub author: Option<String>,
+    #[command(flatten)]
+    pub server: ServerArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct AnnotateArgs {
+    /// Layer to annotate.
+    pub layer: String,
+    /// One of gap, risk, question, decision, note.
+    #[arg(long, value_parser = parse_word::<AnnotationKind>)]
+    pub kind: AnnotationKind,
+    /// One of must, should, info.
+    #[arg(long, value_parser = parse_word::<AnnotationSeverity>)]
+    pub severity: AnnotationSeverity,
+    /// Anchor on this node instead of the layer.
+    #[arg(long, value_name = "ID", conflicts_with = "edge")]
+    pub node: Option<String>,
+    /// Anchor on this edge instead of the layer.
+    #[arg(long, value_name = "ID")]
+    pub edge: Option<String>,
+    #[command(flatten)]
+    pub text: TextArgs,
+    /// Who is writing; defaults to this client's name.
+    #[arg(long)]
+    pub author: Option<String>,
+    #[command(flatten)]
+    pub server: ServerArgs,
+}
+
+impl AnnotateArgs {
+    pub fn anchor(&self) -> AnchorWire {
+        match (&self.node, &self.edge) {
+            (Some(id), _) => AnchorWire::Node { id: id.clone() },
+            (None, Some(id)) => AnchorWire::Edge { id: id.clone() },
+            (None, None) => AnchorWire::Layer,
+        }
+    }
+}
+
+/// A narration command, borrowed from the `Command` it was parsed into.
+#[derive(Clone, Copy, Debug)]
+pub enum NarrationCommand<'a> {
+    Describe(&'a DescribeArgs),
+    Annotate(&'a AnnotateArgs),
+    Annotations(&'a AnnotationsArgs),
+    Annotation(&'a AnnotationCommand),
+}
+
+impl Command {
+    /// The command as a narration command, or `None` for any other. The narration commands talk
+    /// to a running server and never open the repository, so callers answer them first.
+    pub fn narration(&self) -> Option<NarrationCommand<'_>> {
+        match self {
+            Self::Describe(args) => Some(NarrationCommand::Describe(args)),
+            Self::Annotate(args) => Some(NarrationCommand::Annotate(args)),
+            Self::Annotations(args) => Some(NarrationCommand::Annotations(args)),
+            Self::Annotation { command } => Some(NarrationCommand::Annotation(command)),
+            _ => None,
+        }
+    }
+}
+
+/// Which annotations `cel annotations` lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusFilter {
+    All,
+    Only(AnnotationStatus),
+}
+
+impl StatusFilter {
+    /// The status to ask the server for; none means every status.
+    pub fn filter(self) -> Option<AnnotationStatus> {
+        match self {
+            Self::All => None,
+            Self::Only(status) => Some(status),
+        }
+    }
+}
+
+fn parse_filter(raw: &str) -> Result<StatusFilter, String> {
+    match raw {
+        "all" => Ok(StatusFilter::All),
+        other => parse_word::<AnnotationStatus>(other)
+            .map(StatusFilter::Only)
+            .map_err(|_| format!("unknown status {other:?}: expected open, resolved, dismissed or all")),
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct AnnotationsArgs {
+    /// Layer to read.
+    pub layer: String,
+    /// open, resolved, dismissed or all.
+    #[arg(long, default_value = "open", value_parser = parse_filter)]
+    pub status: StatusFilter,
+    /// Print the server's JSON instead of a table.
+    #[arg(long)]
+    pub json: bool,
+    #[command(flatten)]
+    pub server: ServerArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AnnotationCommand {
+    /// Mark an annotation as dealt with.
+    Resolve(AnnotationTarget),
+    /// Mark an annotation as not worth acting on.
+    Dismiss(AnnotationTarget),
+    /// Open a resolved or dismissed annotation again.
+    Reopen(AnnotationTarget),
+}
+
+impl AnnotationCommand {
+    /// The annotation addressed and the status it gets.
+    pub fn target(&self) -> (&AnnotationTarget, AnnotationStatus) {
+        match self {
+            Self::Resolve(target) => (target, AnnotationStatus::Resolved),
+            Self::Dismiss(target) => (target, AnnotationStatus::Dismissed),
+            Self::Reopen(target) => (target, AnnotationStatus::Open),
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct AnnotationTarget {
+    /// Layer holding the annotation.
+    pub layer: String,
+    /// Id of the annotation, as annotate printed it.
+    pub id: String,
+    /// Who is changing the status; defaults to this client's name.
+    #[arg(long)]
+    pub author: Option<String>,
+    #[command(flatten)]
+    pub server: ServerArgs,
+}

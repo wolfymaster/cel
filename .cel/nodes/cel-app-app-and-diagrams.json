@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/app.rs",
+      "symbol": "App"
+    },
+    {
+      "path": "cel-app/src/diagram.rs",
+      "symbol": "Diagram"
+    },
+    {
+      "path": "cel-app/src/spec.rs",
+      "symbol": ""
+    },
+    {
+      "path": "cel-app/src/config.rs",
+      "symbol": "AppConfig"
+    }
+  ],
+  "contract": "App, its config, diagrams with rule marks, search, spec generation and change events.",
+  "id": "cel-app-app-and-diagrams",
+  "kind": "module",
+  "name": "App and diagrams",
+  "parent_id": "cel-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}

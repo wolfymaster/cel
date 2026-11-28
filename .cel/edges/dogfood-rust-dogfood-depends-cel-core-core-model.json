@@ -1,0 +1,7 @@
+{
+  "from": "dogfood-rust-dogfood",
+  "id": "dogfood-rust-dogfood-depends-cel-core-core-model",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-core-core-model"
+}

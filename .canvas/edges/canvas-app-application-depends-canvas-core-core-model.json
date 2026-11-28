@@ -1,7 +1,0 @@
-{
-  "from": "canvas-app-application",
-  "id": "canvas-app-application-depends-canvas-core-core-model",
-  "kind": "depends",
-  "label": "",
-  "to": "canvas-core-core-model"
-}
