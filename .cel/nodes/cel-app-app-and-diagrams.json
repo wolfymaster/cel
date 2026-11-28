@@ -15,9 +15,13 @@
     {
       "path": "cel-app/src/config.rs",
       "symbol": "AppConfig"
+    },
+    {
+      "path": "cel-app/src/facts.rs",
+      "symbol": "FactSource"
     }
   ],
-  "contract": "App, its config, diagrams with rule marks, search, spec generation and change events.",
+  "contract": "App, its config, diagrams with rule marks, search, spec generation and change events. A drafted layer has no branch, so its merge guard never holds and it never merges; a branch layer refuses edits, which arrive by committing to its branch.",
   "id": "cel-app-app-and-diagrams",
   "kind": "module",
   "name": "App and diagrams",
