@@ -72,8 +72,9 @@ itself is rejected. Without a config file, `curate` exits 2 naming the file it l
 - `check --rules[=NAME,NAME] [--rules-dir DIR]`: also runs the architecture rules in
   `.cel/rules/`, all of them or the ones named. Breaking a `must` rule fails the command; breaking a
   `should` rule only prints it. `--rules-dir` adds rule files from another folder (a name defined
-  in both places is an error). With `--format json` (or its alias `--json`) the output holds
-  `findings` and `violations`.
+  in both places is an error). `--packs-dir DIR` (default `rule-packs/`) is where the rule packs
+  pinned in `cel.json` live, one folder per pack; each must match its pinned version exactly. With
+  `--format json` (or its alias `--json`) the output holds `findings` and `violations`.
 - `check --layers NAME[,NAME] [--rules[=NAME,NAME]] [--rules-dir DIR] [--format json]`: judges a
   pull request's stored layers before they merge. The layers are laid over the model in `.cel/`
   and the rules (all of them unless `--rules` names some) run over the result. The JSON holds

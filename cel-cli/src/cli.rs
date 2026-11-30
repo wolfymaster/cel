@@ -414,6 +414,10 @@ pub struct CheckArgs {
     /// is also in .cel/rules/ is an error.
     #[arg(long, requires = "rules", value_name = "DIR")]
     pub rules_dir: Option<PathBuf>,
+    /// Where the rule packs pinned in cel.json live, one directory per pack. Defaults to
+    /// rule-packs/ in the repository.
+    #[arg(long, requires = "rules", value_name = "DIR")]
+    pub packs_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

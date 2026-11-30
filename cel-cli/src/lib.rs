@@ -139,7 +139,14 @@ pub fn run(
             }
             if let Some(selection) = &args.rules {
                 let selection = selection.clone().unwrap_or(rules::RuleSelection::All);
-                let report = check::check_rules(&repo, reporter, &selection, args.rules_dir.as_deref(), mode)?;
+                let report = check::check_rules(
+                    &repo,
+                    reporter,
+                    &selection,
+                    args.rules_dir.as_deref(),
+                    args.packs_dir.as_deref(),
+                    mode,
+                )?;
                 if args.wants_json() {
                     print_json(out, &report)?;
                 } else {

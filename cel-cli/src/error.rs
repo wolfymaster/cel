@@ -19,6 +19,21 @@ pub enum Error {
     Rules(#[from] cel_rules::Error),
     #[error("rule {0} is defined both in the cel and in --rules-dir")]
     DuplicateRule(cel_core::RuleName),
+    #[error("the model pins rule pack {name} {version}, but {dir} has no pack.json")]
+    PackMissing { name: cel_core::PackName, version: cel_core::PackVersion, dir: PathBuf },
+    #[error("the model pins rule pack {name} {pinned}, but {dir} holds version {found}")]
+    PackVersionMismatch {
+        name: cel_core::PackName,
+        pinned: cel_core::PackVersion,
+        found: cel_core::PackVersion,
+        dir: PathBuf,
+    },
+    #[error("{dir}/pack.json is the pack {found}, but the model pins {name} there")]
+    PackNameMismatch { name: cel_core::PackName, found: cel_core::PackName, dir: PathBuf },
+    #[error("pack {pack} lists rule {rule}, which has no file in {dir}")]
+    PackRuleMissing { pack: cel_core::PackName, rule: cel_core::RuleName, dir: PathBuf },
+    #[error("pack {pack} ships rule {rule}, which pack.json does not list")]
+    PackRuleUnlisted { pack: cel_core::PackName, rule: cel_core::RuleName },
     #[error("{0} is not inside a git repository")]
     NotARepo(PathBuf),
     #[error("{path}: {source}")]

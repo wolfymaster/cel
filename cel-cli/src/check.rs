@@ -321,18 +321,26 @@ impl RulesReport {
 }
 
 /// `check`, then the rules selected by `selection` over the model. Rules are those of the
-/// cel plus the files in `rules_dir`. A name in `selection` that matches neither is an error
-/// even when the cel cannot be loaded; such a cel has no model to run rules on, so its
-/// report has no violations.
+/// cel, the packs its manifest pins (found under `packs_dir`, by default `rule-packs/` in the
+/// repository) and the files in `rules_dir`. A missing or mismatched pack is an error. A name in
+/// `selection` that matches none of them is an error even when the cel cannot be loaded; such a
+/// cel has no model to run rules on, so its report has no violations. Engines that read source
+/// files read the working tree.
 pub fn check_rules(
     repo: &Repo,
     reporter: &Reporter,
     selection: &RuleSelection,
     rules_dir: Option<&Path>,
+    packs_dir: Option<&Path>,
     mode: CheckMode,
 ) -> Result<RulesReport, Error> {
-    let extra = rules_dir.map(rules::load_rule_dir).transpose()?.unwrap_or_default();
+    let mut extra = rules_dir.map(rules::load_rule_dir).transpose()?.unwrap_or_default();
     let Checked { report: findings, cel, rule_files } = check_cel(repo, reporter, mode)?;
+    if let Some(manifest) = cel.as_ref().and_then(|cel| cel.manifest.as_ref()) {
+        let default_dir = repo.toplevel().join(rules::DEFAULT_PACKS_DIR);
+        let packs = rules::resolve_packs(manifest.rule_packs(), packs_dir.unwrap_or(&default_dir))?;
+        extra = rules::overlay(extra, packs)?;
+    }
     if let RuleSelection::Named(names) = selection {
         let missing = names.iter().find(|name| !rule_files.contains(name) && !extra.contains_key(*name));
         if let Some(name) = missing {
@@ -344,7 +352,7 @@ pub fn check_rules(
     };
     let all_rules = rules::overlay(cel.rules, extra)?;
     let conventions = cel.manifest.map(|m| m.conventions().clone()).unwrap_or_default();
-    let registry = EngineRegistry::with_defaults()?;
+    let registry = EngineRegistry::with_source_root(repo.toplevel().to_path_buf())?;
     let violations = rules::rule_set(&all_rules, &conventions, &registry, selection)?.run(&cel.model)?;
     Ok(RulesReport { findings, violations })
 }
