@@ -208,7 +208,45 @@ const STYLE: &str = r#"
   .layer.activity { animation: activity 1s ease-in-out infinite alternate; }
   @keyframes activity { from { box-shadow: 0 0 0 0 #3fb95000; } to { box-shadow: 0 0 0 4px #3fb95099; } }
   @media (prefers-reduced-motion: reduce) { .layer.activity { animation: none; box-shadow: 0 0 0 2px #3fb950; } }
+  #legend-toggle, #zoom-controls { display: none; }
+  main#workspace { position: relative; }
+  @media (max-width: 720px) {
+    header { gap: 6px 8px; padding: 6px 8px; }
+    #crumbs { order: 1; flex: 1 1 auto; min-width: 0; }
+    #crumbs button { flex: none; min-height: 36px; padding: 6px 14px; font: inherit; font-weight: 700; }
+    #crumbs span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #rules-toggle, #legend-toggle, #rule-problems { order: 2; }
+    #rules-toggle, #legend-toggle { min-height: 36px; font: inherit; }
+    #legend-toggle { display: inline-block; background: #161b22; color: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+    header.legend-open #legend-toggle { border-color: #58a6ff; background: #1f2d3d; }
+    #layers { order: 3; flex: 1 1 100%; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: none; padding-bottom: 2px; }
+    #layers::-webkit-scrollbar { display: none; }
+    #layers strong { flex: none; }
+    .layer { flex: none; white-space: nowrap; min-height: 36px; scroll-snap-align: start; font: inherit; }
+    #store { order: 4; flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+    .legend { display: none; order: 5; flex: 1 1 100%; flex-wrap: wrap; gap: 6px 12px; margin-left: 0; }
+    header.legend-open .legend { display: flex; }
+    #banner-body { max-height: 22vh; }
+    #sidebar { position: absolute; z-index: 2; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 65%; background: #0d1117; border: 1px solid #30363d; border-radius: 10px; overflow: hidden; box-shadow: 0 6px 24px #000a; }
+    #sidebar.collapsed { left: auto; }
+    #sidebar.collapsed #sidebar-toggle { border-bottom: 0; }
+    #sidebar-toggle { min-height: 40px; }
+    #sidebar :is(.row, .ref, .layer-head, .filter-btn, .show-more) { min-height: 32px; }
+    #impact-form input { font-size: 16px; }
+    #zoom-controls { display: flex; flex-direction: column; gap: 6px; position: absolute; z-index: 1; left: 8px; bottom: 8px; }
+    button { touch-action: manipulation; }
+    #zoom-controls button { width: 40px; height: 40px; background: #161b22e6; color: inherit; border: 1px solid #30363d; border-radius: 8px; font: 700 18px system-ui, sans-serif; cursor: pointer; }
+  }
 "#;
+
+/// Below this width the page is laid out for a phone: the layers become a scrolling bar, the legend
+/// folds behind a toggle, the sidebar floats over the canvas and folds away when the canvas is used,
+/// and zoom buttons appear. `STYLE` repeats it in its `@media` rule.
+const MOBILE_QUERY: &str = "(max-width: 720px)";
+/// A JavaScript test of whether the mobile layout is in force.
+fn mobile_test() -> String {
+    format!("matchMedia('{MOBILE_QUERY}').matches")
+}
 
 const SECONDS_PER_DAY: u64 = 86_400;
 
@@ -235,7 +273,7 @@ fn sidebar_tabs() -> String {
     format!(
         concat!(
             r#"<div id="sidebar-tabs" role="tablist">{layers_tab}{code_tab}</div>"#,
-            r#"<div id="sidebar-scroll"><div id="panel-{layers}" role="tabpanel" aria-labelledby="tab-{layers}" data-show="{show_layers}"><div id="sidebar-body"></div></div>"#,
+            r#"<div id="sidebar-scroll" data-on:click="{nav}"><div id="panel-{layers}" role="tabpanel" aria-labelledby="tab-{layers}" data-show="{show_layers}"><div id="sidebar-body"></div></div>"#,
             r#"<div id="panel-{code}" role="tabpanel" aria-labelledby="tab-{code}" data-show="{show_code}" style="display: none">{form}</div></div>"#,
         ),
         layers_tab = tab(TAB_LAYERS, "Layers"),
@@ -245,6 +283,7 @@ fn sidebar_tabs() -> String {
         show_layers = show(TAB_LAYERS),
         show_code = show(TAB_CODE),
         form = IMPACT_FORM,
+        nav = esc(&sidebar_nav_handler()),
     )
 }
 
@@ -273,22 +312,44 @@ pub(crate) fn worktree_badges(mark: Option<&WorktreeMark>) -> String {
 
 /// Fires on any click inside the diagram: drills into the nearest node that has children, and
 /// clears the selection when the click lands on neither a box nor a line. The click that ends a pan
-/// never gets here: `PAN_ZOOM` swallows it.
-const DRILL_HANDLER: &str = "const t = evt.target.closest('[data-focus]'); if (t) { $_trail = [...$_trail, $focus]; $focus = t.dataset.focus } if (!evt.target.closest('.node, .edge')) { $selected = '' }";
+/// never gets here: `PAN_ZOOM` swallows it. On a phone, where the sidebar floats over the canvas,
+/// using the canvas also folds the sidebar away.
+fn drill_handler() -> String {
+    format!(
+        "const t = evt.target.closest('[data-focus]'); if (t) {{ $_trail = [...$_trail, $focus]; $focus = t.dataset.focus }} if (!evt.target.closest('.node, .edge')) {{ $selected = '' }} if ({mobile}) {{ $_sidebarCollapsed = true }}",
+        mobile = mobile_test(),
+    )
+}
+/// On a phone, a sidebar entry that takes you to an element folds the sidebar away so the element
+/// can be seen; the entry's own handler has already run by the time the click bubbles here.
+fn sidebar_nav_handler() -> String {
+    format!(
+        "if ({mobile} && evt.target.closest('button.row:not([aria-disabled]), button.ref:not([aria-disabled]), button.code-file-link, button.code-owner')) {{ $_sidebarCollapsed = true }}",
+        mobile = mobile_test(),
+    )
+}
 /// Where the sidebar's collapsed state is remembered in the browser.
 const SIDEBAR_STORAGE_KEY: &str = "cel.sidebarCollapsed";
 /// Storage can be missing or throw (private mode, blocked site data); the sidebar then simply starts
-/// open on every visit, so the failure is deliberately ignored.
+/// open on every visit, so the failure is deliberately ignored. On a phone the sidebar always
+/// starts folded, leaving the canvas the whole screen. "Phone" means the narrow layout, so a
+/// desktop window under the breakpoint behaves the same way: the floating sidebar is in force there.
 fn sidebar_restore_handler() -> String {
-    format!("try {{ $_sidebarCollapsed = localStorage.getItem('{SIDEBAR_STORAGE_KEY}') === 'true' }} catch (_) {{ }}")
-}
-/// Toggles the sidebar and remembers the choice. Saving here rather than in an effect keeps the
-/// default value from overwriting the stored one before it is restored.
-fn sidebar_toggle_handler() -> String {
     format!(
-        "$_sidebarCollapsed = !$_sidebarCollapsed; try {{ localStorage.setItem('{SIDEBAR_STORAGE_KEY}', String($_sidebarCollapsed)) }} catch (_) {{ }}"
+        "if ({mobile}) {{ $_sidebarCollapsed = true }} else {{ try {{ $_sidebarCollapsed = localStorage.getItem('{SIDEBAR_STORAGE_KEY}') === 'true' }} catch (_) {{ }} }}",
+        mobile = mobile_test(),
     )
 }
+/// Toggles the sidebar and remembers the choice. Saving here rather than in an effect keeps the
+/// default value from overwriting the stored one before it is restored. A toggle on a phone is not
+/// saved: there the sidebar folds away on its own, which says nothing about the desktop preference.
+fn sidebar_toggle_handler() -> String {
+    format!(
+        "$_sidebarCollapsed = !$_sidebarCollapsed; if (!{mobile}) {{ try {{ localStorage.setItem('{SIDEBAR_STORAGE_KEY}', String($_sidebarCollapsed)) }} catch (_) {{ }} }}",
+        mobile = mobile_test(),
+    )
+}
+const LEGEND_HANDLER: &str = "$_legendOpen = !$_legendOpen";
 /// DOM id of the part of the banner the toggle hides, which the toggle's `aria-controls` names.
 pub(crate) const BANNER_BODY_ID: &str = "banner-body";
 /// Where the banner's hidden state is remembered in the browser.
@@ -335,7 +396,14 @@ fn stream_effect() -> String {
 ///
 /// A drag that pans ends in a click on the diagram, which would clear the selection; once the
 /// pointer has travelled more than `PAN_CLICK_SLOP` pixels that click is swallowed in the capture
-/// phase, before the Datastar handler on the svg sees it.
+/// phase, before the Datastar handler on the svg sees it. The pointer is captured only once the drag
+/// has become a pan, so a press on a box that does not move stays a click on that box (capturing at
+/// once would retarget the click to the svg), and a pan may start anywhere, boxes included.
+///
+/// Two fingers pinch: the zoom follows the change in their distance and the drawing point between
+/// them stays under their midpoint, so moving both pans too. Lifting one finger carries on as a
+/// one-finger pan from where it is, without a jump, and the click that ends a pinch is swallowed
+/// like a pan's. The `#zoom-controls` buttons (shown on phones) zoom about the centre and refit.
 const PAN_ZOOM: &str = r#"
 const svg = document.getElementById("canvas"), vp = document.getElementById("viewport");
 const FIT_FILL = 0.94, FIT_MAX_ZOOM = 1.5;
@@ -343,8 +411,8 @@ const FIT_FILL = 0.94, FIT_MAX_ZOOM = 1.5;
 // blown up past SELECT_MAX_ZOOM, where its text would be larger than anywhere else.
 const SELECT_MARGIN = 1.6, SELECT_MAX_ZOOM = 1.25;
 // Pointer travel, in pixels, below which a press-and-release is a click with a shaky hand and above
-// which it is a pan.
-const PAN_CLICK_SLOP = 4;
+// which it is a pan. A finger drifts further than a mouse during a tap.
+const PAN_CLICK_SLOP = 4, PAN_TAP_SLOP = 12;
 let k = 1, tx = 0, ty = 0, pan = null, panned = false, fitted = null, selected = "", lastW = svg.clientWidth, lastH = svg.clientHeight;
 const apply = () => vp.setAttribute("transform", `translate(${tx} ${ty}) scale(${k})`);
 const fit = () => {
@@ -380,20 +448,66 @@ new ResizeObserver(() => {
   if (lastW > 0 && lastH > 0 && W > 0 && H > 0) { tx += (W - lastW) / 2; ty += (H - lastH) / 2; apply(); }
   lastW = W; lastH = H;
 }).observe(svg);
-svg.addEventListener("wheel", (e) => { e.preventDefault(); const r = svg.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top, f = e.deltaY < 0 ? 1.1 : 1 / 1.1; tx = px - (px - tx) * f; ty = py - (py - ty) * f; k *= f; apply(); }, { passive: false });
+// The wheel, the fingers and the buttons never zoom past these. A fit of a huge drawing may already
+// sit below ZOOM_MIN; zooming out then stays put rather than jumping in to the bound.
+const ZOOM_MIN = 0.02, ZOOM_MAX = 20, ZOOM_STEP = 1.25;
+const clampZoom = (nk, from = k) => Math.min(Math.max(ZOOM_MAX, from), Math.max(Math.min(ZOOM_MIN, from), nk));
+const zoomAt = (px, py, f) => {
+  const nk = clampZoom(k * f);
+  if (!Number.isFinite(nk) || nk <= 0) { return; }
+  f = nk / k; tx = px - (px - tx) * f; ty = py - (py - ty) * f; k = nk; apply();
+};
+svg.addEventListener("wheel", (e) => { e.preventDefault(); const r = svg.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.1 : 1 / 1.1); }, { passive: false });
+const pointers = new Map();
+let pinch = null;
+const local = (p) => { const r = svg.getBoundingClientRect(); return { x: p.x - r.left, y: p.y - r.top }; };
+const startPan = (p) => { pan = { sx: p.x - tx, sy: p.y - ty, x0: p.x, y0: p.y, id: p.id, captured: false }; };
+const startPinch = () => {
+  const [a, b] = [...pointers.values()], m = local({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, k, wx: (m.x - tx) / k, wy: (m.y - ty) / k };
+  pan = null; panned = true;
+  for (const p of [a, b]) { try { svg.setPointerCapture(p.id); } catch (_) { } }
+};
 svg.addEventListener("pointerdown", (e) => {
-  panned = false;
-  if (e.target.closest(".drill")) { return; }
-  pan = { sx: e.clientX - tx, sy: e.clientY - ty, x0: e.clientX, y0: e.clientY };
-  svg.setPointerCapture(e.pointerId);
+  // A primary pointer going down means no other was down, whatever the map still holds: an up that
+  // landed outside the svg, or on a box a patch had already replaced, never reached us.
+  if (e.isPrimary) { pointers.clear(); pinch = null; }
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, id: e.pointerId });
+  if (pointers.size === 1) { panned = false; startPan(pointers.get(e.pointerId)); }
+  else if (pointers.size === 2) { startPinch(); }
 });
 svg.addEventListener("pointermove", (e) => {
-  if (!pan) { return; }
-  if (Math.hypot(e.clientX - pan.x0, e.clientY - pan.y0) > PAN_CLICK_SLOP) { panned = true; }
+  const p = pointers.get(e.pointerId);
+  if (!p) { return; }
+  // A mouse let go outside the svg before the drag became a pan (and so was captured) is not a drag.
+  if (e.pointerType === "mouse" && e.buttons === 0) { release(e); return; }
+  p.x = e.clientX; p.y = e.clientY;
+  if (pinch && pointers.size >= 2) {
+    const [a, b] = [...pointers.values()], m = local({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    k = clampZoom(pinch.k * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, pinch.k);
+    tx = m.x - pinch.wx * k; ty = m.y - pinch.wy * k; apply();
+    return;
+  }
+  if (!pan || pan.id !== e.pointerId) { return; }
+  const slop = e.pointerType === "mouse" ? PAN_CLICK_SLOP : PAN_TAP_SLOP;
+  if (!panned && Math.hypot(e.clientX - pan.x0, e.clientY - pan.y0) > slop) { panned = true; }
+  if (!panned) { return; }
+  if (!pan.captured) { pan.captured = true; try { svg.setPointerCapture(e.pointerId); } catch (_) { } }
   tx = e.clientX - pan.sx; ty = e.clientY - pan.sy; apply();
 });
-svg.addEventListener("pointerup", () => { pan = null; });
+const release = (e) => {
+  if (!pointers.delete(e.pointerId)) { return; }
+  if (pointers.size >= 2) { startPinch(); return; }
+  pinch = null;
+  if (pointers.size === 1) { const p = [...pointers.values()][0]; startPan(p); pan.captured = true; } else { pan = null; }
+};
+svg.addEventListener("pointerup", release);
+svg.addEventListener("pointercancel", release);
 svg.addEventListener("click", (e) => { if (panned) { panned = false; e.stopPropagation(); e.preventDefault(); } }, true);
+const zoomCentre = (f) => zoomAt(svg.clientWidth / 2, svg.clientHeight / 2, f);
+document.getElementById("zoom-in").addEventListener("click", () => zoomCentre(ZOOM_STEP));
+document.getElementById("zoom-out").addEventListener("click", () => zoomCentre(1 / ZOOM_STEP));
+document.getElementById("zoom-fit").addEventListener("click", () => { fitted = null; fit(); });
 "#;
 
 /// The arrow every edge ends in.
@@ -480,23 +594,25 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
         "_sidebarCollapsed": false,
         "_sidebarTab": TAB_LAYERS,
         "_bannerHidden": false,
+        "_legendOpen": false,
         "annotationFilter": "open",
         "impactBase": "",
         "impactHead": "",
     });
     format!(
         r##"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>cel</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>cel</title>
 <script type="module" src="/datastar.js"></script>
 <style>{STYLE}</style></head>
 <body data-signals="{signals}" data-effect="{effect}">
-<header>
+<header data-class="{{'legend-open': $_legendOpen}}">
 {panel}
 {store}
 <button id="rules-toggle" data-class="{{active: $rules}}" data-on:click="{rules_toggle}">Rules</button><span id="rule-problems"></span>
+<button id="legend-toggle" type="button" aria-controls="legend" data-attr="{{'aria-expanded': $_legendOpen ? 'true' : 'false'}}" data-on:click="{legend_toggle}">Key</button>
 <nav id="crumbs"><button data-attr="{{disabled: $focus === ''}}" data-on:click="{back}">Back</button>
 <span data-text="'/ ' + [...$_trail, $focus].filter(x => x).join(' / ')"></span></nav>
-<div class="legend"><span><i class="swatch added"></i>added</span><span><i class="swatch modified"></i>modified</span><span><i class="swatch removed"></i>removed</span><span><i class="swatch conflict"></i>conflict</span><span data-show="$rules"><i class="swatch violation-must"></i>must</span><span data-show="$rules"><i class="swatch violation-should"></i>should</span><span data-show="$rules"><i class="swatch violation-glow"></i>glow: violation inside</span><span>glow: changes inside</span><span><i class="swatch impacted"></i>code change</span></div>
+<div class="legend" id="legend"><span><i class="swatch added"></i>added</span><span><i class="swatch modified"></i>modified</span><span><i class="swatch removed"></i>removed</span><span><i class="swatch conflict"></i>conflict</span><span data-show="$rules"><i class="swatch violation-must"></i>must</span><span data-show="$rules"><i class="swatch violation-should"></i>should</span><span data-show="$rules"><i class="swatch violation-glow"></i>glow: violation inside</span><span>glow: changes inside</span><span><i class="swatch impacted"></i>code change</span></div>
 </header>
 <div id="banner-slot" data-init="{banner_restore}"><button type="button" class="banner-toggle" aria-controls="{banner_body}" data-attr="{{'aria-expanded': $_bannerHidden ? 'false' : 'true'}}" data-on:click="{banner_toggle}" data-text="$_bannerHidden ? 'Show description' : 'Hide description'">Hide description</button><div id="narration-banner"></div></div>
 <main id="workspace">
@@ -505,6 +621,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
 <style id="{style_id}"></style>
 {viewport}
 </svg>
+<div id="zoom-controls"><button id="zoom-in" type="button" aria-label="Zoom in">+</button><button id="zoom-out" type="button" aria-label="Zoom out">&minus;</button><button id="zoom-fit" type="button" aria-label="Fit to screen">&#x2922;</button></div>
 <aside id="sidebar" data-class="{{collapsed: $_sidebarCollapsed}}" data-init="{sidebar_restore}">
 <button id="sidebar-toggle" type="button" aria-expanded="true" aria-controls="sidebar-scroll" data-attr="{{'aria-expanded': $_sidebarCollapsed ? 'false' : 'true'}}" data-on:click="{sidebar_toggle}"><span aria-hidden="true" data-text="$_sidebarCollapsed ? '\u25c0' : '\u25b6'">&#9654;</span>Changes</button>
 {tabs}
@@ -518,7 +635,8 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
         store = store.map(StoreBadge::html).unwrap_or_default(),
         back = esc(BACK_HANDLER),
         rules_toggle = esc(RULES_HANDLER),
-        drill = esc(DRILL_HANDLER),
+        drill = esc(&drill_handler()),
+        legend_toggle = esc(LEGEND_HANDLER),
         banner_restore = esc(&banner_restore_handler()),
         banner_toggle = esc(&banner_toggle_handler()),
         banner_body = BANNER_BODY_ID,
@@ -584,7 +702,7 @@ mod tests {
         assert!(!html.contains("<script>alert(1)"), "{html}");
         assert!(html.contains("&lt;/header&gt;&lt;script&gt;"), "{html}");
         assert!(html.contains("team/models") && !html.contains("/home/wolfy"), "last two segments only: {html}");
-        let header = &html[html.find("<header>").expect("header")..html.find("</header>").expect("end")];
+        let header = &html[html.find("<header").expect("header")..html.find("</header>").expect("end")];
         assert!(header.contains(r#"id="store""#), "{header}");
         assert!(!page(&[], &BTreeMap::new(), None).contains(r#"id="store""#), "no store, no indicator");
     }
@@ -673,7 +791,11 @@ mod tests {
         assert!(toggle.contains(r#"aria-controls="sidebar-scroll""#) && toggle.contains("aria-expanded"), "{toggle}");
         assert!(toggle.contains("$_sidebarCollapsed = !$_sidebarCollapsed"), "{toggle}");
         assert!(html.contains(&sidebar_tabs()), "{html}");
-        assert!(html.contains(r#"<div id="sidebar-scroll"><div id="panel-layers""#), "{html}");
+        let scroll = format!(
+            r#"<div id="sidebar-scroll" data-on:click="{}"><div id="panel-layers""#,
+            esc(&sidebar_nav_handler())
+        );
+        assert!(html.contains(&scroll), "{html}");
         assert!(html.contains(r#"data-class="{collapsed: $_sidebarCollapsed}""#), "{html}");
         assert!(html.contains("overflow-y: auto") && html.contains("body { margin: 0; overflow: hidden;"));
         assert!(html.contains("prefers-reduced-motion: reduce"));
@@ -686,7 +808,10 @@ mod tests {
         let handlers =
             [sidebar_restore_handler(), sidebar_toggle_handler(), banner_restore_handler(), banner_toggle_handler()];
         for handler in handlers {
-            assert!(handler.starts_with("$_") || handler.starts_with("try {"), "{handler}");
+            assert!(
+                handler.starts_with("$_") || handler.starts_with("try {") || handler.starts_with("if ("),
+                "{handler}"
+            );
             let at = handler.find("localStorage").expect("storage use");
             assert!(handler[..at].contains("try {") && handler[at..].contains("catch"), "{handler}");
         }
@@ -708,7 +833,8 @@ mod tests {
 
     #[test]
     fn test_page_clears_the_selection_on_clicks_outside_boxes_and_lines() {
-        assert!(DRILL_HANDLER.contains("closest('.node, .edge')") && DRILL_HANDLER.contains("$selected = ''"));
+        let drill = drill_handler();
+        assert!(drill.contains("closest('.node, .edge')") && drill.contains("$selected = ''"));
     }
 
     #[test]
@@ -720,7 +846,46 @@ mod tests {
                 && html.contains("e.stopPropagation(); e.preventDefault();")
         );
         assert!(html.contains(&format!(r#"document.addEventListener("{}""#, crate::sidebar::REVEAL_EVENT)), "{html}");
-        assert!(!DRILL_HANDLER.contains("Known limit"));
+        assert!(!drill_handler().contains("Known limit"));
+    }
+
+    #[test]
+    fn test_page_has_a_mobile_layout_that_keeps_the_canvas_first() {
+        let html = page(&layers(&["feat/x"]), &BTreeMap::new(), None);
+        assert!(html.contains(r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#), "{html}");
+        assert!(
+            STYLE.contains(&format!("@media {MOBILE_QUERY} {{")),
+            "the CSS and the scripts agree on the breakpoint"
+        );
+        for needle in [
+            r#"id="zoom-in""#,
+            r#"id="zoom-out""#,
+            r#"id="zoom-fit""#,
+            r#"id="legend-toggle""#,
+            r#"class="legend" id="legend""#,
+            "&quot;_legendOpen&quot;:false",
+            r#"<header data-class="{'legend-open': $_legendOpen}">"#,
+        ] {
+            assert!(html.contains(needle), "{needle}: {html}");
+        }
+        // Every script that branches on the layout tests the same query, and each folds the sidebar.
+        for handler in [drill_handler(), sidebar_nav_handler(), sidebar_restore_handler()] {
+            assert!(handler.contains(&mobile_test()) && handler.contains("$_sidebarCollapsed = true"), "{handler}");
+        }
+        // The fold on a phone is not saved over the desktop preference.
+        let toggle = sidebar_toggle_handler();
+        let guard = toggle.find(&format!("if (!{})", mobile_test())).expect("guard");
+        assert!(guard < toggle.find("localStorage").expect("storage"), "{toggle}");
+        // Only entries that navigate fold the sidebar, never ones that cannot.
+        assert!(sidebar_nav_handler().contains("button.row:not([aria-disabled])"));
+    }
+
+    #[test]
+    fn test_page_pans_from_anywhere_and_pinches_with_two_fingers() {
+        assert!(!PAN_ZOOM.contains(r#"closest(".drill")"#), "a drag that starts on a box pans");
+        for needle in ["pointercancel", "startPinch", "setPointerCapture", "ZOOM_MIN", "ZOOM_MAX"] {
+            assert!(PAN_ZOOM.contains(needle), "{needle}");
+        }
     }
 
     #[test]

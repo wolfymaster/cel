@@ -116,3 +116,8 @@ until one of the two is renamed.
   **Open / Resolved / All** filters; clicking a node or edge row navigates to it.
 - **Store badge.** With a store that has a remote, the header shows how the model stands (in sync,
   ahead, behind, diverged, local only, remote only).
+- **Phones.** Below 720px wide the canvas gets the screen. The layer buttons become one bar that
+  scrolls sideways, the legend folds behind **Key**, and **Back** grows to thumb size. Drag with one
+  finger to pan, pinch to zoom, and use the **+**, **−** and fit buttons in the corner; tap a box
+  to open it. The sidebar floats over the drawing and starts folded; it folds away again when you
+  tap the drawing or a row that takes you to an element. A drag may start on a box at any width.
