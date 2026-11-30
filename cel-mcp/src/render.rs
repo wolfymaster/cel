@@ -4,9 +4,9 @@
 
 use cel_app::{
     Anchor, Annotation, ChangeStatus, DescriptionView, Diagram, DiagramEdge, DiagramNode, ImpactOutcome, LayerInfo,
-    NarrationView, RuleReport, SearchField, SearchHit,
+    NarrationView, PlanSummary, RuleReport, SearchField, SearchHit,
 };
-use cel_core::{Change, ChangeKind, Diff, Element};
+use cel_core::{Change, ChangeKind, Diff, Element, Plan};
 use serde_json::{Value, json};
 
 use crate::error::ToolError;
@@ -213,4 +213,21 @@ pub fn hits_json(hits: &[SearchHit]) -> Value {
 /// `new_violations` is present only for a view with layers: against the base alone nothing is new.
 pub fn rule_report_json(report: &RuleReport) -> Value {
     json!(report)
+}
+
+/// `{plans: [{name, title, done, total}]}`.
+pub fn plan_summary_json(plans: &[PlanSummary]) -> Value {
+    let plans: Vec<Value> = plans
+        .iter()
+        .map(|plan| json!({ "name": plan.name, "title": plan.title, "done": plan.done, "total": plan.total }))
+        .collect();
+    json!({ "plans": plans })
+}
+
+/// `{plan, ready: [node id], progress: {done, total}, hints: [text]}`: the plan, what an agent may
+/// start next, and suggested next steps.
+pub fn plan_view_json(plan: &Plan, hints: &[String]) -> Value {
+    let (done, total) = plan.progress();
+    let ready: Vec<&str> = plan.ready().iter().map(|node| node.id.as_str()).collect();
+    json!({ "plan": plan, "ready": ready, "progress": { "done": done, "total": total }, "hints": hints })
 }

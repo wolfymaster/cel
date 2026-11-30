@@ -7,6 +7,7 @@
 //! a tool's schema are protocol errors (`invalid_params`).
 
 mod error;
+mod hints;
 mod render;
 mod tools;
 mod wire;

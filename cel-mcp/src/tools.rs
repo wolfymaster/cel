@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cel_app::{Anchor, AnnotationStatus, App, Error as AppError, GitRepo, ImpactRequest, NewAnnotation, impact};
-use cel_core::{Clock, Entropy, Id, LifecycleEvent, RuleName};
+use cel_core::{Clock, Entropy, Id, LifecycleEvent, Plan, PlanNodeId, PlanOp, PlanStatus, RuleName};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
 use schemars::JsonSchema;
@@ -15,9 +15,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::error::ToolError;
+use crate::hints::plan_hints;
 use crate::render::{
     annotation_json, describe_json, diagram_json, diff_json, hits_json, impact_json, layer_json, narration_json,
-    rule_report_json,
+    plan_summary_json, plan_view_json, rule_report_json,
 };
 use crate::wire::{AnchorWire, AnnotateArgs, ListAnnotationsArgs, ResolveAnnotationArgs, SetLayerDescriptionArgs};
 
@@ -37,6 +38,13 @@ pub const TOOL_SET_LAYER_DESCRIPTION: &str = "set_layer_description";
 pub const TOOL_ANNOTATE: &str = "annotate";
 pub const TOOL_LIST_ANNOTATIONS: &str = "list_annotations";
 pub const TOOL_RESOLVE_ANNOTATION: &str = "resolve_annotation";
+pub const TOOL_LIST_PLANS: &str = "list_plans";
+pub const TOOL_CREATE_PLAN: &str = "create_plan";
+pub const TOOL_GET_PLAN: &str = "get_plan";
+pub const TOOL_UPDATE_PLAN: &str = "update_plan";
+pub const TOOL_PLAN_START: &str = "plan_start";
+pub const TOOL_PLAN_DONE: &str = "plan_done";
+pub const TOOL_DELETE_PLAN: &str = "delete_plan";
 
 /// Author recorded for narration when the client's `initialize` carried no usable name and the
 /// call names no author.
@@ -132,6 +140,42 @@ struct ApplyOpsArgs {
     ops: Vec<Value>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PlanNameArgs {
+    /// Plan name, e.g. `billing-rework`.
+    name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreatePlanArgs {
+    /// Plan name: the key every other plan tool takes.
+    name: String,
+    /// One-line title.
+    title: String,
+    /// What the plan is for; omit for none.
+    description: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdatePlanArgs {
+    /// Plan name.
+    name: String,
+    /// Edits applied atomically in order, e.g. `{"op": "add_node", "id": "write-tests", "title": "..."}`.
+    ops: Vec<PlanOp>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PlanNodeArgs {
+    /// Plan name.
+    name: String,
+    /// Id of the plan node.
+    node: PlanNodeId,
+}
+
 /// What a handler returns on success.
 pub enum Reply {
     Json(Value),
@@ -201,6 +245,10 @@ impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
             Some(name) if limits.check_author(name).is_ok() => name.to_owned(),
             _ => DEFAULT_AUTHOR.to_owned(),
         })
+    }
+
+    fn plan_reply(&self, plan: &Plan) -> Value {
+        plan_view_json(plan, &plan_hints(plan, self.active_name().as_deref()))
     }
 
     fn set_active(&self, name: &str) {
@@ -340,6 +388,55 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             description: "Set an annotation's status: resolved, dismissed, or open (this reopens it). Records who changed it. Returns the annotation.",
             schema: schema::<ResolveAnnotationArgs>,
             handler: resolve_annotation,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_LIST_PLANS,
+            description: "List every plan with its progress: `{plans: [{name, title, done, total}]}`, `done` and `total` counting task nodes.",
+            schema: schema::<NoArgs>,
+            handler: list_plans,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_CREATE_PLAN,
+            description: "Create a plan: an ephemeral workflow graph for tracking your work. It starts with only the `start` and `complete` nodes. Returns `{plan, ready, progress}`.",
+            schema: schema::<CreatePlanArgs>,
+            handler: create_plan,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_GET_PLAN,
+            description: "Read a plan: `{plan, ready, progress}`. `ready` lists the ids of the nodes that can be started now (proposed, every predecessor done).",
+            schema: schema::<PlanNameArgs>,
+            handler: get_plan,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_UPDATE_PLAN,
+            description: "Apply a batch of plan ops atomically, all or nothing; returns `{plan, ready, progress}`. Ops: add_node, update_node, remove_node, add_edge, remove_edge, set_status, add_ref, link_layer, set_description. Adding a task needs `add_node` plus the `add_edge` ops that connect it into a path from `start` to `complete`, in the same batch.",
+            schema: schema::<UpdatePlanArgs>,
+            handler: update_plan,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_PLAN_START,
+            description: "Mark a plan node in progress (shortcut for `set_status`). Refused with `invalid_plan` while a predecessor is not done. Returns `{plan, ready, progress}`.",
+            schema: schema::<PlanNodeArgs>,
+            handler: plan_start,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_PLAN_DONE,
+            description: "Mark a plan node done (shortcut for `set_status`). A task must be in progress first; `complete` may be marked once every predecessor is done. Refused with `invalid_plan` otherwise. Returns `{plan, ready, progress}`.",
+            schema: schema::<PlanNodeArgs>,
+            handler: plan_done,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_DELETE_PLAN,
+            description: "Delete a plan.",
+            schema: schema::<PlanNameArgs>,
+            handler: delete_plan,
             shows: Shows::Always,
         },
         ToolSpec {
@@ -582,6 +679,51 @@ fn resolve_annotation<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: J
     Ok(Reply::Json(annotation_json(&annotation)))
 }
 
+fn list_plans<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    parse_args::<NoArgs>(args)?;
+    Ok(Reply::Json(plan_summary_json(&ctx.app.list_plans()?)))
+}
+
+fn create_plan<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let CreatePlanArgs { name, title, description } = parse_args(args)?;
+    let plan = ctx.app.create_plan(&name, &title, &description.unwrap_or_default())?;
+    Ok(Reply::Json(ctx.plan_reply(&plan)))
+}
+
+fn get_plan<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let PlanNameArgs { name } = parse_args(args)?;
+    Ok(Reply::Json(ctx.plan_reply(&ctx.app.get_plan(&name)?)))
+}
+
+fn update_plan<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let UpdatePlanArgs { name, ops } = parse_args(args)?;
+    Ok(Reply::Json(ctx.plan_reply(&ctx.app.apply_plan_ops(&name, &ops)?)))
+}
+
+fn set_plan_status<C: Clock + Clone, E: Entropy>(
+    ctx: &Ctx<'_, C, E>,
+    args: JsonObject,
+    status: PlanStatus,
+) -> Result<Reply, Failure> {
+    let PlanNodeArgs { name, node } = parse_args(args)?;
+    let plan = ctx.app.apply_plan_ops(&name, &[PlanOp::SetStatus { id: node, status }])?;
+    Ok(Reply::Json(ctx.plan_reply(&plan)))
+}
+
+fn plan_start<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    set_plan_status(ctx, args, PlanStatus::InProgress)
+}
+
+fn plan_done<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    set_plan_status(ctx, args, PlanStatus::Done)
+}
+
+fn delete_plan<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let PlanNameArgs { name } = parse_args(args)?;
+    ctx.app.delete_plan(&name)?;
+    Ok(Reply::Json(json!({ "deleted": name })))
+}
+
 fn take_step<C: Clock + Clone, E: Entropy>(
     ctx: &Ctx<'_, C, E>,
     event: LifecycleEvent,
@@ -610,6 +752,18 @@ mod tests {
         assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len(), "duplicate tool name");
         for event in LifecycleEvent::ALL {
             assert!(!all.contains(&event.as_str()), "{event} collides with a fixed tool");
+        }
+        let fixed = toolbox.fixed_names();
+        for plan_tool in [
+            TOOL_LIST_PLANS,
+            TOOL_CREATE_PLAN,
+            TOOL_GET_PLAN,
+            TOOL_UPDATE_PLAN,
+            TOOL_PLAN_START,
+            TOOL_PLAN_DONE,
+            TOOL_DELETE_PLAN,
+        ] {
+            assert!(fixed.contains(&plan_tool), "{plan_tool} is not a fixed tool");
         }
     }
 }

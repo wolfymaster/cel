@@ -124,6 +124,9 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 | `unknown_revision` | `impact` was given a revision that names no commit |
 | `no_default_branch` | `impact` was given no `base` and the repository has no default branch to use |
 | `no_repository` | `impact` or `describe_code_change` on a server that has no git repository |
+| `unknown_plan` | no plan has that name |
+| `plan_exists` | `create_plan` with a name already in use |
+| `invalid_plan` | a plan name, text or id is invalid, or an edit was refused (a status guard such as starting a node whose predecessor is not done, a cycle, a task not on a path from `start` to `complete`, a size limit) |
 | `stale_version` | another write to the layer won a race; retry |
 | `model_conflict` | the model store refused the write (it moved, is locked or has unresolved conflicts) |
 | `unknown_annotation` | no annotation with that id on the layer |
@@ -229,6 +232,44 @@ branch layers included. Each takes an optional `layer` (default: the active laye
 
 The `cel describe`, `cel annotate`, `cel annotations` and `cel annotation` commands are clients of
 these tools on a running server (`--server URL`, default `http://127.0.0.1:7878/mcp`).
+
+### Plans
+
+A plan is an ephemeral workflow graph an agent keeps while it works: a `start` node, a
+`complete` node and task nodes between them, joined by edges (`from` must be done before `to`).
+Plans are not tied to a layer, so these tools are always listed. A node has `id`, `kind`
+(`start`, `task`, `complete`), `title`, `status` (`proposed`, `in_progress`, `done`, `blocked`),
+`notes`, `refs` (`{path, symbol?, note?}`) and an optional `layer_link` (`{layer, node}`).
+
+Every tool but `list_plans` and `delete_plan` returns `{plan, ready, progress, hints}`: the plan as
+`{name, title, description, nodes, edges}`, `ready` the ids of the frontier (nodes that are
+`proposed` with every predecessor `done`, so they can be started now), and `progress` as
+`{done, total}` counting task nodes, and `hints` a list of short suggested next steps (empty
+when there are none). Hints say, for example, that a started node has no layer yet (create one,
+then `link_layer`), that no task is started and which ones are ready, or that every predecessor
+of `complete` is done and `plan_done complete` is next.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `list_plans` | none | `{plans: [{name, title, done, total}]}`, ordered by name |
+| `create_plan` | `name`, `title`, `description?` | a new plan holding only `start` and `complete` |
+| `get_plan` | `name` | the plan with `ready` and `progress` |
+| `update_plan` | `name`, `ops` | the updated plan; the batch is atomic, all ops apply or none |
+| `plan_start` | `name`, `node` | the plan after setting the node `in_progress` |
+| `plan_done` | `name`, `node` | the plan after setting the node `done` |
+| `delete_plan` | `name` | `{deleted: name}` |
+
+- `update_plan` ops are `add_node` (`id`, `title`, `notes?`; a `task`, `proposed`), `update_node`
+  (`id`, `title?`, `notes?`), `remove_node` (`id`; only a `proposed` or `blocked` task),
+  `add_edge` / `remove_edge` (`from`, `to`), `set_status` (`id`, `status`), `add_ref` (`id`,
+  `ref`), `link_layer` (`id`, `link`: `{layer, node}` or `null`) and `set_description`
+  (`description`). Adding a task needs `add_node` plus the `add_edge` ops that connect it into a
+  path from `start` to `complete`, in the same batch; the result is validated as a whole.
+- `plan_start` and `plan_done` are `set_status` shortcuts for the common case. A task starts only
+  when every predecessor is `done` and is `done` only after it was started; `complete` is marked
+  `done` once every predecessor is. A violation is refused with `invalid_plan` and changes nothing.
+- Node ids are 1 to 64 characters of `a-z`, `0-9` and `-`; `start` and `complete` are reserved.
+- A `layer_link` to a layer or node that does not exist is accepted: plans are drafts.
 
 ## Trying it with curl
 
