@@ -13,6 +13,7 @@ use cel_core::{Id, Ref, RuleSeverity};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::error::Error;
+use crate::impact::Touch;
 use crate::layout::{
     Bounds, Drawing, LayoutConfig, NodeBox, NodeKey, Point, Route, kind_label, label_text, name_lines,
 };
@@ -95,6 +96,8 @@ pub struct Fragments {
     /// The whole `<div id="narration-banner">` or `<section id="narration-banner">`, an HTML
     /// element: what the active layers' descriptions and layer-level annotations say.
     pub banner: String,
+    /// The whole `<div id="impact-results">`, an HTML element: the nodes and files a code change touches.
+    pub impact: String,
     /// The whole header badge `<span id="rule-problems">`, an HTML element rather than SVG: how
     /// many rule violations flag no element, empty when none do.
     pub problems: String,
@@ -406,6 +409,7 @@ fn node_fragment(
     status: &DiagramNode,
     b: &NodeBox,
     notes: &[Note],
+    touch: Option<Touch>,
     config: &LayoutConfig,
 ) -> String {
     let id = key.id.as_str();
@@ -420,6 +424,11 @@ fn node_fragment(
     }
     if status.changed_below {
         class.push_str(" changed-below");
+    }
+    match touch {
+        Some(Touch::Direct { .. }) => class.push_str(" impacted"),
+        Some(Touch::Below) => class.push_str(" impacted-below"),
+        None => {}
     }
     let marks = &status.violations[..];
     let violation = violation_class(marks);
@@ -447,13 +456,23 @@ fn node_fragment(
         format!("{}{label}", shape_markup(shape_of(kind), b))
     };
     format!(
-        r#"<g id="{NODE_ID_PREFIX}{id}" class="{class}"{drill}><title>{id} ({layers}){rules}</title>{body}{ring}{badge}</g>"#,
+        r#"<g id="{NODE_ID_PREFIX}{id}" class="{class}"{drill}><title>{id} ({layers}){rules}{code}</title>{body}{ring}{badge}</g>"#,
         id = esc(id),
         class = esc(&class),
         layers = esc(&status.layers.join(", ")),
         rules = esc(&violation_lines(marks, "")),
+        code = esc(&touch_line(touch)),
         badge = badge_markup(b.right(), b.top(), notes),
     )
+}
+
+/// The tooltip line telling how a code change reaches a node; empty for a node it does not reach.
+fn touch_line(touch: Option<Touch>) -> String {
+    match touch {
+        Some(Touch::Direct { files }) => format!("\ncode change: {files} file{}", if files == 1 { "" } else { "s" }),
+        Some(Touch::Below) => "\ncode change inside".to_owned(),
+        None => String::new(),
+    }
 }
 
 /// An orthogonal polyline with its corners rounded, as path data.
@@ -619,6 +638,8 @@ pub struct Overlays<'a> {
     pub selected: Option<&'a Ref>,
     /// Open annotations by the DOM id of the element that carries their badge; see `badge_notes`.
     pub badges: &'a BTreeMap<String, Vec<Note>>,
+    /// The nodes a code change touches, and those holding one that does.
+    pub impacted: &'a BTreeMap<Id, Touch>,
 }
 
 impl Overlays<'_> {
@@ -658,7 +679,8 @@ pub fn render(
         let at = drawing.nodes.get(key).ok_or_else(|| Error::MissingPosition(key.clone()))?;
         let status = node_status.get(&key.id).ok_or_else(|| Error::MissingNodeStatus(key.id.clone()))?;
         let dom = format!("{NODE_ID_PREFIX}{}", key.id);
-        let markup = node_fragment(key, member, status, at, overlays.notes_of(Some(&dom)), config);
+        let touch = overlays.impacted.get(&key.id).copied();
+        let markup = node_fragment(key, member, status, at, overlays.notes_of(Some(&dom)), touch, config);
         if at.header > 0.0 {
             fragments.containers.insert(dom, markup);
         } else {

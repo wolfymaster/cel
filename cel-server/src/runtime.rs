@@ -79,10 +79,35 @@ pub fn mcp_allowed_hosts(config: &ServerConfig) -> Vec<String> {
 /// `tests/mcp.rs`). A client that negotiates an older version gets a session (`mcp-session-id`).
 /// Turning the mode off would remove those sessions, so it stays on.
 pub fn mcp_service(app: Arc<LiveApp>, config: &ServerConfig, shutdown: &CancellationToken) -> McpService {
+    mcp_service_over(app, None, config, shutdown)
+}
+
+/// `mcp_service` for an app whose code lives in `repo`, so its sessions can compare revisions.
+pub fn mcp_service_in_repo(
+    app: Arc<LiveApp>,
+    repo: GitRepo,
+    config: &ServerConfig,
+    shutdown: &CancellationToken,
+) -> McpService {
+    mcp_service_over(app, Some(repo), config, shutdown)
+}
+
+fn mcp_service_over(
+    app: Arc<LiveApp>,
+    repo: Option<GitRepo>,
+    config: &ServerConfig,
+    shutdown: &CancellationToken,
+) -> McpService {
     let http = StreamableHttpServerConfig::default()
         .with_allowed_hosts(mcp_allowed_hosts(config))
         .with_cancellation_token(shutdown.child_token());
-    StreamableHttpService::new(move || Ok(CelMcp::new(app.clone())), Arc::new(LocalSessionManager::default()), http)
+    let session = move || {
+        Ok(match &repo {
+            Some(repo) => CelMcp::in_repo(app.clone(), repo.clone()),
+            None => CelMcp::new(app.clone()),
+        })
+    };
+    StreamableHttpService::new(session, Arc::new(LocalSessionManager::default()), http)
 }
 
 /// Mounts the MCP service at `/mcp` on `router`.
@@ -95,7 +120,7 @@ fn repo_app(
     path: &Path,
     config: RepoConfig,
     choice: StoreChoice,
-) -> Result<(LiveApp, RepoWatcher<SystemClock>), Error> {
+) -> Result<(LiveApp, RepoWatcher<SystemClock>, GitRepo), Error> {
     let app = |e: AppError| Error::StartApp(Box::new(e));
     let app_config = AppConfig::default();
     let project = GitRepo::new(path, &app_config, &config).map_err(app)?;
@@ -126,7 +151,8 @@ fn repo_app(
         services: Services::system().map_err(app)?,
         branch,
     };
-    live_repo_app(project, wiring, config, app_config).map_err(app)
+    let (live, watcher) = live_repo_app(project.clone(), wiring, config, app_config).map_err(app)?;
+    Ok((live, watcher, project))
 }
 
 /// Repo mode's polling, started when the server starts serving. `period` is the watcher's
@@ -156,18 +182,22 @@ pub struct PreparedServer {
 pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
     let source = config.source.clone();
     // Loading shells out to git, so it stays off the async threads.
-    let (app, watcher) = tokio::task::spawn_blocking(move || match source {
+    let (app, watcher, repo) = tokio::task::spawn_blocking(move || match source {
         ModelSource::Fixed { base, layers } => live_app(&base, &layers, AppConfig::default())
-            .map(|app| (app, None))
+            .map(|app| (app, None, None))
             .map_err(|e| Error::StartApp(Box::new(e))),
         ModelSource::Repo { path, config, store } => {
-            repo_app(&path, config, *store).map(|(app, watcher)| (app, Some(watcher)))
+            repo_app(&path, config, *store).map(|(app, watcher, repo)| (app, Some(watcher), Some(repo)))
         }
     })
     .await
     .map_err(Error::ServerTask)??;
     let app = Arc::new(app);
     let state = ServerState::new(app.clone(), config.layout.clone(), config.stream.clone())?;
+    let state = match &repo {
+        Some(repo) => state.with_repo(repo.clone()),
+        None => state,
+    };
     let shutdown = state.shutdown_token();
     let listener = bind(config.bind).await?;
     let polling = match (watcher, &config.source) {
@@ -186,7 +216,10 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
     };
     let layers = app.layers().map_err(|e| Error::StartApp(Box::new(e)))?.len();
     tracing::info!(addr = %listener.local_addr().map_err(Error::Serve)?, layers, "serving");
-    let mcp = mcp_service(app, config, &shutdown);
+    let mcp = match repo {
+        Some(repo) => mcp_service_in_repo(app, repo, config, &shutdown),
+        None => mcp_service(app, config, &shutdown),
+    };
     Ok(PreparedServer {
         listener,
         router: with_mcp(router(state), mcp),

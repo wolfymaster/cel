@@ -102,7 +102,7 @@ fn test_check_legacy_v0_warns_and_still_checks_code_refs() {
     let repo = repo_with_sources();
     std::fs::remove_file(repo.path().join(".cel/cel.json")).unwrap();
     std::fs::remove_file(repo.path().join(".cel/guide.md")).unwrap();
-    repo.node("n1", "anything", None, &[("src/a.ts", "login")]);
+    repo.node("n1", "anything", None, &[("src/a.ts", "login"), ("lib", "")]);
     repo.commit("v0 model");
     let run = repo.cel(&["check", "--json"]);
     assert_eq!(run.code, 0, "{}", run.stdout);
@@ -112,6 +112,64 @@ fn test_check_legacy_v0_warns_and_still_checks_code_refs() {
     let run = repo.cel(&["check", "--json"]);
     assert_eq!(run.code, 1);
     assert_eq!(rules(&run), ["legacy-v0", "code-ref-unresolved"]);
+}
+
+fn unowned_subjects(run: &common::Run) -> Vec<String> {
+    run.json()["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "unowned-module")
+        .map(|i| i["subject"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn test_check_unowned_module_warns_for_code_no_node_covers() {
+    struct Case {
+        name: &'static str,
+        refs: &'static [(&'static str, &'static str)],
+        unowned: &'static [&'static str],
+    }
+    let case = |name, refs, unowned| Case { name, refs, unowned };
+    let cases = [
+        case("one file covered", &[("src/a.ts", "login")], &["lib"]),
+        case("directory covers its files", &[("src", ""), ("lib", "")], &[]),
+        case("glob covers matching files", &[("src/*.ts", ""), ("lib", "")], &[]),
+        case("no refs at all", &[], &["lib", "src/a.ts"]),
+    ];
+    for Case { name, refs, unowned: want } in cases {
+        let repo = repo_with_sources();
+        repo.node("n1", "module", None, refs);
+        repo.commit("model");
+        let run = repo.cel(&["check", "--json"]);
+        assert_eq!(run.code, 0, "{name}: warnings alone pass: {}", run.stdout);
+        assert_eq!(unowned_subjects(&run), want, "{name}: {}", run.stdout);
+    }
+}
+
+#[test]
+fn test_check_a_file_beside_a_covered_one_has_a_home_and_is_not_flagged() {
+    let repo = repo_with_sources();
+    repo.write("src/b.ts", "export const B = 1;\n").write("src/deep/c.ts", "export const C = 1;\n");
+    repo.node("n1", "module", None, &[("src/a.ts", "login")]);
+    repo.commit("model");
+    let run = repo.cel(&["check", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert_eq!(unowned_subjects(&run), ["lib"], "src/b.ts and src/deep/c.ts sit under src/a.ts: {}", run.stdout);
+}
+
+#[test]
+fn test_check_unowned_module_respects_the_manifest_extract_scope() {
+    let repo = repo_with_sources();
+    repo.node("n1", "module", None, &[("src/a.ts", "")]);
+    let manifest = std::fs::read_to_string(repo.path().join(".cel/cel.json")).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    json["extract"] = serde_json::json!({ "exclude": ["lib", "lib/**"] });
+    std::fs::write(repo.path().join(".cel/cel.json"), serde_json::to_string_pretty(&json).unwrap()).unwrap();
+    repo.commit("model");
+    let run = repo.cel(&["check", "--json"]);
+    assert_eq!(unowned_subjects(&run), Vec::<String>::new(), "{}", run.stdout);
 }
 
 #[test]

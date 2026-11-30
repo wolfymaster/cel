@@ -93,6 +93,15 @@ until one of the two is renamed.
   they sit, each row saying in words what happened. Click a row to jump to the element, centred
   and ringed. Rows that break a rule or conflict are marked. **Changes** collapses the sidebar; the
   browser remembers the choice.
+- **Code changes.** The form at the top of the sidebar asks what a change between two git
+  revisions touches (blank fields mean the default branch and `HEAD`), judged against the
+  diagram you are looking at, layers included. Boxes that own or sit nearest to a changed file
+  get a cyan outline and glow, and boxes that hold one get the glow, so a change inside a
+  collapsed box still shows. The results list each box with its files, the lines that
+  changed, the functions and types they fall in, and the files no box has a place for; click a
+  box to go to it. **Clear** removes the marks. The result is shared: everyone with the page
+  open sees the same one. It needs a server over a git repository (`--repo` or `--project`);
+  without one, the panel says so.
 - **Rule marks.** When the base has rules, a magenta ring marks what a `must` rule flags, a dashed
   amber ring a `should` rule, and a glow a box with a flagged element inside. Hover to read the
   rule and its invariant. **Rules** turns the marks on and off. Marks follow the toggled layers, so

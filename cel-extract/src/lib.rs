@@ -11,14 +11,17 @@ mod extraction;
 mod git;
 mod go;
 mod hashing;
+mod hunks;
 mod idmap;
 mod language;
+mod ownership;
 mod reconcile;
 mod renames;
 mod resolve;
 mod review;
 mod rust;
 mod snapshot;
+mod symbol_diff;
 mod treesitter;
 
 pub use config::ReconcileConfig;
@@ -33,14 +36,17 @@ pub use git::{
 };
 pub use go::{GoExtractor, GoMod};
 pub use hashing::HASH_SCHEME;
+pub use hunks::{Hunk, LineRange, parse_hunks};
 pub use idmap::{CounterIds, ElementKey, IdMap, IdSource};
 pub use language::{
     ConfigWarning, Configured, Extracted, Language, LanguageSpec, ManifestName, ManifestScope, Registry,
 };
+pub use ownership::Ownership;
 pub use reconcile::{EventKind, IdEdge, ReconcileEvent, Reconciled, reconcile};
 pub use renames::{GitRenames, NameStatus, Rename, RenameSource, parse_name_status};
 pub use resolve::{Resolution, ResolveConfig, UnresolvedReason};
 pub use review::{Candidate, Decision, ReviewItem, ReviewKind, ReviewQueue, apply_decision};
 pub use rust::RustExtractor;
 pub use snapshot::{SkippedFile, SnapshotRead, normalize_source, read_snapshot};
+pub use symbol_diff::{SymbolChange, SymbolChangeKind, diff_symbols};
 pub use treesitter::TypeScriptExtractor;

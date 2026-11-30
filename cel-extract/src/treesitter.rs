@@ -7,6 +7,7 @@ use crate::extraction::{
     Extraction, Extractor, ImportEdge, SkipReason, SkippedPath, Snapshot, Symbol, SymbolKind, UnresolvedImport,
 };
 use crate::hashing::hash64;
+use crate::hunks::LineRange;
 use crate::resolve::{Resolution, ResolveConfig};
 
 /// Name given to a default export; it has no identifier of its own.
@@ -126,6 +127,13 @@ struct Declared {
     name: String,
     kind: SymbolKind,
     text: String,
+    lines: LineRange,
+}
+
+/// The 1-based, inclusive lines a node spans.
+pub(crate) fn lines_of(node: Node) -> LineRange {
+    let line = |row: usize| u32::try_from(row).map_or(u32::MAX, |r| r.saturating_add(1));
+    LineRange { start: line(node.start_position().row), end: line(node.end_position().row) }
 }
 
 /// Node text; `src` came from a `&str` and node ranges fall on char boundaries, so the UTF-8
@@ -138,7 +146,8 @@ fn text_of(node: Node, src: &[u8]) -> String {
 fn declarations(node: Node, src: &[u8]) -> Vec<Declared> {
     let simple = |kind: SymbolKind| {
         let name = node.child_by_field_name("name").filter(|n| n.kind() != "string").map(|n| text_of(n, src));
-        name.map(|name| vec![Declared { name, kind, text: text_of(node, src) }]).unwrap_or_default()
+        name.map(|name| vec![Declared { name, kind, text: text_of(node, src), lines: lines_of(node) }])
+            .unwrap_or_default()
     };
     match node.kind() {
         "function_declaration" | "generator_function_declaration" | "function_signature" => {
@@ -155,7 +164,12 @@ fn declarations(node: Node, src: &[u8]) -> Vec<Declared> {
                 .filter(|d| d.kind() == "variable_declarator")
                 .filter_map(|d| {
                     let name = d.child_by_field_name("name").filter(|n| n.kind() == "identifier")?;
-                    Some(Declared { name: text_of(name, src), kind: SymbolKind::Variable, text: text_of(d, src) })
+                    Some(Declared {
+                        name: text_of(name, src),
+                        kind: SymbolKind::Variable,
+                        text: text_of(d, src),
+                        lines: lines_of(d),
+                    })
                 })
                 .collect()
         }
@@ -167,7 +181,7 @@ fn declarations(node: Node, src: &[u8]) -> Vec<Declared> {
     }
 }
 
-fn symbol(module: &str, name: &str, kind: SymbolKind, text: &str, own_name: &str) -> Symbol {
+fn symbol(module: &str, name: &str, kind: SymbolKind, text: &str, own_name: &str, lines: LineRange) -> Symbol {
     Symbol {
         module: module.to_string(),
         name: name.to_string(),
@@ -175,6 +189,7 @@ fn symbol(module: &str, name: &str, kind: SymbolKind, text: &str, own_name: &str
         body_hash: body_hash(text, own_name),
         file: None,
         local_name: None,
+        lines: Some(lines),
     }
 }
 
@@ -193,14 +208,14 @@ fn collect_export(node: Node, src: &[u8], module: &str, out: &mut BTreeMap<Strin
                 .first()
                 .map(|d| d.name.clone())
                 .or_else(|| (body.kind() == "identifier").then(|| text_of(body, src)));
-            let default = symbol(module, DEFAULT_EXPORT_NAME, kind, &text_of(body, src), own);
+            let default = symbol(module, DEFAULT_EXPORT_NAME, kind, &text_of(body, src), own, lines_of(body));
             out.insert(DEFAULT_EXPORT_NAME.to_string(), Symbol { local_name, ..default });
         }
         return;
     }
     if let Some(decl) = node.child_by_field_name("declaration") {
         for d in declarations(decl, src) {
-            out.insert(d.name.clone(), symbol(module, &d.name, d.kind, &d.text, &d.name));
+            out.insert(d.name.clone(), symbol(module, &d.name, d.kind, &d.text, &d.name, d.lines));
         }
     }
 }
@@ -223,7 +238,7 @@ fn collect_export_clause(
             let public = spec.child_by_field_name("alias").map_or_else(|| local.clone(), |a| text_of(a, src));
             // A name that is not declared here is an imported binding; its owner is elsewhere.
             if let Some(d) = locals.get(&local) {
-                out.insert(public.clone(), symbol(module, &public, d.kind, &d.text, &d.name));
+                out.insert(public.clone(), symbol(module, &public, d.kind, &d.text, &d.name, d.lines));
             }
         }
     }
@@ -354,6 +369,29 @@ const alsoHidden = 1;
                 .map(|s| s.kind);
             assert_eq!(got, want, "{source}");
         }
+    }
+
+    #[test]
+    fn test_symbols_record_the_lines_they_span() {
+        let source = "export function a() {}\n\nexport class B {\n  m() {}\n}\nexport const c = 1,\n  d = 2;\n";
+        let got: Vec<(String, u32, u32)> = extract(&[("a.ts", source)])
+            .symbols
+            .iter()
+            .map(|s| {
+                let lines = s.lines.expect("every extracted symbol has lines");
+                (s.name.clone(), lines.start, lines.end)
+            })
+            .collect();
+        let want = [("B", 3, 5), ("a", 1, 1), ("c", 6, 6), ("d", 7, 7)];
+        let want: Vec<_> = want.iter().map(|(n, s, e)| (n.to_string(), *s, *e)).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn test_symbol_lines_do_not_change_the_body_hash() {
+        let hashes =
+            |source: &str| -> Vec<u64> { extract(&[("a.ts", source)]).symbols.iter().map(|s| s.body_hash).collect() };
+        assert_eq!(hashes("export function f() {}\n"), hashes("\n\n\nexport function f() {}\n"));
     }
 
     #[test]

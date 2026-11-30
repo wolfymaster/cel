@@ -698,6 +698,22 @@ mod tests {
     }
 
     #[test]
+    fn test_rust_symbols_record_the_lines_they_span() {
+        let source = "pub fn f() {\n}\n\npub struct S {\n    pub x: u8,\n}\n";
+        let got: Vec<(String, u32, u32)> = extract(&[("Cargo.toml", CARGO), ("src/lib.rs", source)])
+            .symbols
+            .iter()
+            .map(|s| {
+                let lines = s.lines.expect("every extracted symbol has lines");
+                (s.name.clone(), lines.start, lines.end)
+            })
+            .collect();
+        let want = [("S", 4, 6), ("f", 1, 2)];
+        let want: Vec<_> = want.iter().map(|(n, s, e)| (n.to_string(), *s, *e)).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
     fn test_rename_keeps_the_body_hash() {
         let hash = |name: &str| -> Symbol {
             let text = format!("pub fn {name}(x: u8) -> u8 {{ {name}_helper(x) }}");

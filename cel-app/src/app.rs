@@ -217,6 +217,14 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         Ok(self.ids.lock().unwrap_or_else(PoisonError::into_inner).next()?)
     }
 
+    /// The base with `layers` merged over it in the given order, as `diagram` sees it. Fails
+    /// with `UnknownLayer` or `DuplicateLayer`.
+    pub fn composed_model(&self, layers: &[String]) -> Result<Model, Error> {
+        let base = self.base();
+        let layers = self.layers_in_order(layers)?;
+        Ok(merge(&base, &layers).model)
+    }
+
     /// A copy of the base model.
     pub fn base(&self) -> Model {
         self.base_snapshot().0

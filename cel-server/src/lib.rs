@@ -8,6 +8,7 @@
 mod badge;
 mod config;
 mod error;
+mod impact;
 mod layered;
 mod layout;
 mod logging;
@@ -27,6 +28,7 @@ pub use config::{
     ServerConfig, StoreChoice, StreamConfig,
 };
 pub use error::Error;
+pub use impact::{ImpactSignals, ImpactState, Touch};
 pub use layered::LayeredEngine;
 pub use layout::{
     EngineEdge, EngineInput, EngineNode, EngineOutput, Flow, LabelSize, LayoutConfig, LayoutEngine, Point, Route,
@@ -35,7 +37,8 @@ pub use logging::{LOG_ENV, init_tracing};
 pub use refresh::area_colours;
 pub use render::{AREA_PALETTE, Fragments, area_colour, area_slug};
 pub use runtime::{
-    MCP_PATH, McpService, PreparedServer, bind, mcp_allowed_hosts, mcp_service, prepare, run, serve, with_mcp,
+    MCP_PATH, McpService, PreparedServer, bind, mcp_allowed_hosts, mcp_service, mcp_service_in_repo, prepare, run,
+    serve, with_mcp,
 };
 pub use scene::{Drawn, Member, NavResolver, NavTarget, Role, Scene, Unreachable, World, scene};
 pub use server::{ServerState, StreamSignals, View, router};

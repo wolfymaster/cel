@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use cel_core::{CodeRef, Id, Model, deserialize_cel};
 use cel_extract::{
     AnchoredRef, CounterIds, DriftStatus, ElementKey, Extraction, GitRenames, IdMap, IdSource, ReconcileConfig,
-    Registry, RenameSource, Snapshot, actionable, anchor, check_drift, normalize_source, reconcile,
+    Registry, RenameSource, actionable, anchor, check_drift, reconcile,
 };
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -187,28 +187,11 @@ pub(crate) fn extract_at(
     registry: &Registry,
     reporter: &Reporter,
 ) -> Result<Extraction, Error> {
-    let app = repo.cel_repo();
-    let listing = app.list_tree(commit, &[])?;
-    if !listing.unreadable.is_empty() {
-        reporter.warn(&format!("skipping {} path(s) at {commit} that are not valid UTF-8", listing.unreadable.len()));
+    let code = cel_app::extract_at(repo.cel_repo(), commit, registry)?;
+    for warning in &code.warnings {
+        reporter.warn(warning);
     }
-    let specs = registry.specs();
-    let wanted: Vec<String> = listing
-        .entries
-        .into_iter()
-        .filter(|e| e.is_regular_file() && specs.iter().any(|s| s.reads_source(&e.path) || s.is_manifest(&e.path)))
-        .map(|e| e.path)
-        .collect();
-    let snapshot: Snapshot = app
-        .read_blobs(commit, &wanted)?
-        .into_iter()
-        .filter_map(|(path, bytes)| Some((path, normalize_source(&String::from_utf8(bytes?).ok()?))))
-        .collect();
-    let extracted = registry.extract(&snapshot)?;
-    for warning in &extracted.warnings {
-        reporter.warn(&format!("ignoring {} at {commit} for import resolution: {}", warning.manifest, warning.reason));
-    }
-    Ok(extracted.extraction)
+    Ok(code.extraction)
 }
 
 fn assign_ids(extraction: &Extraction) -> Result<IdMap, Error> {

@@ -459,6 +459,11 @@ impl GitRepo {
         &self.inner.toplevel
     }
 
+    /// How this repository runs git: its timeout and output cap.
+    pub fn git_config(&self) -> &GitConfig {
+        &self.inner.git
+    }
+
     /// How many times `read_cel` had to run git because the tree was not cached.
     pub fn uncached_reads(&self) -> u64 {
         self.inner.uncached_reads.load(Ordering::Relaxed)

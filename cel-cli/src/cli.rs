@@ -78,6 +78,17 @@ pub enum Command {
     ///
     /// Exit status: 0 whenever the comparison ran, whatever it found; 2 when it could not run.
     Diff(DiffArgs),
+    /// List the nodes a code change touches, and the changed files no node covers.
+    ///
+    /// Compares the code at one revision with another (with one revision, the default branch is
+    /// the base) and looks each changed file up in the model at the head: a node owns a file when
+    /// one of its code refs names the file, a directory above it or a glob matching it, whatever
+    /// symbol the ref carries. A deleted file, or the old path of a renamed one, is looked up in
+    /// the model at the base. Changed files inside the manifest's extract scope that no node owns
+    /// are listed as unmapped.
+    ///
+    /// Exit status: 0 whenever the comparison ran, whatever it found; 2 when it could not run.
+    Impact(ImpactArgs),
     /// Re-resolve code refs after the default branch moved.
     ///
     /// Compares the commit recorded in the git directory (cel/sync.json) with HEAD and reports
@@ -321,6 +332,16 @@ impl DiffArgs {
             (None, false) => DiffFormat::Text,
         }
     }
+}
+
+#[derive(Debug, Args)]
+pub struct ImpactArgs {
+    /// One revision (compared with the default branch) or two (base, then head).
+    #[arg(required = true, num_args = 1..=2)]
+    pub revisions: Vec<String>,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]

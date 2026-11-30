@@ -14,8 +14,10 @@ mod config;
 mod diagram;
 mod error;
 mod event;
+mod extract;
 mod facts;
 mod fsutil;
+mod impact;
 mod namespace;
 mod narration;
 mod repo;
@@ -36,8 +38,10 @@ pub use config::{
 pub use diagram::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, RuleMark, area_of};
 pub use error::{Error, StoreOperation};
 pub use event::{AppChange, AppEvent};
+pub use extract::{CodeAt, extract_at};
 pub use facts::{FactSource, GitFacts, NeverMerged};
 pub use fsutil::{CreateOutcome, commit_files, create_new, link_new, read_capped, write_atomic};
+pub use impact::{FileChange, FileStatus, ImpactOutcome, ImpactReport, ImpactRequest, NodeImpact, SymbolEdit, impact};
 pub use namespace::{
     CEL_DRAFTS_PREFIX, CEL_FETCH_REFSPECS, CEL_LAYERS_PREFIX, CEL_MODELS_PREFIX, CEL_REMOTE_DRAFTS_PREFIX,
     CEL_REMOTE_LAYERS_PREFIX, CEL_STATE_PREFIX, remote_drafts_prefix, remote_layers_prefix, remote_models_prefix,

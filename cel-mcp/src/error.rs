@@ -11,6 +11,7 @@ pub struct ToolError {
 }
 
 pub const CODE_NO_ACTIVE_LAYER: &str = "no_active_layer";
+pub const CODE_NO_REPOSITORY: &str = "no_repository";
 pub const CODE_INTERNAL: &str = "internal";
 
 /// What the agent sees for a failure that is the server's problem. The detail goes to the log:
@@ -26,6 +27,15 @@ impl ToolError {
         Self::new(CODE_NO_ACTIVE_LAYER, "no active layer: call create_layer or select_layer first")
     }
 
+    /// The generic refusal for a failure that is the server's problem.
+    pub fn internal() -> Self {
+        Self::new(CODE_INTERNAL, INTERNAL_MESSAGE)
+    }
+
+    pub fn no_repository() -> Self {
+        Self::new(CODE_NO_REPOSITORY, "this server has no git repository to compare revisions in")
+    }
+
     /// The single error envelope: `{"error": {"code": "...", "message": "..."}}`.
     pub fn envelope(&self) -> Value {
         json!({ "error": { "code": self.code, "message": self.message } })
@@ -35,9 +45,8 @@ impl ToolError {
 /// Stable wire code of a core refusal. No wildcard: a new core error forces a decision here.
 fn core_code(error: &CoreError) -> &'static str {
     match error {
-        // A client-supplied value of the wrong shape. App refusals about revisions and paths
-        // (`InvalidRev`, `InvalidPath`, `BranchNotFound`) stay internal because no tool takes a
-        // revision or path; they would need their own codes the day one does.
+        // A client-supplied value of the wrong shape. An app refusal about a path (`InvalidPath`)
+        // stays internal because no tool takes one; it would need its own code the day one does.
         CoreError::InvalidId(_)
         | CoreError::ReservedId(_)
         | CoreError::EmptyKind
@@ -126,6 +135,9 @@ pub fn code_of(error: &AppError) -> &'static str {
         AppError::LayerNotEditable { .. } | AppError::BranchLayerNotEditable { .. } => "layer_not_editable",
         AppError::LayerTerminal { .. } => "layer_terminal",
         AppError::EmptyQuery => "empty_query",
+        AppError::InvalidRev { .. } => "invalid_revision",
+        AppError::UnknownRevision { .. } | AppError::BranchNotFound(_) => "unknown_revision",
+        AppError::NoDefaultBranch => "no_default_branch",
         AppError::StaleModel { .. }
         | AppError::ModelExists(_)
         | AppError::Locked { .. }
@@ -167,9 +179,6 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::UnknownLayerStore(_)
         | AppError::Facts(_)
         | AppError::InvalidRepo { .. }
-        | AppError::NoDefaultBranch
-        | AppError::BranchNotFound { .. }
-        | AppError::InvalidRev { .. }
         | AppError::InvalidPath { .. }
         | AppError::DefaultBranchCycle(_)
         | AppError::InvalidTreeHash { .. }
@@ -267,6 +276,10 @@ mod tests {
             ("layer_not_editable", AppError::BranchLayerNotEditable { layer: "x".into() }),
             ("layer_terminal", AppError::LayerTerminal { layer: "x".into(), state: LifecycleState::Merged }),
             ("empty_query", AppError::EmptyQuery),
+            ("invalid_revision", AppError::InvalidRev { rev: "-x".into() }),
+            ("unknown_revision", AppError::UnknownRevision { rev: "nope".into() }),
+            ("unknown_revision", AppError::BranchNotFound("nope".into())),
+            ("no_default_branch", AppError::NoDefaultBranch),
             ("invalid_value", CoreError::InvalidRuleName("!".into()).into()),
             ("invalid_value", cel_rules::Error::UnknownRule(rule("nope")).into()),
             ("internal", cel_rules::Error::UnknownEngine(cel_core::EngineId::new("x").expect("engine")).into()),

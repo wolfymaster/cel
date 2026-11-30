@@ -4,7 +4,7 @@ use tree_sitter::{Node, Parser};
 
 use crate::error::Error;
 use crate::extraction::{Symbol, SymbolKind};
-use crate::treesitter::body_hash;
+use crate::treesitter::{body_hash, lines_of};
 
 /// Suffix of a macro's symbol name (`vec2!`): macros live in their own namespace, so the suffix
 /// keeps `name!` apart from a function or module called `name`.
@@ -289,6 +289,7 @@ impl Walker<'_> {
                 file: None,
                 body_hash: body_hash(&self.text(node), name),
                 local_name: (!suffix.is_empty()).then_some(plain_name),
+                lines: Some(lines_of(node)),
             },
         ));
     }

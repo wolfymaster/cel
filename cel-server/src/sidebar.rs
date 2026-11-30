@@ -502,7 +502,7 @@ fn status_word(status: ChangeKind) -> &'static str {
 /// that is already selected (which changes no signal and so opens no stream) still centres it. The
 /// event carries the ring's `data-select` value so the page can tell a ring that is already this
 /// element's from one that is still to arrive. Every literal arrives escaped for an attribute.
-fn nav_handler(target: &NavTarget, reference: &Ref) -> String {
+pub(crate) fn nav_handler(target: &NavTarget, reference: &Ref) -> String {
     let focus_text = target.focus.as_ref().map_or("", |f| f.as_str());
     let focus = js_literal(focus_text);
     let selected = js_literal(&reference.to_string());

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use crate::error::Error;
 use crate::git::{GitConfig, run_git};
+use crate::hunks::{Hunk, parse_hunks};
 
 /// A file git sees as moved between two revisions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,8 +47,10 @@ impl GitRenames {
     }
 }
 
-impl RenameSource for GitRenames {
-    fn renames(&self, from_rev: &str, to_rev: &str) -> Result<Vec<Rename>, Error> {
+impl GitRenames {
+    /// Every file that differs between the two revisions, renames detected. Fails with
+    /// `InvalidRev` before running git when a revision could be read as an option.
+    pub fn changes(&self, from_rev: &str, to_rev: &str) -> Result<Vec<NameStatus>, Error> {
         // A leading '-' would be read by git as an option.
         for rev in [from_rev, to_rev] {
             if rev.is_empty() || rev.starts_with('-') || rev.chars().any(char::is_control) {
@@ -57,8 +60,43 @@ impl RenameSource for GitRenames {
         let rename_limit = format!("diff.renameLimit={}", self.config.rename_limit);
         let args = ["-c", &rename_limit, "diff", "-M", "--name-status", "-z", "--no-ext-diff", from_rev, to_rev, "--"];
         let stdout = run_git(&self.repo, &args, &self.config)?;
-        let entries = parse_name_status(&stdout)?;
-        Ok(entries
+        parse_name_status(&stdout)
+    }
+
+    /// The changed line ranges of one file between the two revisions. Pass a renamed file under
+    /// both of its paths so git pairs them and diffs the contents. Paths are literal, never
+    /// patterns.
+    pub fn hunks(&self, from_rev: &str, to_rev: &str, paths: &[&str]) -> Result<Vec<Hunk>, Error> {
+        for rev in [from_rev, to_rev] {
+            if rev.is_empty() || rev.starts_with('-') || rev.chars().any(char::is_control) {
+                return Err(Error::InvalidRev(rev.to_string()));
+            }
+        }
+        let rename_limit = format!("diff.renameLimit={}", self.config.rename_limit);
+        let mut args = vec![
+            "--literal-pathspecs",
+            "-c",
+            &rename_limit,
+            "diff",
+            "-M",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            from_rev,
+            to_rev,
+            "--",
+        ];
+        args.extend_from_slice(paths);
+        let stdout = run_git(&self.repo, &args, &self.config)?;
+        parse_hunks(&String::from_utf8_lossy(&stdout))
+    }
+}
+
+impl RenameSource for GitRenames {
+    fn renames(&self, from_rev: &str, to_rev: &str) -> Result<Vec<Rename>, Error> {
+        Ok(self
+            .changes(from_rev, to_rev)?
             .into_iter()
             .filter_map(|entry| match entry {
                 NameStatus::Renamed(rename) => Some(rename),

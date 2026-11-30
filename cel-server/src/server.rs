@@ -27,13 +27,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Json;
 use axum::Router;
-use axum::extract::rejection::QueryRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
-use cel_app::{Error as AppError, LayerInfo, LiveApp, NarrationView, WorktreeMark};
+
+use cel_app::{
+    Error as AppError, GitRepo, ImpactReport, ImpactRequest, LayerInfo, LiveApp, NarrationView, WorktreeMark, impact,
+};
 use cel_core::{Error as CoreError, Id, Layer, Ref};
 use serde::Deserialize;
 use serde_json::json;
@@ -45,6 +48,7 @@ use tokio_util::sync::CancellationToken;
 use crate::badge::StoreBadge;
 use crate::config::StreamConfig;
 use crate::error::Error;
+use crate::impact::{ImpactSignals, ImpactState, results_html, touches};
 use crate::layered::LayeredEngine;
 use crate::layout::{Drawing, Layout, LayoutConfig, LayoutEngine, LayoutTree};
 use crate::narration::{LayerNarration, badge_notes, banner_html};
@@ -141,9 +145,34 @@ impl Error {
         )
     }
 
+    /// What a viewer may be told about this failure: the failure itself when it is theirs to fix,
+    /// otherwise only that the server logged it, since the detail can carry paths or git output.
+    fn for_viewers(&self) -> String {
+        if self.status_and_code().0.is_server_error() {
+            "the change could not be worked out; the server logged why".to_owned()
+        } else {
+            self.to_string()
+        }
+    }
+
+    /// The request named a revision that is not one.
+    fn is_bad_revision(&self) -> bool {
+        matches!(
+            self,
+            Self::App(
+                AppError::InvalidRev { .. }
+                    | AppError::UnknownRevision { .. }
+                    | AppError::BranchNotFound(_)
+                    | AppError::NoDefaultBranch
+            )
+        )
+    }
+
     fn status_and_code(&self) -> (StatusCode, &'static str) {
         match self {
             Self::BadSignals(_) => (StatusCode::BAD_REQUEST, "invalid_signals"),
+            Self::NoRepository => (StatusCode::CONFLICT, "no_repository"),
+            _ if self.is_bad_revision() => (StatusCode::BAD_REQUEST, "invalid_revision"),
             _ if self.is_bad_view() => (StatusCode::BAD_REQUEST, "invalid_view"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         }
@@ -165,6 +194,9 @@ impl IntoResponse for Error {
     }
 }
 
+/// The revision a code-change request compares to when it names none.
+const DEFAULT_IMPACT_HEAD: &str = "HEAD";
+
 /// Area slug to the `#rrggbb` colour the base manifest declares for it.
 pub type AreaColours = Arc<BTreeMap<String, String>>;
 
@@ -181,6 +213,9 @@ pub struct ServerState {
     area_colours: Arc<watch::Sender<AreaColours>>,
     store_badge: Arc<watch::Sender<Option<StoreBadge>>>,
     worktree_marks: Arc<watch::Sender<WorktreeMarks>>,
+    impact: Arc<watch::Sender<ImpactState>>,
+    /// The repository the app's code lives in; `None` for a server over fixed sources.
+    repo: Option<GitRepo>,
     shutdown: CancellationToken,
 }
 
@@ -207,8 +242,54 @@ impl ServerState {
             area_colours: Arc::new(watch::Sender::new(AreaColours::default())),
             store_badge: Arc::new(watch::Sender::new(None)),
             worktree_marks: Arc::new(watch::Sender::new(WorktreeMarks::default())),
+            impact: Arc::new(watch::Sender::new(ImpactState::default())),
+            repo: None,
             shutdown: CancellationToken::new(),
         })
+    }
+
+    /// This server's code lives in `repo`, so a viewer can ask what a change between two of its
+    /// revisions touches.
+    pub fn with_repo(mut self, repo: GitRepo) -> Self {
+        self.repo = Some(repo);
+        self
+    }
+
+    /// What the viewers currently see of the last code-change request.
+    pub fn impact_state(&self) -> ImpactState {
+        self.impact.borrow().clone()
+    }
+
+    /// Replaces the code-change overlay and returns whether it differs, in which case open streams
+    /// re-render.
+    pub fn set_impact(&self, state: ImpactState) -> bool {
+        self.impact.send_if_modified(|current| {
+            let changed = *current != state;
+            if changed {
+                *current = state;
+            }
+            changed
+        })
+    }
+
+    /// What a change between the revisions `signals` name touches in the diagram with the layers it
+    /// names composed. Shells out to git and extracts both revisions: call it on a blocking thread.
+    pub(crate) fn compute_impact(&self, signals: &ImpactSignals) -> Result<ImpactReport, Error> {
+        let repo = self.repo.as_ref().ok_or(Error::NoRepository)?;
+        let named = |text: &str| Some(text.trim()).filter(|t| !t.is_empty()).map(str::to_owned);
+        let base = match named(&signals.impact_base) {
+            Some(base) => base,
+            None => repo.default_branch(None, None)?,
+        };
+        let head = named(&signals.impact_head).unwrap_or_else(|| DEFAULT_IMPACT_HEAD.to_owned());
+        let model = self.app.composed_model(&signals.layers)?;
+        let request =
+            ImpactRequest { base: &base, head: &head, base_model: &model, head_model: &model, in_scope: None };
+        let outcome = impact(repo, &request)?;
+        for warning in &outcome.warnings {
+            tracing::warn!(warning, "reading code for the impact");
+        }
+        Ok(outcome.report)
     }
 
     /// Sets the colours the base manifest declares for its areas, keyed by area slug, and returns
@@ -249,6 +330,7 @@ impl ServerState {
             colours: self.area_colours.subscribe(),
             marks: self.worktree_marks.subscribe(),
             badge: self.store_badge.subscribe(),
+            impact: self.impact.subscribe(),
         }
     }
 
@@ -353,7 +435,9 @@ impl ServerState {
         let diagrams = self.app.diagrams(&shown, &view.layers, view.rules)?;
         let badges = badge_notes(&view_scene, &view_world, &narrated);
         let banner = banner_html(&narrated);
-        let overlays = Overlays { selected: view.selected.as_ref(), badges: &badges };
+        let impact = self.impact_state();
+        let impacted = touches(&impact, &view_world.nodes);
+        let overlays = Overlays { selected: view.selected.as_ref(), badges: &badges, impacted: &impacted };
         let mut fragments = render(&view_scene, &drawing, &diagrams, focus, overlays, config, &colours)?;
         let rules = if !view.rules {
             RulesState::Off
@@ -394,6 +478,7 @@ impl ServerState {
         };
         fragments.sidebar = sidebar_html(&sidebar_view(&inputs));
         fragments.banner = banner;
+        fragments.impact = results_html(&impact, &view_world, config.max_depth);
         Ok((fragments, drawing))
     }
 
@@ -420,6 +505,7 @@ pub fn router(state: ServerState) -> Router {
         .route("/", get(index))
         .route("/datastar.js", get(datastar_js))
         .route("/stream", get(stream_handler))
+        .route("/impact", get(impact_state).post(impact_request).delete(impact_clear))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(state)
@@ -436,6 +522,48 @@ async fn method_not_allowed() -> Response {
 async fn index(State(state): State<ServerState>) -> Result<Html<String>, Error> {
     let marks = state.worktree_marks.borrow().clone();
     Ok(Html(page::page(&state.app.layers()?, &marks, state.store_badge().as_ref())))
+}
+
+/// The answer to a page request whose outcome reaches the page through its open streams.
+fn no_events() -> Response {
+    Sse::new(tokio_stream::empty::<Result<Event, Infallible>>()).into_response()
+}
+
+/// The overlay as JSON: `state` is `idle`, `ready` (with the `report`) or `failed` (with the `message`).
+async fn impact_state(State(state): State<ServerState>) -> Json<serde_json::Value> {
+    Json(match state.impact_state() {
+        ImpactState::Idle => json!({"state": "idle"}),
+        ImpactState::Ready(report) => json!({"state": "ready", "report": *report}),
+        ImpactState::Failed(message) => json!({"state": "failed", "message": message}),
+    })
+}
+
+/// Works out what the change between the revisions the signals name touches and shows it to every
+/// viewer. A request that cannot be answered (an unknown revision, a server with no repository) is
+/// not an HTTP error: the page asked, so the page's panel says why.
+async fn impact_request(
+    State(state): State<ServerState>,
+    body: Result<Json<ImpactSignals>, JsonRejection>,
+) -> Result<Response, Error> {
+    let Json(signals) = body.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let worker = state.clone();
+    let outcome =
+        tokio::task::spawn_blocking(move || worker.compute_impact(&signals)).await.map_err(Error::ImpactTask)?;
+    state.set_impact(match outcome {
+        Ok(report) => ImpactState::Ready(Arc::new(report)),
+        Err(error) => {
+            if error.status_and_code().0.is_server_error() {
+                tracing::error!(%error, "could not work out the impact of a code change");
+            }
+            ImpactState::Failed(error.for_viewers())
+        }
+    });
+    Ok(no_events())
+}
+
+async fn impact_clear(State(state): State<ServerState>) -> Response {
+    state.set_impact(ImpactState::Idle);
+    no_events()
 }
 
 async fn datastar_js() -> impl IntoResponse {

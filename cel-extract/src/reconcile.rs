@@ -415,6 +415,7 @@ mod tests {
                     kind: SymbolKind::Function,
                     body_hash: *hash,
                     file: None,
+                    lines: None,
                     local_name: None,
                 });
                 ids.insert(ElementKey::symbol(*module, *name), source.next_id().unwrap());

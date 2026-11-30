@@ -9,12 +9,12 @@ use cel_app::{Describes, Freshness, TreeEntry, TreeListing, freshness};
 use cel_core::{
     Cel, CodeRef, Loaded, Manifest, Model, RULES_PATH, Rule, RuleName, Warning, deserialize_cel, serialize_cel,
 };
-use cel_extract::{Extraction, Registry, Symbol, normalize_source};
+use cel_extract::{Extraction, Ownership, Registry, Symbol, normalize_source};
 use cel_rules::{EngineRegistry, Violation};
 use serde::{Serialize, Serializer};
 
 use crate::error::Error;
-use crate::filter::{compile_glob, has_glob_chars};
+use crate::filter::{PathFilter, compile_glob, has_glob_chars};
 use crate::repo::Repo;
 use crate::report::Reporter;
 use crate::rules::{self, RuleSelection};
@@ -65,6 +65,9 @@ pub enum RuleId {
     CodeRefUnresolved,
     /// Code refs that could not be checked at all.
     CodeRefsUnchecked,
+    /// An extracted module, in the manifest's extract scope, that no node's code refs reach and
+    /// no node's refs sit above: the diagram has no home for it.
+    UnownedModule,
     /// A `.cel/` file that differs from what the canonical serializer writes (`--ci` only).
     NotCanonical,
     /// A stored model that describes a commit other than the code's `HEAD`.
@@ -79,6 +82,7 @@ impl RuleId {
             RuleId::LegacyV0 => "legacy-v0",
             RuleId::CodeRefUnresolved => "code-ref-unresolved",
             RuleId::CodeRefsUnchecked => "code-refs-unchecked",
+            RuleId::UnownedModule => "unowned-module",
             RuleId::NotCanonical => "not-canonical",
             RuleId::StaleModel => "stale-model",
             RuleId::Model(rule) => rule.as_str(),
@@ -274,6 +278,7 @@ fn check_cel(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checke
         issues.extend(model_issues(manifest, &cel.model));
     }
     issues.extend(code_ref_issues(repo, &cel.model, reporter)?);
+    issues.extend(unowned_module_issues(repo, &cel.model, cel.manifest.as_ref(), reporter)?);
     if let Some(describes) = meta.and_then(|meta| meta.describes) {
         issues.extend(stale_model_issue(repo, &describes)?);
     }
@@ -390,6 +395,43 @@ pub(crate) fn code_ref_issues(repo: &Repo, model: &Model, reporter: &Reporter) -
                     format!("code ref {}: {problem}", ref_label(code_ref)),
                 )
             })
+        })
+        .collect())
+}
+
+/// One warning per extracted module in the manifest's extract scope that no node owns, so code
+/// the diagram forgot to mention shows up instead of passing silently. Without commits there is
+/// nothing to extract; `code_ref_issues` already says so.
+pub(crate) fn unowned_module_issues(
+    repo: &Repo,
+    model: &Model,
+    manifest: Option<&Manifest>,
+    reporter: &Reporter,
+) -> Result<Vec<Issue>, Error> {
+    let Some(commit) = repo.head()? else {
+        return Ok(Vec::new());
+    };
+    let scope = match manifest {
+        Some(m) => PathFilter::new(&m.extract().include, &m.extract().exclude)?,
+        None => PathFilter::allow_all(),
+    };
+    let extraction = extract_at(repo, &commit, &Registry::standard(), reporter)?;
+    let refs = model.nodes.values().flat_map(|n| n.code_refs.iter().map(move |r| (&n.id, r)));
+    let ownership = Ownership::build(&extraction, refs);
+    // A package-level module is a directory, which file globs never match; it is in scope when
+    // one of its files is.
+    let scoped_packages: BTreeSet<&str> =
+        extraction.sources.iter().filter(|(file, _)| scope.allows(file)).map(|(_, module)| module.as_str()).collect();
+    Ok(ownership
+        .homeless()
+        .filter(|module| scope.allows(module) || scoped_packages.contains(module))
+        .map(|module| {
+            issue(
+                RuleId::UnownedModule,
+                Severity::Warning,
+                Some(module.to_string()),
+                format!("no node's code refs cover {module} or sit in a directory above it"),
+            )
         })
         .collect())
 }
@@ -680,6 +722,7 @@ mod tests {
             kind: cel_extract::SymbolKind::Function,
             file: Some("svc/store/db.go".into()),
             body_hash: 1,
+            lines: None,
             local_name: None,
         };
         let resolver = Resolver {
