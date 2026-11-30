@@ -102,13 +102,7 @@ enum Stop {
 /// the requested layers that exist, each once. It always differs from the request that failed, so the page's
 /// stream effect re-runs instead of retrying the same bad request.
 pub(crate) fn view_reset_event(state: &ServerState, requested_layers: &[String]) -> Result<Event, AppError> {
-    let known: Vec<String> = state.app().layers()?.into_iter().map(|layer| layer.name).collect();
-    let mut kept: Vec<&String> = Vec::new();
-    for name in requested_layers {
-        if known.contains(name) && !kept.contains(&name) {
-            kept.push(name);
-        }
-    }
+    let kept = state.known_layers(requested_layers)?;
     Ok(PatchSignals::new(json!({"focus": "", "layers": kept, "selected": ""}).to_string()).write_as_axum_sse_event())
 }
 

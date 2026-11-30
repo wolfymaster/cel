@@ -88,6 +88,11 @@ until one of the two is renamed.
 - **Drill down.** Click a box with children to open it; **Back** and the path beside it lead back
   up. Drag to pan, scroll to zoom.
 - **Layer buttons** in the header toggle each layer on and off.
+- **Addresses.** The page opens on the top level with no layers on. The URL follows the view:
+  `/node/<id>` is the diagram of one node (`/` the top level), with one `layer` parameter per
+  layer toggled on, in composition order (`/node/api?layer=feat%2Fx`). Opening such a URL opens
+  that view, and the browser's back and forward walk the drills, **Back** and layer toggles. A
+  link to a node that is gone opens the top level; unknown layers are dropped.
 - **Changes sidebar.** Two tabs: **Layers** and **Code**. **Changes** collapses the sidebar; the
   browser remembers the choice.
 - **Layers tab.** For the toggled layers: per layer, the counts of added, modified and removed
