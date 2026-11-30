@@ -202,9 +202,10 @@ Shared remote storage without a git repository: the model lives in a bucket, and
 ### What the key may do
 
 cel lists, reads and writes objects under the prefix you choose. It never deletes anything from the
-model; the one exception is a short-lived test object under `probe/`, which cel writes and, when it may, removes
-the first time it writes to a bucket, to check that the service honours conditional writes. So the
-policy allows:
+model; the exceptions are a short-lived test object under `probe/`, which cel writes and, when it may, removes
+the first time it writes to a bucket, to check that the service honours conditional writes, and the
+abandoned layers `cel layer gc` expires when you run it (that job also needs to delete under your
+prefix). So the policy allows:
 
 - listing the bucket, limited to your prefix;
 - reading and writing objects under the prefix;
@@ -301,8 +302,8 @@ touches the network and needs no key.
 - A pull or a status with `--fetch` lists the branches in the bucket, reads the ones that changed
   with their new model files, and lists **every** layer record version ever written, so that listing grows over
   time: S3 returns 1,000 entries per request.
-- cel never deletes a model, an old version or a layer record from the bucket, so storage grows with
-  every push. Clearing old versions is yours to do, by hand or with a script. Keep each branch's
+- cel deletes no model or old version from the bucket, and a layer record only when `cel layer gc`
+  expires an abandoned draft, so storage grows with every push. Clearing old versions is yours to do, by hand or with a script. Keep each branch's
   current state, the newest version of each layer record and every file in `objects/` that a current
   state or record still names; an old state you remove only costs a later merge its common starting
   point, so it reports more conflicts.

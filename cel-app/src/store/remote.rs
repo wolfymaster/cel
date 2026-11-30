@@ -7,6 +7,48 @@ use crate::config::NarrationLimits;
 use crate::error::Error;
 use crate::narration::MergeNote;
 use std::fmt;
+use std::time::Duration;
+
+use serde::Serialize;
+
+/// How long an abandoned layer is kept before garbage collection may delete it, unless the caller
+/// says otherwise: long enough for a closed pull request to be reopened and its layer looked at.
+pub const DEFAULT_ABANDONED_LAYER_TTL: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
+/// What `RemoteState::gc_abandoned_layers` deletes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayerGcConfig {
+    /// A draft counts only when it was abandoned at least this long ago, by its `updated_at`.
+    pub older_than: Duration,
+}
+
+impl Default for LayerGcConfig {
+    fn default() -> Self {
+        Self { older_than: DEFAULT_ABANDONED_LAYER_TTL }
+    }
+}
+
+/// One layer a garbage collection deleted, or would delete when it was a dry run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GcLayer {
+    pub name: String,
+    /// Versions of the record removed.
+    pub versions: usize,
+    /// Spec objects removed; one still named by a record that stays is not counted.
+    pub objects: usize,
+}
+
+/// What `RemoteState::gc_abandoned_layers` did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LayerGcReport {
+    pub dry_run: bool,
+    /// Layers deleted (or that would be), sorted by name.
+    pub removed: Vec<GcLayer>,
+    /// `(name, why)` for each layer whose deletion failed part way; a later run finishes it.
+    pub failed: Vec<(String, String)>,
+    /// `(name, why)` for each record that could not be read, so was left alone.
+    pub unreadable: Vec<(String, String)>,
+}
 
 /// What a push left behind besides the model it sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,4 +257,13 @@ pub trait RemoteState: Send + Sync {
     /// Removes the lock `id` whoever holds it and returns what it was. Fails with `UnknownLock`,
     /// and with `LocksAtomic` for a store that has no locks.
     fn force_unlock(&self, id: &LockId) -> Result<LockInfo, Error>;
+
+    /// Deletes the drafts that were abandoned longer ago than `config` allows, with their record
+    /// versions and spec objects, from the remote itself. Idempotent: whatever is already gone
+    /// counts as deleted, and a layer that failed part way is finished by the next run. A dry run
+    /// deletes nothing and reports what it would. Fails with `LayerGcUnsupported` for a remote
+    /// that keeps layer records in a way that cannot expire them.
+    fn gc_abandoned_layers(&self, _config: &LayerGcConfig, _dry_run: bool) -> Result<LayerGcReport, Error> {
+        Err(Error::LayerGcUnsupported)
+    }
 }
