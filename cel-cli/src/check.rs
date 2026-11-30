@@ -7,10 +7,10 @@ use std::path::Path;
 
 use cel_app::{Describes, Freshness, TreeEntry, TreeListing, freshness};
 use cel_core::{
-    Cel, CodeRef, Loaded, Manifest, Model, RULES_PATH, Rule, RuleName, Warning, deserialize_cel, serialize_cel,
+    Cel, CodeRef, Layer, Loaded, Manifest, Model, RULES_PATH, Rule, RuleName, Warning, deserialize_cel, serialize_cel,
 };
 use cel_extract::{Extraction, Ownership, Registry, Symbol, normalize_source};
-use cel_rules::{EngineRegistry, Violation};
+use cel_rules::{EngineRegistry, Violation, merge_checked_against};
 use serde::{Serialize, Serializer};
 
 use crate::error::Error;
@@ -349,6 +349,95 @@ pub fn check_rules(
     Ok(RulesReport { findings, violations })
 }
 
+/// The stored layers `names`, in the order given, as the overlays `merge` takes. A name no
+/// store knows is an error: gating a PR against a layer that is not there must not pass.
+pub(crate) fn load_layers(repo: &Repo, names: &[String]) -> Result<Vec<Layer>, Error> {
+    let store = repo.store().layer_store()?;
+    names
+        .iter()
+        .map(|name| {
+            let record = store.get(name)?.ok_or_else(|| cel_app::Error::UnknownLayer(name.clone()))?;
+            Ok(Layer { name: record.name, changes: record.changes })
+        })
+        .collect()
+}
+
+/// `check` of the working tree's `.cel/` plus the rules over that model with the stored layers
+/// laid over it. `violations` are all of the merged model's; `new_violations` are the ones the
+/// layers introduce, which the base does not have.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LayersReport {
+    pub layers: Vec<String>,
+    pub findings: CheckReport,
+    pub violations: Vec<Violation>,
+    pub new_violations: Vec<Violation>,
+}
+
+impl LayersReport {
+    /// True when the findings pass and the merged model breaks no `must` rule.
+    pub fn passes(&self) -> bool {
+        self.findings.passes() && !rules::has_must(&self.violations)
+    }
+
+    pub fn render_text(&self) -> String {
+        let mut text = self.findings.render_issues();
+        for (header, violations) in
+            [("rule violations:", &self.violations), ("new rule violations:", &self.new_violations)]
+        {
+            if violations.is_empty() {
+                continue;
+            }
+            text.push_str(header);
+            text.push('\n');
+            for violation in violations {
+                text.push_str(&format!("  {}", rules::render_violation(violation)));
+            }
+        }
+        text.push_str(&format!(
+            "layers {}: {} errors, {} warnings, {} rule violations ({} new)\n",
+            self.layers.join(", "),
+            self.findings.errors,
+            self.findings.warnings,
+            self.violations.len(),
+            self.new_violations.len()
+        ));
+        text
+    }
+}
+
+/// `check_rules` against the model with the stored layers `layers` merged over it. A cel that
+/// cannot be loaded has no model to merge into, so its report has no violations.
+pub fn check_layers(
+    repo: &Repo,
+    reporter: &Reporter,
+    layers: &[String],
+    selection: &RuleSelection,
+    rules_dir: Option<&Path>,
+    mode: CheckMode,
+) -> Result<LayersReport, Error> {
+    let extra = rules_dir.map(rules::load_rule_dir).transpose()?.unwrap_or_default();
+    let overlays = load_layers(repo, layers)?;
+    let Checked { report: findings, cel, rule_files } = check_cel(repo, reporter, mode)?;
+    if let RuleSelection::Named(names) = selection {
+        let missing = names.iter().find(|name| !rule_files.contains(name) && !extra.contains_key(*name));
+        if let Some(name) = missing {
+            return Err(cel_rules::Error::UnknownRule(name.clone()).into());
+        }
+    }
+    let layers = layers.to_vec();
+    let Some(cel) = cel else {
+        return Ok(LayersReport { layers, findings, violations: Vec::new(), new_violations: Vec::new() });
+    };
+    let all_rules = rules::overlay(cel.rules, extra)?;
+    let conventions = cel.manifest.map(|m| m.conventions().clone()).unwrap_or_default();
+    let registry = EngineRegistry::with_defaults()?;
+    let rule_set = rules::rule_set(&all_rules, &conventions, &registry, selection)?;
+    let base_violations = rule_set.run(&cel.model)?;
+    let checked = merge_checked_against(&cel.model, &overlays, &rule_set, &base_violations)?;
+    let violations = rule_set.run(&checked.merged.model)?;
+    Ok(LayersReport { layers, findings, violations, new_violations: checked.new_violations })
+}
+
 fn format_failure(message: String) -> CheckReport {
     CheckReport::new(vec![issue(RuleId::Format, Severity::Error, None, message)])
 }
@@ -477,8 +566,18 @@ fn headings(text: &str) -> Vec<String> {
 /// A markdown symbol is a heading: the text of one heading equals the symbol (which may itself
 /// be written with its `#` marks).
 pub(crate) fn has_heading(text: &str, symbol: &str) -> bool {
-    let wanted = symbol.trim_start_matches('#').trim().trim_end_matches('#').trim_end();
-    headings(text).iter().any(|heading| heading == wanted)
+    heading_set(text).contains(heading_wanted(symbol))
+}
+
+/// Every heading of `text`, for asking `heading_wanted` symbols of one document many times
+/// without scanning it again each time.
+pub(crate) fn heading_set(text: &str) -> BTreeSet<String> {
+    headings(text).into_iter().collect()
+}
+
+/// The heading text a markdown symbol names.
+pub(crate) fn heading_wanted(symbol: &str) -> &str {
+    symbol.trim_start_matches('#').trim().trim_end_matches('#').trim_end()
 }
 
 /// What HEAD holds for the paths the refs name, read once: a listing of the trees involved and

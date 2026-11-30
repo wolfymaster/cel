@@ -211,3 +211,79 @@ fn test_invariants_help_names_only_import() {
         assert!(!help.stdout.to_lowercase().contains("export invariants"), "{args:?}: {}", help.stdout);
     }
 }
+
+#[test]
+fn test_invariants_import_of_a_large_document_finishes_promptly() {
+    const SECTIONS: usize = 3000;
+    const MAX_SECONDS: u64 = 20;
+    let repo = Fixture::new();
+    let doc: String =
+        (0..SECTIONS).map(|i| format!("## Rule {i}\n\n{}\n\n", "Never do this thing. ".repeat(10))).collect();
+    repo.write("CLAUDE.md", &doc).write("src/a.ts", "export const a = 1;\n");
+    repo.commit("code");
+    repo.init_cel();
+    repo.node("ci", "service", None, &[]);
+    repo.commit("cel");
+    let mut ops = Vec::new();
+    for i in 0..SECTIONS {
+        let props = json!({"severity": "must", "source": format!("CLAUDE.md#Rule {i}"), "check": "manual"});
+        ops.push(invariant(&format!("i{i}"), &format!("Rule number {i}"), props));
+        ops.push(constrains(&format!("c{i}"), &format!("i{i}"), "ci"));
+    }
+    let started = std::time::Instant::now();
+    let (report, _) = run(&repo, vec![text(&ops)], false);
+    let unit = &report.units[0];
+    assert_eq!(unit.status, UnitStatus::Written, "{:?}", &unit.errors[..unit.errors.len().min(3)]);
+    assert!(started.elapsed().as_secs() < MAX_SECONDS, "import took {:?}", started.elapsed());
+}
+
+fn exported(repo: &Fixture) -> Value {
+    let out = repo.cel(&["invariants", "export"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    serde_json::from_str(&out.stdout).unwrap()
+}
+
+#[test]
+fn test_invariants_export_edit_import_replace_round_trip() {
+    let repo = repo_with_doc();
+    let ops = text(&[
+        invariant("i1", "No AI attribution", good_props()),
+        invariant("i2", "Green CI", good_props()),
+        constrains("c1", "i1", "ci"),
+        constrains("c2", "i2", "ci"),
+    ]);
+    run(&repo, vec![ops], false);
+    let mut set = exported(&repo);
+    assert_eq!(set["invariants"].as_array().unwrap().len(), 2);
+    assert_eq!(set["constrains"].as_array().unwrap().len(), 2);
+
+    set["invariants"].as_array_mut().unwrap().retain(|n| n["id"] != "inv-green-ci");
+    set["constrains"].as_array_mut().unwrap().retain(|e| e["from"] != "inv-green-ci");
+    set["invariants"][0]["contract"] = json!("Edited in the file.");
+    repo.write("invariants.json", &set.to_string());
+    let file = repo.path().join("invariants.json");
+    let file = file.to_str().unwrap();
+
+    let refused = repo.cel(&["invariants", "import", file]);
+    assert_eq!(refused.code, 1, "without --replace a differing invariant is refused: {}", refused.stdout);
+    let applied = repo.cel(&["invariants", "import", "--replace", file]);
+    assert_eq!(applied.code, 0, "{}{}", applied.stdout, applied.stderr);
+    assert!(!repo.path().join(".cel/nodes/inv-green-ci.json").exists());
+    assert_eq!(exported(&repo), set);
+    assert_eq!(repo.cel(&["check"]).code, 0);
+    let again = repo.cel(&["invariants", "import", "--replace", file]);
+    assert_eq!(again.code, 0);
+    assert_eq!(exported(&repo), set);
+}
+
+#[test]
+fn test_invariants_import_replace_refuses_a_set_that_does_not_fit() {
+    let repo = repo_with_doc();
+    let set = json!({"invariants": [], "constrains": [{"id": "c9", "from": "ghost", "to": "ci", "kind": "constrains", "label": ""}]});
+    repo.write("bad.json", &set.to_string());
+    let file = repo.path().join("bad.json");
+    let out = repo.cel(&["invariants", "import", "--replace", file.to_str().unwrap()]);
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    let doc = repo.cel(&["invariants", "import", "--replace", "CLAUDE.md"]);
+    assert_eq!(doc.code, 2, "--replace needs a json file: {}", doc.stderr);
+}

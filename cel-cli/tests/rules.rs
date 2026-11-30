@@ -411,3 +411,98 @@ fn test_diff_against_a_base_without_a_model_reports_every_head_violation() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(run.json()["new_violations"][0]["element_refs"], json!(["edge:e1"]));
 }
+
+/// A clean base with the must rule committed, and a draft layer `feat` that adds the violating
+/// call edge `e1` between the services' modules.
+fn repo_with_layer(changes: cel_core::Diff) -> Fixture {
+    let repo = services_without_call();
+    with_rules(&repo, &[(MUST_RULE, must_rule())]);
+    put_layer(&repo, "feat", changes);
+    repo
+}
+
+fn put_layer(repo: &Fixture, name: &str, changes: cel_core::Diff) {
+    let project = cel_cli::Repo::open(repo.path(), cel_app::Services::system().expect("services")).expect("open");
+    let layers = cel_app::GitLayerStore::new(project.cel_repo().clone());
+    cel_app::LayerStore::put(
+        &layers,
+        cel_app::LayerRecord {
+            name: name.to_owned(),
+            origin: cel_app::LayerOrigin::Draft,
+            state: cel_core::LifecycleState::Drafting,
+            changes,
+            spec: None,
+            spec_base: None,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+            narration: Default::default(),
+            version: 0,
+        },
+    )
+    .expect("put layer");
+}
+
+fn call_edge_change() -> cel_core::Diff {
+    let edge = cel_core::Edge {
+        id: cel_core::Id::new("e1").expect("id"),
+        from: cel_core::Id::new("m1").expect("id"),
+        to: cel_core::Id::new("n1").expect("id"),
+        kind: cel_core::Kind::new("calls").expect("kind"),
+        label: String::new(),
+    };
+    [(
+        cel_core::Ref::Edge(edge.id.clone()),
+        cel_core::Change { kind: cel_core::ChangeKind::Added, after: Some(cel_core::Element::Edge(edge)) },
+    )]
+    .into()
+}
+
+#[test]
+fn test_check_layers_fails_on_a_must_violation_the_layer_introduces() {
+    let repo = repo_with_layer(call_edge_change());
+    let run = repo.cel(&["check", "--layers", "feat", "--format", "json"]);
+    assert_eq!(run.code, 1, "{}", run.stdout);
+    let got = run.json();
+    assert_eq!(got["layers"], json!(["feat"]));
+    assert_eq!(got["new_violations"].as_array().unwrap().len(), 1);
+    assert_eq!(got["new_violations"][0]["rule"], MUST_RULE);
+    assert_eq!(got["new_violations"][0]["severity"], "must");
+    assert_eq!(got["violations"], got["new_violations"], "the base has none of its own");
+}
+
+#[test]
+fn test_check_layers_passes_when_the_layer_breaks_nothing() {
+    let repo = repo_with_layer(Default::default());
+    let run = repo.cel(&["check", "--layers", "feat", "--format", "json"]);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert_eq!(run.json()["violations"], json!([]));
+    assert_eq!(run.json()["new_violations"], json!([]));
+}
+
+#[test]
+fn test_check_layers_unknown_layer_could_not_run() {
+    let repo = repo_with_layer(Default::default());
+    let run = repo.cel(&["check", "--layers", "nope"]);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("nope"), "{}", run.stderr);
+}
+
+#[test]
+fn test_diff_layer_reports_the_layer_changes_and_new_violations() {
+    let repo = repo_with_layer(call_edge_change());
+    let run = repo.cel(&["diff", "--layer", "feat", "--format", "json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let got = run.json();
+    assert_eq!(got["head"], "layer:feat");
+    assert_eq!(got["added"], json!(["edge:e1"]));
+    assert_eq!(got["new_violations"].as_array().unwrap().len(), 1);
+    let markdown = repo.cel(&["diff", "--layer", "feat", "--format", "markdown"]);
+    assert!(markdown.stdout.contains("### New rule violations"), "{}", markdown.stdout);
+    assert!(markdown.stdout.contains("edge:e1"), "{}", markdown.stdout);
+}
+
+#[test]
+fn test_diff_layer_unknown_layer_could_not_run() {
+    let repo = repo_with_layer(Default::default());
+    assert_eq!(repo.cel(&["diff", "--layer", "nope"]).code, 2);
+}

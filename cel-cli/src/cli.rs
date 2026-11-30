@@ -1,6 +1,7 @@
 //! Command line shape of `cel`. Parsing only; behaviour lives in the command modules.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::diff::DiffFormat;
 use crate::narrate::{DEFAULT_SERVER_URL, TextSource, parse_server_url};
@@ -141,6 +142,21 @@ pub enum Command {
         #[command(subcommand)]
         command: AnnotationCommand,
     },
+    /// Create, check, abandon, delete and expire layers in the model's store, without a server.
+    ///
+    /// Made for CI: a pull request's layer is upserted from its description, checked against the
+    /// rules, abandoned when the pull request closes, and expired later by gc. A store with a
+    /// remote (object-store, sidecar, hidden-refs with a remote) is fetched first and the changes
+    /// are pushed after, so the layer is shared with everyone who uses the store.
+    ///
+    /// Exit status: 0 when done; 1 when the command ran and found problems or was refused (rule
+    /// violations, a layer that cannot be edited, a push another writer beat); 2 when it could not
+    /// run (unknown layer, bad input, the store or the network failing). With --format json the
+    /// result is one JSON object on standard output.
+    Layer {
+        #[command(subcommand)]
+        command: LayerCommand,
+    },
     /// Show or choose where the model is kept.
     Backend {
         #[command(subcommand)]
@@ -192,6 +208,113 @@ pub enum Command {
     /// also settles the branch's open conflicts, which is how an edited export resolves a pull.
     /// The in-repo store takes only the checked-out branch's model.
     Import(ImportModelArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LayerCommand {
+    /// Create the layer, or bring it level with a model or a list of ops.
+    ///
+    /// Running it again with the same input changes nothing. Without --from and --ops only the
+    /// layer's existence (and description) is ensured. A layer that is merged, abandoned, under
+    /// review or read from a branch cannot take new content: the command is refused, and
+    /// `cel layer delete` clears the name for a reopened pull request.
+    Upsert(LayerUpsertArgs),
+    /// Check the model with the layer merged over it, and run the rules over the result.
+    ///
+    /// Same report and exit status as `cel check --layers NAME`.
+    Check(LayerCheckArgs),
+    /// After the pull request is merged, fold the layer's changes into the model and mark it merged.
+    ///
+    /// Run it from CI on the default branch: it is the statement that the pull request is merged.
+    /// The layer's changes are applied to the working model and written like any other model
+    /// change (push it to share it), then the layer is marked merged. Running it again changes
+    /// nothing. Refused with exit 1 when the layer is abandoned, read from a branch, or its
+    /// changes do not fit the model.
+    Promote(LayerNameArgs),
+    /// Mark the layer abandoned. An abandoned layer is expired later by `cel layer gc`.
+    Abandon(LayerNameArgs),
+    /// Remove the layer's record. A layer that is already gone is not an error.
+    Delete(LayerNameArgs),
+    /// Delete drafts abandoned longer ago than --older-than, with their stored specs, from the store's remote.
+    ///
+    /// Only the object-store backend can expire records; any other store fails with exit 2.
+    Gc(LayerGcArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct LayerNameArgs {
+    pub name: String,
+    /// Output format: text (default) or json.
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: CheckFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct LayerUpsertArgs {
+    pub name: String,
+    /// Make the layer's model the one in DIR/.cel/.
+    #[arg(long, value_name = "DIR", conflicts_with = "ops")]
+    pub from: Option<PathBuf>,
+    /// Make the layer's model the base with the ops in FILE (a JSON array of ops) applied.
+    #[arg(long, value_name = "FILE")]
+    pub ops: Option<PathBuf>,
+    /// Read the layer's description from FILE.
+    #[arg(long, value_name = "PATH", conflicts_with = "description")]
+    pub description_file: Option<PathBuf>,
+    /// The layer's description: the text itself, or - to read it from standard input.
+    #[arg(long, value_name = "TEXT")]
+    pub description: Option<String>,
+    /// Output format: text (default) or json.
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: CheckFormat,
+}
+
+impl LayerUpsertArgs {
+    /// Where the description comes from; `None` when none was given.
+    pub fn description_source(&self) -> Option<TextSource> {
+        match (&self.description_file, self.description.as_deref()) {
+            (Some(path), _) => Some(TextSource::File(path.clone())),
+            (None, Some("-")) => Some(TextSource::Stdin),
+            (None, Some(text)) => Some(TextSource::Inline(text.to_owned())),
+            (None, None) => None,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct LayerCheckArgs {
+    pub name: String,
+    /// Run only the comma-separated rules (--rules=a,b); by default all of them run.
+    #[arg(long, num_args = 0..=1, require_equals = true, value_name = "NAMES")]
+    pub rules: Option<Option<RuleSelection>>,
+    /// Output format: text (default) or json.
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: CheckFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct LayerGcArgs {
+    /// Only drafts abandoned at least this long ago: a number and a unit, s, m, h, d or w
+    /// (30m, 12h, 14d, 2w). Default: 14d.
+    #[arg(long, value_name = "DURATION", value_parser = parse_age)]
+    pub older_than: Option<Duration>,
+    /// Report what would be deleted and delete nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Output format: text (default) or json.
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: CheckFormat,
+}
+
+const SECONDS_PER_UNIT: [(char, u64); 5] = [('s', 1), ('m', 60), ('h', 3600), ('d', 86_400), ('w', 604_800)];
+
+/// A span of time written as a whole number and a unit: `90s`, `30m`, `12h`, `14d`, `2w`.
+pub fn parse_age(raw: &str) -> Result<Duration, String> {
+    let invalid = || format!("{raw:?} is not a duration: write a whole number and a unit (s, m, h, d, w), like 14d");
+    let unit = raw.chars().last().ok_or_else(invalid)?;
+    let (_, seconds) = SECONDS_PER_UNIT.iter().find(|(known, _)| *known == unit).ok_or_else(invalid)?;
+    let count: u64 = raw[..raw.len() - unit.len_utf8()].parse().map_err(|_| invalid())?;
+    count.checked_mul(*seconds).map(Duration::from_secs).ok_or_else(invalid)
 }
 
 #[derive(Debug, Subcommand)]
@@ -257,15 +380,29 @@ pub struct ImportModelArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum InvariantsCommand {
-    /// Extract the invariants a document states into invariant nodes.
+    /// Extract the invariants a document states into invariant nodes, or load an exported set.
+    ///
+    /// A FILE ending in .json is a set written by `invariants export`: it is applied as it is,
+    /// without an agent. Add --replace to make the model's invariants exactly the file's.
     Import(ImportArgs),
+    /// Print the model's invariants and their constrains edges as JSON, for editing and
+    /// `invariants import --replace`.
+    Export,
 }
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// Print JSON instead of text.
-    #[arg(long)]
+    /// Same as --format json.
+    #[arg(long, conflicts_with = "format")]
     pub json: bool,
+    /// Output format: text (default) or json.
+    #[arg(long, value_enum)]
+    pub format: Option<CheckFormat>,
+    /// Check the model with these stored layers (comma-separated names) merged over it, and run
+    /// the rules over the result; implies --rules unless given. The JSON then has `violations`
+    /// (all of the merged model's) and `new_violations` (those the layers introduce).
+    #[arg(long, value_delimiter = ',', value_name = "NAMES")]
+    pub layers: Vec<String>,
     /// CI mode: also require every .cel/ file to be in canonical form. Offline: no fetch.
     #[arg(long)]
     pub ci: bool,
@@ -277,6 +414,19 @@ pub struct CheckArgs {
     /// is also in .cel/rules/ is an error.
     #[arg(long, requires = "rules", value_name = "DIR")]
     pub rules_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CheckFormat {
+    Text,
+    Json,
+}
+
+impl CheckArgs {
+    /// True when the output is JSON, by --format or its --json alias.
+    pub fn wants_json(&self) -> bool {
+        self.json || self.format == Some(CheckFormat::Json)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -312,9 +462,14 @@ pub struct SchemaArgs {
 
 #[derive(Debug, Args)]
 pub struct DiffArgs {
-    /// One revision (compared with the default branch) or two (base, then head).
-    #[arg(required = true, num_args = 1..=2)]
+    /// One revision (compared with the default branch) or two (base, then head). With --layer,
+    /// zero or one: the base, which defaults to the default branch.
+    #[arg(required_unless_present = "layer", num_args = 0..=2)]
     pub revisions: Vec<String>,
+    /// Compare the base with the model after this stored layer is merged over it, instead of
+    /// with a head revision.
+    #[arg(long, value_name = "NAME")]
+    pub layer: Option<String>,
     /// Same as --format json; kept so existing scripts keep working.
     #[arg(long, hide = true, conflicts_with = "format")]
     json: bool,
@@ -394,6 +549,10 @@ pub struct ImportArgs {
     /// Print JSON instead of text.
     #[arg(long)]
     pub json: bool,
+    /// For a .json file: drop the invariants the file does not hold, and replace those it does,
+    /// all in one write.
+    #[arg(long)]
+    pub replace: bool,
     #[command(flatten)]
     pub agent: AgentArgs,
 }

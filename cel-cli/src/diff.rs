@@ -8,6 +8,7 @@ use cel_core::{ChangeKind, Conventions, Layer, Model, RuleDef, RuleName, RuleSev
 use cel_rules::{EngineRegistry, Violation, merge_checked};
 use serde::Serialize;
 
+use crate::check;
 use crate::error::Error;
 use crate::repo::Repo;
 use crate::report::Reporter;
@@ -195,6 +196,32 @@ fn load_at(repo: &Repo, rev: &str) -> Result<Option<Loaded>, Error> {
     Ok(Some(Loaded { model: cel.model, rules: cel.rules, conventions, default_branch }))
 }
 
+/// Sorts the layer's changes into the report's three lists, and finds the violations they add to
+/// `base_model` under the rules of `rules_from`. The head's rules judge both models: a violation
+/// is new when they find it after the change and not before. Rules that exist only in the base are
+/// not run, since the branch dropped them on purpose, and a base without rules would otherwise
+/// hide every new one.
+fn report(
+    base: String,
+    head: String,
+    base_model: &Model,
+    rules_from: &Loaded,
+    layer: Layer,
+) -> Result<DiffReport, Error> {
+    let (mut added, mut modified, mut removed) = (Vec::new(), Vec::new(), Vec::new());
+    for (reference, change) in &layer.changes {
+        match change.kind {
+            ChangeKind::Added => added.push(reference.to_string()),
+            ChangeKind::Modified => modified.push(reference.to_string()),
+            ChangeKind::Removed => removed.push(reference.to_string()),
+        }
+    }
+    let registry = EngineRegistry::with_defaults()?;
+    let rule_set = rules::rule_set(&rules_from.rules, &rules_from.conventions, &registry, &RuleSelection::All)?;
+    let new_violations = merge_checked(base_model, &[layer], &rule_set)?.new_violations;
+    Ok(DiffReport { base, head, added, modified, removed, new_violations })
+}
+
 /// Compares the model at `head` with the one at `base`; with no `base`, the default branch is
 /// the base. A revision without `.cel/` counts as an empty model for the base (a branch that
 /// introduces the model adds everything) and is an error for the head.
@@ -212,20 +239,19 @@ pub fn diff_revisions(repo: &Repo, base: Option<&str>, head: &str, reporter: &Re
         }
     };
     let changes = diff(&base_model, &head_loaded.model);
-    let (mut added, mut modified, mut removed) = (Vec::new(), Vec::new(), Vec::new());
-    for (reference, change) in &changes {
-        match change.kind {
-            ChangeKind::Added => added.push(reference.to_string()),
-            ChangeKind::Modified => modified.push(reference.to_string()),
-            ChangeKind::Removed => removed.push(reference.to_string()),
-        }
-    }
-    // The head's rules judge both models: a violation is new when the rules the branch ships find
-    // it in the head and not in the base. Rules that exist only in the base are not run, since the
-    // branch dropped them on purpose, and a base without rules would otherwise hide every new one.
-    let registry = EngineRegistry::with_defaults()?;
-    let rule_set = rules::rule_set(&head_loaded.rules, &head_loaded.conventions, &registry, &RuleSelection::All)?;
-    let layer = Layer { name: head.to_string(), changes };
-    let new_violations = merge_checked(&base_model, &[layer], &rule_set)?.new_violations;
-    Ok(DiffReport { base: base_name, head: head.to_string(), added, modified, removed, new_violations })
+    report(base_name, head.to_string(), &base_model, &head_loaded, Layer { name: head.to_string(), changes })
+}
+
+/// Compares the model at `base` (default: the default branch) with that model after the stored
+/// layer `layer` is merged over it; the layer's own changes are the diff. The base's rules judge
+/// the result, since a layer carries no rules of its own.
+pub fn diff_layer(repo: &Repo, base: Option<&str>, layer: &str) -> Result<DiffReport, Error> {
+    let overlay = check::load_layers(repo, &[layer.to_string()])?.remove(0);
+    let base_rev = match base {
+        Some(rev) => rev.to_string(),
+        None => repo.cel_repo().default_branch(None, None)?,
+    };
+    let loaded = load_at(repo, &base_rev)?.ok_or_else(|| Error::NoCel(format!("revision {base_rev}")))?;
+    let base_model = loaded.model.clone();
+    report(base_rev, format!("layer:{layer}"), &base_model, &loaded, overlay)
 }

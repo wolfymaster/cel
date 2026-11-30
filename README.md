@@ -185,7 +185,9 @@ Open `http://127.0.0.1:7878/` (`--bind` picks another address). Make a branch, c
 it and commit: within a poll interval (2 seconds) the branch appears as a layer button. With
 `--include-worktrees`, a branch checked out in a `git worktree` shows up with its uncommitted model
 edits. `cel diff feat/x` prints the same change in the terminal, and `--format markdown` as a pull
-request comment.
+request comment. In CI, `cel check --layers NAME --rules --format json` gates a pull request's
+layer and `cel diff --layer NAME --format markdown` comments it; `GET /ready` tells you when
+`cel serve` is up.
 
 The page opens on the top level with no layers on. The address bar follows what you look at, so a
 view can be bookmarked or shared and the browser's back button walks back through it:

@@ -29,7 +29,7 @@ use crate::{print_json, print_text};
 pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:7878/mcp";
 /// Name the client announces in `initialize`; the server records it as the author of narration
 /// that names none.
-const CLIENT_NAME: &str = "cel-cli";
+pub(crate) const CLIENT_NAME: &str = "cel-cli";
 /// How much longer than `request_timeout` the HTTP client waits on a silent socket. A call is
 /// bounded by `request_timeout` first, so that it can name the tool that timed out; the client's own
 /// deadline is the backstop for the transport's background tasks.
