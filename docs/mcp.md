@@ -271,6 +271,15 @@ of `complete` is done and `plan_done complete` is next.
 - Node ids are 1 to 64 characters of `a-z`, `0-9` and `-`; `start` and `complete` are reserved.
 - A `layer_link` to a layer or node that does not exist is accepted: plans are drafts.
 
+## Working with plans and layers
+
+The server tells every client, when it connects, how to work: for anything beyond a small fix,
+start with a plan, then open a layer and draw what you are building on it. The plan shows what
+you intend to do and how far you are; the layer shows the architecture taking shape. Link each
+plan step to the layer node it builds, mark steps started and done as you go, keep their notes
+up to date, and check the rules before you finish. Anyone watching the live page sees the plan
+and the layer move together. Plan replies include `hints` that point at the next sensible step.
+
 ## Trying it with curl
 
 ```sh

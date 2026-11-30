@@ -69,7 +69,9 @@ impl Server {
     fn handshake(&mut self) {
         self.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}));
-        assert_eq!(self.frame()["id"], 1);
+        let reply = self.frame();
+        assert_eq!(reply["id"], 1);
+        assert_eq!(reply["result"]["instructions"], cel_mcp::INSTRUCTIONS);
         self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     }
 }

@@ -45,6 +45,9 @@ async fn test_mcp_edit_reaches_the_sse_view_and_list_changes_are_pushed() {
     let client =
         tokio::time::timeout(WAIT, recorder.serve(transport)).await.expect("handshake in time").expect("client");
 
+    let instructions = client.peer_info().and_then(|info| info.instructions.clone());
+    assert_eq!(instructions.as_deref(), Some(cel_mcp::INSTRUCTIONS));
+
     call(&client, "create_layer", json!({"name": "rel"})).await;
     let mut sse = SseReader::open(&served, json!({"layers": ["rel"], "focus": ""})).await;
     sse.until(r#"<g id="nodes">"#).await;
