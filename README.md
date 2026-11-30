@@ -11,6 +11,8 @@ repository or in a separate store, shared like Terraform remote state.
 The name comes from animation: a cel is a transparent sheet laid over a background, and a layer
 here is exactly that.
 
+![The live page with a branch layer toggled on: added and modified boxes on the diagram, the layer's description in the banner, and its changes and annotations in the sidebar's Layers tab](docs/images/live-page-layers.png)
+
 - [How it works](#how-it-works)
 - [Install](#install)
 - [Set up a project](#set-up-a-project)
@@ -55,7 +57,12 @@ a worktree shows its uncommitted edits within about a second.
 **The live page.** The server lays the diagram out and renders SVG; Datastar keeps the page live
 over server-sent events. A changes sidebar lists what each toggled layer does, rule violations are
 ringed on the drawing, a banner shows each layer's description and annotations are badges on the
-elements they are about. Details in [docs/live-page.md](docs/live-page.md).
+elements they are about. The sidebar's Code tab shows what a code change between two revisions
+touches: a tree of the changed files, each linked to the box it belongs to in the layers you have
+on, and a note on the diagram with the lines and symbols that changed. Details in
+[docs/live-page.md](docs/live-page.md).
+
+![The Code tab: the files changed since a revision as a tree, and a note beside the selected box listing its changed lines and symbols](docs/images/live-page-code.png)
 
 **The lifecycle of a layer.** `drafting` -> `proposed` -> `approved` (needs a current spec) ->
 `implementing` -> `in_review` -> `merged` (needs the branch to be in the default branch), with
@@ -435,7 +442,7 @@ TypeScript and Rust prototypes and their write-ups.
 
 cel is early and unreleased; formats carry version numbers but may still change.
 
-- The page is tested over HTTP and SSE, not in a real browser; no browser automation runs.
+- The page is tested over HTTP and SSE, not in a real browser; no browser automation runs in CI.
 - The object-store backend is tested against a local test server, not against AWS S3, R2 or MinIO.
 - Code is extracted for TypeScript, Go and Rust; other languages can be described, but their code
   refs resolve only as paths and text.
