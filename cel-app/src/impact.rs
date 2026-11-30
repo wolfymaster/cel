@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use cel_core::{Id, Model};
+use cel_core::{Id, Model, Node};
 use cel_extract::{
     Extraction, GitRenames, Hunk, LineRange, NameStatus, Ownership, Registry, SymbolChange, SymbolChangeKind,
     SymbolKind, diff_symbols,
@@ -263,34 +263,172 @@ pub struct ImpactOutcome {
     pub warnings: Vec<String>,
 }
 
-/// The code at one revision and who owns its files.
-struct Side {
+/// The code at one revision and the changed paths it should resolve, whose owners depend on the
+/// model asked about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Code {
     extraction: Extraction,
-    ownership: Ownership,
+    paths: Vec<String>,
 }
 
-impl Side {
-    /// Extracts the code at `rev` and resolves `model`'s refs against it, also covering `paths`.
-    fn at(
-        repo: &GitRepo,
-        rev: &str,
-        model: &Model,
-        paths: Vec<String>,
-        warnings: &mut Vec<String>,
-    ) -> Result<Self, Error> {
+impl Code {
+    fn at(repo: &GitRepo, rev: &str, paths: Vec<String>, warnings: &mut Vec<String>) -> Result<Self, Error> {
         let code = extract_at(repo, rev, &Registry::standard())?;
         warnings.extend(code.warnings);
-        let refs = model.nodes.values().flat_map(|n| n.code_refs.iter().map(move |r| (&n.id, r)));
-        let ownership = Ownership::build_covering(&code.extraction, paths, refs);
-        Ok(Self { extraction: code.extraction, ownership })
+        Ok(Self { extraction: code.extraction, paths })
     }
 
+    /// Who owns the files of this side when `nodes` are the diagram.
+    fn owned_by(&self, nodes: &BTreeMap<Id, Node>) -> Ownership {
+        let refs = nodes.values().flat_map(|n| n.code_refs.iter().map(move |r| (&n.id, r)));
+        Ownership::build_covering(&self.extraction, self.paths.iter().cloned(), refs)
+    }
+}
+
+/// Who owns the files of one side.
+struct Side(Ownership);
+
+impl Side {
     fn owners(&self, path: &str) -> Vec<Id> {
-        self.ownership.owners_of(path).cloned().collect()
+        self.0.owners_of(path).cloned().collect()
     }
 
     fn home(&self, path: &str) -> Vec<Id> {
-        self.ownership.home_of(path)
+        self.0.home_of(path)
+    }
+}
+
+/// A code change between two revisions read once: the changed files with their hunks and symbol
+/// edits, and the code on both sides. Which nodes it touches depends on the diagram it is held
+/// against, so the same change can be mapped onto any composition of layers with
+/// [`CodeChange::report`] without reading git again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeChange {
+    base: String,
+    head: String,
+    /// Every changed file, in git's order, with its hunks and symbol edits.
+    changes: Vec<FileChange>,
+    /// Whether a diagram is expected to account for the file at the same index of `changes`.
+    in_scope: Vec<bool>,
+    /// The code at the head and at the base; `None` when nothing changed.
+    sides: Option<(Code, Code)>,
+}
+
+impl CodeChange {
+    /// Reads the change from `base` to `head`. `in_scope` is as for [`ImpactRequest`]. Returns the
+    /// change and what reading the code skipped along the way.
+    pub fn read(
+        repo: &GitRepo,
+        base: &str,
+        head: &str,
+        in_scope: Option<&dyn Fn(&str) -> bool>,
+    ) -> Result<(Self, Vec<String>), Error> {
+        for rev in [base, head] {
+            repo.resolve_commit(rev).map_err(|error| match error {
+                Error::GitFailed { .. } => Error::UnknownRevision { rev: rev.to_string() },
+                other => other,
+            })?;
+        }
+        let git = GitRenames::with_config(repo.toplevel(), repo.git_config().clone());
+        let registry = Registry::standard();
+        let in_scope = |path: &str| match in_scope {
+            Some(in_scope) => in_scope(path),
+            None => registry.specs().iter().any(|spec| spec.reads_source(path)),
+        };
+        let mut changes: Vec<FileChange> = git.changes(base, head)?.into_iter().map(FileChange::from).collect();
+        let mut warnings = Vec::new();
+        let (base, head) = (base.to_string(), head.to_string());
+        if changes.is_empty() {
+            return Ok((Self { base, head, changes, in_scope: Vec::new(), sides: None }, warnings));
+        }
+        for change in &mut changes {
+            let paths: Vec<&str> = change.from.iter().map(String::as_str).chain([change.path.as_str()]).collect();
+            change.hunks = git.hunks(&base, &head, &paths)?;
+        }
+        let head_paths = changes.iter().filter(|c| c.status != FileStatus::Deleted).map(|c| c.path.clone()).collect();
+        let base_paths = changes.iter().filter_map(FileChange::base_path).map(str::to_string).collect();
+        let head_code = Code::at(repo, &head, head_paths, &mut warnings)?;
+        let base_code = Code::at(repo, &base, base_paths, &mut warnings)?;
+
+        // Only a one-file module that git reports as renamed can be followed across the move.
+        let moved: BTreeMap<String, String> = changes
+            .iter()
+            .filter(|c| c.status == FileStatus::Renamed)
+            .filter_map(|c| Some((c.from.clone()?, c.path.clone())))
+            .collect();
+        let symbol_changes = diff_symbols(&base_code.extraction, &head_code.extraction, &moved);
+        for file in &mut changes {
+            let symbols = symbol_changes.iter().filter(|s| s.is_in_file(&file.path));
+            file.symbols = symbols.map(|s| SymbolEdit::of(s, &file.hunks)).collect();
+        }
+        let in_scope = changes.iter().map(|c| in_scope(&c.path)).collect();
+        Ok((Self { base, head, changes, in_scope, sides: Some((head_code, base_code)) }, warnings))
+    }
+
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    pub fn head(&self) -> &str {
+        &self.head
+    }
+
+    /// Which of `head_nodes` (or of `base_nodes`, for a deleted file or where a renamed one came
+    /// from) the change touches. Each map holds the diagram's nodes at that side; the same map on
+    /// both sides is fine.
+    pub fn report(&self, base_nodes: &BTreeMap<Id, Node>, head_nodes: &BTreeMap<Id, Node>) -> ImpactReport {
+        let (base, head) = (self.base.clone(), self.head.clone());
+        let Some((head_code, base_code)) = &self.sides else {
+            return ImpactReport { base, head, nodes: Vec::new(), unmapped: Vec::new() };
+        };
+        let head_side = Side(head_code.owned_by(head_nodes));
+        let base_side = Side(base_code.owned_by(base_nodes));
+
+        let mut touched: BTreeMap<Id, Vec<FileChange>> = BTreeMap::new();
+        let mut unmapped: Vec<FileChange> = Vec::new();
+        // Who a change belongs to, best claim first: a node naming the file in the head, one naming
+        // it in the base (a deleted file, where a renamed one came from), then the nodes nearest to
+        // it in the head and in the base.
+        let deleted = |change: &FileChange| change.status == FileStatus::Deleted;
+        let attribute = |change: &FileChange| -> (Vec<Id>, bool) {
+            let in_head = |lookup: &dyn Fn(&Side, &str) -> Vec<Id>| match deleted(change) {
+                true => Vec::new(),
+                false => lookup(&head_side, &change.path),
+            };
+            let in_base = |lookup: &dyn Fn(&Side, &str) -> Vec<Id>| {
+                change.base_path().map(|path| lookup(&base_side, path)).unwrap_or_default()
+            };
+            let direct = [in_head(&Side::owners), in_base(&Side::owners)];
+            if let Some(owners) = direct.into_iter().find(|owners| !owners.is_empty()) {
+                return (owners, false);
+            }
+            let near = [in_head(&Side::home), in_base(&Side::home)];
+            (near.into_iter().find(|owners| !owners.is_empty()).unwrap_or_default(), true)
+        };
+        for (change, in_scope) in self.changes.iter().zip(&self.in_scope) {
+            let (owners, home) = attribute(change);
+            if owners.is_empty() {
+                if *in_scope {
+                    unmapped.push(change.clone());
+                }
+                continue;
+            }
+            let file = FileChange { home, ..change.clone() };
+            for owner in owners {
+                touched.entry(owner).or_default().push(file.clone());
+            }
+        }
+        unmapped.sort_by(|a, b| a.path.cmp(&b.path));
+        let nodes = touched
+            .into_iter()
+            .map(|(id, mut files)| {
+                files.sort_by(|a, b| a.path.cmp(&b.path));
+                let name =
+                    head_nodes.get(&id).or_else(|| base_nodes.get(&id)).map(|n| n.name.clone()).unwrap_or_default();
+                NodeImpact { node: format!("node:{id}"), name, files }
+            })
+            .collect();
+        ImpactReport { base, head, nodes, unmapped }
     }
 }
 
@@ -298,101 +436,7 @@ impl Side {
 /// path of a renamed one that no node covers any more, is looked up in the base model.
 pub fn impact(repo: &GitRepo, request: &ImpactRequest<'_>) -> Result<ImpactOutcome, Error> {
     let ImpactRequest { base, head, base_model, head_model, in_scope } = request;
-    for rev in [base, head] {
-        repo.resolve_commit(rev).map_err(|error| match error {
-            Error::GitFailed { .. } => Error::UnknownRevision { rev: rev.to_string() },
-            other => other,
-        })?;
-    }
-    let git = GitRenames::with_config(repo.toplevel(), repo.git_config().clone());
-    let registry = Registry::standard();
-    let in_scope = |path: &str| match in_scope {
-        Some(in_scope) => in_scope(path),
-        None => registry.specs().iter().any(|spec| spec.reads_source(path)),
-    };
-    let mut changes: Vec<FileChange> = git.changes(base, head)?.into_iter().map(FileChange::from).collect();
-    let mut warnings = Vec::new();
-    if changes.is_empty() {
-        let report =
-            ImpactReport { base: base.to_string(), head: head.to_string(), nodes: Vec::new(), unmapped: Vec::new() };
-        return Ok(ImpactOutcome { report, warnings });
-    }
-    for change in &mut changes {
-        let paths: Vec<&str> = change.from.iter().map(String::as_str).chain([change.path.as_str()]).collect();
-        change.hunks = git.hunks(base, head, &paths)?;
-    }
-    let head_paths = changes.iter().filter(|c| c.status != FileStatus::Deleted).map(|c| c.path.clone()).collect();
-    let base_paths = changes.iter().filter_map(FileChange::base_path).map(str::to_string).collect();
-    let head_side = Side::at(repo, head, head_model, head_paths, &mut warnings)?;
-    let base_side = Side::at(repo, base, base_model, base_paths, &mut warnings)?;
-
-    let mut touched: BTreeMap<Id, Vec<FileChange>> = BTreeMap::new();
-    let mut unmapped: Vec<FileChange> = Vec::new();
-    let mut base_names: BTreeMap<Id, String> = BTreeMap::new();
-    // Who a change belongs to, best claim first: a node naming the file in the head, one naming it
-    // in the base (a deleted file, where a renamed one came from), then the nodes nearest to it in
-    // the head and in the base.
-    let deleted = |change: &FileChange| change.status == FileStatus::Deleted;
-    let attribute = |change: &FileChange| -> (Vec<Id>, bool) {
-        let in_head = |lookup: &dyn Fn(&Side, &str) -> Vec<Id>| match deleted(change) {
-            true => Vec::new(),
-            false => lookup(&head_side, &change.path),
-        };
-        let in_base = |lookup: &dyn Fn(&Side, &str) -> Vec<Id>| {
-            change.base_path().map(|path| lookup(&base_side, path)).unwrap_or_default()
-        };
-        let direct = [in_head(&Side::owners), in_base(&Side::owners)];
-        if let Some(owners) = direct.into_iter().find(|owners| !owners.is_empty()) {
-            return (owners, false);
-        }
-        let near = [in_head(&Side::home), in_base(&Side::home)];
-        (near.into_iter().find(|owners| !owners.is_empty()).unwrap_or_default(), true)
-    };
-    for change in &changes {
-        let (owners, home) = attribute(change);
-        if owners.is_empty() {
-            if in_scope(&change.path) {
-                unmapped.push(change.clone());
-            }
-            continue;
-        }
-        let file = FileChange { home, ..change.clone() };
-        for owner in owners {
-            if let Some(node) = base_model.nodes.get(&owner) {
-                base_names.entry(owner.clone()).or_insert_with(|| node.name.clone());
-            }
-            touched.entry(owner).or_default().push(file.clone());
-        }
-    }
-
-    // Only a one-file module that git reports as renamed can be followed across the move.
-    let moved: BTreeMap<String, String> = changes
-        .iter()
-        .filter(|c| c.status == FileStatus::Renamed)
-        .filter_map(|c| Some((c.from.clone()?, c.path.clone())))
-        .collect();
-    let symbol_changes = diff_symbols(&base_side.extraction, &head_side.extraction, &moved);
-    let attach = |file: &mut FileChange| {
-        let symbols = symbol_changes.iter().filter(|s| s.is_in_file(&file.path));
-        file.symbols = symbols.map(|s| SymbolEdit::of(s, &file.hunks)).collect();
-    };
-
-    unmapped.sort_by(|a, b| a.path.cmp(&b.path));
-    unmapped.iter_mut().for_each(attach);
-    let nodes = touched
-        .into_iter()
-        .map(|(id, mut files)| {
-            files.sort_by(|a, b| a.path.cmp(&b.path));
-            files.iter_mut().for_each(attach);
-            let name = head_model
-                .nodes
-                .get(&id)
-                .map(|n| n.name.clone())
-                .or_else(|| base_names.remove(&id))
-                .unwrap_or_default();
-            NodeImpact { node: format!("node:{id}"), name, files }
-        })
-        .collect();
-    let report = ImpactReport { base: base.to_string(), head: head.to_string(), nodes, unmapped };
+    let (change, warnings) = CodeChange::read(repo, base, head, *in_scope)?;
+    let report = change.report(&base_model.nodes, &head_model.nodes);
     Ok(ImpactOutcome { report, warnings })
 }

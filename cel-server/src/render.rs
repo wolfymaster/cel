@@ -8,12 +8,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cel_app::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, RuleMark};
+use cel_app::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, FileChange, RuleMark};
 use cel_core::{Id, Ref, RuleSeverity};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::error::Error;
-use crate::impact::Touch;
+use crate::impact::{NOTE_ID_PREFIX, Touch, note_markup};
 use crate::layout::{
     Bounds, Drawing, LayoutConfig, NodeBox, NodeKey, Point, Route, kind_label, label_text, name_lines,
 };
@@ -106,12 +106,14 @@ pub struct Fragments {
     pub edges: BTreeMap<String, String>,
     /// Leaf and context nodes, drawn over the edges.
     pub nodes: BTreeMap<String, String>,
+    /// The code-change notes of touched nodes, drawn over everything.
+    pub notes: BTreeMap<String, String>,
 }
 
 impl Fragments {
     /// The member groups in drawing order, with the DOM id of the group element each lives in.
-    pub fn groups(&self) -> [(&'static str, &BTreeMap<String, String>); 3] {
-        [("containers", &self.containers), ("edges", &self.edges), ("nodes", &self.nodes)]
+    pub fn groups(&self) -> [(&'static str, &BTreeMap<String, String>); 4] {
+        [("containers", &self.containers), ("edges", &self.edges), ("nodes", &self.nodes), ("notes", &self.notes)]
     }
 
     /// One whole `<g>` per group.
@@ -640,6 +642,8 @@ pub struct Overlays<'a> {
     pub badges: &'a BTreeMap<String, Vec<Note>>,
     /// The nodes a code change touches, and those holding one that does.
     pub impacted: &'a BTreeMap<Id, Touch>,
+    /// The files a code change edits, by the node they belong to; each drawn one gets a note.
+    pub code: &'a BTreeMap<Id, Vec<FileChange>>,
 }
 
 impl Overlays<'_> {
@@ -681,6 +685,10 @@ pub fn render(
         let dom = format!("{NODE_ID_PREFIX}{}", key.id);
         let touch = overlays.impacted.get(&key.id).copied();
         let markup = node_fragment(key, member, status, at, overlays.notes_of(Some(&dom)), touch, config);
+        if let Some(files) = overlays.code.get(&key.id).filter(|files| !files.is_empty()) {
+            let expanded = matches!(overlays.selected, Some(Ref::Node(selected)) if *selected == key.id);
+            fragments.notes.insert(format!("{NOTE_ID_PREFIX}{}", key.id), note_markup(&key.id, at, files, expanded));
+        }
         if at.header > 0.0 {
             fragments.containers.insert(dom, markup);
         } else {

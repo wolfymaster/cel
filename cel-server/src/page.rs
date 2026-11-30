@@ -165,19 +165,43 @@ const STYLE: &str = r#"
   .row.annotation .sev-label { font-size: 11px; text-transform: uppercase; color: #8b949e; }
   .row.ann-resolved, .row.ann-dismissed { opacity: .6; }
   div.row.annotation { cursor: default; }
-  #impact-form { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-bottom: 1px solid #30363d; }
-  #impact-form .impact-title { font-weight: 600; }
+  #sidebar-tabs { flex: none; display: flex; border-bottom: 1px solid #30363d; }
+  #sidebar.collapsed #sidebar-tabs { display: none; }
+  .sidebar-tab { flex: 1; background: none; color: #8b949e; border: 0; border-bottom: 2px solid transparent; padding: 6px 10px; font: inherit; font-weight: 600; cursor: pointer; }
+  .sidebar-tab.active { color: #c9d1d9; border-bottom-color: #58a6ff; }
+  #impact-form { display: flex; flex-direction: column; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid #30363d; }
   #impact-form input { background: #0d1117; color: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 3px 6px; font: inherit; }
   .impact-buttons { display: flex; gap: 4px; }
-  #impact-results { padding: 0 8px; }
   .impact-summary { color: #8b949e; font-size: 12px; margin: 6px 0; }
   .impact-error { color: #f85149; overflow-wrap: anywhere; }
-  .impact-node { margin: 6px 0; }
-  .impact-node-name { background: none; border: 0; color: #58a6ff; font: inherit; font-weight: 600; padding: 0; cursor: pointer; text-align: left; }
-  span.impact-node-name { color: inherit; cursor: default; }
-  .impact-file { margin: 2px 0 2px 10px; }
-  .impact-path { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
-  .impact-detail { margin-left: 12px; font-size: 12px; color: #8b949e; font-family: ui-monospace, monospace; }
+  #sidebar .code-tree, #sidebar .code-tree ul { list-style: none; margin: 0; padding: 0; }
+  #sidebar .code-tree ul { padding-left: 12px; border-left: 1px solid #21262d; margin-left: 5px; }
+  .code-dir summary { cursor: pointer; font-family: ui-monospace, monospace; font-size: 12px; padding: 2px 0; color: #c9d1d9; }
+  .code-dir summary small { color: #8b949e; }
+  .code-file { padding: 2px 0; }
+  .code-file-link { display: inline-flex; gap: 6px; align-items: baseline; background: none; border: 0; border-radius: 4px; color: #58a6ff; font: 12px ui-monospace, monospace; padding: 1px 4px; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+  .code-file-link:hover { background: #161b22; }
+  .code-file-link.active { background: #1f2d3d; }
+  .code-file-link.unmapped { color: #8b949e; cursor: default; }
+  .code-status { font-weight: 700; width: 1ch; flex: none; }
+  .code-file-link.status-a .code-status { color: #3fb950; }
+  .code-file-link.status-m .code-status, .code-file-link.status-t .code-status { color: #d29922; }
+  .code-file-link.status-d .code-status { color: #f85149; }
+  .code-file-link.status-r .code-status, .code-file-link.status-c .code-status { color: #39d0d8; }
+  .code-owners { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-left: 22px; font-size: 11px; }
+  .code-owner { background: none; border: 0; padding: 0; color: #8b949e; font: inherit; cursor: pointer; }
+  button.code-owner:hover { color: #58a6ff; text-decoration: underline; }
+  span.code-owner { cursor: default; }
+  .code-owner.none { font-style: italic; }
+  .code-near { color: #d29922; }
+  .code-note { pointer-events: none; }
+  .code-tag rect { fill: #0b2a2c; stroke: #39d0d8; stroke-width: 1; }
+  .code-tag text { fill: #39d0d8; font: 10px ui-monospace, monospace; text-anchor: middle; dominant-baseline: middle; }
+  .code-callout rect { fill: #0b1a1c; fill-opacity: .96; stroke: #39d0d8; stroke-width: 1.5; }
+  .code-callout line { stroke: #39d0d8; stroke-width: 1.5; stroke-dasharray: 3 3; }
+  .code-callout text { fill: #c9d1d9; font-family: ui-monospace, monospace; dominant-baseline: middle; }
+  .code-callout text.head { fill: #39d0d8; font-weight: 700; }
+  .code-callout text.detail, .code-callout text.more { fill: #8b949e; }
   .worktree-mark { color: #d29922; }
   .model-invalid { color: #f85149; }
   .worktree-place { color: #8b949e; }
@@ -191,7 +215,38 @@ const SECONDS_PER_DAY: u64 = 86_400;
 /// The sidebar's code-change form and the element its results are patched into. The inputs are
 /// bound to the `impactBase` and `impactHead` signals; submitting posts every signal, and the
 /// answer arrives through the open stream, which re-renders the results.
-const IMPACT_FORM: &str = r#"<form id="impact-form" data-on:submit__prevent="@post('/impact')"><div class="impact-title">Code changes</div><input type="text" data-bind="impactBase" placeholder="base revision (default branch)" aria-label="base revision" autocomplete="off"><input type="text" data-bind="impactHead" placeholder="head revision (HEAD)" aria-label="head revision" autocomplete="off"><div class="impact-buttons"><button type="submit">Show</button><button type="button" data-on:click="@delete('/impact')">Clear</button></div></form><div id="impact-results"></div>"#;
+const IMPACT_FORM: &str = r#"<form id="impact-form" data-on:submit__prevent="@post('/impact')"><input type="text" data-bind="impactBase" placeholder="base revision (default branch)" aria-label="base revision" autocomplete="off"><input type="text" data-bind="impactHead" placeholder="head revision (HEAD)" aria-label="head revision" autocomplete="off"><div class="impact-buttons"><button type="submit">Show</button><button type="button" data-on:click="@delete('/impact')">Clear</button></div></form><div id="impact-results"></div>"#;
+
+/// The tab the sidebar shows: `layers`, the changes of every active layer, or `code`, the files a
+/// code change edits.
+const TAB_LAYERS: &str = "layers";
+const TAB_CODE: &str = "code";
+
+/// The tab bar and the two tab panels. Only the panel shown is visible; both stay in the page, so
+/// the stream keeps patching the hidden one and switching back shows it current.
+fn sidebar_tabs() -> String {
+    let tab = |name: &str, label: &str| {
+        let literal = js_literal(name);
+        format!(
+            r#"<button type="button" role="tab" id="tab-{name}" class="sidebar-tab" aria-controls="panel-{name}" data-class="{{active: $_sidebarTab === {literal}}}" data-attr="{{'aria-selected': $_sidebarTab === {literal} ? 'true' : 'false'}}" data-on:click="$_sidebarTab = {literal}">{label}</button>"#
+        )
+    };
+    let show = |name: &str| esc(&format!("$_sidebarTab === {}", serde_json::Value::String(name.to_owned())));
+    format!(
+        concat!(
+            r#"<div id="sidebar-tabs" role="tablist">{layers_tab}{code_tab}</div>"#,
+            r#"<div id="sidebar-scroll"><div id="panel-{layers}" role="tabpanel" aria-labelledby="tab-{layers}" data-show="{show_layers}"><div id="sidebar-body"></div></div>"#,
+            r#"<div id="panel-{code}" role="tabpanel" aria-labelledby="tab-{code}" data-show="{show_code}" style="display: none">{form}</div></div>"#,
+        ),
+        layers_tab = tab(TAB_LAYERS, "Layers"),
+        code_tab = tab(TAB_CODE, "Code"),
+        layers = TAB_LAYERS,
+        code = TAB_CODE,
+        show_layers = show(TAB_LAYERS),
+        show_code = show(TAB_CODE),
+        form = IMPACT_FORM,
+    )
+}
 
 /// `ms` since the Unix epoch as a UTC time of day, `14:03:22 UTC`. The server's clock and the
 /// viewer's may be in different zones, so the zone is named rather than guessed.
@@ -423,6 +478,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
         "_trail": [],
         "_sidebarLayer": "",
         "_sidebarCollapsed": false,
+        "_sidebarTab": TAB_LAYERS,
         "_bannerHidden": false,
         "annotationFilter": "open",
         "impactBase": "",
@@ -451,7 +507,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
 </svg>
 <aside id="sidebar" data-class="{{collapsed: $_sidebarCollapsed}}" data-init="{sidebar_restore}">
 <button id="sidebar-toggle" type="button" aria-expanded="true" aria-controls="sidebar-scroll" data-attr="{{'aria-expanded': $_sidebarCollapsed ? 'false' : 'true'}}" data-on:click="{sidebar_toggle}"><span aria-hidden="true" data-text="$_sidebarCollapsed ? '\u25c0' : '\u25b6'">&#9654;</span>Changes</button>
-<div id="sidebar-scroll">{IMPACT_FORM}<div id="sidebar-body"></div></div>
+{tabs}
 </aside>
 </main>
 <script>{PAN_ZOOM}</script>
@@ -468,6 +524,7 @@ pub fn page(layers: &[LayerInfo], marks: &BTreeMap<String, WorktreeMark>, store:
         banner_body = BANNER_BODY_ID,
         sidebar_restore = esc(&sidebar_restore_handler()),
         sidebar_toggle = esc(&sidebar_toggle_handler()),
+        tabs = sidebar_tabs(),
         style_id = AREA_STYLE_ID,
         defs = DEFS,
         viewport = viewport(
@@ -591,16 +648,32 @@ mod tests {
     }
 
     #[test]
+    fn test_page_sidebar_has_a_layers_tab_and_a_code_tab() {
+        let html = page(&[], &BTreeMap::new(), None);
+        for needle in [
+            "&quot;_sidebarTab&quot;:&quot;layers&quot;",
+            r#"data-on:click="$_sidebarTab = &quot;layers&quot;">Layers</button>"#,
+            r#"data-on:click="$_sidebarTab = &quot;code&quot;">Code</button>"#,
+            r#"data-show="$_sidebarTab === &quot;layers&quot;"><div id="sidebar-body"></div></div>"#,
+        ] {
+            assert!(html.contains(needle), "{needle}: {html}");
+        }
+        let code = html.split(r#"<div id="panel-code""#).nth(1).expect("code panel");
+        assert!(code.contains(r#"id="impact-form""#) && code.contains(r#"<div id="impact-results"></div>"#), "{code}");
+        assert!(!code.contains("sidebar-body"), "the layer changes stay in their own tab: {code}");
+        // The tab is the viewer's own and never reaches the server.
+        assert!(!stream_effect().contains("_sidebarTab"), "{}", stream_effect());
+    }
+
+    #[test]
     fn test_page_has_a_collapsible_sidebar_with_one_scroller() {
         let html = page(&[], &BTreeMap::new(), None);
         let toggle =
             html.split(r#"<button id="sidebar-toggle""#).nth(1).expect("toggle").split("</button>").next().unwrap();
         assert!(toggle.contains(r#"aria-controls="sidebar-scroll""#) && toggle.contains("aria-expanded"), "{toggle}");
         assert!(toggle.contains("$_sidebarCollapsed = !$_sidebarCollapsed"), "{toggle}");
-        assert!(
-            html.contains(&format!(r#"<div id="sidebar-scroll">{IMPACT_FORM}<div id="sidebar-body"></div></div>"#)),
-            "{html}"
-        );
+        assert!(html.contains(&sidebar_tabs()), "{html}");
+        assert!(html.contains(r#"<div id="sidebar-scroll"><div id="panel-layers""#), "{html}");
         assert!(html.contains(r#"data-class="{collapsed: $_sidebarCollapsed}""#), "{html}");
         assert!(html.contains("overflow-y: auto") && html.contains("body { margin: 0; overflow: hidden;"));
         assert!(html.contains("prefers-reduced-motion: reduce"));
