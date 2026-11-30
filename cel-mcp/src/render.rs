@@ -7,6 +7,7 @@ use cel_app::{
     NarrationView, PlanSummary, RuleReport, SearchField, SearchHit,
 };
 use cel_core::{Change, ChangeKind, Diff, Element, Plan};
+use cel_rules::Violation;
 use serde_json::{Value, json};
 
 use crate::error::ToolError;
@@ -152,9 +153,10 @@ pub fn impact_json(outcome: &ImpactOutcome) -> Result<Value, ToolError> {
     Ok(report)
 }
 
-pub fn diff_json(layer: &LayerInfo, diff: &Diff) -> Value {
+/// `new_violations` are the violations the layer introduces over the base, as in `check_rules`.
+pub fn diff_json(layer: &LayerInfo, diff: &Diff, new_violations: &[Violation]) -> Value {
     let changes: Vec<Value> = diff.iter().map(|(reference, change)| change_json(reference, change)).collect();
-    json!({ "layer": layer_json(layer), "changes": changes })
+    json!({ "layer": layer_json(layer), "changes": changes, "new_violations": new_violations })
 }
 
 fn diagram_node_json(entry: &DiagramNode) -> Value {

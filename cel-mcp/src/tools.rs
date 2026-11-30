@@ -25,6 +25,7 @@ use crate::wire::{AnchorWire, AnnotateArgs, ListAnnotationsArgs, ResolveAnnotati
 pub const TOOL_LIST_LAYERS: &str = "list_layers";
 pub const TOOL_CREATE_LAYER: &str = "create_layer";
 pub const TOOL_SELECT_LAYER: &str = "select_layer";
+pub const TOOL_CREATE_OR_SELECT: &str = "create_or_select";
 pub const TOOL_DIAGRAM: &str = "diagram";
 pub const TOOL_SEARCH: &str = "search";
 pub const TOOL_CHECK_RULES: &str = "check_rules";
@@ -261,7 +262,6 @@ type Handler<C, E> = fn(&Ctx<'_, C, E>, JsonObject) -> Result<Reply, Failure>;
 #[derive(Clone, Copy)]
 enum Shows {
     Always,
-    WhenEditable,
     WhenNotTerminal,
 }
 
@@ -296,6 +296,13 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             description: "Create a drafting layer and make it the active layer.",
             schema: schema::<LayerNameArgs>,
             handler: create_layer,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_CREATE_OR_SELECT,
+            description: "Make the named layer the active layer, creating it first when it does not exist.",
+            schema: schema::<LayerNameArgs>,
+            handler: create_or_select,
             shows: Shows::Always,
         },
         ToolSpec {
@@ -441,10 +448,10 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
         },
         ToolSpec {
             name: TOOL_APPLY_OPS,
-            description: "Apply a batch of ops to the active layer, all or nothing.",
+            description: "Apply a batch of ops to the active layer, all or nothing. Refused when the layer is not editable.",
             schema: schema::<ApplyOpsArgs>,
             handler: apply_ops,
-            shows: Shows::WhenEditable,
+            shows: Shows::Always,
         },
         ToolSpec {
             name: TOOL_GENERATE_SPEC,
@@ -468,28 +475,36 @@ impl<C: Clock + Clone, E: Entropy> Toolbox<C, E> {
 
     /// Names of the tools offered with no active layer.
     pub fn fixed_names(&self) -> Vec<&'static str> {
-        self.specs.iter().filter(|spec| matches!(spec.shows, Shows::Always)).map(|spec| spec.name).collect()
+        let mut names: Vec<&'static str> =
+            self.specs.iter().filter(|spec| matches!(spec.shows, Shows::Always)).map(|spec| spec.name).collect();
+        names.push(LifecycleEvent::Abandon.as_str());
+        names
     }
 
     /// Names of the tools offered right now, in listing order: the fixed tools the active layer's
-    /// state allows, then one tool per lifecycle event the app accepts for it.
+    /// state allows, then one tool per lifecycle event the app accepts for it. `abandon` is always
+    /// offered; called where the app refuses it, the call returns the app's refusal.
     pub fn visible_names(&self, ctx: &Ctx<'_, C, E>) -> Result<Vec<&'static str>, AppError> {
         let active = ctx.active_name();
         let mut names = Vec::new();
         for spec in &self.specs {
             let shown = match (spec.shows, &active) {
                 (Shows::Always, _) => true,
-                (Shows::WhenEditable, Some(layer)) => ctx.app.is_editable(layer)?,
                 (Shows::WhenNotTerminal, Some(layer)) => !ctx.app.layer(layer)?.terminal,
-                (Shows::WhenEditable | Shows::WhenNotTerminal, None) => false,
+                (Shows::WhenNotTerminal, None) => false,
             };
             if shown {
                 names.push(spec.name);
             }
         }
-        if let Some(layer) = &active {
-            names.extend(ctx.app.valid_events(layer)?.into_iter().map(LifecycleEvent::as_str));
+        let mut events = match &active {
+            Some(layer) => ctx.app.valid_events(layer)?,
+            None => Vec::new(),
+        };
+        if !events.contains(&LifecycleEvent::Abandon) {
+            events.push(LifecycleEvent::Abandon);
         }
+        names.extend(events.into_iter().map(LifecycleEvent::as_str));
         Ok(names)
     }
 
@@ -525,6 +540,17 @@ fn list_layers<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObje
 fn create_layer<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     let LayerNameArgs { name } = parse_args(args)?;
     let info = ctx.app.create_layer(&name)?;
+    ctx.set_active(&info.name);
+    Ok(Reply::Json(layer_json(&info)))
+}
+
+fn create_or_select<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let LayerNameArgs { name } = parse_args(args)?;
+    let info = match ctx.app.layer(&name) {
+        Ok(info) => info,
+        Err(AppError::UnknownLayer { .. }) => ctx.app.create_layer(&name)?,
+        Err(other) => return Err(other.into()),
+    };
     ctx.set_active(&info.name);
     Ok(Reply::Json(layer_json(&info)))
 }
@@ -601,7 +627,8 @@ fn diff<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> 
     let DiffArgs { layer } = parse_args(args)?;
     let layer = ctx.layer_or_active(layer)?;
     let info = ctx.app.layer(&layer)?;
-    Ok(Reply::Json(diff_json(&info, &ctx.app.diff(&layer)?)))
+    let new_violations = ctx.app.introduced_violations(std::slice::from_ref(&layer))?.pop().unwrap_or_default();
+    Ok(Reply::Json(diff_json(&info, &ctx.app.diff(&layer)?, &new_violations)))
 }
 
 fn new_id<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {

@@ -73,16 +73,17 @@ stdio for a private sandbox.
 
 ## Sessions and the active layer
 
-Each session has an **active layer**, set by `create_layer` or `select_layer`. Tools that act on
+Each session has an **active layer**, set by `create_layer`, `create_or_select` or `select_layer`. Tools that act on
 "the layer" use it; the narration tools and `diff` also take an explicit `layer`.
 
 The tool list follows the active layer's lifecycle state:
 
-- with no active layer, only the fixed tools are listed;
-- `apply_ops` is listed while the active layer accepts edits (a layer drafted through MCP, in
-  `drafting` or `implementing`);
+- these are always listed, whatever the state: every reading and narration tool, `create_layer`,
+  `create_or_select`, `select_layer`, `apply_ops`, `check_rules` and `abandon`. Called where they
+  do not apply (`apply_ops` on a layer that takes no edits, `abandon` on a merged layer, any of them
+  with no active layer), they return the app's refusal rather than "unknown tool";
 - `generate_spec` is listed until the layer is `merged` or `abandoned`;
-- one tool per lifecycle step the layer can take next (`propose`, `approve`, ...).
+- one tool per other lifecycle step the layer can take next (`propose`, `approve`, ...).
 
 Whenever that list changes, for this session's own call or because another session or the
 repository moved the layer, the server sends `notifications/tools/list_changed`. Lifecycle steps
@@ -138,7 +139,7 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 
 In repo mode (`cel serve`, `cel-server --repo` or `--project`) every branch whose model differs from
 the default branch is a layer whose truth is the branch. These layers are read-only through MCP:
-`apply_ops` is never listed for them and is refused with `layer_not_editable`. Edit them by
+`apply_ops` is refused with `layer_not_editable`. Edit them by
 changing `.cel/` on the branch (or in its worktree) and committing. Everything else works on them:
 reading (`diagram`, `search`, `diff`, `check_rules`), `generate_spec`, the lifecycle steps (with
 `merge` guarded by "the branch is merged into the default branch") and all narration tools.
@@ -160,8 +161,9 @@ base in the order given; later layers win element values.
 | --- | --- | --- |
 | `list_layers` | none | `{active_layer, layers: [summary]}` |
 | `create_layer` | `name` | the new layer's summary; it becomes the active layer, in `drafting` |
+| `create_or_select` | `name` | the layer's summary; it becomes the active layer. The layer is created in `drafting` when no layer has the name, and selected as it is otherwise |
 | `select_layer` | `name` | the layer's summary; it becomes the active layer |
-| `apply_ops` | `ops` | `{layer: summary, touched: ["node:<id>", ...]}`; the ops apply to the active layer all or nothing |
+| `apply_ops` | `ops` | `{layer: summary, touched: ["node:<id>", ...]}`; the ops apply to the active layer all or nothing. Refused with `layer_not_editable` when the layer takes no edits |
 | `generate_spec` | none | the Markdown implementation spec of the active layer's changes; stored on the layer, so `approve` can pass |
 | `propose`, `approve`, `reject`, `start`, `request_review`, `merge`, `changes_requested`, `abandon` | none | `{layer: summary, valid_events: [...]}` after taking that step on the active layer |
 
@@ -190,8 +192,8 @@ prints the JSON Schema. `new_id` gives a fresh id when the element has no natura
 | --- | --- | --- |
 | `diagram` | `focus?` (a node id; omit for the top level), `layers?` | one level of the composed model: `{focus, nodes, edges, conflicts, issues, rule_problems}` |
 | `search` | `query`, `layers?` | `{hits: [{id, name, kind, parent_id, matched}]}`, matching ids, names, kinds and tags |
-| `diff` | `layer?` (default: the active layer) | `{layer: summary, changes: [{ref, kind, after}]}`, `kind` being `added`, `modified` or `removed` |
-| `check_rules` | `layers?`, `rules?` (names; empty runs all) | `{violations}`, plus `new_violations` (the ones the base does not have) when layers are given |
+| `diff` | `layer?` (default: the active layer) | `{layer: summary, changes: [{ref, kind, after}], new_violations: [violation]}`, `kind` being `added`, `modified` or `removed`; `new_violations` are the violations the layer adds over the base (empty when the base has no rules) |
+| `check_rules` | `layers?`, `rules?` (names; empty runs all) | `{violations: [violation]}`, plus `new_violations: [violation]` when `layers` is not empty |
 | `impact` | `base?` (a git revision; default: the repository's default branch), `head?` (default: `HEAD`), `layers?` | what `cel impact --json` prints: `{base, head, nodes: [{node, name, files}], unmapped}`, plus `warnings` when some code could not be read. Files carry their changed `hunks`, their `symbols` with the lines they span and the lines `edited`, and `home: true` when no node names the file and it is listed under the nearest ones. The change is judged against the diagram with `layers` merged in. Also carries `base_commit` and `head_commit`, and, when nodes were touched, a `next_step` asking the agent to describe them with `describe_code_change`. Needs a server over a git repository |
 | `describe_code_change` | `base?`, `head?` (as for `impact`; the `base_commit` and `head_commit` it returned are safest), `summaries: [{node, summary}]` | `{base_commit, head_commit, described}`. Stores a plain-language summary (one line, at most 280 characters) of what the change does to each node, drafted by the agent from the impact. Summaries are kept by commit pair, so they show on the live page for the same change however its revisions are named, and stop showing once `HEAD` moves. A node described again is replaced; a blank or too long summary refuses the whole call with `invalid_value`. Needs a server over a git repository |
 | `new_id` | none | `{id}` |
@@ -200,7 +202,10 @@ In `diagram`, each node entry is `{node, status, layers, area, child_count, chan
 conflicted, violations, violation_below}` and each edge entry `{edge, from, to, status, layers,
 conflicted, violations}`, `status` being `unchanged`, `added`, `modified` or `removed`.
 `conflicts` lists the elements more than one of the composed layers touches (`node:<id>`,
-`edge:<id>`, `machine:<id>`). A violation is `{rule, severity, invariant_id, element_refs,
+`edge:<id>`, `machine:<id>`). In `check_rules`, `violations` are all the violations of the model the
+layers are merged into (the base's own included), and `new_violations` only those the layers add:
+a violation the base already has is never in it. `diff` reports `new_violations` for its one layer
+in the same sense. A violation is `{rule, severity, invariant_id, element_refs,
 message}`. Rules always come from the base.
 
 ### Narration

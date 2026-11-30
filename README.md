@@ -296,13 +296,14 @@ that layer's lifecycle state, and the server sends `tools/list_changed` when it 
 | --- | --- | --- |
 | `list_layers` | | `{active_layer, layers}` |
 | `create_layer` | `name` | layer summary; becomes active |
+| `create_or_select` | `name` | layer summary; creates the layer when new, becomes active |
 | `select_layer` | `name` | layer summary; becomes active |
 | `diagram` | `focus?`, `layers?` | one level: `{focus, nodes, edges, conflicts, issues, rule_problems}` |
 | `search` | `query`, `layers?` | `{hits}` |
-| `diff` | `layer?` | `{layer, changes}` |
+| `diff` | `layer?` | `{layer, changes, new_violations}` |
 | `check_rules` | `layers?`, `rules?` | `{violations, new_violations?}` |
 | `new_id` | | `{id}` |
-| `apply_ops` | `ops` | `{layer, touched}`; only for editable layers |
+| `apply_ops` | `ops` | `{layer, touched}`; refused when the layer is not editable |
 | `generate_spec` | | Markdown spec of the active layer |
 | `propose`, `approve`, `reject`, `start`, `request_review`, `merge`, `changes_requested`, `abandon` | | `{layer, valid_events}` |
 | `set_layer_description` | `text`, `layer?`, `author?` | `{layer, description}` |

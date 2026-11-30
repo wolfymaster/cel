@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use cel_app::{App, AppConfig, FactSource, InMemoryLayerStore, LayerSeed, NeverMerged};
 use cel_core::{Cel, Clock, Entropy, LifecycleEvent, Model, RuleDef, RuleName};
-use cel_mcp::{CelMcp, TOOL_APPLY_OPS, TOOL_GENERATE_SPEC};
+use cel_mcp::{CelMcp, TOOL_GENERATE_SPEC};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation, JsonObject,
 };
@@ -12,9 +12,10 @@ use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
-const ALWAYS: [&str; 21] = [
+const ALWAYS: [&str; 23] = [
     "list_layers",
     "create_layer",
+    "create_or_select",
     "select_layer",
     "diagram",
     "check_rules",
@@ -34,6 +35,7 @@ const ALWAYS: [&str; 21] = [
     "plan_start",
     "plan_done",
     "delete_plan",
+    "apply_ops",
 ];
 const LAYER: &str = "feat/x";
 const NOTIFICATION_WAIT: Duration = Duration::from_secs(2);
@@ -199,26 +201,22 @@ fn expected(extra: &[&str]) -> Vec<String> {
 #[tokio::test]
 async fn test_tool_list_per_lifecycle_state() {
     let cases: [(&str, &[&'static str], &[&str]); 8] = [
-        ("drafting", &[], &[TOOL_APPLY_OPS, TOOL_GENERATE_SPEC, "propose", "abandon"]),
+        ("drafting", &[], &[TOOL_GENERATE_SPEC, "propose", "abandon"]),
         ("proposed without spec", &["propose"], &[TOOL_GENERATE_SPEC, "reject", "abandon"]),
         ("proposed with spec", &["propose", "generate_spec"], &[TOOL_GENERATE_SPEC, "reject", "approve", "abandon"]),
         ("approved", &["propose", "generate_spec", "approve"], &[TOOL_GENERATE_SPEC, "start", "abandon"]),
         (
             "implementing",
             &["propose", "generate_spec", "approve", "start"],
-            &[TOOL_APPLY_OPS, TOOL_GENERATE_SPEC, "request_review", "abandon"],
+            &[TOOL_GENERATE_SPEC, "request_review", "abandon"],
         ),
         (
             "in review",
             &["propose", "generate_spec", "approve", "start", "request_review"],
             &[TOOL_GENERATE_SPEC, "changes_requested", "abandon"],
         ),
-        ("abandoned", &["abandon"], &[]),
-        (
-            "rejected back to drafting",
-            &["propose", "reject"],
-            &[TOOL_APPLY_OPS, TOOL_GENERATE_SPEC, "propose", "abandon"],
-        ),
+        ("abandoned", &["abandon"], &["abandon"]),
+        ("rejected back to drafting", &["propose", "reject"], &[TOOL_GENERATE_SPEC, "propose", "abandon"]),
     ];
     for (label, steps, extra) in cases {
         let s = session_with(Arc::new(MergedFacts)).await;
@@ -234,14 +232,14 @@ async fn test_tool_list_offers_merge_for_a_branch_layer_in_main() {
     s.take(&["propose", "generate_spec", "approve", "start", "request_review"]).await;
     assert_eq!(s.tool_names().await, expected(&[TOOL_GENERATE_SPEC, "changes_requested", "merge", "abandon"]));
     s.take(&["merge"]).await;
-    assert_eq!(s.tool_names().await, expected(&[]));
+    assert_eq!(s.tool_names().await, expected(&["abandon"]));
     s.finish().await;
 }
 
 #[tokio::test]
 async fn test_tool_list_without_active_layer_is_the_fixed_set() {
     let s = session().await;
-    assert_eq!(s.tool_names().await, expected(&[]));
+    assert_eq!(s.tool_names().await, expected(&["abandon"]));
     s.finish().await;
 }
 
@@ -576,6 +574,50 @@ async fn test_check_rules_refuses_an_unknown_or_malformed_rule_name() {
     assert_eq!(s.error_code("check_rules", json!({"layers": ["missing"]})).await, "unknown_layer");
     let only: Value = serde_json::from_str(&s.ok("check_rules", json!({"rules": ["needs-area"]})).await).expect("json");
     assert_eq!(only["violations"].as_array().map(Vec::len), Some(1));
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_diff_reports_the_violations_the_layer_adds() {
+    let s = connect(&app_with_area_rule()).await;
+    s.ok("create_layer", json!({ "name": "one" })).await;
+    s.ok("apply_ops", json!({"ops": [add_node_op("other", None, &[])]})).await;
+    let diff: Value = serde_json::from_str(&s.ok("diff", json!({})).await).expect("json");
+    assert_eq!(diff["new_violations"].as_array().map(Vec::len), Some(1));
+    assert_eq!(diff["new_violations"][0]["element_refs"], json!(["node:other"]));
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_create_or_select_creates_once_then_selects() {
+    let s = session().await;
+    let created = json_of(&s.ok("create_or_select", json!({ "name": LAYER })).await);
+    assert_eq!((created["name"].as_str(), created["state"].as_str()), (Some(LAYER), Some("drafting")));
+    s.ok("apply_ops", json!({"ops": [add_node_op("api", None, &[])]})).await;
+    s.ok("create_layer", json!({ "name": "other" })).await;
+
+    let selected = json_of(&s.ok("create_or_select", json!({ "name": LAYER })).await);
+    assert_eq!(selected["change_count"], 1, "selecting keeps the layer's changes");
+    let listed = json_of(&s.ok("list_layers", json!({})).await);
+    assert_eq!(listed["active_layer"], LAYER);
+    assert_eq!(listed["layers"].as_array().map(Vec::len), Some(2));
+    assert_eq!(s.error_code("create_or_select", json!({ "name": "../x" })).await, "invalid_layer_name");
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_always_listed_tools_answer_with_the_apps_refusal_in_any_state() {
+    let s = session().await;
+    assert_eq!(s.error_code("abandon", json!({})).await, "no_active_layer");
+    s.ok("create_layer", json!({ "name": LAYER })).await;
+    s.take(&["propose"]).await;
+    assert_eq!(s.error_code("apply_ops", json!({"ops": []})).await, "layer_not_editable");
+    s.take(&["abandon"]).await;
+    assert_eq!(s.error_code("abandon", json!({})).await, "invalid_transition");
+    assert_eq!(s.error_code("apply_ops", json!({"ops": []})).await, "layer_not_editable");
+    for name in ["abandon", "apply_ops", "create_or_select", "check_rules"] {
+        assert!(s.tool_names().await.iter().any(|listed| listed == name), "{name} is always listed");
+    }
     s.finish().await;
 }
 
