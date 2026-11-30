@@ -107,6 +107,13 @@ fn core_code(error: &CoreError) -> &'static str {
         | CoreError::EmptyRuleMessage(_)
         | CoreError::EmptyRuleWhen(_)
         | CoreError::EmptyRuleClause(_)
+        | CoreError::EmptyRuleGlobs(_)
+        | CoreError::InvalidPackName(_)
+        | CoreError::InvalidPackVersion(_)
+        | CoreError::DuplicatePackRule(..)
+        | CoreError::UnsupportedPackFormat(_)
+        | CoreError::EmptyPack(_)
+        | CoreError::DuplicatePackPin(_)
         | CoreError::RuleNameMismatch { .. } => CODE_INTERNAL,
     }
 }
@@ -118,6 +125,9 @@ fn rules_code(error: &cel_rules::Error) -> &'static str {
         cel_rules::Error::UnknownRule(_) => "invalid_value",
         cel_rules::Error::DuplicateEngine(_)
         | cel_rules::Error::UnknownEngine(_)
+        | cel_rules::Error::BadGlob { .. }
+        | cel_rules::Error::UnsupportedSpec { .. }
+        | cel_rules::Error::SourceRead { .. }
         | cel_rules::Error::InvalidBuiltinName(_) => CODE_INTERNAL,
     }
 }

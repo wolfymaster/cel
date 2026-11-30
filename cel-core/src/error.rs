@@ -2,7 +2,7 @@ use thiserror::Error;
 
 use crate::lifecycle::{Guard, LifecycleEvent, LifecycleState};
 use crate::manifest::VocabularyList;
-use crate::rules::RuleName;
+use crate::rules::{PackName, RuleName};
 use crate::schema::{Id, Issue, Ref, STATECHART_KIND};
 use crate::statechart::StateKind;
 
@@ -109,6 +109,22 @@ pub enum Error {
     EmptyRuleWhen(RuleName),
     #[error("rule {0} has a clause that sets no field, which would match every edge")]
     EmptyRuleClause(RuleName),
+    #[error(
+        "{0:?} is not a pack name: use lowercase letters and digits joined by single hyphens, at most 64 characters"
+    )]
+    InvalidPackName(String),
+    #[error("{0:?} is not a pack version: use MAJOR.MINOR.PATCH, each a number")]
+    InvalidPackVersion(String),
+    #[error("pack {0} lists rule {1} twice")]
+    DuplicatePackRule(PackName, RuleName),
+    #[error("unsupported pack format {0}")]
+    UnsupportedPackFormat(u32),
+    #[error("pack {0} lists no rules")]
+    EmptyPack(PackName),
+    #[error("the manifest pins pack {0} twice")]
+    DuplicatePackPin(PackName),
+    #[error("rule {0} has an empty glob list or a blank glob, so it can flag nothing or everything")]
+    EmptyRuleGlobs(RuleName),
     #[error("{path}: file holds rule {name}")]
     RuleNameMismatch { path: String, name: RuleName },
     #[error("duplicate state id {0}")]

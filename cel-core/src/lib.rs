@@ -13,6 +13,7 @@ mod layers;
 mod lifecycle;
 mod manifest;
 mod ops;
+mod packs;
 mod plan;
 mod rules;
 mod schema;
@@ -37,14 +38,15 @@ pub use manifest::{
     Vocabulary, VocabularyList, slug_id,
 };
 pub use ops::{Op, apply_op, apply_ops, apply_raw_ops};
+pub use packs::{PACK_FORMAT, PackDef, PackPin, PackVersion};
 pub use plan::{
     COMPLETE_ID, LayerLink, MAX_PLAN_EDGES, MAX_PLAN_NAME_LEN, MAX_PLAN_NODE_ID_LEN, MAX_PLAN_NODES, MAX_REF_CHARS,
     MAX_REFS_PER_NODE, MAX_TEXT_CHARS, MAX_TITLE_CHARS, Plan, PlanEdge, PlanError, PlanNode, PlanNodeId, PlanNodeKind,
     PlanOp, PlanRef, PlanStatus, START_ID, validate_plan_name,
 };
 pub use rules::{
-    CHECK_MANUAL, CHECK_RULE_PREFIX, Check, Clause, EngineId, RULE_FORMAT, RuleDef, RuleName, RuleSeverity, RuleSpec,
-    UNKNOWN_NODE_VIOLATION, UNKNOWN_RULE_VIOLATION,
+    CHECK_MANUAL, CHECK_RULE_PREFIX, Check, Clause, EngineId, PackName, RULE_FORMAT, RuleDef, RuleName, RuleSeverity,
+    RuleSpec, UNKNOWN_NODE_VIOLATION, UNKNOWN_RULE_VIOLATION,
 };
 pub use schema::{
     CodeRef, Edge, EdgePatch, Element, Id, Issue, Kind, MAX_ID_LEN, Model, Node, NodePatch, Ref, STATECHART_KIND,

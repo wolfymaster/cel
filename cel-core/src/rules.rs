@@ -105,6 +105,12 @@ kebab_name!(
     InvalidRuleName
 );
 kebab_name!(
+    /// The name of a rule pack, which is also its directory name.
+    PackName,
+    "PackName",
+    InvalidPackName
+);
+kebab_name!(
     /// The stable id of the engine that evaluates a rule, such as `predicate`.
     EngineId,
     "EngineId",
@@ -193,6 +199,27 @@ pub enum RuleSpec {
     ContainmentAcyclic {},
     /// Flags a service that depends on itself through `depends` edges lifted to services.
     ServiceDependsAcyclic {},
+    /// Flags an import in a source file matching a `paths` glob whose specifier, as written,
+    /// matches a `specifiers` glob. Engine: `imports`.
+    ForbidImports { paths: Vec<String>, specifiers: Vec<String> },
+    /// Flags an import of a project file matching an `into` glob from a file matching a `from`
+    /// glob. Engine: `imports`.
+    ForbidCrossImports { from: Vec<String>, into: Vec<String> },
+    /// Flags a string literal matching a `patterns` glob in a file that matches no `allowed_in`
+    /// glob. Engine: `imports`.
+    ForbidStringLiterals { patterns: Vec<String>, allowed_in: Vec<String> },
+}
+
+impl RuleSpec {
+    /// The glob lists the spec requires to be non-empty; empty for a spec without globs.
+    fn required_globs(&self) -> Vec<&Vec<String>> {
+        match self {
+            RuleSpec::ForbidImports { paths, specifiers } => vec![paths, specifiers],
+            RuleSpec::ForbidCrossImports { from, into } => vec![from, into],
+            RuleSpec::ForbidStringLiterals { patterns, .. } => vec![patterns],
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// The file shape of a rule; the published schema is this shape under the name `RuleDef`.
@@ -248,8 +275,9 @@ impl From<RuleDef> for RuleDefFields {
 impl RuleDef {
     /// Fails with `ReservedRuleName` for a name the rule runner uses for its own violations,
     /// `EmptyRuleMessage` for a blank message, `EmptyRuleWhen` for an edge filter with
-    /// no `when` clause (it would flag nothing), and `EmptyRuleClause` for a clause that sets no
-    /// field (it would match every edge).
+    /// no `when` clause (it would flag nothing), `EmptyRuleClause` for a clause that sets no
+    /// field (it would match every edge), and `EmptyRuleGlobs` for a file-graph rule with a
+    /// required glob list that is empty or holds a blank glob.
     pub fn new(
         name: RuleName,
         engine: EngineId,
@@ -262,6 +290,9 @@ impl RuleDef {
         }
         if message.trim().is_empty() {
             return Err(Error::EmptyRuleMessage(name));
+        }
+        if spec.required_globs().iter().any(|globs| globs.is_empty() || globs.iter().any(|g| g.trim().is_empty())) {
+            return Err(Error::EmptyRuleGlobs(name));
         }
         if let RuleSpec::EdgeFilter { when, unless } = &spec {
             if when.is_empty() {
