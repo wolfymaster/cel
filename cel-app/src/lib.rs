@@ -20,6 +20,7 @@ mod fsutil;
 mod impact;
 mod namespace;
 mod narration;
+mod plans;
 mod repo;
 mod search;
 mod source;
@@ -30,7 +31,7 @@ mod system;
 mod watcher;
 mod worktree;
 
-pub use app::{App, Applied, LayerInfo, RuleReport};
+pub use app::{App, Applied, LayerInfo, PlanSummary, RuleReport};
 pub use cel_extract::CancelFlag;
 pub use config::{
     AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, ObjectStoreConfig, RepoConfig,
@@ -53,6 +54,7 @@ pub use narration::{
     Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, AnnotationView, Description,
     DescriptionView, MergeNote, Narration, NarrationField, NarrationView, NewAnnotation,
 };
+pub use plans::PlanStore;
 pub use repo::{Branch, BranchListing, CelRef, CelRefKind, GitRepo, TreeEntry, TreeHash, TreeListing};
 pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};

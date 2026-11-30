@@ -454,6 +454,12 @@ impl GitRepo {
         parse_listing(&self.git(&["ls-tree", "-z", "--end-of-options", commit])?)
     }
 
+    /// The repository's own git directory (`.git`, or a linked worktree's private one), where
+    /// local state that git does not track belongs.
+    pub fn git_dir(&self) -> Result<PathBuf, Error> {
+        Ok(PathBuf::from(self.git_text(&["rev-parse", "--absolute-git-dir"])?.trim_end_matches('\n')))
+    }
+
     /// The repository's top level directory.
     pub fn toplevel(&self) -> &Path {
         &self.inner.toplevel

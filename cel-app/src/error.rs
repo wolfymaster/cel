@@ -37,6 +37,12 @@ pub enum Error {
     BranchLayerNotEditable { layer: String },
     #[error("layer {layer} is {state}, which is terminal")]
     LayerTerminal { layer: String, state: LifecycleState },
+    #[error("unknown plan {0}")]
+    UnknownPlan(String),
+    #[error("plan {0} already exists")]
+    PlanExists(String),
+    #[error("invalid plan: {0}")]
+    InvalidPlan(#[from] cel_core::PlanError),
     #[error("search query must not be empty")]
     EmptyQuery,
     #[error("invalid config: {0}")]

@@ -42,6 +42,11 @@ pub enum AppChange {
     RecordArrived,
     /// The review queue or the code-element id map changed.
     ReviewChanged,
+    /// The plan `name` was created, changed or deleted; fetch it again. Plans belong to no layer,
+    /// so the event's `layer` and `version` are `None`.
+    PlanChanged {
+        name: String,
+    },
     /// An agent described what a code change does to some nodes; no model changed.
     ChangeSummariesSet,
 }
