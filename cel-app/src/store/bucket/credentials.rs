@@ -299,7 +299,10 @@ aws_secret_access_key = CFGSECRET
     fn test_credentials_resolution_order_over_a_profile_home() {
         let auto = CredentialSource::Auto;
         let profile = |name: &str| CredentialSource::Profile(name.to_owned());
-        let table: Vec<(&str, CredentialSource, Vec<(&str, &str)>, Result<&str, &str>)> = vec![
+        type EnvPairs<'a> = Vec<(&'a str, &'a str)>;
+        type Expected<'a> = Result<&'a str, &'a str>;
+        type Case<'a> = (&'a str, CredentialSource, EnvPairs<'a>, Expected<'a>);
+        let table: Vec<Case> = vec![
             ("auto: env keys beat the default profile", auto.clone(), ENV_KEYS.to_vec(), Ok("Static")),
             ("auto: default profile when env is empty", auto.clone(), vec![], Ok("Static")),
             ("auto: AWS_PROFILE picks the profile", auto.clone(), vec![("AWS_PROFILE", "ci")], Ok("Static")),
