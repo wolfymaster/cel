@@ -175,7 +175,7 @@ impl TreeBuilder<'_> {
                 .into_iter()
                 .flatten()
                 .find(|f| self.facts.contains_key(f))
-                .and_then(|f| join_path(&nested, &decl.name).map(|dir| (f, dir))),
+                .zip(join_path(&nested, &decl.name)),
                 (_, None) => None,
             };
             match found.filter(|(f, _)| self.facts.contains_key(f)) {
