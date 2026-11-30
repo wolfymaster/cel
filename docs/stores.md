@@ -140,9 +140,10 @@ the options of the location (`endpoint`, `region`, `path_style`, `allow_http`, `
   The first time it writes, cel checks that the service really does (a short test object under
   `probe/`, which it deletes when the bucket allows) and refuses a service that ignores the conditions, so no write is
   made.
-- **Credentials** come from the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and the
-  other variables listed in the protocol), never from a spec or a config file. The client is built
-  when the bucket is first reached, so commands that stay local, such as `cel check --ci`, need none.
+- **Credentials** come from the environment or from an AWS profile, in one fixed order that is the
+  same on a laptop and in CI (see [Bucket credentials](#bucket-credentials)). A secret is never
+  written in a spec or in cel's own config. The client is built when the bucket is first reached, so
+  commands that stay local, such as `cel check --ci`, need none.
 - **CI**: `cel pull --branch "$BRANCH"` then `cel check --ci --rules --branch "$BRANCH"`, with the
   credential as a CI secret. A pull takes the branch lock, so the credential needs write access to
   the prefix.
@@ -153,9 +154,9 @@ the options of the location (`endpoint`, `region`, `path_style`, `allow_http`, `
   started from it. A draft a teammate removes is removed for everyone, but a record that
   merely disappears from the bucket (someone pruned it, a lifecycle rule expired it) is not a
   removal: whoever still has it sends it again.
-- **What it costs**: every fetch lists all record versions ever written, and cel never deletes
-  anything from the bucket. Prune old versions and unreferenced objects yourself when the listing
-  gets long.
+- **What it costs**: every fetch lists all record versions ever written, and cel deletes
+  nothing from the bucket except what `cel layer gc` expires (abandoned drafts, below). Prune old
+  versions and unreferenced objects yourself when the listing gets long.
 - A bucket model that is damaged (an object that does not hash to its name, a state that does not
   load) makes `pull` and `status --fetch` report that branch as one the fetch could not bring in;
   the other branches are fetched normally.
@@ -209,6 +210,21 @@ or `store` (the store's own place from the table above). `git` is accepted as an
 `store`. Choosing `store` does not make the server push anything. With hidden-refs and sidecar, records
 reach teammates when `cel push` sends them (see below), and so do they with object-store; with in-repo, push the refs yourself with
 `git push origin 'refs/cel/layers/*' 'refs/cel/drafts/*'`.
+
+#### Expiring abandoned layers
+
+Layers made for pull requests pile up once the pull requests close. `cel layer gc` deletes, from an
+object-store bucket, every draft that was abandoned longer ago than `--older-than` (default 14
+days), together with all its stored versions and the spec stored with it; a spec that another
+record still uses is kept. `--dry-run` shows what would go first. It is safe to run again and to run
+from several places: whatever is already gone counts as deleted, and a layer a failure cut short is
+finished by the next run. Layers that are not abandoned, abandoned recently, or read from a branch
+are never touched.
+
+A teammate who still has a copy of a deleted draft on their machine sends it again with their next
+push; the next `gc` removes it again. Delete it on their machine with `cel layer delete` to stop
+that. This is the one place the object-store deletes anything besides its own probe object, so give
+the job that runs it a credential that may delete under the prefix.
 
 #### The record file
 
@@ -660,6 +676,9 @@ cel pull --branch "$BRANCH"
 cel check --ci --rules --branch "$BRANCH"
 ```
 
+To check a pull request's own layer, create or refresh it in the same job with `cel layer upsert` and
+check it with `cel layer check`; see [cli.md](cli.md#layers-in-ci).
+
 Credentials for the remote come from the CI environment in the usual git ways (see
 [Credentials](#credentials)).
 
@@ -739,10 +758,48 @@ Credentials are never part of configuration and cel never stores, prints or logs
   `core.sshCommand`, and the environment of the process. In CI, give the job a deploy key or a token
   through git's usual means.
 - A user name in a URL is allowed in a spec, and is dropped from anything cel shows.
-- The object-store takes its credential from the process environment only (the `AWS_*` variables
-  listed in [store-protocol.md](store-protocol.md#credentials)), sends it only in signed requests
-  over `https` (plain `http` only to a loopback address, for tests), and never writes it to disk, a
-  log, an error or the bucket. Give a CI job the credential as a secret.
+- The object-store takes its credential from the process environment or from your AWS profile (see
+  [Bucket credentials](#bucket-credentials)), sends it only in signed requests over `https` (plain
+  `http` only to a loopback address, for tests), and never writes it to disk, a log, an error or the
+  bucket. Give a CI job the credential as a secret.
+
+### Bucket credentials
+
+cel looks for the bucket's credentials in the same order everywhere, so a command that works on your
+machine works the same way in CI. The first step that applies wins:
+
+1. **What the store location says.** `?profile=<name>` uses that profile and nothing else.
+   `?credentials=instance` uses the cloud machine's own identity (an EC2 instance) and nothing else.
+   `?credentials=env` uses only the environment variables. Use one of these when you want to be
+   certain which credential is used. `profile` cannot be combined with `credentials`.
+2. **The AWS environment variables.** An access key pair (`AWS_ACCESS_KEY_ID` and
+   `AWS_SECRET_ACCESS_KEY`, plus `AWS_SESSION_TOKEN` for temporary keys), or the container and
+   web-identity variables that AWS sets for jobs running with a role. This is what a CI secret
+   normally provides.
+3. **An AWS profile.** The profile named by `AWS_PROFILE`, or `default` when it is not set, read from
+   `~/.aws/credentials` and `~/.aws/config` (set `AWS_SHARED_CREDENTIALS_FILE` or `AWS_CONFIG_FILE` to
+   use other files). A profile in `~/.aws/config` is written `[profile name]`. When the profile
+   sets a `region` or an `endpoint_url`, cel uses them where the location and the environment leave
+   them out.
+
+The EC2 instance identity is used only when the location asks for it with `credentials=instance`; cel
+never falls back to it, and never to anonymous access, so a missing credential is an error and not a
+surprise.
+
+If only half of an access key pair is set, cel stops and says so instead of trying the next step.
+When nothing is found, the error lists what was tried (for example "the AWS_* environment variables;
+profile default (profile default is in neither the AWS credentials nor the config file)"), and never
+shows a key, a secret or a token.
+
+```sh
+# laptop: use the profile you already log in with
+cel backend set 'object-store:s3://team-models/cel?profile=work'
+# or leave the profile out of the location and choose it per shell
+AWS_PROFILE=work cel pull
+
+# CI: the job's secret variables are enough
+AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... cel pull
+```
 
 ## Limits
 

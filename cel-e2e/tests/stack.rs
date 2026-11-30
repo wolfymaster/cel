@@ -176,7 +176,7 @@ async fn test_stack_agent_edits_stream_conflicts_and_lifecycle() {
             }
         }
     }
-    assert!(!agent.tool_names().await.contains("apply_ops"), "a layer in review is not editable");
+    assert_eq!(agent.error_code_with("apply_ops", json!({"ops": []})).await, "layer_not_editable", "a layer in review");
 
     agent.close().await;
     other_agent.close().await;

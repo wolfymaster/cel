@@ -1,17 +1,19 @@
 //! `cel invariants import`: turns the rules a document states into `invariant` nodes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 use cel_core::{
-    CONSTRAINS_EDGE, INVARIANT_KIND, Model, Op, PROP_SEVERITY, PROP_SOURCE, SEVERITY_MUST, SEVERITY_SHOULD,
+    CONSTRAINS_EDGE, Edge, INVARIANT_KIND, Id, Model, Node, Op, PROP_SEVERITY, PROP_SOURCE, SEVERITY_MUST,
+    SEVERITY_SHOULD, apply_ops, diff, diff_to_ops,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentRunner;
-use crate::check::has_heading;
-use crate::curate::{CurateReport, execute, load_project};
-use crate::curation::{Context, CurateConfig, Task};
+use crate::check::{heading_set, heading_wanted};
+use crate::curate::{CurateReport, UnitReport, UnitStatus, execute, load_project};
+use crate::curation::{Context, CurateConfig, Summary, Task, counts};
 use crate::error::Error;
 use crate::prompt::{INVARIANTS_TEMPLATE, Retry, node_listing, ops_schema, render, retry_section, vocabulary_json};
 use crate::repo::Repo;
@@ -58,6 +60,8 @@ fn existing_listing(model: &Model) -> String {
 struct InvariantsTask {
     file: String,
     text: String,
+    /// The headings of `text`, scanned once: every added invariant is checked against them.
+    headings: BTreeSet<String>,
 }
 
 impl Task for InvariantsTask {
@@ -110,7 +114,7 @@ impl Task for InvariantsTask {
                     }
                     match node.props.get(PROP_SOURCE).and_then(|s| s.strip_prefix(&source_prefix)) {
                         None => errors.push(format!("node {id}: prop {PROP_SOURCE} must be {source_prefix}<heading>")),
-                        Some(heading) if !has_heading(&self.text, heading) => {
+                        Some(heading) if !self.headings.contains(heading_wanted(heading)) => {
                             errors.push(format!("node {id}: {:?} is not a heading of {}", heading, self.file));
                         }
                         Some(_) => {}
@@ -189,8 +193,119 @@ pub fn import(
     let name = repo_relative(repo, file)?;
     let text = repo.read_working_file(&name)?.ok_or_else(|| Error::Usage(format!("{name} does not exist")))?;
     let mut project = load_project(repo)?;
-    let task = InvariantsTask { file: name, text };
+    let headings = heading_set(&text);
+    let task = InvariantsTask { file: name, text, headings };
     let ctx = Context { repo, manifest: &project.manifest, guide: &project.guide, rules: &project.rules, config };
     let report = execute(&ctx, &task, &mut project.model, &mut project.stored, runner, dry_run, reporter)?;
+    Ok(CurateReport { units: vec![report] })
+}
+
+/// The invariants of a model as a file: what `export` prints and a `.json` import reads.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvariantSet {
+    pub invariants: Vec<Node>,
+    pub constrains: Vec<Edge>,
+}
+
+/// Every invariant node of `model` and the edges that start at one, in id order.
+pub fn export(model: &Model) -> InvariantSet {
+    let invariants: Vec<Node> = model.nodes.values().filter(|n| n.kind.as_str() == INVARIANT_KIND).cloned().collect();
+    let ids: BTreeSet<&Id> = invariants.iter().map(|n| &n.id).collect();
+    let constrains = model.edges.values().filter(|e| ids.contains(&e.from)).cloned().collect();
+    InvariantSet { invariants, constrains }
+}
+
+/// The model with `set` applied. Without `replace` the set only adds: an id the model already
+/// holds must hold the same element. With `replace` the model's invariants, and the edges that
+/// start at them, become exactly the set's. The swap is one batch of ops, so a set that does not
+/// fit changes nothing.
+fn apply_set(model: &Model, set: &InvariantSet, replace: bool) -> Result<Model, Vec<String>> {
+    let mut errors = Vec::new();
+    for node in set.invariants.iter().filter(|n| n.kind.as_str() != INVARIANT_KIND) {
+        errors.push(format!(
+            "node {} has kind {:?}; only {INVARIANT_KIND} nodes belong in the file",
+            node.id,
+            node.kind.as_str()
+        ));
+    }
+    let wanted: BTreeSet<&Id> = set.invariants.iter().map(|n| &n.id).collect();
+    for edge in &set.constrains {
+        if edge.kind.as_str() != CONSTRAINS_EDGE || !wanted.contains(&edge.from) {
+            errors.push(format!(
+                "edge {}: only {CONSTRAINS_EDGE} edges from the file's invariants belong in the file",
+                edge.id
+            ));
+        }
+    }
+    if !replace {
+        for node in &set.invariants {
+            if model.nodes.get(&node.id).is_some_and(|held| held != node) {
+                errors.push(format!("node {} differs from the one in the model (use --replace)", node.id));
+            }
+        }
+        for edge in &set.constrains {
+            if model.edges.get(&edge.id).is_some_and(|held| held != edge) {
+                errors.push(format!("edge {} differs from the one in the model (use --replace)", edge.id));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let mut ops = Vec::new();
+    if replace {
+        let current = export(model);
+        ops.extend(
+            current
+                .constrains
+                .iter()
+                .filter(|e| !set.constrains.contains(e))
+                .map(|e| Op::RemoveEdge { id: e.id.clone() }),
+        );
+        ops.extend(
+            current.invariants.iter().filter(|n| !wanted.contains(&n.id)).map(|n| Op::RemoveNode { id: n.id.clone() }),
+        );
+    }
+    let mut next = apply_ops(model, &ops).map_err(|e| vec![e.to_string()])?;
+    for node in &set.invariants {
+        next.nodes.insert(node.id.clone(), node.clone());
+    }
+    for edge in &set.constrains {
+        next.edges.insert(edge.id.clone(), edge.clone());
+    }
+    let ops = diff_to_ops(model, &diff(model, &next)).map_err(|e| vec![e.to_string()])?;
+    apply_ops(model, &ops).map_err(|e| vec![e.to_string()])
+}
+
+/// Reads an exported set from `file` (any readable path) and applies it as `apply_set` says, in
+/// one write. No agent runs.
+pub fn import_set(file: &Path, replace: bool, dry_run: bool, repo: &Repo) -> Result<CurateReport, Error> {
+    let text = fs::read_to_string(file).map_err(|source| Error::Io { path: file.to_path_buf(), source })?;
+    let set: InvariantSet = serde_json::from_str(&text)?;
+    let project = load_project(repo)?;
+    let unit = format!("invariants:{}", file.display());
+    let next = match apply_set(&project.model, &set, replace) {
+        Ok(next) => next,
+        Err(errors) => {
+            let failed = UnitReport {
+                unit,
+                status: UnitStatus::Failed,
+                attempts: 0,
+                summary: None,
+                ops: None,
+                files: Vec::new(),
+                errors,
+            };
+            return Ok(CurateReport { units: vec![failed] });
+        }
+    };
+    let ops = diff_to_ops(&project.model, &diff(&project.model, &next)).map_err(|e| Error::Usage(e.to_string()))?;
+    let (nodes, edges) = counts(&project.model, &next);
+    let files = if dry_run { Vec::new() } else { repo.write_cel(&project.stored, &project.model, &next)?.touched };
+    let status = if dry_run { UnitStatus::DryRun } else { UnitStatus::Written };
+    let summary = Summary { nodes, edges, warnings: Vec::new(), uncovered: Vec::new() };
+    let report =
+        UnitReport { unit, status, attempts: 0, summary: Some(summary), ops: Some(ops), files, errors: Vec::new() };
     Ok(CurateReport { units: vec![report] })
 }

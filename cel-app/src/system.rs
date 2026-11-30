@@ -7,6 +7,7 @@ use crate::app::App;
 use crate::config::{AppConfig, LayerStoreKind, RepoConfig, StoreConfig};
 use crate::error::Error;
 use crate::facts::NeverMerged;
+use crate::plans::PlanStore;
 use crate::repo::GitRepo;
 use crate::source::{NamedSource, SourceSpec, check_unique};
 use crate::store::{BranchName, InMemoryLayerStore, LayerStore, ResolvedStore, Services, StoreEnv, StoreRegistry};
@@ -14,6 +15,9 @@ use crate::watcher::{RepoWatcher, SyncSettings};
 
 /// Who the locks of a background pull are taken as when the environment names nobody.
 const SERVER_LOCK_OWNER: &str = "cel-server";
+
+/// Where plans live inside the git directory, next to the other local state (`cel/sync.json`).
+const PLANS_DIR: &str = "cel/plans";
 
 /// The app as the server and MCP binaries run it.
 pub type LiveApp = App<SystemClock, OsEntropy>;
@@ -58,7 +62,7 @@ pub struct StoreWiring {
 /// The startup wiring of repo mode: the model store `wiring` names, the layer store
 /// `repo_config.layer_store` names (in memory, or that store's own records, in which case the
 /// layers of an earlier run are picked up again, and nothing is written to the project repository
-/// unless that is where the store keeps them), the system clock and OS randomness, git facts for
+/// unless that is where the store keeps them), plans kept as files in the git directory, the system clock and OS randomness, git facts for
 /// `project`, and the first refresh already applied, so the base and the current branch layers are
 /// loaded when this returns. The caller keeps the watcher and calls `refresh` whenever `due`.
 ///
@@ -73,6 +77,7 @@ pub fn live_repo_app(
     repo_config: RepoConfig,
     config: AppConfig,
 ) -> Result<(LiveApp, RepoWatcher<SystemClock>), Error> {
+    let plans = PlanStore::in_dir(project.git_dir()?.join(PLANS_DIR));
     let StoreWiring { resolved, env, config: store_config, services, branch } = wiring;
     let models = StoreRegistry::builtin().open(
         &resolved.spec,
@@ -93,7 +98,8 @@ pub fn live_repo_app(
         owner,
         branch,
     })?;
-    let app = App::new(store, Arc::new(watcher.facts()), SystemClock::new()?, OsEntropy::new()?, config)?;
+    let app =
+        App::new(store, Arc::new(watcher.facts()), SystemClock::new()?, OsEntropy::new()?, config)?.with_plans(plans);
     watcher.refresh(&app)?;
     Ok((app, watcher))
 }

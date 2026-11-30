@@ -168,7 +168,7 @@ fn test_registry_missing_engine_is_an_error() {
 #[test]
 fn test_registry_a_registered_engine_runs_the_rules_that_name_it() {
     let mut registry = EngineRegistry::new();
-    let hit = Hit { rule: name("db-only"), element: Ref::Node(id("svc-db")) };
+    let hit = Hit::on_element(name("db-only"), Ref::Node(id("svc-db")));
     registry.register(stub("custom", Some(hit))).expect("registers");
     let rules = rules_of(vec![rule(&DB_ONLY.replace("predicate", "custom"))]);
     let conventions = Conventions::default();
@@ -179,7 +179,7 @@ fn test_registry_a_registered_engine_runs_the_rules_that_name_it() {
 #[test]
 fn test_ruleset_engine_hit_for_an_unknown_rule_is_an_error() {
     let mut registry = EngineRegistry::new();
-    let hit = Hit { rule: name("ghost"), element: Ref::Node(id("svc-db")) };
+    let hit = Hit::on_element(name("ghost"), Ref::Node(id("svc-db")));
     registry.register(stub("custom", Some(hit))).expect("registers");
     let rules = rules_of(vec![rule(&DB_ONLY.replace("predicate", "custom"))]);
     let conventions = Conventions::default();
@@ -239,7 +239,7 @@ fn test_ruleset_unknown_node_is_reported_once_per_linking_invariant_and_ignores_
 #[test]
 fn test_ruleset_engine_hit_for_a_rule_of_another_engine_is_an_error() {
     let mut registry = EngineRegistry::with_defaults().expect("registry");
-    let hit = Hit { rule: name("db-only"), element: Ref::Node(id("svc-db")) };
+    let hit = Hit::on_element(name("db-only"), Ref::Node(id("svc-db")));
     registry.register(stub("custom", Some(hit))).expect("registers");
     let custom = unit_rule("service-has-area", "must");
     let custom = rule(&serde_json::to_string(&custom).expect("encodes").replace("predicate", "custom"));

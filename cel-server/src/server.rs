@@ -45,7 +45,7 @@ use axum::routing::get;
 use cel_app::{CodeChange, Error as AppError, GitRepo, LayerInfo, LiveApp, NarrationView, WorktreeMark};
 use cel_core::{Error as CoreError, Id, Layer, Ref};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
@@ -59,6 +59,7 @@ use crate::layered::LayeredEngine;
 use crate::layout::{Drawing, Layout, LayoutConfig, LayoutEngine, LayoutTree};
 use crate::narration::{LayerNarration, badge_notes, banner_html};
 use crate::page;
+use crate::plan_page;
 use crate::render::{Fragments, Overlays, render};
 use crate::scene::{Role, World, scene};
 use crate::sidebar::{
@@ -178,6 +179,8 @@ impl Error {
         match self {
             Self::BadSignals(_) => (StatusCode::BAD_REQUEST, "invalid_signals"),
             Self::NoRepository => (StatusCode::CONFLICT, "no_repository"),
+            Self::App(AppError::UnknownPlan(_)) => (StatusCode::NOT_FOUND, "unknown_plan"),
+            Self::App(AppError::InvalidPlan(_)) => (StatusCode::BAD_REQUEST, "invalid_plan_name"),
             _ if self.is_bad_revision() => (StatusCode::BAD_REQUEST, "invalid_revision"),
             _ if self.is_bad_view() => (StatusCode::BAD_REQUEST, "invalid_view"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
@@ -543,6 +546,12 @@ impl ServerState {
         Ok(page::layers_panel(&self.app.layers()?, &marks))
     }
 
+    /// The plan `name`, read on a blocking thread; `UnknownPlan` when there is none.
+    pub(crate) async fn plan(&self, name: String) -> Result<cel_core::Plan, Error> {
+        let app = self.app.clone();
+        Ok(tokio::task::spawn_blocking(move || app.get_plan(&name)).await.map_err(Error::RenderTask)??)
+    }
+
     pub(crate) fn stream_queue(&self) -> usize {
         self.stream.queue
     }
@@ -554,12 +563,33 @@ pub fn router(state: ServerState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/node/{focus}", get(node_index))
+        .route("/plans", get(plans_index))
+        .route("/plans/{name}", get(plan_index))
+        .route("/plans/{name}/stream", get(plan_stream))
         .route("/datastar.js", get(datastar_js))
         .route("/stream", get(stream_handler))
+        .route("/healthz", get(healthz))
+        .route("/ready", get(ready))
         .route("/impact", get(impact_state).post(impact_request).delete(impact_clear))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(state)
+}
+
+/// Liveness: the process answers requests.
+async fn healthz() -> Json<Value> {
+    Json(json!({"status": "ok"}))
+}
+
+/// Readiness: 200 while the server takes traffic. The model is loaded and the port bound before
+/// the router exists, so a probe that finds the port closed already knows the server is not ready;
+/// once shutdown begins this answers 503 so a load balancer stops sending requests while streams
+/// drain.
+async fn ready(State(state): State<ServerState>) -> Response {
+    if state.shutdown().is_cancelled() {
+        return envelope(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", "the server is shutting down");
+    }
+    Json(json!({"status": "ready"})).into_response()
 }
 
 async fn not_found() -> Response {
@@ -600,6 +630,28 @@ async fn page_response(
         .map_err(Error::RenderTask)??;
     let marks = state.worktree_marks.borrow().clone();
     Ok(Html(page::page(&state.app.layers()?, &marks, state.store_badge().as_ref(), &initial)))
+}
+
+/// The list of plans with their progress.
+async fn plans_index(State(state): State<ServerState>) -> Result<Html<String>, Error> {
+    let app = state.app.clone();
+    let plans = tokio::task::spawn_blocking(move || app.list_plans()).await.map_err(Error::RenderTask)??;
+    Ok(Html(plan_page::plans_index_page(&plans)))
+}
+
+async fn plan_index(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Html<String>, Error> {
+    Ok(Html(plan_page::plan_page(&state.plan(name).await?)))
+}
+
+/// The follow-up of a plan page: its canvas now, then again each time the plan changes.
+async fn plan_stream(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Response, Error> {
+    // Subscribe before the first render so no event between the two is missed.
+    let events = state.app.subscribe();
+    let first = state.plan(name.clone()).await?;
+    let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
+    let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
+    tokio::spawn(stream::run_plan(state, name, events, plan_page::plan_fragment(&first), tx));
+    Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).keep_alive(keep_alive).into_response())
 }
 
 /// The answer to a page request whose outcome reaches the page through its open streams.
@@ -726,6 +778,14 @@ mod tests {
 
     use super::*;
     use crate::testing::{app, id, node};
+
+    #[tokio::test]
+    async fn test_ready_is_503_once_shutdown_begins() {
+        let state = state(app(AppConfig::default()));
+        assert_eq!(ready(State(state.clone())).await.status(), StatusCode::OK);
+        state.shutdown_token().cancel();
+        assert_eq!(ready(State(state)).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
 
     fn child(raw: &str, parent: &str, name: &str) -> Node {
         Node { parent_id: Some(id(parent)), name: name.to_owned(), ..node(raw) }

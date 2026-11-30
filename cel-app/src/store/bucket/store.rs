@@ -28,9 +28,10 @@ use crate::error::{Error, StoreOperation};
 use crate::repo::GitRepo;
 use crate::store::branch_key::{decode_branch, encode_branch};
 use crate::store::{
-    BackendId, BranchName, CelFiles, ContentId, Expected, Fetched, LayerStore, LocalDirStore, LockId, LockInfo,
-    LockMode, LockRequest, ModelAt, ModelStore, PushReceipt, RecordStanding, RecordsAdvance, RecordsReceipt,
-    RemoteState, Revision, Services, StateMeta, StoredModel, WorkingState, WriteRequest, check_cel_files,
+    BackendId, BranchName, CelFiles, ContentId, Expected, Fetched, LayerGcConfig, LayerGcReport, LayerStore,
+    LocalDirStore, LockId, LockInfo, LockMode, LockRequest, ModelAt, ModelStore, PushReceipt, RecordStanding,
+    RecordsAdvance, RecordsReceipt, RemoteState, Revision, Services, StateMeta, StoredModel, WorkingState,
+    WriteRequest, check_cel_files,
 };
 
 const STATES_DIR: &str = "states/";
@@ -144,6 +145,10 @@ impl BucketStore {
         }
         let opened = Bucket::open(&self.parsed, &self.config.object_store, self.services.clone())?;
         Ok(self.client.get_or_init(|| opened))
+    }
+
+    pub(super) fn now_millis(&self) -> u64 {
+        self.services.now_millis()
     }
 
     pub(super) fn corrupt(&self, key: &str, reason: &'static str) -> Error {
@@ -572,6 +577,10 @@ impl RemoteState for BucketStore {
 
     fn record_standing(&self) -> Result<RecordStanding, Error> {
         self.records_standing()
+    }
+
+    fn gc_abandoned_layers(&self, config: &LayerGcConfig, dry_run: bool) -> Result<LayerGcReport, Error> {
+        self.gc_abandoned_drafts(config, dry_run)
     }
 
     /// Replaces the pointer with a deletion marker (the lineage, one serial up) under `If-Match`:

@@ -5,7 +5,7 @@
 //! appended to their group, gone ids removed. SVG content always carries the SVG namespace,
 //! otherwise the browser would create HTML elements.
 
-use cel_app::{AppEvent, Error as AppError};
+use cel_app::{AppChange, AppEvent, Error as AppError};
 use datastar::consts::{ElementPatchMode, Namespace};
 use datastar::prelude::{PatchElements, PatchSignals};
 use serde_json::json;
@@ -15,7 +15,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 use axum::response::sse::Event;
 
 use crate::badge::StoreBadge;
+use crate::error::Error;
 use crate::impact::ImpactState;
+use crate::plan_page;
 use crate::render::Fragments;
 use crate::server::{AreaColours, ServerState, View, WorktreeMarks};
 
@@ -87,6 +89,49 @@ pub fn patches(prev: &Fragments, next: &Fragments) -> Vec<PatchElements> {
         );
     }
     out
+}
+
+/// Follows the plan `name`: sends its canvas, then the canvas again whenever the plan changes.
+/// The page morphs `#plan-root` by id, so a repeat is harmless and a lagged receiver just resends.
+/// Ends when the client leaves, the server shuts down, or the plan is deleted (after saying so).
+pub(crate) async fn run_plan(
+    state: ServerState,
+    name: String,
+    mut events: broadcast::Receiver<AppEvent>,
+    first: String,
+    tx: mpsc::Sender<Event>,
+) {
+    let mut html = first;
+    loop {
+        if send_all(&state, &tx, to_events(vec![PatchElements::new(html)])).await.is_some() {
+            return;
+        }
+        loop {
+            let relevant = tokio::select! {
+                () = state.shutdown().cancelled() => return,
+                received = events.recv() => match received {
+                    Ok(event) => matches!(&event.change, AppChange::PlanChanged { name: changed } if *changed == name),
+                    Err(RecvError::Lagged(_)) => true,
+                    Err(RecvError::Closed) => return,
+                },
+            };
+            if relevant {
+                break;
+            }
+        }
+        html = match state.plan(name.clone()).await {
+            Ok(plan) => plan_page::plan_fragment(&plan),
+            Err(Error::App(AppError::UnknownPlan(_))) => {
+                // The stream ends either way, so a client that left needs no further handling.
+                let _ = send_all(&state, &tx, to_events(vec![PatchElements::new(plan_page::deleted_fragment())])).await;
+                return;
+            }
+            Err(error) => {
+                tracing::error!(%error, plan = name, "could not re-read a plan; ending its stream");
+                return;
+            }
+        };
+    }
 }
 
 /// Why the stream task ended; only used for the log line.
@@ -282,6 +327,7 @@ async fn drive(
                     match view_reset_event(state, &view.layers) {
                         // Best effort: if the client is already gone there is nobody to tell.
                         Ok(reset) => {
+                            // The stream ends either way, so a client that left needs no further handling.
                             let _ = send_all(state, tx, vec![reset]).await;
                         }
                         Err(reset_error) => tracing::error!(error = %reset_error, "could not build a view reset"),

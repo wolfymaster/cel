@@ -391,6 +391,8 @@ name = "cel-rules"
 version = "0.6.0"
 dependencies = [
  "cel-core",
+ "cel-extract",
+ "globset",
  "serde",
  "serde_json",
  "thiserror",

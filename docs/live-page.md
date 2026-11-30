@@ -130,3 +130,21 @@ until one of the two is renamed.
   finger to pan, pinch to zoom, and use the **+**, **−** and fit buttons in the corner; tap a box
   to open it. The sidebar floats over the drawing and starts folded; it folds away again when you
   tap the drawing or a row that takes you to an element. A drag may start on a box at any width.
+
+## Plans
+
+Plans are the proposed and in-progress efforts of agents; layers hold the real, branch-based
+diagrams. The header of the diagram page has a **Plans** link, and the plan pages link back to
+**Diagram**.
+
+- `/plans` lists every plan with its title and how many of its steps are done.
+- `/plans/<name>` draws one plan as a left-to-right flow from **Start** to **Complete**. Each step
+  is a box with a status: proposed (muted), in progress (blue, gently pulsing unless the system
+  asks for less motion), done (green, with a check) or blocked (red). A dashed outline marks the
+  steps that can begin now. A box shows how many files it names and, when it is tied to a box of
+  a layer, which one. Click (or press Enter on) a step to read its notes, files and layer link in
+  the panel beside the flow (below it on phones); the layer link opens the diagram on that box
+  with its layer toggled on. A progress bar above the flow shows done out of total.
+- The page stays live: when an agent edits the plan, the open page redraws, keeping the step you
+  picked. A plan that is deleted while open says so. Plans themselves are not part of the model
+  and are never saved with it.

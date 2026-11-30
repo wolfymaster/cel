@@ -107,6 +107,13 @@ fn core_code(error: &CoreError) -> &'static str {
         | CoreError::EmptyRuleMessage(_)
         | CoreError::EmptyRuleWhen(_)
         | CoreError::EmptyRuleClause(_)
+        | CoreError::EmptyRuleGlobs(_)
+        | CoreError::InvalidPackName(_)
+        | CoreError::InvalidPackVersion(_)
+        | CoreError::DuplicatePackRule(..)
+        | CoreError::UnsupportedPackFormat(_)
+        | CoreError::EmptyPack(_)
+        | CoreError::DuplicatePackPin(_)
         | CoreError::RuleNameMismatch { .. } => CODE_INTERNAL,
     }
 }
@@ -118,6 +125,9 @@ fn rules_code(error: &cel_rules::Error) -> &'static str {
         cel_rules::Error::UnknownRule(_) => "invalid_value",
         cel_rules::Error::DuplicateEngine(_)
         | cel_rules::Error::UnknownEngine(_)
+        | cel_rules::Error::BadGlob { .. }
+        | cel_rules::Error::UnsupportedSpec { .. }
+        | cel_rules::Error::SourceRead { .. }
         | cel_rules::Error::InvalidBuiltinName(_) => CODE_INTERNAL,
     }
 }
@@ -134,6 +144,9 @@ pub fn code_of(error: &AppError) -> &'static str {
         AppError::StaleVersion { .. } | AppError::RefMovedUnderVersion { .. } => "stale_version",
         AppError::LayerNotEditable { .. } | AppError::BranchLayerNotEditable { .. } => "layer_not_editable",
         AppError::LayerTerminal { .. } => "layer_terminal",
+        AppError::UnknownPlan(_) => "unknown_plan",
+        AppError::PlanExists(_) => "plan_exists",
+        AppError::InvalidPlan(_) => "invalid_plan",
         AppError::EmptyQuery => "empty_query",
         AppError::InvalidRev { .. } => "invalid_revision",
         AppError::UnknownRevision { .. } | AppError::BranchNotFound(_) => "unknown_revision",
@@ -149,6 +162,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::LineageMismatch { .. }
         | AppError::BranchNameClash { .. } => "model_conflict",
         AppError::NoRemote { .. }
+        | AppError::LayerGcUnsupported
         | AppError::LocksAtomic { .. }
         | AppError::UnknownLock(_)
         | AppError::EmptyNarrationText { .. }
@@ -269,6 +283,9 @@ mod tests {
             ("internal", CoreError::EntropyExhausted(1).into()),
             ("invalid_layer_name", AppError::InvalidLayerName { name: "x".into(), reason: "r".into() }),
             ("unknown_layer", AppError::UnknownLayer("x".into())),
+            ("unknown_plan", AppError::UnknownPlan("x".into())),
+            ("plan_exists", AppError::PlanExists("x".into())),
+            ("invalid_plan", cel_core::PlanError::Cycle.into()),
             ("layer_exists", AppError::LayerExists("x".into())),
             ("duplicate_layer", AppError::DuplicateLayer("x".into())),
             ("stale_version", AppError::StaleVersion { name: "x".into(), expected: 1, actual: 2 }),
@@ -304,7 +321,7 @@ mod tests {
             ("unknown_anchor", AppError::UnknownAnchor { layer: "x".into(), anchor: cel_app::Anchor::Node(id("n")) }),
             ("internal", AppError::ModelTooLarge { what: "files", limit: 1 }),
             ("internal", AppError::Store("disk".into())),
-            ("internal", AppError::MissingCredentials { store: "s3://b".into() }),
+            ("internal", AppError::MissingCredentials { store: "s3://b".into(), tried: "env".into() }),
             ("internal", AppError::StoreAuth { store: "s3://b".into(), status: 403 }),
             (
                 "internal",

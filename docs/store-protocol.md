@@ -20,10 +20,11 @@ object-store:s3://<bucket>[/<prefix>][?<key>=<value>[&<key>=<value>]...]
 | Query key | Values | Meaning |
 | --- | --- | --- |
 | `endpoint` | `https://host[:port]`, or `http://host[:port]` for a loopback host with `allow_http=true` | the service address, for a service that is not AWS. No userinfo, path, query or fragment. |
-| `region` | 1 to 64 of `a-z`, `0-9`, `-` | the signing region. Default: `AWS_REGION`, else `AWS_DEFAULT_REGION`, else `us-east-1`. R2 wants `auto`. |
+| `region` | 1 to 64 of `a-z`, `0-9`, `-` | the signing region. Default: `AWS_REGION`, else the profile's `region`, else `AWS_DEFAULT_REGION`, else `us-east-1`. R2 wants `auto`. |
 | `path_style` | `true`, `false` | address the bucket in the path (`host/bucket/key`) instead of the host (`bucket.host/key`). Default `false`. |
 | `allow_http` | `true`, `false` | permit a plain-HTTP `endpoint`. Only valid with a loopback endpoint (`localhost`, `127.0.0.0/8`, `[::1]`); with any other host the spec is refused whatever the scheme. |
-| `credentials` | `env`, `instance` | where credentials come from (see [Credentials](#credentials)). Default `env`. |
+| `credentials` | `env`, `instance` | pin the credential source (see [Credentials](#credentials)). Default: the environment, then a profile. |
+| `profile` | 1 to 64 of `A-Za-z0-9._-` | pin an AWS shared-config profile. Cannot be combined with `credentials`. |
 
 A key given twice, an unknown key, and an item that is not `key=value` are refused. The parser
 (`cel-app/src/store/bucket/spec.rs`) is pure; it reads no environment.
@@ -66,7 +67,7 @@ so on) or of a layer spec, keyed by its SHA-256. Objects are immutable and conte
 - A reader verifies that the bytes it received hash to the key it asked for, and treats a mismatch
   as a corrupt store. The local cache verifies on write and on read, and repairs a damaged copy
   from the bucket.
-- An object is never overwritten and never deleted by cel. Garbage collection of objects no state
+- An object is never overwritten, and is deleted only as the spec of a collected draft (see Garbage collection). Collection of objects no state
   names is a maintenance task of the store's operator.
 - A read refuses an object larger than `max_object_bytes` (`ObjectTooLarge`), before the body is
   read when `Content-Length` says so, and otherwise as soon as the bytes received pass the limit.
@@ -182,7 +183,8 @@ Writes are conditional, which is what makes a push safe without a server that un
 - **Replace**: `PUT` with `If-Match: <ETag>` where the ETag is the one the client last read.
 
 There is no conditional `DELETE` in the client library, so the backend never deletes except for the
-probe's scratch object. Reads (`GET`, `LIST`) return the ETag.
+probe's scratch object and the garbage collection of abandoned drafts (see
+[Garbage collection](#garbage-collection)). Reads (`GET`, `LIST`) return the ETag.
 
 ### Conditions probe
 
@@ -319,7 +321,7 @@ Semantics worth knowing:
   keeps the copy it held and reports the record (`records_unfetched`), a
   version that is not a record or is too large is kept as a refusal that reads as unreadable, and a
   send failure is a warning.
-- **No deletion.** Versions and the objects they reference are never deleted by a client.
+- **Deletion only by garbage collection.** A client deletes the versions and spec objects of abandoned drafts, and nothing else.
 
 ## Mapping to the remote-state interface
 
@@ -354,6 +356,22 @@ A fetch costs one `LIST` of `states/`, one `GET` per changed pointer and per mis
 written, until an operator prunes old versions. Only the newest version of each record is ever
 read. A listing pages at the server's page size (1,000 keys for S3), so a long history costs one
 request per page.
+
+## Garbage collection
+
+`cel layer gc` is the only operation that deletes layer data. It lists `records/` recursively and
+reads the newest version of every record. A `drafts` record is collected when that version is a live
+record in the `abandoned` state whose `updated_at` is at least the configured age before the
+client's clock (default 14 days). Records of kind `layers`, tombstones and records that cannot be
+read are never collected; unreadable ones are reported.
+
+For each collected draft the client deletes its versions oldest first and the newest last, so a run
+that stops half way leaves a record that is still abandoned and still collectable, never an older
+live version showing through. It then deletes the `objects/<sha256>` spec objects those versions
+name, except any the newest version of a surviving record also names. `DELETE` of a missing key
+counts as success, so a rerun converges. A failure on one layer is reported with that layer and does
+not stop the others; the listing or a read failing fails the run, and nothing is deleted before the
+decisions are made.
 
 ## Local working copy
 
@@ -430,9 +448,15 @@ same command can be run again.
 
 ## Credentials
 
-- Credentials come only from the environment of the process: never from the store spec, `cel.toml`
-  or `stores.toml`. A spec with a password in the URL is refused, as for every backend.
-- With `credentials=env` (the default) the first complete source wins: `AWS_ACCESS_KEY_ID` and
+- Credentials never appear in the store spec, `cel.toml` or `stores.toml`; they come from the process
+  environment or an AWS shared-config profile. A spec with a password in the URL is refused, as for
+  every backend. The order is: the spec (`profile=`, `credentials=`), then the environment, then the
+  profile named by `AWS_PROFILE` (default `default`) in `~/.aws/credentials` and `~/.aws/config`
+  (overridable with `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`; `HOME` and these variables are
+  read through the injected environment). A profile's `region` and `endpoint_url` apply after the spec
+  and `AWS_REGION` / `AWS_ENDPOINT_URL`. The credentials file wins over the config file for a key in both.
+  Neither the keys nor their values appear in an error; `MissingCredentials` lists the steps tried.
+- The environment step (`credentials=env`, and the first step of the default) takes the first complete source: `AWS_ACCESS_KEY_ID` and
   `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` when the keys are temporary); then
   `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`; then `AWS_CONTAINER_CREDENTIALS_FULL_URI` with
   `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`; then `AWS_WEB_IDENTITY_TOKEN_FILE` with `AWS_ROLE_ARN`.

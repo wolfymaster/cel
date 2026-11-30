@@ -24,6 +24,7 @@ const STYLE: &str = r#"
   .layer.active { border-color: #58a6ff; background: #1f2d3d; }
   .layer .order { color: #58a6ff; font-weight: 700; margin-right: 4px; }
   .layer small { color: #8b949e; }
+  #plans-link { color: inherit; text-decoration: none; background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 4px 10px; }
   #crumbs { display: flex; gap: 8px; align-items: center; }
   #crumbs button:disabled { opacity: .4; cursor: default; }
   .legend { display: flex; gap: 12px; margin-left: auto; align-items: center; }
@@ -246,7 +247,7 @@ const STYLE: &str = r#"
 /// Below this width the page is laid out for a phone: the layers become a scrolling bar, the legend
 /// folds behind a toggle, the sidebar floats over the canvas and folds away when the canvas is used,
 /// and zoom buttons appear. `STYLE` repeats it in its `@media` rule.
-const MOBILE_QUERY: &str = "(max-width: 720px)";
+pub(crate) const MOBILE_QUERY: &str = "(max-width: 720px)";
 /// A JavaScript test of whether the mobile layout is in force.
 fn mobile_test() -> String {
     format!("matchMedia('{MOBILE_QUERY}').matches")
@@ -667,6 +668,7 @@ pub fn page(
 <header data-class="{{'legend-open': $_legendOpen}}" data-effect="{url_sync}" data-on:popstate__window="{popstate}">
 {panel}
 {store}
+<a id="plans-link" href="/plans">Plans</a>
 <button id="rules-toggle" data-class="{{active: $rules}}" data-on:click="{rules_toggle}">Rules</button><span id="rule-problems"></span>
 <button id="legend-toggle" type="button" aria-controls="legend" data-attr="{{'aria-expanded': $_legendOpen ? 'true' : 'false'}}" data-on:click="{legend_toggle}">Key</button>
 <nav id="crumbs"><button data-attr="{{disabled: $focus === ''}}" data-on:click="{back}">Back</button>

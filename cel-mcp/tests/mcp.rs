@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use cel_app::{App, AppConfig, FactSource, InMemoryLayerStore, LayerSeed, NeverMerged};
 use cel_core::{Cel, Clock, Entropy, LifecycleEvent, Model, RuleDef, RuleName};
-use cel_mcp::{CelMcp, TOOL_APPLY_OPS, TOOL_GENERATE_SPEC};
+use cel_mcp::{CelMcp, TOOL_GENERATE_SPEC};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation, JsonObject,
 };
@@ -12,9 +12,10 @@ use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
-const ALWAYS: [&str; 14] = [
+const ALWAYS: [&str; 23] = [
     "list_layers",
     "create_layer",
+    "create_or_select",
     "select_layer",
     "diagram",
     "check_rules",
@@ -27,6 +28,14 @@ const ALWAYS: [&str; 14] = [
     "annotate",
     "list_annotations",
     "resolve_annotation",
+    "list_plans",
+    "create_plan",
+    "get_plan",
+    "update_plan",
+    "plan_start",
+    "plan_done",
+    "delete_plan",
+    "apply_ops",
 ];
 const LAYER: &str = "feat/x";
 const NOTIFICATION_WAIT: Duration = Duration::from_secs(2);
@@ -192,26 +201,22 @@ fn expected(extra: &[&str]) -> Vec<String> {
 #[tokio::test]
 async fn test_tool_list_per_lifecycle_state() {
     let cases: [(&str, &[&'static str], &[&str]); 8] = [
-        ("drafting", &[], &[TOOL_APPLY_OPS, TOOL_GENERATE_SPEC, "propose", "abandon"]),
+        ("drafting", &[], &[TOOL_GENERATE_SPEC, "propose", "abandon"]),
         ("proposed without spec", &["propose"], &[TOOL_GENERATE_SPEC, "reject", "abandon"]),
         ("proposed with spec", &["propose", "generate_spec"], &[TOOL_GENERATE_SPEC, "reject", "approve", "abandon"]),
         ("approved", &["propose", "generate_spec", "approve"], &[TOOL_GENERATE_SPEC, "start", "abandon"]),
         (
             "implementing",
             &["propose", "generate_spec", "approve", "start"],
-            &[TOOL_APPLY_OPS, TOOL_GENERATE_SPEC, "request_review", "abandon"],
+            &[TOOL_GENERATE_SPEC, "request_review", "abandon"],
         ),
         (
             "in review",
             &["propose", "generate_spec", "approve", "start", "request_review"],
             &[TOOL_GENERATE_SPEC, "changes_requested", "abandon"],
         ),
-        ("abandoned", &["abandon"], &[]),
-        (
-            "rejected back to drafting",
-            &["propose", "reject"],
-            &[TOOL_APPLY_OPS, TOOL_GENERATE_SPEC, "propose", "abandon"],
-        ),
+        ("abandoned", &["abandon"], &["abandon"]),
+        ("rejected back to drafting", &["propose", "reject"], &[TOOL_GENERATE_SPEC, "propose", "abandon"]),
     ];
     for (label, steps, extra) in cases {
         let s = session_with(Arc::new(MergedFacts)).await;
@@ -227,14 +232,14 @@ async fn test_tool_list_offers_merge_for_a_branch_layer_in_main() {
     s.take(&["propose", "generate_spec", "approve", "start", "request_review"]).await;
     assert_eq!(s.tool_names().await, expected(&[TOOL_GENERATE_SPEC, "changes_requested", "merge", "abandon"]));
     s.take(&["merge"]).await;
-    assert_eq!(s.tool_names().await, expected(&[]));
+    assert_eq!(s.tool_names().await, expected(&["abandon"]));
     s.finish().await;
 }
 
 #[tokio::test]
 async fn test_tool_list_without_active_layer_is_the_fixed_set() {
     let s = session().await;
-    assert_eq!(s.tool_names().await, expected(&[]));
+    assert_eq!(s.tool_names().await, expected(&["abandon"]));
     s.finish().await;
 }
 
@@ -573,6 +578,50 @@ async fn test_check_rules_refuses_an_unknown_or_malformed_rule_name() {
 }
 
 #[tokio::test]
+async fn test_diff_reports_the_violations_the_layer_adds() {
+    let s = connect(&app_with_area_rule()).await;
+    s.ok("create_layer", json!({ "name": "one" })).await;
+    s.ok("apply_ops", json!({"ops": [add_node_op("other", None, &[])]})).await;
+    let diff: Value = serde_json::from_str(&s.ok("diff", json!({})).await).expect("json");
+    assert_eq!(diff["new_violations"].as_array().map(Vec::len), Some(1));
+    assert_eq!(diff["new_violations"][0]["element_refs"], json!(["node:other"]));
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_create_or_select_creates_once_then_selects() {
+    let s = session().await;
+    let created = json_of(&s.ok("create_or_select", json!({ "name": LAYER })).await);
+    assert_eq!((created["name"].as_str(), created["state"].as_str()), (Some(LAYER), Some("drafting")));
+    s.ok("apply_ops", json!({"ops": [add_node_op("api", None, &[])]})).await;
+    s.ok("create_layer", json!({ "name": "other" })).await;
+
+    let selected = json_of(&s.ok("create_or_select", json!({ "name": LAYER })).await);
+    assert_eq!(selected["change_count"], 1, "selecting keeps the layer's changes");
+    let listed = json_of(&s.ok("list_layers", json!({})).await);
+    assert_eq!(listed["active_layer"], LAYER);
+    assert_eq!(listed["layers"].as_array().map(Vec::len), Some(2));
+    assert_eq!(s.error_code("create_or_select", json!({ "name": "../x" })).await, "invalid_layer_name");
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_always_listed_tools_answer_with_the_apps_refusal_in_any_state() {
+    let s = session().await;
+    assert_eq!(s.error_code("abandon", json!({})).await, "no_active_layer");
+    s.ok("create_layer", json!({ "name": LAYER })).await;
+    s.take(&["propose"]).await;
+    assert_eq!(s.error_code("apply_ops", json!({"ops": []})).await, "layer_not_editable");
+    s.take(&["abandon"]).await;
+    assert_eq!(s.error_code("abandon", json!({})).await, "invalid_transition");
+    assert_eq!(s.error_code("apply_ops", json!({"ops": []})).await, "layer_not_editable");
+    for name in ["abandon", "apply_ops", "create_or_select", "check_rules"] {
+        assert!(s.tool_names().await.iter().any(|listed| listed == name), "{name} is always listed");
+    }
+    s.finish().await;
+}
+
+#[tokio::test]
 async fn test_diagram_output_carries_violations() {
     let s = connect(&app_with_area_rule()).await;
     let diagram: Value = serde_json::from_str(&s.ok("diagram", json!({})).await).expect("json");
@@ -787,5 +836,83 @@ async fn test_resolve_annotation_records_the_author_it_names() {
         s.error_code("resolve_annotation", json!({"id": note["id"], "status": "open", "author": ""})).await,
         "invalid_value"
     );
+    s.finish().await;
+}
+
+fn add_task(id: &str, from: &str, to: &str) -> Vec<Value> {
+    vec![
+        json!({"op": "add_node", "id": id, "title": format!("do {id}")}),
+        json!({"op": "add_edge", "from": from, "to": id}),
+        json!({"op": "add_edge", "from": id, "to": to}),
+    ]
+}
+
+#[tokio::test]
+async fn test_initialize_carries_instructions() {
+    let s = session().await;
+    let instructions = s.client.peer_info().and_then(|info| info.instructions.clone()).expect("instructions");
+    assert_eq!(instructions, cel_mcp::INSTRUCTIONS);
+    assert!(instructions.contains("create_plan") && instructions.contains("create_layer"));
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_plan_flow_from_create_to_complete() {
+    let s = session().await;
+    let created = json_of(&s.ok("create_plan", json!({"name": "p", "title": "P", "description": "why"})).await);
+    assert_eq!(created["plan"]["description"], "why");
+    assert_eq!(created["progress"], json!({"done": 0, "total": 0}));
+    assert_eq!(created["hints"], json!(["every predecessor of complete is done: plan_done complete"]));
+
+    let mut ops = add_task("a", "start", "b");
+    ops.extend([
+        json!({"op": "add_node", "id": "b", "title": "do b"}),
+        json!({"op": "add_edge", "from": "b", "to": "complete"}),
+        json!({"op": "add_ref", "id": "a", "ref": {"path": "src/a.rs"}}),
+    ]);
+    let updated = json_of(&s.ok("update_plan", json!({"name": "p", "ops": ops})).await);
+    assert_eq!(updated["progress"], json!({"done": 0, "total": 2}));
+    assert_eq!(updated["ready"], json!(["a"]));
+    assert_eq!(updated["hints"], json!(["no task started: plan_start one of the ready nodes: a"]));
+
+    let listed = json_of(&s.ok("list_plans", json!({})).await);
+    assert_eq!(listed["plans"], json!([{"name": "p", "title": "P", "done": 0, "total": 2}]));
+
+    let started = json_of(&s.ok("plan_start", json!({"name": "p", "node": "a"})).await);
+    assert_eq!(started["hints"], json!(["node a has no layer: create_layer then update_plan link_layer"]));
+    let after_a = json_of(&s.ok("plan_done", json!({"name": "p", "node": "a"})).await);
+    assert_eq!(after_a["ready"], json!(["b"]));
+    s.ok("plan_start", json!({"name": "p", "node": "b"})).await;
+    s.ok("plan_done", json!({"name": "p", "node": "b"})).await;
+    let finished = json_of(&s.ok("plan_done", json!({"name": "p", "node": "complete"})).await);
+    assert_eq!(finished["progress"], json!({"done": 2, "total": 2}));
+    assert_eq!(finished["hints"], json!([]));
+    assert_eq!(json_of(&s.ok("get_plan", json!({"name": "p"})).await), finished);
+
+    s.ok("delete_plan", json!({"name": "p"})).await;
+    assert_eq!(s.error_code("get_plan", json!({"name": "p"})).await, "unknown_plan");
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_plan_refusals() {
+    let s = session().await;
+    s.ok("create_plan", json!({"name": "p", "title": "P"})).await;
+    let mut ops = add_task("a", "start", "complete");
+    ops.extend(add_task("b", "a", "complete"));
+    s.ok("update_plan", json!({"name": "p", "ops": ops})).await;
+
+    assert_eq!(s.error_code("create_plan", json!({"name": "p", "title": "P"})).await, "plan_exists");
+    assert_eq!(s.error_code("plan_start", json!({"name": "p", "node": "b"})).await, "invalid_plan");
+    assert_eq!(s.error_code("plan_done", json!({"name": "p", "node": "a"})).await, "invalid_plan");
+    assert_eq!(
+        s.error_code("update_plan", json!({"name": "p", "ops": [{"op": "add_node", "id": "c", "title": "c"}]})).await,
+        "invalid_plan"
+    );
+    assert_eq!(s.error_code("create_plan", json!({"name": "../x", "title": "P"})).await, "invalid_plan");
+    assert_eq!(s.error_code("plan_start", json!({"name": "ghost", "node": "a"})).await, "unknown_plan");
+    assert_eq!(s.error_code("delete_plan", json!({"name": "ghost"})).await, "unknown_plan");
+    let unchanged = json_of(&s.ok("get_plan", json!({"name": "p"})).await);
+    assert_eq!(unchanged["plan"]["nodes"].as_array().expect("nodes").len(), 4);
     s.finish().await;
 }

@@ -186,16 +186,17 @@ impl Bucket {
             reason,
         };
         let var = |name: &'static str| env_text(env, name);
+        let resolved = Credentials::resolve(location.credentials(), &label, env)?;
         let endpoint = match location.endpoint() {
             Some(endpoint) => Some(endpoint.clone()),
-            None => match var(ENV_ENDPOINT)? {
+            None => match var(ENV_ENDPOINT)?.or(resolved.endpoint) {
                 Some(text) => Some(Endpoint::parse(&text, location.allow_http()).map_err(invalid)?),
                 None => None,
             },
         };
         let region = match location.region() {
             Some(region) => Some(region.to_owned()),
-            None => match var(ENV_REGION)? {
+            None => match var(ENV_REGION)?.or(resolved.region) {
                 Some(region) => Some(region),
                 None => var(ENV_DEFAULT_REGION)?,
             },
@@ -204,7 +205,7 @@ impl Bucket {
             Some(region) => validate_region(&region).map_err(invalid)?,
             None => DEFAULT_REGION.to_owned(),
         };
-        let credentials = Credentials::resolve(location.credentials(), &label, env)?;
+        let credentials = resolved.credentials;
 
         let options = ClientOptions::new()
             .with_timeout(config.request_timeout)

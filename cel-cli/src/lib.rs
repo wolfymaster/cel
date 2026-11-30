@@ -15,6 +15,7 @@ pub mod filter;
 pub mod impact;
 pub mod init;
 pub mod invariants;
+pub mod layer;
 pub mod narrate;
 pub mod plan;
 pub mod prompt;
@@ -125,10 +126,28 @@ pub fn run(
         }
         Command::Check(args) => {
             let mode = if args.ci { check::CheckMode::Ci } else { check::CheckMode::Standard };
+            if !args.layers.is_empty() {
+                let selection = args.rules.clone().flatten().unwrap_or(rules::RuleSelection::All);
+                let report =
+                    check::check_layers(&repo, reporter, &args.layers, &selection, args.rules_dir.as_deref(), mode)?;
+                if args.wants_json() {
+                    print_json(out, &report)?;
+                } else {
+                    print_text(out, &report.render_text())?;
+                }
+                return Ok(if report.passes() { EXIT_OK } else { EXIT_FINDINGS });
+            }
             if let Some(selection) = &args.rules {
                 let selection = selection.clone().unwrap_or(rules::RuleSelection::All);
-                let report = check::check_rules(&repo, reporter, &selection, args.rules_dir.as_deref(), mode)?;
-                if args.json {
+                let report = check::check_rules(
+                    &repo,
+                    reporter,
+                    &selection,
+                    args.rules_dir.as_deref(),
+                    args.packs_dir.as_deref(),
+                    mode,
+                )?;
+                if args.wants_json() {
                     print_json(out, &report)?;
                 } else {
                     print_text(out, &report.render_text())?;
@@ -136,7 +155,7 @@ pub fn run(
                 return Ok(if report.passes() { EXIT_OK } else { EXIT_FINDINGS });
             }
             let report = check::check(&repo, reporter, mode)?;
-            if args.json {
+            if args.wants_json() {
                 print_json(out, &report)?;
             } else {
                 print_text(out, &report.render_text())?;
@@ -144,12 +163,14 @@ pub fn run(
             Ok(if report.passes() { EXIT_OK } else { EXIT_FINDINGS })
         }
         Command::Diff(args) => {
-            let (base, head) = match args.revisions.as_slice() {
-                [head] => (None, head.as_str()),
-                [base, head] => (Some(base.as_str()), head.as_str()),
-                _ => return Err(Error::InvalidConfig("diff takes one or two revisions".into())),
+            let report = match (&args.layer, args.revisions.as_slice()) {
+                (Some(layer), []) => diff::diff_layer(&repo, None, layer)?,
+                (Some(layer), [base]) => diff::diff_layer(&repo, Some(base), layer)?,
+                (Some(_), _) => return Err(Error::Usage("diff --layer takes at most one revision, the base".into())),
+                (None, [head]) => diff::diff_revisions(&repo, None, head, reporter)?,
+                (None, [base, head]) => diff::diff_revisions(&repo, Some(base), head, reporter)?,
+                (None, _) => return Err(Error::Usage("diff takes one or two revisions".into())),
             };
-            let report = diff::diff_revisions(&repo, base, head, reporter)?;
             match args.format() {
                 DiffFormat::Text => print_text(out, &report.render_text())?,
                 DiffFormat::Json => print_json(out, &report)?,
@@ -193,6 +214,19 @@ pub fn run(
             let runner = command_runner(&repo, &args.agent)?;
             print_curation(out, &curate::curate(&repo, &options, &runner, reporter)?, args.json)
         }
+        Command::Invariants { command: InvariantsCommand::Export } => {
+            print_json(out, &invariants::export(&curate::load_project(&repo)?.model))?;
+            Ok(EXIT_OK)
+        }
+        Command::Invariants { command: InvariantsCommand::Import(args) }
+            if args.file.extension() == Some("json".as_ref()) =>
+        {
+            let report = invariants::import_set(&args.file, args.replace, args.dry_run, &repo)?;
+            print_curation(out, &report, args.json)
+        }
+        Command::Invariants { command: InvariantsCommand::Import(args) } if args.replace => {
+            Err(Error::Usage("--replace needs a .json file written by `cel invariants export`".into()))
+        }
         Command::Invariants { command: InvariantsCommand::Import(args) } => {
             let runner = command_runner(&repo, &args.agent)?;
             let config = curation::CurateConfig::default();
@@ -204,6 +238,7 @@ pub fn run(
             serve::serve(&config, reporter)?;
             Ok(EXIT_OK)
         }
+        Command::Layer { command } => layer::run(&repo, command, out, reporter),
         Command::Backend { .. } => Err(Error::InvalidConfig("backend is answered before the store is opened".into())),
         Command::Pull(args) => remote::pull(&repo, &owner, args.theirs, out),
         Command::Push => remote::push(&repo, &owner, out),

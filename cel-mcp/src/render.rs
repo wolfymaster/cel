@@ -4,9 +4,10 @@
 
 use cel_app::{
     Anchor, Annotation, ChangeStatus, DescriptionView, Diagram, DiagramEdge, DiagramNode, ImpactOutcome, LayerInfo,
-    NarrationView, RuleReport, SearchField, SearchHit,
+    NarrationView, PlanSummary, RuleReport, SearchField, SearchHit,
 };
-use cel_core::{Change, ChangeKind, Diff, Element};
+use cel_core::{Change, ChangeKind, Diff, Element, Plan};
+use cel_rules::Violation;
 use serde_json::{Value, json};
 
 use crate::error::ToolError;
@@ -152,9 +153,10 @@ pub fn impact_json(outcome: &ImpactOutcome) -> Result<Value, ToolError> {
     Ok(report)
 }
 
-pub fn diff_json(layer: &LayerInfo, diff: &Diff) -> Value {
+/// `new_violations` are the violations the layer introduces over the base, as in `check_rules`.
+pub fn diff_json(layer: &LayerInfo, diff: &Diff, new_violations: &[Violation]) -> Value {
     let changes: Vec<Value> = diff.iter().map(|(reference, change)| change_json(reference, change)).collect();
-    json!({ "layer": layer_json(layer), "changes": changes })
+    json!({ "layer": layer_json(layer), "changes": changes, "new_violations": new_violations })
 }
 
 fn diagram_node_json(entry: &DiagramNode) -> Value {
@@ -213,4 +215,21 @@ pub fn hits_json(hits: &[SearchHit]) -> Value {
 /// `new_violations` is present only for a view with layers: against the base alone nothing is new.
 pub fn rule_report_json(report: &RuleReport) -> Value {
     json!(report)
+}
+
+/// `{plans: [{name, title, done, total}]}`.
+pub fn plan_summary_json(plans: &[PlanSummary]) -> Value {
+    let plans: Vec<Value> = plans
+        .iter()
+        .map(|plan| json!({ "name": plan.name, "title": plan.title, "done": plan.done, "total": plan.total }))
+        .collect();
+    json!({ "plans": plans })
+}
+
+/// `{plan, ready: [node id], progress: {done, total}, hints: [text]}`: the plan, what an agent may
+/// start next, and suggested next steps.
+pub fn plan_view_json(plan: &Plan, hints: &[String]) -> Value {
+    let (done, total) = plan.progress();
+    let ready: Vec<&str> = plan.ready().iter().map(|node| node.id.as_str()).collect();
+    json!({ "plan": plan, "ready": ready, "progress": { "done": done, "total": total }, "hints": hints })
 }

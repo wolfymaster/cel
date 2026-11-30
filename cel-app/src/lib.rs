@@ -20,6 +20,7 @@ mod fsutil;
 mod impact;
 mod namespace;
 mod narration;
+mod plans;
 mod repo;
 mod search;
 mod source;
@@ -30,7 +31,7 @@ mod system;
 mod watcher;
 mod worktree;
 
-pub use app::{App, Applied, LayerInfo, RuleReport};
+pub use app::{App, Applied, LayerInfo, PlanSummary, RuleReport};
 pub use cel_extract::CancelFlag;
 pub use config::{
     AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, ObjectStoreConfig, RepoConfig,
@@ -53,21 +54,23 @@ pub use narration::{
     Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, AnnotationView, Description,
     DescriptionView, MergeNote, Narration, NarrationField, NarrationView, NewAnnotation,
 };
+pub use plans::PlanStore;
 pub use repo::{Branch, BranchListing, CelRef, CelRefKind, GitRepo, TreeEntry, TreeHash, TreeListing};
 pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};
 pub use store::{
     BackendId, BranchName, Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject, BucketReplace, BucketStore,
     CelFiles, ChoiceFile, ConfigOrigin, ConfigText, ConflictChange, ConflictTarget, ContentId, CredentialSource,
-    Deletion, Describes, DivergedReason, ETag, ElementConflict, EnvLookup, Expected, FastForward, Fetched,
-    FileLayerStore, Freshness, GitLayerStore, GitModelStore, InMemoryLayerStore, InRepoStore, LayerBranch,
-    LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, LayerVerdict, Lineage, LocalDirStore, LockId,
-    LockInfo, LockMode, LockOperation, LockRequest, LockVersion, ModelAt, ModelStore, Pause, ProjectIdentity, Pruned,
-    PullOutcome, PullReport, Pulled, PushOutcome, PushReceipt, PushReport, RecordNote, RecordStanding, RecordsAdvance,
-    RecordsReceipt, RemoteState, ResolvedStore, Revision, S3Location, Serial, Services, StateMeta, Status,
-    StoreContext, StoreEnv, StoreFactory, StoreRegistry, StoreSpec, StoredModel, SyncState, Syncer, ThreadPause,
-    Unmergeable, WorkingState, WriteRequest, check_cel_files, display_location, freshness, layer_branches,
-    load_store_choice, resolve_store, set_store_choice, validate_layer_name,
+    DEFAULT_ABANDONED_LAYER_TTL, Deletion, Describes, DivergedReason, ETag, ElementConflict, EnvLookup, Expected,
+    FastForward, Fetched, FileLayerStore, Freshness, GcLayer, GitLayerStore, GitModelStore, InMemoryLayerStore,
+    InRepoStore, LayerBranch, LayerGcConfig, LayerGcReport, LayerListing, LayerOrigin, LayerRecord, LayerSeed,
+    LayerStore, LayerVerdict, Lineage, LocalDirStore, LockId, LockInfo, LockMode, LockOperation, LockRequest,
+    LockVersion, ModelAt, ModelStore, Pause, ProjectIdentity, Pruned, PullOutcome, PullReport, Pulled, PushOutcome,
+    PushReceipt, PushReport, RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt, RemoteState, ResolvedStore,
+    Revision, S3Location, Serial, Services, StateMeta, Status, StoreContext, StoreEnv, StoreFactory, StoreRegistry,
+    StoreSpec, StoredModel, SyncState, Syncer, ThreadPause, Unmergeable, WorkingState, WriteRequest, check_cel_files,
+    display_location, freshness, layer_branches, load_store_choice, resolve_store, set_store_choice,
+    validate_layer_name,
 };
 pub use summary::{CommitPair, MAX_CHANGE_SUMMARY_CHARS, MAX_SUMMARISED_CHANGES};
 pub use system::{LiveApp, OsEntropy, StoreWiring, SystemClock, live_app, live_repo_app};

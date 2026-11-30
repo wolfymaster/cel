@@ -69,7 +69,9 @@ impl Server {
     fn handshake(&mut self) {
         self.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}));
-        assert_eq!(self.frame()["id"], 1);
+        let reply = self.frame();
+        assert_eq!(reply["id"], 1);
+        assert_eq!(reply["result"]["instructions"], cel_mcp::INSTRUCTIONS);
         self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     }
 }
@@ -83,7 +85,7 @@ fn test_stdio_stdout_carries_only_mcp_frames() {
     let reply = server.frame();
     assert_eq!(reply["jsonrpc"], "2.0");
     assert_eq!(reply["id"], 2);
-    assert_eq!(reply["result"]["tools"].as_array().expect("tools").len(), 14);
+    assert_eq!(reply["result"]["tools"].as_array().expect("tools").len(), 24);
     drop(server.child.stdin.take());
     assert!(server.exit_status().success(), "EOF is a clean exit");
 }

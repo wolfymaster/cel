@@ -17,12 +17,17 @@ const RESERVED_BUCKET_PREFIX: &str = "xn--";
 const RESERVED_BUCKET_SUFFIX: &str = "-s3alias";
 const MAX_PREFIX_BYTES: usize = 512;
 const MAX_REGION_LEN: usize = 64;
+const MAX_PROFILE_LEN: usize = 64;
 
 /// Where the credentials come from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CredentialSource {
-    /// The process environment: access keys, a container credentials URI or a web identity token.
+    /// The process environment, then the shared-config profile named by `AWS_PROFILE` (or `default`).
+    Auto,
+    /// Only the process environment: access keys, a container credentials URI or a web identity token.
     Env,
+    /// Only this profile of the AWS shared-config files.
+    Profile(String),
     /// The EC2 instance metadata service.
     Instance,
 }
@@ -145,8 +150,8 @@ impl S3Location {
         self.allow_http
     }
 
-    pub fn credentials(&self) -> CredentialSource {
-        self.credentials
+    pub fn credentials(&self) -> &CredentialSource {
+        &self.credentials
     }
 
     /// `s3://bucket/prefix`: what errors and logs call the store. Holds no secret by construction.
@@ -186,9 +191,11 @@ impl FromStr for S3Location {
             region: None,
             path_style: false,
             allow_http: false,
-            credentials: CredentialSource::Env,
+            credentials: CredentialSource::Auto,
         };
         let mut endpoint_text = None;
+        let mut profile = None;
+        let mut explicit_source = None;
         let mut seen = Vec::new();
         for pair in query.into_iter().flat_map(|query| query.split('&')) {
             let (key, value) = pair.split_once('=').ok_or_else(|| invalid("a query item must be key=value"))?;
@@ -201,20 +208,27 @@ impl FromStr for S3Location {
                 "region" => parsed.region = Some(validate_region(value).map_err(invalid)?),
                 "path_style" => parsed.path_style = parse_bool(value).map_err(invalid)?,
                 "allow_http" => parsed.allow_http = parse_bool(value).map_err(invalid)?,
+                "profile" => profile = Some(validate_profile(value).map_err(invalid)?),
                 "credentials" => {
-                    parsed.credentials = match value {
+                    explicit_source = Some(match value {
                         "env" => CredentialSource::Env,
                         "instance" => CredentialSource::Instance,
                         _ => return Err(invalid("credentials must be env or instance")),
-                    }
+                    })
                 }
                 _ => {
                     return Err(invalid(
-                        "unknown query key: expected endpoint, region, path_style, allow_http or credentials",
+                        "unknown query key: expected endpoint, region, path_style, allow_http, profile or credentials",
                     ));
                 }
             }
         }
+        parsed.credentials = match (profile, explicit_source) {
+            (Some(_), Some(_)) => return Err(invalid("profile cannot be combined with credentials")),
+            (Some(name), None) => CredentialSource::Profile(name),
+            (None, Some(source)) => source,
+            (None, None) => CredentialSource::Auto,
+        };
         if let Some(text) = endpoint_text {
             parsed.endpoint = Some(Endpoint::parse(text, parsed.allow_http).map_err(invalid)?);
         }
@@ -238,6 +252,14 @@ pub(super) fn validate_region(value: &str) -> Result<String, &'static str> {
         && value.len() <= MAX_REGION_LEN
         && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if valid { Ok(value.to_owned()) } else { Err("the region must be 1 to 64 of a-z, 0-9 and '-'") }
+}
+
+/// A name that can sit in `[profile <name>]` of the shared-config files.
+pub(super) fn validate_profile(value: &str) -> Result<String, &'static str> {
+    let valid = !value.is_empty()
+        && value.len() <= MAX_PROFILE_LEN
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if valid { Ok(value.to_owned()) } else { Err("the profile must be 1 to 64 of A-Za-z0-9._-") }
 }
 
 fn validate_bucket(bucket: &str) -> Result<(), &'static str> {
@@ -309,7 +331,7 @@ mod tests {
                 (bucket, prefix, label),
                 "{input}"
             );
-            assert_eq!(location.credentials(), CredentialSource::Env);
+            assert_eq!(location.credentials(), &CredentialSource::Auto);
         }
     }
 
@@ -322,7 +344,7 @@ mod tests {
         assert_eq!(location.endpoint().unwrap().url(None), "http://127.0.0.1:9000");
         assert!(location.allow_http() && location.path_style());
         assert_eq!(location.region(), Some("auto"));
-        assert_eq!(location.credentials(), CredentialSource::Instance);
+        assert_eq!(location.credentials(), &CredentialSource::Instance);
         let https: S3Location = "s3://bkt?endpoint=https://s3.example.com/".parse().unwrap();
         assert_eq!(https.endpoint().unwrap().url(Some("bkt")), "https://bkt.s3.example.com");
         assert!(!https.allow_http() && !https.path_style());
@@ -363,6 +385,13 @@ mod tests {
             ("s3://bucket?path_style=yes", "true or false"),
             ("s3://bucket?allow_http=1", "true or false"),
             ("s3://bucket?credentials=file", "env or instance"),
+            ("s3://bucket?credentials=profile", "env or instance"),
+            ("s3://bucket?profile=", "profile must be"),
+            ("s3://bucket?profile=a%20b", "profile must be"),
+            ("s3://bucket?profile=a]b", "profile must be"),
+            ("s3://bucket?profile=a&profile=b", "twice"),
+            ("s3://bucket?profile=a&credentials=env", "cannot be combined"),
+            ("s3://bucket?credentials=instance&profile=a", "cannot be combined"),
             ("s3://bucket?endpoint=ftp://host", "https:// or http://"),
             ("s3://bucket?endpoint=http://example.com", "loopback"),
             ("s3://bucket?endpoint=http://example.com&allow_http=true", "loopback"),
@@ -392,10 +421,24 @@ mod tests {
     }
 
     #[test]
+    fn test_spec_credential_source_per_query() {
+        let table = [
+            ("s3://bkt", CredentialSource::Auto),
+            ("s3://bkt?credentials=env", CredentialSource::Env),
+            ("s3://bkt?credentials=instance", CredentialSource::Instance),
+            ("s3://bkt?profile=ci-1.x_y", CredentialSource::Profile("ci-1.x_y".into())),
+        ];
+        for (input, want) in table {
+            assert_eq!(input.parse::<S3Location>().unwrap().credentials(), &want, "{input}");
+        }
+    }
+
+    #[test]
     fn test_spec_errors_never_echo_the_query_or_userinfo() {
         let secret_queries = [
             "s3://bucket?endpoint=https://user:hunter2@example.com",
             "s3://bucket?region=hunter2_",
+            "s3://bucket?profile=hunter2!",
             "s3://bucket?bogus=hunter2",
             "s3://hunter2@bucket",
             "s3://hunter2:pw@bucket/p?x=1",

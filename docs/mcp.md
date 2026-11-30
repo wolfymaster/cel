@@ -73,16 +73,17 @@ stdio for a private sandbox.
 
 ## Sessions and the active layer
 
-Each session has an **active layer**, set by `create_layer` or `select_layer`. Tools that act on
+Each session has an **active layer**, set by `create_layer`, `create_or_select` or `select_layer`. Tools that act on
 "the layer" use it; the narration tools and `diff` also take an explicit `layer`.
 
 The tool list follows the active layer's lifecycle state:
 
-- with no active layer, only the fixed tools are listed;
-- `apply_ops` is listed while the active layer accepts edits (a layer drafted through MCP, in
-  `drafting` or `implementing`);
+- these are always listed, whatever the state: every reading and narration tool, `create_layer`,
+  `create_or_select`, `select_layer`, `apply_ops`, `check_rules` and `abandon`. Called where they
+  do not apply (`apply_ops` on a layer that takes no edits, `abandon` on a merged layer, any of them
+  with no active layer), they return the app's refusal rather than "unknown tool";
 - `generate_spec` is listed until the layer is `merged` or `abandoned`;
-- one tool per lifecycle step the layer can take next (`propose`, `approve`, ...).
+- one tool per other lifecycle step the layer can take next (`propose`, `approve`, ...).
 
 Whenever that list changes, for this session's own call or because another session or the
 repository moved the layer, the server sends `notifications/tools/list_changed`. Lifecycle steps
@@ -124,6 +125,9 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 | `unknown_revision` | `impact` was given a revision that names no commit |
 | `no_default_branch` | `impact` was given no `base` and the repository has no default branch to use |
 | `no_repository` | `impact` or `describe_code_change` on a server that has no git repository |
+| `unknown_plan` | no plan has that name |
+| `plan_exists` | `create_plan` with a name already in use |
+| `invalid_plan` | a plan name, text or id is invalid, or an edit was refused (a status guard such as starting a node whose predecessor is not done, a cycle, a task not on a path from `start` to `complete`, a size limit) |
 | `stale_version` | another write to the layer won a race; retry |
 | `model_conflict` | the model store refused the write (it moved, is locked or has unresolved conflicts) |
 | `unknown_annotation` | no annotation with that id on the layer |
@@ -135,7 +139,7 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 
 In repo mode (`cel serve`, `cel-server --repo` or `--project`) every branch whose model differs from
 the default branch is a layer whose truth is the branch. These layers are read-only through MCP:
-`apply_ops` is never listed for them and is refused with `layer_not_editable`. Edit them by
+`apply_ops` is refused with `layer_not_editable`. Edit them by
 changing `.cel/` on the branch (or in its worktree) and committing. Everything else works on them:
 reading (`diagram`, `search`, `diff`, `check_rules`), `generate_spec`, the lifecycle steps (with
 `merge` guarded by "the branch is merged into the default branch") and all narration tools.
@@ -157,8 +161,9 @@ base in the order given; later layers win element values.
 | --- | --- | --- |
 | `list_layers` | none | `{active_layer, layers: [summary]}` |
 | `create_layer` | `name` | the new layer's summary; it becomes the active layer, in `drafting` |
+| `create_or_select` | `name` | the layer's summary; it becomes the active layer. The layer is created in `drafting` when no layer has the name, and selected as it is otherwise |
 | `select_layer` | `name` | the layer's summary; it becomes the active layer |
-| `apply_ops` | `ops` | `{layer: summary, touched: ["node:<id>", ...]}`; the ops apply to the active layer all or nothing |
+| `apply_ops` | `ops` | `{layer: summary, touched: ["node:<id>", ...]}`; the ops apply to the active layer all or nothing. Refused with `layer_not_editable` when the layer takes no edits |
 | `generate_spec` | none | the Markdown implementation spec of the active layer's changes; stored on the layer, so `approve` can pass |
 | `propose`, `approve`, `reject`, `start`, `request_review`, `merge`, `changes_requested`, `abandon` | none | `{layer: summary, valid_events: [...]}` after taking that step on the active layer |
 
@@ -187,8 +192,8 @@ prints the JSON Schema. `new_id` gives a fresh id when the element has no natura
 | --- | --- | --- |
 | `diagram` | `focus?` (a node id; omit for the top level), `layers?` | one level of the composed model: `{focus, nodes, edges, conflicts, issues, rule_problems}` |
 | `search` | `query`, `layers?` | `{hits: [{id, name, kind, parent_id, matched}]}`, matching ids, names, kinds and tags |
-| `diff` | `layer?` (default: the active layer) | `{layer: summary, changes: [{ref, kind, after}]}`, `kind` being `added`, `modified` or `removed` |
-| `check_rules` | `layers?`, `rules?` (names; empty runs all) | `{violations}`, plus `new_violations` (the ones the base does not have) when layers are given |
+| `diff` | `layer?` (default: the active layer) | `{layer: summary, changes: [{ref, kind, after}], new_violations: [violation]}`, `kind` being `added`, `modified` or `removed`; `new_violations` are the violations the layer adds over the base (empty when the base has no rules) |
+| `check_rules` | `layers?`, `rules?` (names; empty runs all) | `{violations: [violation]}`, plus `new_violations: [violation]` when `layers` is not empty |
 | `impact` | `base?` (a git revision; default: the repository's default branch), `head?` (default: `HEAD`), `layers?` | what `cel impact --json` prints: `{base, head, nodes: [{node, name, files}], unmapped}`, plus `warnings` when some code could not be read. Files carry their changed `hunks`, their `symbols` with the lines they span and the lines `edited`, and `home: true` when no node names the file and it is listed under the nearest ones. The change is judged against the diagram with `layers` merged in. Also carries `base_commit` and `head_commit`, and, when nodes were touched, a `next_step` asking the agent to describe them with `describe_code_change`. Needs a server over a git repository |
 | `describe_code_change` | `base?`, `head?` (as for `impact`; the `base_commit` and `head_commit` it returned are safest), `summaries: [{node, summary}]` | `{base_commit, head_commit, described}`. Stores a plain-language summary (one line, at most 280 characters) of what the change does to each node, drafted by the agent from the impact. Summaries are kept by commit pair, so they show on the live page for the same change however its revisions are named, and stop showing once `HEAD` moves. A node described again is replaced; a blank or too long summary refuses the whole call with `invalid_value`. Needs a server over a git repository |
 | `new_id` | none | `{id}` |
@@ -197,7 +202,10 @@ In `diagram`, each node entry is `{node, status, layers, area, child_count, chan
 conflicted, violations, violation_below}` and each edge entry `{edge, from, to, status, layers,
 conflicted, violations}`, `status` being `unchanged`, `added`, `modified` or `removed`.
 `conflicts` lists the elements more than one of the composed layers touches (`node:<id>`,
-`edge:<id>`, `machine:<id>`). A violation is `{rule, severity, invariant_id, element_refs,
+`edge:<id>`, `machine:<id>`). In `check_rules`, `violations` are all the violations of the model the
+layers are merged into (the base's own included), and `new_violations` only those the layers add:
+a violation the base already has is never in it. `diff` reports `new_violations` for its one layer
+in the same sense. A violation is `{rule, severity, invariant_id, element_refs,
 message}`. Rules always come from the base.
 
 ### Narration
@@ -229,6 +237,53 @@ branch layers included. Each takes an optional `layer` (default: the active laye
 
 The `cel describe`, `cel annotate`, `cel annotations` and `cel annotation` commands are clients of
 these tools on a running server (`--server URL`, default `http://127.0.0.1:7878/mcp`).
+
+### Plans
+
+A plan is an ephemeral workflow graph an agent keeps while it works: a `start` node, a
+`complete` node and task nodes between them, joined by edges (`from` must be done before `to`).
+Plans are not tied to a layer, so these tools are always listed. A node has `id`, `kind`
+(`start`, `task`, `complete`), `title`, `status` (`proposed`, `in_progress`, `done`, `blocked`),
+`notes`, `refs` (`{path, symbol?, note?}`) and an optional `layer_link` (`{layer, node}`).
+
+Every tool but `list_plans` and `delete_plan` returns `{plan, ready, progress, hints}`: the plan as
+`{name, title, description, nodes, edges}`, `ready` the ids of the frontier (nodes that are
+`proposed` with every predecessor `done`, so they can be started now), and `progress` as
+`{done, total}` counting task nodes, and `hints` a list of short suggested next steps (empty
+when there are none). Hints say, for example, that a started node has no layer yet (create one,
+then `link_layer`), that no task is started and which ones are ready, or that every predecessor
+of `complete` is done and `plan_done complete` is next.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `list_plans` | none | `{plans: [{name, title, done, total}]}`, ordered by name |
+| `create_plan` | `name`, `title`, `description?` | a new plan holding only `start` and `complete` |
+| `get_plan` | `name` | the plan with `ready` and `progress` |
+| `update_plan` | `name`, `ops` | the updated plan; the batch is atomic, all ops apply or none |
+| `plan_start` | `name`, `node` | the plan after setting the node `in_progress` |
+| `plan_done` | `name`, `node` | the plan after setting the node `done` |
+| `delete_plan` | `name` | `{deleted: name}` |
+
+- `update_plan` ops are `add_node` (`id`, `title`, `notes?`; a `task`, `proposed`), `update_node`
+  (`id`, `title?`, `notes?`), `remove_node` (`id`; only a `proposed` or `blocked` task),
+  `add_edge` / `remove_edge` (`from`, `to`), `set_status` (`id`, `status`), `add_ref` (`id`,
+  `ref`), `link_layer` (`id`, `link`: `{layer, node}` or `null`) and `set_description`
+  (`description`). Adding a task needs `add_node` plus the `add_edge` ops that connect it into a
+  path from `start` to `complete`, in the same batch; the result is validated as a whole.
+- `plan_start` and `plan_done` are `set_status` shortcuts for the common case. A task starts only
+  when every predecessor is `done` and is `done` only after it was started; `complete` is marked
+  `done` once every predecessor is. A violation is refused with `invalid_plan` and changes nothing.
+- Node ids are 1 to 64 characters of `a-z`, `0-9` and `-`; `start` and `complete` are reserved.
+- A `layer_link` to a layer or node that does not exist is accepted: plans are drafts.
+
+## Working with plans and layers
+
+The server tells every client, when it connects, how to work: for anything beyond a small fix,
+start with a plan, then open a layer and draw what you are building on it. The plan shows what
+you intend to do and how far you are; the layer shows the architecture taking shape. Link each
+plan step to the layer node it builds, mark steps started and done as you go, keep their notes
+up to date, and check the rules before you finish. Anyone watching the live page sees the plan
+and the layer move together. Plan replies include `hints` that point at the next sensible step.
 
 ## Trying it with curl
 

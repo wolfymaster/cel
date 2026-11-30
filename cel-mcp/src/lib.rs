@@ -7,6 +7,7 @@
 //! a tool's schema are protocol errors (`invalid_params`).
 
 mod error;
+mod hints;
 mod render;
 mod tools;
 mod wire;
@@ -182,6 +183,14 @@ async fn watch<C, E>(
     }
 }
 
+/// Sent in the `initialize` reply so every client starts with the plan-then-layer habit.
+pub const INSTRUCTIONS: &str = "\
+For non-trivial work, show your work live. First create_plan, then add task nodes, edges and refs \
+with update_plan. Then create_layer and model what you build with apply_ops, and tie each plan node \
+to its layer node with update_plan link_layer. Mark progress as you go with plan_start and plan_done, \
+keep node notes current, and run check_rules before you finish. Plan replies carry a `hints` list \
+of suggested next steps.";
+
 fn text_result(text: String, is_error: bool) -> CallToolResponse {
     let content = vec![ContentBlock::text(text)];
     let result = if is_error { CallToolResult::error(content) } else { CallToolResult::success(content) };
@@ -195,6 +204,7 @@ where
 {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_tool_list_changed().build())
+            .with_instructions(INSTRUCTIONS)
     }
 
     async fn list_tools(

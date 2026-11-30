@@ -1,12 +1,12 @@
 //! Architecture rules in the command line: which rules to run, where extra rule files come from,
 //! and how violations read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::str::FromStr;
 
-use cel_core::{Conventions, RuleDef, RuleName, RuleSeverity};
+use cel_core::{Conventions, PackDef, PackPin, RuleDef, RuleName, RuleSeverity};
 use cel_rules::{EngineRegistry, RuleSet, Violation};
 
 use crate::error::Error;
@@ -52,6 +52,53 @@ pub fn load_rule_dir(dir: &Path) -> Result<BTreeMap<RuleName, RuleDef>, Error> {
             return Err(cel_core::Error::RuleNameMismatch { path: shown, name: rule.name().clone() }.into());
         }
         rules.insert(stem, rule);
+    }
+    Ok(rules)
+}
+
+/// The directory under the repository top level that holds rule packs unless `--packs-dir` says
+/// otherwise. Outside `.cel/`, whose loader rejects folders it does not know.
+pub const DEFAULT_PACKS_DIR: &str = "rule-packs";
+const PACK_FILE: &str = "pack.json";
+const PACK_RULES_DIR: &str = "rules";
+
+/// The rules of every pack in `pins`, found at `<packs_dir>/<name>/`. Each pack must be there at
+/// exactly the pinned version and ship exactly the rules its `pack.json` lists; anything else is
+/// an error naming the pack, never a silent fallback to another version. A rule name that two
+/// packs share is a `DuplicateRule` error.
+pub fn resolve_packs(pins: &[PackPin], packs_dir: &Path) -> Result<BTreeMap<RuleName, RuleDef>, Error> {
+    let mut rules = BTreeMap::new();
+    for pin in pins {
+        let dir = packs_dir.join(pin.name.as_str());
+        let manifest = dir.join(PACK_FILE);
+        let text = match fs::read_to_string(&manifest) {
+            Ok(text) => text,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::PackMissing { name: pin.name.clone(), version: pin.version, dir });
+            }
+            Err(source) => return Err(Error::Io { path: manifest, source }),
+        };
+        let pack = PackDef::from_json(&manifest.display().to_string(), &text)?;
+        if pack.name() != &pin.name {
+            return Err(Error::PackNameMismatch { name: pin.name.clone(), found: pack.name().clone(), dir });
+        }
+        if pack.version() != pin.version {
+            return Err(Error::PackVersionMismatch {
+                name: pin.name.clone(),
+                pinned: pin.version,
+                found: pack.version(),
+                dir,
+            });
+        }
+        let shipped = load_rule_dir(&dir.join(PACK_RULES_DIR))?;
+        let listed: BTreeSet<&RuleName> = pack.rules().iter().collect();
+        if let Some(missing) = pack.rules().iter().find(|rule| !shipped.contains_key(*rule)) {
+            return Err(Error::PackRuleMissing { pack: pin.name.clone(), rule: missing.clone(), dir });
+        }
+        if let Some(extra) = shipped.keys().find(|rule| !listed.contains(rule)) {
+            return Err(Error::PackRuleUnlisted { pack: pin.name.clone(), rule: extra.clone() });
+        }
+        rules = overlay(rules, shipped)?;
     }
     Ok(rules)
 }

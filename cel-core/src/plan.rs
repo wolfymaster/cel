@@ -1,0 +1,856 @@
+//! Plans: ephemeral, agent-authored workflow graphs.
+//!
+//! A plan is a planning canvas, not system state: a DAG of steps that runs from a fixed `start` node
+//! to a fixed `complete` node. Every edit goes through [`Plan::apply`], which takes a batch of
+//! [`PlanOp`]s and either returns the new, fully validated plan or refuses the whole batch.
+//!
+//! Adding a task takes a batch, because a task is only valid once it lies on a path from `start`
+//! to `complete`: `add_node` followed by two `add_edge` ops (and a `remove_edge` of the edge it
+//! splits) is one batch.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::schema::Id;
+
+/// Longest plan name, in bytes.
+pub const MAX_PLAN_NAME_LEN: usize = 100;
+/// Longest node id, in bytes.
+pub const MAX_PLAN_NODE_ID_LEN: usize = 64;
+/// Most nodes a plan holds, `start` and `complete` included.
+pub const MAX_PLAN_NODES: usize = 200;
+/// Most edges a plan holds.
+pub const MAX_PLAN_EDGES: usize = 1000;
+/// Most file references on one node.
+pub const MAX_REFS_PER_NODE: usize = 32;
+/// Longest title, in characters (plan and node titles).
+pub const MAX_TITLE_CHARS: usize = 200;
+/// Longest notes or description text, in characters.
+pub const MAX_TEXT_CHARS: usize = 8000;
+/// Longest reference path, symbol or note, in characters.
+pub const MAX_REF_CHARS: usize = 500;
+
+/// Id of the node every plan starts from.
+pub const START_ID: &str = "start";
+/// Id of the node every plan ends at.
+pub const COMPLETE_ID: &str = "complete";
+
+/// Checks a plan name: 1 to 100 characters of `[A-Za-z0-9._-]`, starting with a letter or digit,
+/// without `..`. Stricter than a layer name (no `/`) because plans are stored one file per name.
+pub fn validate_plan_name(name: &str) -> Result<(), PlanError> {
+    let invalid = |reason: &'static str| Err(PlanError::InvalidName { name: name.to_owned(), reason });
+    if name.is_empty() || name.len() > MAX_PLAN_NAME_LEN {
+        return invalid("must be 1 to 100 characters");
+    }
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+        return invalid("only letters, digits, '.', '_' and '-' are allowed");
+    }
+    if !name.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return invalid("must start with a letter or digit");
+    }
+    if name.contains("..") || name.ends_with('.') {
+        return invalid("must not contain '..' or end with '.'");
+    }
+    Ok(())
+}
+
+/// The id of a plan node: a slug of 1 to 64 characters of `[a-z0-9-]`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PlanNodeId(String);
+
+impl PlanNodeId {
+    /// Fails with `InvalidNodeId` unless `raw` is a slug.
+    pub fn new(raw: impl Into<String>) -> Result<Self, PlanError> {
+        let raw = raw.into();
+        let valid = !raw.is_empty()
+            && raw.len() <= MAX_PLAN_NODE_ID_LEN
+            && raw.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if valid { Ok(Self(raw)) } else { Err(PlanError::InvalidNodeId(raw)) }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn fixed(raw: &str) -> Self {
+        Self(raw.to_owned())
+    }
+}
+
+impl TryFrom<String> for PlanNodeId {
+    type Error = PlanError;
+
+    fn try_from(raw: String) -> Result<Self, PlanError> {
+        Self::new(raw)
+    }
+}
+
+impl From<PlanNodeId> for String {
+    fn from(id: PlanNodeId) -> Self {
+        id.0
+    }
+}
+
+impl fmt::Display for PlanNodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl JsonSchema for PlanNodeId {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("PlanNodeId")
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({ "type": "string", "pattern": "^[a-z0-9-]{1,64}$", "maxLength": MAX_PLAN_NODE_ID_LEN })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanNodeKind {
+    Start,
+    Task,
+    Complete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    Proposed,
+    InProgress,
+    Done,
+    Blocked,
+}
+
+impl fmt::Display for PlanStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Proposed => "proposed",
+            Self::InProgress => "in_progress",
+            Self::Done => "done",
+            Self::Blocked => "blocked",
+        })
+    }
+}
+
+/// A pointer at a file, optionally a symbol in it, that a step touches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanRef {
+    /// Repository-relative path: not absolute, no `..` segment.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Ties a plan node to a node on a layer. The layer name is checked by the app (it owns layer
+/// names); the plan only stores it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LayerLink {
+    pub layer: String,
+    pub node: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanNode {
+    pub id: PlanNodeId,
+    pub kind: PlanNodeKind,
+    pub title: String,
+    pub status: PlanStatus,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub refs: Vec<PlanRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_link: Option<LayerLink>,
+}
+
+/// `from` must finish before `to` can start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanEdge {
+    pub from: PlanNodeId,
+    pub to: PlanNodeId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Plan {
+    pub name: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// In insertion order, `start` first.
+    pub nodes: Vec<PlanNode>,
+    /// In insertion order.
+    pub edges: Vec<PlanEdge>,
+}
+
+/// One edit of a plan. A batch of these goes through [`Plan::apply`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PlanOp {
+    /// Adds a `task` node in status `proposed`. The batch must also connect it with `add_edge`.
+    AddNode {
+        id: PlanNodeId,
+        title: String,
+        #[serde(default)]
+        notes: String,
+    },
+    /// Changes the title and/or notes of any node; omitted fields stay.
+    UpdateNode {
+        id: PlanNodeId,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        notes: Option<String>,
+    },
+    /// Removes a `task` that is `proposed` or `blocked`, with its edges; the batch must reconnect
+    /// whatever it leaves dangling.
+    RemoveNode {
+        id: PlanNodeId,
+    },
+    AddEdge {
+        from: PlanNodeId,
+        to: PlanNodeId,
+    },
+    RemoveEdge {
+        from: PlanNodeId,
+        to: PlanNodeId,
+    },
+    /// Moves a node along the status guards documented on [`Plan::apply`].
+    SetStatus {
+        id: PlanNodeId,
+        status: PlanStatus,
+    },
+    AddRef {
+        id: PlanNodeId,
+        #[serde(rename = "ref")]
+        reference: PlanRef,
+    },
+    /// Links the node to a layer node, or unlinks it with `null`.
+    LinkLayer {
+        id: PlanNodeId,
+        link: Option<LayerLink>,
+    },
+    SetDescription {
+        description: String,
+    },
+}
+
+/// Every way a plan or an edit of it is refused.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum PlanError {
+    #[error("invalid plan name {name:?}: {reason}")]
+    InvalidName { name: String, reason: &'static str },
+    #[error("invalid plan node id {0:?}: expected 1 to 64 characters of [a-z0-9-]")]
+    InvalidNodeId(String),
+    #[error("{field} is invalid: {reason}")]
+    InvalidText { field: &'static str, reason: &'static str },
+    #[error("{field} is longer than {limit} characters")]
+    TextTooLong { field: &'static str, limit: usize },
+    #[error("invalid reference path {path:?}: {reason}")]
+    InvalidRefPath { path: String, reason: &'static str },
+    #[error("a plan holds at most {limit} {what}")]
+    TooMany { what: &'static str, limit: usize },
+    #[error("unknown plan node {0}")]
+    UnknownNode(PlanNodeId),
+    #[error("plan node {0} already exists")]
+    DuplicateNode(PlanNodeId),
+    #[error("edge {from} -> {to} already exists")]
+    DuplicateEdge { from: PlanNodeId, to: PlanNodeId },
+    #[error("no edge {from} -> {to}")]
+    UnknownEdge { from: PlanNodeId, to: PlanNodeId },
+    #[error("edge {from} -> {to} names an unknown node")]
+    DanglingEdge { from: PlanNodeId, to: PlanNodeId },
+    #[error("edge {0} -> {0} loops onto itself")]
+    SelfLoop(PlanNodeId),
+    #[error("the plan has a cycle")]
+    Cycle,
+    #[error("a plan needs exactly one {kind:?} node, found {count}")]
+    WrongFixedCount { kind: PlanNodeKind, count: usize },
+    #[error("the {kind:?} node must have id {expected:?}, found {found}")]
+    WrongFixedId { kind: PlanNodeKind, expected: &'static str, found: PlanNodeId },
+    #[error("no edge may enter start")]
+    EdgeIntoStart,
+    #[error("no edge may leave complete")]
+    EdgeOutOfComplete,
+    #[error("node {0} is not on a path from start to complete")]
+    OffPath(PlanNodeId),
+    #[error("node {0} is start or complete and cannot be removed or given another kind")]
+    FixedNode(PlanNodeId),
+    #[error("node {node} is {status} and cannot be removed")]
+    NodeBusy { node: PlanNodeId, status: PlanStatus },
+    #[error("start is always done")]
+    StartIsDone,
+    #[error("node {node} cannot go from {from} to {to}")]
+    InvalidTransition { node: PlanNodeId, from: PlanStatus, to: PlanStatus },
+    #[error("node {node} cannot be {status} while {pending} before it is not done")]
+    PredecessorNotDone { node: PlanNodeId, status: PlanStatus, pending: PlanNodeId },
+}
+
+impl PlanNode {
+    fn fixed(id: &str, kind: PlanNodeKind, title: &str, status: PlanStatus) -> Self {
+        Self {
+            id: PlanNodeId::fixed(id),
+            kind,
+            title: title.to_owned(),
+            status,
+            notes: String::new(),
+            refs: Vec::new(),
+            layer_link: None,
+        }
+    }
+}
+
+fn check_text(field: &'static str, text: &str, limit: usize, multiline: bool) -> Result<(), PlanError> {
+    if text.chars().count() > limit {
+        return Err(PlanError::TextTooLong { field, limit });
+    }
+    let bad = |c: char| c.is_control() && !(multiline && matches!(c, '\n' | '\t'));
+    if text.chars().any(bad) {
+        return Err(PlanError::InvalidText { field, reason: "contains a control character" });
+    }
+    Ok(())
+}
+
+fn check_ref(reference: &PlanRef) -> Result<(), PlanError> {
+    let path = &reference.path;
+    let invalid = |reason: &'static str| Err(PlanError::InvalidRefPath { path: path.clone(), reason });
+    if path.trim().is_empty() {
+        return invalid("must not be empty");
+    }
+    if path.chars().any(char::is_control) {
+        return invalid("contains a control character");
+    }
+    let drive_letter = path.as_bytes().get(1) == Some(&b':') && path.as_bytes()[0].is_ascii_alphabetic();
+    if path.starts_with('/') || path.starts_with('\\') || drive_letter {
+        return invalid("must be relative");
+    }
+    if path.split(['/', '\\']).any(|segment| segment == "..") {
+        return invalid("must not contain a '..' segment");
+    }
+    if path.chars().count() > MAX_REF_CHARS {
+        return Err(PlanError::TextTooLong { field: "ref path", limit: MAX_REF_CHARS });
+    }
+    if let Some(symbol) = &reference.symbol {
+        check_text("ref symbol", symbol, MAX_REF_CHARS, false)?;
+    }
+    if let Some(note) = &reference.note {
+        check_text("ref note", note, MAX_REF_CHARS, false)?;
+    }
+    Ok(())
+}
+
+impl Plan {
+    /// A plan with `start` (done) joined to `complete` (proposed). Fails when the name or title
+    /// does not validate.
+    pub fn new(name: &str, title: &str) -> Result<Self, PlanError> {
+        let plan = Self {
+            name: name.to_owned(),
+            title: title.to_owned(),
+            description: String::new(),
+            nodes: vec![
+                PlanNode::fixed(START_ID, PlanNodeKind::Start, "Start", PlanStatus::Done),
+                PlanNode::fixed(COMPLETE_ID, PlanNodeKind::Complete, "Complete", PlanStatus::Proposed),
+            ],
+            edges: vec![PlanEdge { from: PlanNodeId::fixed(START_ID), to: PlanNodeId::fixed(COMPLETE_ID) }],
+        };
+        plan.validate()?;
+        Ok(plan)
+    }
+
+    pub fn node(&self, id: &PlanNodeId) -> Option<&PlanNode> {
+        self.nodes.iter().find(|node| &node.id == id)
+    }
+
+    fn node_mut(&mut self, id: &PlanNodeId) -> Result<&mut PlanNode, PlanError> {
+        self.nodes.iter_mut().find(|node| &node.id == id).ok_or_else(|| PlanError::UnknownNode(id.clone()))
+    }
+
+    fn predecessors<'a>(&'a self, id: &'a PlanNodeId) -> impl Iterator<Item = &'a PlanNode> {
+        self.edges.iter().filter(move |edge| &edge.to == id).filter_map(|edge| self.node(&edge.from))
+    }
+
+    fn first_pending_predecessor<'a>(&'a self, id: &'a PlanNodeId) -> Option<&'a PlanNode> {
+        self.predecessors(id).find(|pred| pred.status != PlanStatus::Done)
+    }
+
+    /// The frontier: nodes that are `proposed` with every predecessor `done`, so work on them may
+    /// begin now.
+    pub fn ready(&self) -> Vec<&PlanNode> {
+        self.nodes
+            .iter()
+            .filter(|node| node.status == PlanStatus::Proposed && self.first_pending_predecessor(&node.id).is_none())
+            .collect()
+    }
+
+    /// `(done, total)` over the task nodes; `start` and `complete` are not counted.
+    pub fn progress(&self) -> (usize, usize) {
+        let tasks = || self.nodes.iter().filter(|node| node.kind == PlanNodeKind::Task);
+        (tasks().filter(|node| node.status == PlanStatus::Done).count(), tasks().count())
+    }
+
+    /// Whether `complete` is done.
+    pub fn is_complete(&self) -> bool {
+        self.nodes.iter().any(|node| node.kind == PlanNodeKind::Complete && node.status == PlanStatus::Done)
+    }
+
+    /// Applies `ops` in order to a copy and validates the result: the new plan, or the first
+    /// refusal and no change at all.
+    ///
+    /// Status guards: a task goes `proposed -> in_progress` (and `blocked -> in_progress`) only
+    /// when every predecessor is done; `in_progress -> done` is the only way to `done` for a
+    /// task; `complete` goes `proposed -> done` when every predecessor is done; `proposed` and
+    /// `in_progress` may become `blocked`, and `blocked` goes back to `proposed`. `done` is final
+    /// and `start` is always done.
+    pub fn apply(&self, ops: &[PlanOp]) -> Result<Plan, PlanError> {
+        let mut next = self.clone();
+        for op in ops {
+            next.apply_one(op)?;
+        }
+        next.validate()?;
+        Ok(next)
+    }
+
+    fn apply_one(&mut self, op: &PlanOp) -> Result<(), PlanError> {
+        match op {
+            PlanOp::AddNode { id, title, notes } => {
+                if self.node(id).is_some() {
+                    return Err(PlanError::DuplicateNode(id.clone()));
+                }
+                self.nodes.push(PlanNode {
+                    id: id.clone(),
+                    kind: PlanNodeKind::Task,
+                    title: title.clone(),
+                    status: PlanStatus::Proposed,
+                    notes: notes.clone(),
+                    refs: Vec::new(),
+                    layer_link: None,
+                });
+            }
+            PlanOp::UpdateNode { id, title, notes } => {
+                let node = self.node_mut(id)?;
+                if let Some(title) = title {
+                    node.title = title.clone();
+                }
+                if let Some(notes) = notes {
+                    node.notes = notes.clone();
+                }
+            }
+            PlanOp::RemoveNode { id } => {
+                let node = self.node(id).ok_or_else(|| PlanError::UnknownNode(id.clone()))?;
+                if node.kind != PlanNodeKind::Task {
+                    return Err(PlanError::FixedNode(id.clone()));
+                }
+                if matches!(node.status, PlanStatus::InProgress | PlanStatus::Done) {
+                    return Err(PlanError::NodeBusy { node: id.clone(), status: node.status });
+                }
+                self.nodes.retain(|node| &node.id != id);
+                self.edges.retain(|edge| &edge.from != id && &edge.to != id);
+            }
+            PlanOp::AddEdge { from, to } => {
+                if self.edges.iter().any(|edge| &edge.from == from && &edge.to == to) {
+                    return Err(PlanError::DuplicateEdge { from: from.clone(), to: to.clone() });
+                }
+                self.edges.push(PlanEdge { from: from.clone(), to: to.clone() });
+            }
+            PlanOp::RemoveEdge { from, to } => {
+                let before = self.edges.len();
+                self.edges.retain(|edge| !(&edge.from == from && &edge.to == to));
+                if self.edges.len() == before {
+                    return Err(PlanError::UnknownEdge { from: from.clone(), to: to.clone() });
+                }
+            }
+            PlanOp::SetStatus { id, status } => self.set_status(id, *status)?,
+            PlanOp::AddRef { id, reference } => self.node_mut(id)?.refs.push(reference.clone()),
+            PlanOp::LinkLayer { id, link } => self.node_mut(id)?.layer_link = link.clone(),
+            PlanOp::SetDescription { description } => self.description = description.clone(),
+        }
+        Ok(())
+    }
+
+    fn set_status(&mut self, id: &PlanNodeId, to: PlanStatus) -> Result<(), PlanError> {
+        let node = self.node(id).ok_or_else(|| PlanError::UnknownNode(id.clone()))?;
+        let (kind, from) = (node.kind, node.status);
+        if kind == PlanNodeKind::Start {
+            return Err(PlanError::StartIsDone);
+        }
+        let invalid = || Err(PlanError::InvalidTransition { node: id.clone(), from, to });
+        let needs_done_predecessors = match (kind, from, to) {
+            (PlanNodeKind::Task, PlanStatus::Proposed | PlanStatus::Blocked, PlanStatus::InProgress)
+            | (PlanNodeKind::Complete, PlanStatus::Proposed, PlanStatus::Done) => true,
+            (PlanNodeKind::Task, PlanStatus::InProgress, PlanStatus::Done)
+            | (_, PlanStatus::Proposed | PlanStatus::InProgress, PlanStatus::Blocked)
+            | (_, PlanStatus::Blocked, PlanStatus::Proposed) => false,
+            _ => return invalid(),
+        };
+        if needs_done_predecessors && let Some(pending) = self.first_pending_predecessor(id) {
+            return Err(PlanError::PredecessorNotDone { node: id.clone(), status: to, pending: pending.id.clone() });
+        }
+        self.node_mut(id)?.status = to;
+        Ok(())
+    }
+
+    /// Checks every invariant of a plan. `new` and `apply` call it; call it on a plan read from
+    /// storage.
+    pub fn validate(&self) -> Result<(), PlanError> {
+        validate_plan_name(&self.name)?;
+        check_text("plan title", &self.title, MAX_TITLE_CHARS, false)?;
+        check_text("plan description", &self.description, MAX_TEXT_CHARS, true)?;
+        if self.nodes.len() > MAX_PLAN_NODES {
+            return Err(PlanError::TooMany { what: "nodes", limit: MAX_PLAN_NODES });
+        }
+        if self.edges.len() > MAX_PLAN_EDGES {
+            return Err(PlanError::TooMany { what: "edges", limit: MAX_PLAN_EDGES });
+        }
+        self.validate_nodes()?;
+        self.validate_graph()?;
+        self.validate_statuses()
+    }
+
+    /// A node that is in progress or done needs every predecessor done.
+    fn validate_statuses(&self) -> Result<(), PlanError> {
+        for node in &self.nodes {
+            if matches!(node.status, PlanStatus::InProgress | PlanStatus::Done)
+                && let Some(pending) = self.first_pending_predecessor(&node.id)
+            {
+                return Err(PlanError::PredecessorNotDone {
+                    node: node.id.clone(),
+                    status: node.status,
+                    pending: pending.id.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_nodes(&self) -> Result<(), PlanError> {
+        let mut seen = BTreeSet::new();
+        for node in &self.nodes {
+            if !seen.insert(&node.id) {
+                return Err(PlanError::DuplicateNode(node.id.clone()));
+            }
+            check_text("node title", &node.title, MAX_TITLE_CHARS, false)?;
+            check_text("node notes", &node.notes, MAX_TEXT_CHARS, true)?;
+            if node.refs.len() > MAX_REFS_PER_NODE {
+                return Err(PlanError::TooMany { what: "references on a node", limit: MAX_REFS_PER_NODE });
+            }
+            node.refs.iter().try_for_each(check_ref)?;
+        }
+        for (kind, id) in [(PlanNodeKind::Start, START_ID), (PlanNodeKind::Complete, COMPLETE_ID)] {
+            let fixed: Vec<&PlanNode> = self.nodes.iter().filter(|node| node.kind == kind).collect();
+            match fixed.as_slice() {
+                [only] if only.id.as_str() == id => {}
+                [only] => return Err(PlanError::WrongFixedId { kind, expected: id, found: only.id.clone() }),
+                other => return Err(PlanError::WrongFixedCount { kind, count: other.len() }),
+            }
+        }
+        if self.nodes.iter().any(|node| node.kind == PlanNodeKind::Start && node.status != PlanStatus::Done) {
+            return Err(PlanError::StartIsDone);
+        }
+        Ok(())
+    }
+
+    fn validate_graph(&self) -> Result<(), PlanError> {
+        let ids: BTreeSet<&PlanNodeId> = self.nodes.iter().map(|node| &node.id).collect();
+        let mut seen = BTreeSet::new();
+        let mut forward: BTreeMap<&PlanNodeId, Vec<&PlanNodeId>> = BTreeMap::new();
+        let mut backward: BTreeMap<&PlanNodeId, Vec<&PlanNodeId>> = BTreeMap::new();
+        for PlanEdge { from, to } in &self.edges {
+            if !ids.contains(from) || !ids.contains(to) {
+                return Err(PlanError::DanglingEdge { from: from.clone(), to: to.clone() });
+            }
+            if from == to {
+                return Err(PlanError::SelfLoop(from.clone()));
+            }
+            if !seen.insert((from, to)) {
+                return Err(PlanError::DuplicateEdge { from: from.clone(), to: to.clone() });
+            }
+            if to.as_str() == START_ID {
+                return Err(PlanError::EdgeIntoStart);
+            }
+            if from.as_str() == COMPLETE_ID {
+                return Err(PlanError::EdgeOutOfComplete);
+            }
+            forward.entry(from).or_default().push(to);
+            backward.entry(to).or_default().push(from);
+        }
+        if has_cycle(&ids, &forward) {
+            return Err(PlanError::Cycle);
+        }
+        let start = PlanNodeId::fixed(START_ID);
+        let complete = PlanNodeId::fixed(COMPLETE_ID);
+        let from_start = reach(&start, &forward);
+        let to_complete = reach(&complete, &backward);
+        match self.nodes.iter().find(|node| !from_start.contains(&node.id) || !to_complete.contains(&node.id)) {
+            Some(node) => Err(PlanError::OffPath(node.id.clone())),
+            None => Ok(()),
+        }
+    }
+}
+
+fn reach<'a>(
+    from: &'a PlanNodeId,
+    adjacency: &BTreeMap<&'a PlanNodeId, Vec<&'a PlanNodeId>>,
+) -> BTreeSet<&'a PlanNodeId> {
+    let mut seen = BTreeSet::from([from]);
+    let mut stack = vec![from];
+    while let Some(id) = stack.pop() {
+        for next in adjacency.get(id).into_iter().flatten() {
+            if seen.insert(next) {
+                stack.push(next);
+            }
+        }
+    }
+    seen
+}
+
+/// Kahn's algorithm: a cycle exists exactly when some node never reaches in-degree zero.
+fn has_cycle(ids: &BTreeSet<&PlanNodeId>, forward: &BTreeMap<&PlanNodeId, Vec<&PlanNodeId>>) -> bool {
+    let mut indegree: BTreeMap<&PlanNodeId, usize> = ids.iter().map(|id| (*id, 0)).collect();
+    for next in forward.values().flatten() {
+        *indegree.entry(next).or_default() += 1;
+    }
+    let mut queue: Vec<&PlanNodeId> = indegree.iter().filter(|(_, n)| **n == 0).map(|(id, _)| *id).collect();
+    let mut visited = 0;
+    while let Some(id) = queue.pop() {
+        visited += 1;
+        for next in forward.get(id).into_iter().flatten() {
+            let degree = indegree.entry(next).or_default();
+            *degree -= 1;
+            if *degree == 0 {
+                queue.push(next);
+            }
+        }
+    }
+    visited != ids.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nid(raw: &str) -> PlanNodeId {
+        PlanNodeId::new(raw).expect("test ids are valid")
+    }
+
+    fn add(id: &str) -> PlanOp {
+        PlanOp::AddNode { id: nid(id), title: id.to_owned(), notes: String::new() }
+    }
+
+    fn edge(from: &str, to: &str) -> PlanOp {
+        PlanOp::AddEdge { from: nid(from), to: nid(to) }
+    }
+
+    fn unedge(from: &str, to: &str) -> PlanOp {
+        PlanOp::RemoveEdge { from: nid(from), to: nid(to) }
+    }
+
+    fn status(id: &str, status: PlanStatus) -> PlanOp {
+        PlanOp::SetStatus { id: nid(id), status }
+    }
+
+    /// start -> a -> b -> complete
+    fn chain() -> Plan {
+        Plan::new("p", "Plan")
+            .unwrap()
+            .apply(&[
+                add("a"),
+                add("b"),
+                unedge("start", "complete"),
+                edge("start", "a"),
+                edge("a", "b"),
+                edge("b", "complete"),
+            ])
+            .unwrap()
+    }
+
+    fn step(plan: &Plan, ops: &[PlanOp]) -> Plan {
+        plan.apply(ops).unwrap()
+    }
+
+    #[test]
+    fn test_new_plan_has_start_and_complete() {
+        let plan = Plan::new("p", "Plan").unwrap();
+        assert_eq!(plan.nodes.len(), 2);
+        assert_eq!(plan.node(&nid("start")).unwrap().status, PlanStatus::Done);
+        assert_eq!(plan.node(&nid("complete")).unwrap().status, PlanStatus::Proposed);
+        assert_eq!(plan.edges, [PlanEdge { from: nid("start"), to: nid("complete") }]);
+        assert_eq!(plan.ready().len(), 1);
+        assert_eq!(plan.progress(), (0, 0));
+    }
+
+    #[test]
+    fn test_names_and_ids_are_validated() {
+        for bad in ["", "-x", "a/b", "a..b", "a b", "x.", &"a".repeat(101)] {
+            assert!(matches!(Plan::new(bad, "t"), Err(PlanError::InvalidName { .. })), "{bad:?}");
+        }
+        for bad in ["", "A", "a_b", "a b", &"a".repeat(65)] {
+            assert!(matches!(PlanNodeId::new(bad), Err(PlanError::InvalidNodeId(_))), "{bad:?}");
+        }
+        assert!(serde_json::from_str::<PlanNodeId>("\"Bad\"").is_err());
+        assert!(Plan::new("ok.name_1-x", "t").is_ok());
+    }
+
+    #[test]
+    fn test_apply_refuses_invariant_violations() {
+        type Case = (&'static str, Vec<PlanOp>, fn(&PlanError) -> bool);
+        let cases: Vec<Case> = vec![
+            ("duplicate node", vec![add("a"), add("a")], |e| matches!(e, PlanError::DuplicateNode(_))),
+            ("duplicate edge", vec![edge("start", "complete")], |e| matches!(e, PlanError::DuplicateEdge { .. })),
+            ("dangling edge", vec![edge("start", "ghost")], |e| matches!(e, PlanError::DanglingEdge { .. })),
+            ("self loop", vec![add("a"), edge("a", "a")], |e| matches!(e, PlanError::SelfLoop(_))),
+            ("edge into start", vec![add("a"), edge("a", "start")], |e| matches!(e, PlanError::EdgeIntoStart)),
+            ("edge out of complete", vec![add("a"), edge("complete", "a")], |e| {
+                matches!(e, PlanError::EdgeOutOfComplete)
+            }),
+            (
+                "cycle",
+                vec![add("a"), add("b"), edge("start", "a"), edge("a", "b"), edge("b", "a"), edge("b", "complete")],
+                |e| matches!(e, PlanError::Cycle),
+            ),
+            ("orphan node", vec![add("a")], |e| matches!(e, PlanError::OffPath(_))),
+            ("dead end", vec![add("a"), edge("start", "a")], |e| matches!(e, PlanError::OffPath(_))),
+            ("no path left", vec![unedge("start", "complete")], |e| matches!(e, PlanError::OffPath(_))),
+            ("unknown edge", vec![unedge("start", "start")], |e| matches!(e, PlanError::UnknownEdge { .. })),
+            ("remove start", vec![PlanOp::RemoveNode { id: nid("start") }], |e| matches!(e, PlanError::FixedNode(_))),
+            ("remove complete", vec![PlanOp::RemoveNode { id: nid("complete") }], |e| {
+                matches!(e, PlanError::FixedNode(_))
+            }),
+            ("unknown node", vec![PlanOp::RemoveNode { id: nid("ghost") }], |e| matches!(e, PlanError::UnknownNode(_))),
+            (
+                "title control char",
+                vec![PlanOp::UpdateNode { id: nid("start"), title: Some("a\nb".into()), notes: None }],
+                |e| matches!(e, PlanError::InvalidText { .. }),
+            ),
+            (
+                "title too long",
+                vec![PlanOp::UpdateNode { id: nid("start"), title: Some("x".repeat(201)), notes: None }],
+                |e| matches!(e, PlanError::TextTooLong { .. }),
+            ),
+        ];
+        let base = Plan::new("p", "Plan").unwrap();
+        for (name, ops, expected) in cases {
+            let error = base.apply(&ops).expect_err(name);
+            assert!(expected(&error), "{name}: {error:?}");
+        }
+    }
+
+    #[test]
+    fn test_apply_is_atomic() {
+        let base = Plan::new("p", "Plan").unwrap();
+        let before = base.clone();
+        assert!(base.apply(&[add("a"), edge("start", "a"), edge("a", "complete"), add("a")]).is_err());
+        assert_eq!(base, before);
+    }
+
+    #[test]
+    fn test_caps_are_enforced() {
+        let mut ops = Vec::new();
+        for n in 0..MAX_PLAN_NODES - 1 {
+            ops.push(add(&format!("t{n}")));
+            ops.push(edge("start", &format!("t{n}")));
+            ops.push(edge(&format!("t{n}"), "complete"));
+        }
+        assert!(matches!(Plan::new("p", "t").unwrap().apply(&ops), Err(PlanError::TooMany { what: "nodes", .. })));
+        let refs = vec![PlanRef { path: "a.rs".into(), symbol: None, note: None }; MAX_REFS_PER_NODE + 1];
+        let mut plan = Plan::new("p", "t").unwrap();
+        plan.nodes[0].refs = refs;
+        assert!(matches!(plan.validate(), Err(PlanError::TooMany { .. })));
+    }
+
+    #[test]
+    fn test_ref_paths_are_validated() {
+        let plan = chain();
+        for (path, ok) in [
+            ("src/lib.rs", true),
+            ("", false),
+            ("  ", false),
+            ("/etc/passwd", false),
+            ("C:\\x", false),
+            ("a/../b", false),
+            ("..", false),
+            ("a\0b", false),
+        ] {
+            let op =
+                PlanOp::AddRef { id: nid("a"), reference: PlanRef { path: path.into(), symbol: None, note: None } };
+            assert_eq!(plan.apply(&[op]).is_ok(), ok, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn test_status_guards() {
+        let plan = chain();
+        let refused = |plan: &Plan, id: &str, to: PlanStatus| plan.apply(&[status(id, to)]).expect_err("refused");
+        assert!(matches!(refused(&plan, "b", PlanStatus::InProgress), PlanError::PredecessorNotDone { .. }));
+        assert!(matches!(refused(&plan, "a", PlanStatus::Done), PlanError::InvalidTransition { .. }));
+        assert!(matches!(refused(&plan, "start", PlanStatus::Blocked), PlanError::StartIsDone));
+        assert!(matches!(refused(&plan, "complete", PlanStatus::Done), PlanError::PredecessorNotDone { .. }));
+        assert!(matches!(refused(&plan, "complete", PlanStatus::InProgress), PlanError::InvalidTransition { .. }));
+
+        let a_running = step(&plan, &[status("a", PlanStatus::InProgress)]);
+        assert!(matches!(refused(&a_running, "b", PlanStatus::InProgress), PlanError::PredecessorNotDone { .. }));
+        let a_done = step(&a_running, &[status("a", PlanStatus::Done)]);
+        assert!(matches!(refused(&a_done, "a", PlanStatus::Proposed), PlanError::InvalidTransition { .. }));
+        assert_eq!(a_done.progress(), (1, 2));
+        assert_eq!(a_done.ready().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["b"]);
+
+        let b_blocked = step(&a_done, &[status("b", PlanStatus::Blocked)]);
+        assert!(b_blocked.ready().is_empty());
+        let b_back = step(&b_blocked, &[status("b", PlanStatus::Proposed)]);
+        assert!(matches!(refused(&b_blocked, "b", PlanStatus::Done), PlanError::InvalidTransition { .. }));
+
+        let b_done = step(&b_back, &[status("b", PlanStatus::InProgress), status("b", PlanStatus::Done)]);
+        assert!(!b_done.is_complete());
+        let finished = step(&b_done, &[status("complete", PlanStatus::Done)]);
+        assert!(finished.is_complete());
+        assert_eq!(finished.progress(), (2, 2));
+    }
+
+    #[test]
+    fn test_removal_and_edges_respect_progress() {
+        let plan = chain();
+        let running = step(&plan, &[status("a", PlanStatus::InProgress)]);
+        assert!(matches!(running.apply(&[PlanOp::RemoveNode { id: nid("a") }]), Err(PlanError::NodeBusy { .. })));
+        let bypass = [PlanOp::RemoveNode { id: nid("b") }, edge("a", "complete")];
+        assert_eq!(step(&plan, &bypass).nodes.len(), 3);
+
+        let a_done = step(&running, &[status("a", PlanStatus::Done)]);
+        let b_running = step(&a_done, &[status("b", PlanStatus::InProgress)]);
+        let added = [add("c"), edge("start", "c"), edge("c", "b")];
+        assert!(matches!(b_running.apply(&added), Err(PlanError::PredecessorNotDone { .. })));
+    }
+
+    #[test]
+    fn test_json_is_deterministic_and_round_trips() {
+        let plan = step(
+            &chain(),
+            &[
+                PlanOp::AddRef {
+                    id: nid("a"),
+                    reference: PlanRef { path: "x.rs".into(), symbol: Some("f".into()), note: None },
+                },
+                PlanOp::LinkLayer {
+                    id: nid("a"),
+                    link: Some(LayerLink { layer: "feat/x".into(), node: Id::new("n1").unwrap() }),
+                },
+                PlanOp::SetDescription { description: "why".into() },
+            ],
+        );
+        let text = serde_json::to_string(&plan).unwrap();
+        assert_eq!(text, serde_json::to_string(&plan.clone()).unwrap());
+        assert_eq!(serde_json::from_str::<Plan>(&text).unwrap(), plan);
+        let op: PlanOp = serde_json::from_str(r#"{"op":"add_ref","id":"a","ref":{"path":"p"}}"#).unwrap();
+        assert!(matches!(op, PlanOp::AddRef { .. }));
+        let unlink: PlanOp = serde_json::from_str(r#"{"op":"link_layer","id":"a","link":null}"#).unwrap();
+        assert!(matches!(unlink, PlanOp::LinkLayer { link: None, .. }));
+    }
+}

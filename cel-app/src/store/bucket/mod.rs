@@ -3,6 +3,8 @@
 mod cache;
 mod client;
 mod credentials;
+mod gc;
+mod profile;
 mod records;
 mod spec;
 mod store;

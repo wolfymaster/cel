@@ -53,19 +53,19 @@ use crate::store::layer_merge::{RecordMerge, merge_records};
 use crate::store::layers::{LayerRecord, LayerStore, record_from_files, record_to_json};
 use crate::store::remote::{DivergedReason, RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt};
 
-const RECORDS_DIR: &str = "records/";
+pub(super) const RECORDS_DIR: &str = "records/";
 const RECORD_FILE: &str = "record.json";
 const VERSION_PREFIX: &str = "v";
 /// `u64::MAX` has 20 digits.
 const VERSION_DIGITS: usize = 20;
 
-fn record_key(kind: RecordKind, layer: &str, version: u64) -> String {
+pub(super) fn record_key(kind: RecordKind, layer: &str, version: u64) -> String {
     let version = format!("{VERSION_PREFIX}{version:0VERSION_DIGITS$}");
     format!("{RECORDS_DIR}{}/{}/{version}/{RECORD_FILE}", kind.dir(), encode_name(layer))
 }
 
 /// The record a key like `records/drafts/plan/v00000000000000000003/record.json` names; `None` for any other key.
-fn parse_record_key(key: &str) -> Option<(RecordKind, String, u64)> {
+pub(super) fn parse_record_key(key: &str) -> Option<(RecordKind, String, u64)> {
     let mut parts = key.strip_prefix(RECORDS_DIR)?.split('/');
     let kind = RecordKind::from_dir(parts.next()?)?;
     let layer = decode_name(parts.next()?).ok()?;

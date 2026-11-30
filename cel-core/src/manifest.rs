@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::error::Error;
+use crate::packs::PackPin;
 use crate::schema::{Id, MAX_ID_LEN};
 use crate::serialize::MANIFEST_PATH;
 
@@ -223,6 +224,8 @@ struct ManifestFields {
     conventions: Conventions,
     #[serde(default)]
     extract: ExtractSettings,
+    #[serde(default)]
+    rule_packs: Vec<PackPin>,
 }
 
 /// A validated manifest. The fields are private so no value can exist, or be edited into
@@ -236,6 +239,8 @@ pub struct Manifest {
     vocabulary: Vocabulary,
     conventions: Conventions,
     extract: ExtractSettings,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rule_packs: Vec<PackPin>,
 }
 
 impl TryFrom<ManifestFields> for Manifest {
@@ -243,7 +248,7 @@ impl TryFrom<ManifestFields> for Manifest {
 
     fn try_from(raw: ManifestFields) -> Result<Self, Error> {
         FormatVersion::try_from(raw.format_version)?;
-        Manifest::new(raw.project, raw.vocabulary, raw.conventions, raw.extract)
+        Manifest::new(raw.project, raw.vocabulary, raw.conventions, raw.extract)?.with_rule_packs(raw.rule_packs)
     }
 }
 
@@ -289,7 +294,25 @@ impl Manifest {
             }
         }
         conventions.validate()?;
-        Ok(Self { format_version: FORMAT_VERSION_V1, project, vocabulary, conventions, extract })
+        Ok(Self {
+            format_version: FORMAT_VERSION_V1,
+            project,
+            vocabulary,
+            conventions,
+            extract,
+            rule_packs: Vec::new(),
+        })
+    }
+
+    /// Pins the rule packs this model relies on. Fails with `DuplicatePackPin` when a pack is
+    /// pinned twice, since two versions of one pack cannot both apply.
+    pub fn with_rule_packs(mut self, pins: Vec<PackPin>) -> Result<Self, Error> {
+        let mut seen = BTreeSet::new();
+        if let Some(twice) = pins.iter().find(|pin| !seen.insert(&pin.name)) {
+            return Err(Error::DuplicatePackPin(twice.name.clone()));
+        }
+        self.rule_packs = pins;
+        Ok(self)
     }
 
     pub fn format_version(&self) -> &FormatVersion {
@@ -310,6 +333,10 @@ impl Manifest {
 
     pub fn extract(&self) -> &ExtractSettings {
         &self.extract
+    }
+
+    pub fn rule_packs(&self) -> &[PackPin] {
+        &self.rule_packs
     }
 
     /// Parses and validates `cel.json` text. Malformed JSON, unknown fields and every

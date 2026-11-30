@@ -185,7 +185,9 @@ Open `http://127.0.0.1:7878/` (`--bind` picks another address). Make a branch, c
 it and commit: within a poll interval (2 seconds) the branch appears as a layer button. With
 `--include-worktrees`, a branch checked out in a `git worktree` shows up with its uncommitted model
 edits. `cel diff feat/x` prints the same change in the terminal, and `--format markdown` as a pull
-request comment.
+request comment. In CI, `cel check --layers NAME --rules --format json` gates a pull request's
+layer and `cel diff --layer NAME --format markdown` comments it; `GET /ready` tells you when
+`cel serve` is up.
 
 The page opens on the top level with no layers on. The address bar follows what you look at, so a
 view can be bookmarked or shared and the browser's back button walks back through it:
@@ -296,13 +298,14 @@ that layer's lifecycle state, and the server sends `tools/list_changed` when it 
 | --- | --- | --- |
 | `list_layers` | | `{active_layer, layers}` |
 | `create_layer` | `name` | layer summary; becomes active |
+| `create_or_select` | `name` | layer summary; creates the layer when new, becomes active |
 | `select_layer` | `name` | layer summary; becomes active |
 | `diagram` | `focus?`, `layers?` | one level: `{focus, nodes, edges, conflicts, issues, rule_problems}` |
 | `search` | `query`, `layers?` | `{hits}` |
-| `diff` | `layer?` | `{layer, changes}` |
+| `diff` | `layer?` | `{layer, changes, new_violations}` |
 | `check_rules` | `layers?`, `rules?` | `{violations, new_violations?}` |
 | `new_id` | | `{id}` |
-| `apply_ops` | `ops` | `{layer, touched}`; only for editable layers |
+| `apply_ops` | `ops` | `{layer, touched}`; refused when the layer is not editable |
 | `generate_spec` | | Markdown spec of the active layer |
 | `propose`, `approve`, `reject`, `start`, `request_review`, `merge`, `changes_requested`, `abandon` | | `{layer, valid_events}` |
 | `set_layer_description` | `text`, `layer?`, `author?` | `{layer, description}` |

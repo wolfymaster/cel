@@ -49,4 +49,4 @@ pub use review::{Candidate, Decision, ReviewItem, ReviewKind, ReviewQueue, apply
 pub use rust::RustExtractor;
 pub use snapshot::{SkippedFile, SnapshotRead, normalize_source, read_snapshot};
 pub use symbol_diff::{SymbolChange, SymbolChangeKind, diff_symbols};
-pub use treesitter::TypeScriptExtractor;
+pub use treesitter::{Located, SourceScan, TypeScriptExtractor, scan_typescript};

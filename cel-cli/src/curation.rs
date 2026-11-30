@@ -504,7 +504,7 @@ fn rule_issues(
     Ok((errors, warnings))
 }
 
-fn counts(base: &Model, next: &Model) -> (Counts, Counts) {
+pub(crate) fn counts(base: &Model, next: &Model) -> (Counts, Counts) {
     let (mut nodes, mut edges) = (Counts::default(), Counts::default());
     for (reference, change) in diff(base, next) {
         let target = match reference {

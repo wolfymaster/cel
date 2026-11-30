@@ -116,13 +116,18 @@ pub struct SseReader {
 impl SseReader {
     /// Opens `/stream` with the given Datastar signals.
     pub async fn open(served: &Served, signals: serde_json::Value) -> Self {
-        let response = tokio::time::timeout(
-            WAIT,
-            reqwest::Client::new().get(served.url("/stream")).query(&[("datastar", signals.to_string())]).send(),
-        )
-        .await
-        .expect("stream opens in time")
-        .expect("stream request");
+        let request = reqwest::Client::new().get(served.url("/stream")).query(&[("datastar", signals.to_string())]);
+        Self::send(request).await
+    }
+
+    /// Opens the stream at `path`, which takes no signals.
+    pub async fn open_path(served: &Served, path: &str) -> Self {
+        Self::send(reqwest::Client::new().get(served.url(path))).await
+    }
+
+    async fn send(request: reqwest::RequestBuilder) -> Self {
+        let response =
+            tokio::time::timeout(WAIT, request.send()).await.expect("stream opens in time").expect("stream request");
         assert_eq!(response.status(), 200);
         Self { response, buffer: String::new() }
     }

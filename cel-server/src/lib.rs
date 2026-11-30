@@ -14,6 +14,8 @@ mod layout;
 mod logging;
 mod narration;
 mod page;
+mod plan_layout;
+mod plan_page;
 mod refresh;
 mod render;
 mod runtime;

@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use cel_core::{
     ApplyError, Cel, Clock, Composed, Conventions, Diff, Entropy, Facts, Id, IdGenerator, Layer, LifecycleEvent,
-    LifecycleState, Merged, Model, Op, Ref, RuleDef, RuleName, apply_ops, apply_raw_ops, compose, diff, materialize,
-    merge, serialize_cel,
+    LifecycleState, Merged, Model, Op, Plan, PlanOp, Ref, RuleDef, RuleName, apply_ops, apply_raw_ops, compose, diff,
+    materialize, merge, serialize_cel,
 };
 use cel_extract::{Decision, IdMap, IdSource, Reconciled, ReviewItem, ReviewQueue, apply_decision};
 use cel_rules::{EngineRegistry, RuleSet, Violation, merge_checked, merge_checked_against};
@@ -21,6 +21,7 @@ use crate::narration::{
     Anchor, Annotation, AnnotationSeverity, AnnotationStatus, AnnotationView, Description, DescriptionView, Narration,
     NarrationView, NewAnnotation,
 };
+use crate::plans::PlanStore;
 use crate::search::{SearchHit, search_nodes};
 use crate::source::ModelSource;
 use crate::spec::build_spec;
@@ -51,6 +52,15 @@ pub struct LayerInfo {
     pub created_at: u64,
     pub updated_at: u64,
     pub version: u64,
+}
+
+/// A plan as a list shows it. `done` and `total` count task nodes (see `Plan::progress`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanSummary {
+    pub name: String,
+    pub title: String,
+    pub done: usize,
+    pub total: usize,
 }
 
 /// The base model, its rules and the conventions they read, and the content identity of the
@@ -132,6 +142,7 @@ pub struct App<C: Clock + Clone, E: Entropy> {
     config: AppConfig,
     /// What agents wrote about recent code changes, per node.
     summaries: RwLock<ChangeSummaries>,
+    plans: PlanStore,
 }
 
 /// What code extraction has established: which id each code element holds, and the proposals a
@@ -189,7 +200,14 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             events,
             config,
             summaries: RwLock::new(ChangeSummaries::default()),
+            plans: PlanStore::in_memory(),
         })
+    }
+
+    /// This app keeping its plans in `plans` instead of in memory.
+    pub fn with_plans(mut self, plans: PlanStore) -> Self {
+        self.plans = plans;
+        self
     }
 
     /// Receives an event for every successful mutation from now on. A receiver that falls
@@ -202,6 +220,63 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         let (layer, version) = layer.map_or((None, None), |r| (Some(r.name.clone()), Some(r.version)));
         // Sending fails only when nobody is subscribed, which is a normal state.
         let _ = self.events.send(AppEvent { layer, version, change });
+    }
+
+    fn emit_plan(&self, name: &str) {
+        // Sending fails only when nobody is subscribed, which is a normal state.
+        let _ = self.events.send(AppEvent {
+            layer: None,
+            version: None,
+            change: AppChange::PlanChanged { name: name.to_owned() },
+        });
+    }
+
+    /// Every plan with its progress, ordered by name.
+    pub fn list_plans(&self) -> Result<Vec<PlanSummary>, Error> {
+        Ok(self
+            .plans
+            .list()?
+            .into_iter()
+            .map(|plan| {
+                let (done, total) = plan.progress();
+                PlanSummary { name: plan.name, title: plan.title, done, total }
+            })
+            .collect())
+    }
+
+    /// Fails with `UnknownPlan` (or `InvalidPlan` for a bad name).
+    pub fn get_plan(&self, name: &str) -> Result<Plan, Error> {
+        self.plans.get(name)?.ok_or_else(|| Error::UnknownPlan(name.to_owned()))
+    }
+
+    /// A new plan holding only `start` and `complete`. Fails with `InvalidPlan` when a field does
+    /// not validate and `PlanExists` when the name is taken.
+    pub fn create_plan(&self, name: &str, title: &str, description: &str) -> Result<Plan, Error> {
+        let plan = Plan::new(name, title)?.apply(&[PlanOp::SetDescription { description: description.to_owned() }])?;
+        self.plans.create(&plan)?;
+        self.emit_plan(name);
+        Ok(plan)
+    }
+
+    /// Applies `ops` to the plan atomically: all of them or none. Fails with `UnknownPlan`,
+    /// `InvalidLayerName` for a layer link naming no valid layer, and `InvalidPlan` for every
+    /// refused edit. A link to a layer or node that does not exist is accepted: plans are drafts.
+    pub fn apply_plan_ops(&self, name: &str, ops: &[PlanOp]) -> Result<Plan, Error> {
+        for op in ops {
+            if let PlanOp::LinkLayer { link: Some(link), .. } = op {
+                validate_layer_name(&link.layer)?;
+            }
+        }
+        let plan = self.plans.modify(name, |plan| Ok(plan.apply(ops)?))?;
+        self.emit_plan(name);
+        Ok(plan)
+    }
+
+    /// Fails with `UnknownPlan`.
+    pub fn delete_plan(&self, name: &str) -> Result<(), Error> {
+        self.plans.delete(name)?;
+        self.emit_plan(name);
+        Ok(())
     }
 
     /// Announces that the record of `layer` was brought in from the store's remote. A layer the
