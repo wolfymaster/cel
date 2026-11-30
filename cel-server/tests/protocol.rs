@@ -201,3 +201,28 @@ async fn test_index_and_script_are_served() {
     assert!(script.headers()["cache-control"].to_str().expect("ascii").contains("max-age"));
     assert!(script.text().await.expect("text").starts_with("// Datastar v1.0.5"));
 }
+
+#[tokio::test]
+async fn test_page_urls_name_the_level_and_the_layers() {
+    let app = app_with_base();
+    app.create_layer("rel").expect("layer");
+    let served = serve(app).await;
+    let get = |path: &str| {
+        let url = served.url(path);
+        async move { reqwest::get(url).await.expect("page") }
+    };
+    let top = get("/").await.text().await.expect("text");
+    assert!(top.contains("&quot;layers&quot;:[]") && top.contains("&quot;focus&quot;:&quot;&quot;"), "{top}");
+    let drilled = get("/node/api?layer=rel&layer=nope").await;
+    assert_eq!(drilled.status(), 200);
+    let drilled = drilled.text().await.expect("text");
+    for signal in [
+        "&quot;layers&quot;:[&quot;rel&quot;]",
+        "&quot;focus&quot;:&quot;api&quot;",
+        "&quot;_trail&quot;:[&quot;&quot;]",
+    ] {
+        assert!(drilled.contains(signal), "{signal}: {drilled}");
+    }
+    let stale = get("/node/gone").await.text().await.expect("text");
+    assert!(stale.contains("&quot;focus&quot;:&quot;&quot;"), "a node that is gone opens the top level: {stale}");
+}
