@@ -268,6 +268,20 @@ async fn test_repo_mode_impact_tool_maps_a_code_change_to_the_diagram() {
     assert_eq!((symbol["name"].as_str(), symbol["change"].as_str()), (Some("route"), Some("changed")), "{report}");
     assert_eq!(symbol["edited"], json!([{"start": 1, "end": 1}]), "{report}");
     assert_eq!(report["unmapped"], json!([]), "{report}");
+    assert!(report["next_step"].as_str().is_some_and(|s| s.contains("describe_code_change")), "{report}");
+    let (base_commit, head_commit) = (report["base_commit"].clone(), report["head_commit"].clone());
+    assert_eq!(base_commit.as_str().map(str::len), Some(40), "{report}");
+
+    // The agent's description is kept under the commits, whichever names reach them.
+    let described = agent
+        .ok_json(
+            "describe_code_change",
+            json!({"base": base_commit, "head": head_commit, "summaries": [{"node": "node:api", "summary": "Routes v2."}]}),
+        )
+        .await;
+    assert_eq!((described["described"].as_u64(), &described["head_commit"]), (Some(1), &head_commit), "{described}");
+    let blank = json!({"base": "main", "head": "feat", "summaries": [{"node": "api", "summary": "  "}]});
+    assert_eq!(agent.error_code_with("describe_code_change", blank).await, "invalid_value");
 
     // Comparing a revision with itself finds nothing; a name that is no revision is refused.
     let same = agent.ok_json("impact", json!({"base": "main", "head": "main"})).await;
@@ -387,13 +401,30 @@ async fn test_repo_mode_code_change_overlay_marks_the_diagram_and_fills_the_side
     }
     assert!(!results.contains("cache name"), "a layer that is not shown touches nothing: {results}");
 
-    // Selecting the touched node opens its note on the diagram, with the lines and symbols changed.
+    // An unselected touched node carries a tag that selects it when clicked.
+    let mut drilled = SseReader::open(&served, json!({"layers": [], "focus": "platform"})).await;
+    let tag = drilled.until(r#"id="cn-api""#).await;
+    assert!(tag.contains(r#"class="code-note code-tag" data-select="node:api""#), "{tag}");
+
+    // Selecting the touched node opens its note on the diagram: its files, not yet described.
     let mut selected =
         SseReader::open(&served, json!({"layers": [], "focus": "platform", "selected": "node:api"})).await;
     let note = selected.until(r#"id="cn-api""#).await;
-    for needle in ["code-callout", "M src/api.ts", "~ route 1 (edited 1)"] {
+    for needle in ["code-callout", "M src/api.ts", "Not described yet"] {
         assert!(note.contains(needle), "missing {needle:?} in {note}");
     }
+    assert!(!note.contains("~ route"), "the changed lines are left to the diff: {note}");
+
+    // An agent's description of the change reaches the open note.
+    let summary = json!([{"node": "node:api", "summary": "The route now answers with the v2 payload."}]);
+    agent.ok("describe_code_change", json!({"base": "main", "head": "feat", "summaries": summary})).await;
+    let described = selected
+        .until_where("the described note", |frame| {
+            frame.contains(r#"id="cn-api""#) && frame.contains("The route now answers with the v2 payload.")
+        })
+        .await;
+    assert!(described.contains(r#"class="summary""#) && !described.contains("Not described yet"), "{described}");
+    assert_eq!(impact_state(&served).await["summaries"]["node:api"], "The route now answers with the v2 payload.");
 
     // A view with the layer on maps the same change onto the layer's node too.
     let mut layered = SseReader::open(&served, json!({"layers": ["caching"], "focus": ""})).await;

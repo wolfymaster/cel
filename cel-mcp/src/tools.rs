@@ -29,6 +29,7 @@ pub const TOOL_SEARCH: &str = "search";
 pub const TOOL_CHECK_RULES: &str = "check_rules";
 pub const TOOL_DIFF: &str = "diff";
 pub const TOOL_IMPACT: &str = "impact";
+pub const TOOL_DESCRIBE_CODE_CHANGE: &str = "describe_code_change";
 pub const TOOL_NEW_ID: &str = "new_id";
 pub const TOOL_APPLY_OPS: &str = "apply_ops";
 pub const TOOL_GENERATE_SPEC: &str = "generate_spec";
@@ -62,6 +63,28 @@ struct ImpactArgs {
     /// Layers composed over the base model, in order; later layers win. Empty uses the base model alone.
     #[serde(default)]
     layers: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NodeSummary {
+    /// The node, as `impact` names it (`node:<id>`) or as a bare id.
+    node: String,
+    /// One or two plain-language sentences on what the change does to this node and why it
+    /// matters to a reader of the diagram; no line numbers or file lists, which the diff has.
+    summary: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DescribeCodeChangeArgs {
+    /// The `base_commit` that `impact` returned, or the same `base` revision it was given; omit
+    /// for the repository's default branch.
+    base: Option<String>,
+    /// The `head_commit` that `impact` returned, or the same `head` revision; omit for HEAD.
+    head: Option<String>,
+    /// One summary per node of the impact's `nodes`. A node described again is replaced.
+    summaries: Vec<NodeSummary>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -266,9 +289,22 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             name: TOOL_IMPACT,
             description: "The nodes a code change touches. Compares the code at two git revisions and maps each \
                           changed file to the diagram's nodes that own it, or are nearest to it, with the symbols \
-                          and lines that changed; files no node has a place for come back as unmapped.",
+                          and lines that changed; files no node has a place for come back as unmapped. After \
+                          reading it, describe the change to each node with `describe_code_change`, so people \
+                          looking at the live diagram see what changed in words.",
             schema: schema::<ImpactArgs>,
             handler: impact_tool,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_DESCRIBE_CODE_CHANGE,
+            description: "Write a short plain-language description of what a code change does to each node it \
+                          touches, drafted by you from the files and symbols `impact` listed (read the diff if \
+                          you need to). The live diagram shows it in the node's code-change note instead of the \
+                          changed lines. Use the `base_commit` and `head_commit` from `impact`, one summary per \
+                          node, a sentence or two each.",
+            schema: schema::<DescribeCodeChangeArgs>,
+            handler: describe_code_change,
             shows: Shows::Always,
         },
         ToolSpec {
@@ -436,6 +472,32 @@ fn impact_tool<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObje
     let model = ctx.app.composed_model(&layers)?;
     let request = ImpactRequest { base: &base, head: &head, base_model: &model, head_model: &model, in_scope: None };
     Ok(Reply::Json(impact_json(&impact(repo, &request)?)?))
+}
+
+fn describe_code_change<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let DescribeCodeChangeArgs { base, head, summaries } = parse_args(args)?;
+    let repo = ctx.repo.ok_or_else(ToolError::no_repository)?;
+    let base = match base {
+        Some(base) => base,
+        None => repo.default_branch(None, None)?,
+    };
+    let head = head.unwrap_or_else(|| DEFAULT_HEAD.to_string());
+    let resolve = |rev: &str| {
+        repo.resolve_commit(rev).map_err(|error| match error {
+            AppError::GitFailed { .. } => AppError::UnknownRevision { rev: rev.to_string() },
+            other => other,
+        })
+    };
+    let pair = (resolve(&base)?, resolve(&head)?);
+    let summaries = summaries
+        .into_iter()
+        .map(|NodeSummary { node, summary }| {
+            let raw = node.strip_prefix("node:").unwrap_or(&node);
+            Ok((parse_id("node", raw)?, summary))
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let described = ctx.app.set_change_summaries(pair.clone(), summaries)?;
+    Ok(Reply::Json(json!({ "base_commit": pair.0, "head_commit": pair.1, "described": described })))
 }
 
 fn diff<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {

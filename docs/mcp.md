@@ -123,7 +123,7 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 | `invalid_revision` | `impact` was given a revision that is empty or starts with `-` |
 | `unknown_revision` | `impact` was given a revision that names no commit |
 | `no_default_branch` | `impact` was given no `base` and the repository has no default branch to use |
-| `no_repository` | `impact` on a server that has no git repository |
+| `no_repository` | `impact` or `describe_code_change` on a server that has no git repository |
 | `stale_version` | another write to the layer won a race; retry |
 | `model_conflict` | the model store refused the write (it moved, is locked or has unresolved conflicts) |
 | `unknown_annotation` | no annotation with that id on the layer |
@@ -189,7 +189,8 @@ prints the JSON Schema. `new_id` gives a fresh id when the element has no natura
 | `search` | `query`, `layers?` | `{hits: [{id, name, kind, parent_id, matched}]}`, matching ids, names, kinds and tags |
 | `diff` | `layer?` (default: the active layer) | `{layer: summary, changes: [{ref, kind, after}]}`, `kind` being `added`, `modified` or `removed` |
 | `check_rules` | `layers?`, `rules?` (names; empty runs all) | `{violations}`, plus `new_violations` (the ones the base does not have) when layers are given |
-| `impact` | `base?` (a git revision; default: the repository's default branch), `head?` (default: `HEAD`), `layers?` | what `cel impact --json` prints: `{base, head, nodes: [{node, name, files}], unmapped}`, plus `warnings` when some code could not be read. Files carry their changed `hunks`, their `symbols` with the lines they span and the lines `edited`, and `home: true` when no node names the file and it is listed under the nearest ones. The change is judged against the diagram with `layers` merged in. Needs a server over a git repository |
+| `impact` | `base?` (a git revision; default: the repository's default branch), `head?` (default: `HEAD`), `layers?` | what `cel impact --json` prints: `{base, head, nodes: [{node, name, files}], unmapped}`, plus `warnings` when some code could not be read. Files carry their changed `hunks`, their `symbols` with the lines they span and the lines `edited`, and `home: true` when no node names the file and it is listed under the nearest ones. The change is judged against the diagram with `layers` merged in. Also carries `base_commit` and `head_commit`, and, when nodes were touched, a `next_step` asking the agent to describe them with `describe_code_change`. Needs a server over a git repository |
+| `describe_code_change` | `base?`, `head?` (as for `impact`; the `base_commit` and `head_commit` it returned are safest), `summaries: [{node, summary}]` | `{base_commit, head_commit, described}`. Stores a plain-language summary (one line, at most 280 characters) of what the change does to each node, drafted by the agent from the impact. Summaries are kept by commit pair, so they show on the live page for the same change however its revisions are named, and stop showing once `HEAD` moves. A node described again is replaced; a blank or too long summary refuses the whole call with `invalid_value`. Needs a server over a git repository |
 | `new_id` | none | `{id}` |
 
 In `diagram`, each node entry is `{node, status, layers, area, child_count, changed_below,

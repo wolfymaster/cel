@@ -644,6 +644,8 @@ pub struct Overlays<'a> {
     pub impacted: &'a BTreeMap<Id, Touch>,
     /// The files a code change edits, by the node they belong to; each drawn one gets a note.
     pub code: &'a BTreeMap<Id, Vec<FileChange>>,
+    /// What an agent wrote about the code change to each node, shown in its note.
+    pub summaries: &'a BTreeMap<Id, String>,
 }
 
 impl Overlays<'_> {
@@ -687,7 +689,10 @@ pub fn render(
         let markup = node_fragment(key, member, status, at, overlays.notes_of(Some(&dom)), touch, config);
         if let Some(files) = overlays.code.get(&key.id).filter(|files| !files.is_empty()) {
             let expanded = matches!(overlays.selected, Some(Ref::Node(selected)) if *selected == key.id);
-            fragments.notes.insert(format!("{NOTE_ID_PREFIX}{}", key.id), note_markup(&key.id, at, files, expanded));
+            fragments.notes.insert(format!("{NOTE_ID_PREFIX}{}", key.id), {
+                let summary = overlays.summaries.get(&key.id).map(String::as_str);
+                note_markup(&key.id, at, files, summary, expanded)
+            });
         }
         if at.header > 0.0 {
             fragments.containers.insert(dom, markup);

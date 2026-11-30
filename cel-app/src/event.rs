@@ -42,4 +42,6 @@ pub enum AppChange {
     RecordArrived,
     /// The review queue or the code-element id map changed.
     ReviewChanged,
+    /// An agent described what a code change does to some nodes; no model changed.
+    ChangeSummariesSet,
 }

@@ -104,11 +104,15 @@ until one of the two is renamed.
   open sees the same one, but each viewer sees it mapped onto their own diagram: only boxes of
   the layers they have toggled on are touched, and toggling a layer remaps it straight away.
   The changed files are listed as a tree; under each file are the boxes it belongs to. Click a
-  file (or one of its boxes) to jump to that box. Boxes that own or sit nearest to a changed
+  file (or one of its boxes) to jump to that box. The tree follows the drill-down: inside a box
+  it lists only the files of that box and the boxes within it (files no box owns are listed at
+  the top level only). Boxes that own or sit nearest to a changed
   file get a cyan outline, glow and a tag with their file count; boxes that hold one get the
-  glow, so a change inside a collapsed box still shows. The selected box gets a note beside it
-  on the diagram listing its files, the lines that changed and the functions and types they
-  fall in. Files no box has a place for are listed but not linked. **Clear** removes it all.
+  glow, so a change inside a collapsed box still shows. Click a tag to select its box. The selected box
+  gets a note beside it on the diagram: a short plain-language description of what the change
+  does to it, then its files. The description is written by an agent: `impact` asks it to send
+  one per box with `describe_code_change` ([mcp.md](mcp.md)); until it does, the note says the
+  change is not described yet. The changed lines are left to the diff. Files no box has a place for are listed but not linked. **Clear** removes it all.
   It needs a server over a git repository (`--repo` or `--project`); without one, the tab says so.
 - **Rule marks.** When the base has rules, a magenta ring marks what a `must` rule flags, a dashed
   amber ring a `should` rule, and a glow a box with a flagged element inside. Hover to read the

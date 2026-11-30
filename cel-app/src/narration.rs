@@ -170,20 +170,22 @@ pub enum NarrationField {
     Kind,
     Severity,
     Status,
+    /// An agent's plain-language summary of what a code change does to one node.
+    ChangeSummary,
 }
 
 impl NarrationField {
     /// What `NarrationLimits` counts the field's length in.
     pub fn unit(self) -> &'static str {
         match self {
-            Self::Author => "characters",
+            Self::Author | Self::ChangeSummary => "characters",
             _ => "bytes",
         }
     }
 
-    /// Text spans lines; an author is one line.
+    /// Text spans lines; an author and a change summary are one line.
     fn allows_line_breaks(self) -> bool {
-        !matches!(self, Self::Author)
+        !matches!(self, Self::Author | Self::ChangeSummary)
     }
 }
 
@@ -196,6 +198,7 @@ impl fmt::Display for NarrationField {
             Self::Kind => "annotation kind",
             Self::Severity => "annotation severity",
             Self::Status => "annotation status",
+            Self::ChangeSummary => "change summary",
         })
     }
 }

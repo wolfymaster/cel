@@ -131,6 +131,11 @@ fn change_json(reference: &cel_core::Ref, change: &Change) -> Value {
 }
 
 /// The impact report as the CLI prints it with `--json`, plus what reading the code skipped.
+/// What the agent is asked to do with an impact that touched nodes.
+const DESCRIBE_NEXT_STEP: &str = "Draft a one- or two-sentence plain-language description of what this change does to \
+     each node in `nodes` (behaviour, not line numbers; read the diff where the symbols are not enough) and send them \
+     with `describe_code_change`, passing `base_commit` and `head_commit`. Viewers of the live diagram see them.";
+
 pub fn impact_json(outcome: &ImpactOutcome) -> Result<Value, ToolError> {
     let mut report = serde_json::to_value(&outcome.report).map_err(|error| {
         tracing::error!(%error, "could not encode the impact report");
@@ -138,6 +143,11 @@ pub fn impact_json(outcome: &ImpactOutcome) -> Result<Value, ToolError> {
     })?;
     if !outcome.warnings.is_empty() {
         report["warnings"] = json!(outcome.warnings);
+    }
+    report["base_commit"] = json!(outcome.commits.0);
+    report["head_commit"] = json!(outcome.commits.1);
+    if !outcome.report.nodes.is_empty() {
+        report["next_step"] = json!(DESCRIBE_NEXT_STEP);
     }
     Ok(report)
 }
