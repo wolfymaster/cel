@@ -27,6 +27,7 @@ use crate::spec::build_spec;
 use crate::store::{
     LayerListing, LayerOrigin, LayerRecord, LayerSeed, LayerStore, Pruned, changes_digest, validate_layer_name,
 };
+use crate::summary::{ChangeSummaries, CommitPair};
 
 /// A layer as adapters show it, without the diff or spec text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +130,8 @@ pub struct App<C: Clock + Clone, E: Entropy> {
     extraction: RwLock<Extraction>,
     events: broadcast::Sender<AppEvent>,
     config: AppConfig,
+    /// What agents wrote about recent code changes, per node.
+    summaries: RwLock<ChangeSummaries>,
 }
 
 /// What code extraction has established: which id each code element holds, and the proposals a
@@ -185,6 +188,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             extraction: RwLock::new(Extraction::default()),
             events,
             config,
+            summaries: RwLock::new(ChangeSummaries::default()),
         })
     }
 
@@ -852,6 +856,22 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     /// The limits narration written through this app is held to.
     pub fn narration_limits(&self) -> NarrationLimits {
         self.config.narration
+    }
+
+    /// Records an agent's plain-language summary of what the change between the commits of `pair`
+    /// does to each node named, replacing what a node had for that change. All or nothing: a blank,
+    /// too long or control-character summary fails with the narration errors and stores none.
+    /// Returns how many were written.
+    pub fn set_change_summaries(&self, pair: CommitPair, summaries: Vec<(Id, String)>) -> Result<usize, Error> {
+        // A poisoned lock still holds whole maps: every write replaces entries in one step.
+        let count = self.summaries.write().unwrap_or_else(PoisonError::into_inner).set(pair, summaries)?;
+        self.emit(None, AppChange::ChangeSummariesSet);
+        Ok(count)
+    }
+
+    /// The summaries written for the change between the commits of `pair`, by node.
+    pub fn change_summaries(&self, pair: &CommitPair) -> BTreeMap<Id, String> {
+        self.summaries.read().unwrap_or_else(PoisonError::into_inner).get(pair)
     }
 
     /// A copy of the code-element id map.

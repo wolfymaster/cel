@@ -435,7 +435,14 @@ impl ServerState {
         let report = impact.report_for(&view_world.nodes);
         let impacted = touches(report.as_ref(), &view_world.nodes);
         let code = files_by_node(report.as_ref());
-        let overlays = Overlays { selected: view.selected.as_ref(), badges: &badges, impacted: &impacted, code: &code };
+        let summaries = impact.commits().map(|pair| self.app.change_summaries(pair)).unwrap_or_default();
+        let overlays = Overlays {
+            selected: view.selected.as_ref(),
+            badges: &badges,
+            impacted: &impacted,
+            code: &code,
+            summaries: &summaries,
+        };
         let mut fragments = render(&view_scene, &drawing, &diagrams, focus, overlays, config, &colours)?;
         let rules = if !view.rules {
             RulesState::Off
@@ -476,7 +483,7 @@ impl ServerState {
         };
         fragments.sidebar = sidebar_html(&sidebar_view(&inputs));
         fragments.banner = banner;
-        fragments.impact = results_html(&impact, report.as_ref(), &view_world, config.max_depth);
+        fragments.impact = results_html(&impact, report.as_ref(), &summaries, &view_world, focus, config.max_depth);
         Ok((fragments, drawing))
     }
 
@@ -537,7 +544,20 @@ async fn impact_state(State(state): State<ServerState>) -> Result<Json<serde_jso
             let known: Vec<String> = state.app.layers()?.into_iter().map(|l| l.name).collect();
             let layers: Vec<String> = layers.into_iter().filter(|l| known.contains(l)).collect();
             let model = state.app.composed_model(&layers)?;
-            json!({"state": "ready", "layers": layers, "report": change.report(&model.nodes, &model.nodes)})
+            let summaries: BTreeMap<String, String> = state
+                .app
+                .change_summaries(change.commits())
+                .into_iter()
+                .map(|(id, text)| (format!("node:{id}"), text))
+                .collect();
+            json!({
+                "state": "ready",
+                "layers": layers,
+                "base_commit": change.commits().0,
+                "head_commit": change.commits().1,
+                "report": change.report(&model.nodes, &model.nodes),
+                "summaries": summaries,
+            })
         }
         ImpactState::Failed(message) => json!({"state": "failed", "message": message}),
     }))

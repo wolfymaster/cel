@@ -14,6 +14,7 @@ use serde::Serialize;
 use crate::error::Error;
 use crate::extract::extract_at;
 use crate::repo::GitRepo;
+use crate::summary::CommitPair;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -261,6 +262,8 @@ pub struct ImpactRequest<'a> {
 pub struct ImpactOutcome {
     pub report: ImpactReport,
     pub warnings: Vec<String>,
+    /// The commits `report.base` and `report.head` named when the change was read.
+    pub commits: CommitPair,
 }
 
 /// The code at one revision and the changed paths it should resolve, whose owners depend on the
@@ -306,6 +309,8 @@ impl Side {
 pub struct CodeChange {
     base: String,
     head: String,
+    /// The commits `base` and `head` named when the change was read.
+    commits: CommitPair,
     /// Every changed file, in git's order, with its hunks and symbol edits.
     changes: Vec<FileChange>,
     /// Whether a diagram is expected to account for the file at the same index of `changes`.
@@ -323,12 +328,13 @@ impl CodeChange {
         head: &str,
         in_scope: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<(Self, Vec<String>), Error> {
-        for rev in [base, head] {
+        let resolve = |rev: &str| {
             repo.resolve_commit(rev).map_err(|error| match error {
                 Error::GitFailed { .. } => Error::UnknownRevision { rev: rev.to_string() },
                 other => other,
-            })?;
-        }
+            })
+        };
+        let commits = (resolve(base)?, resolve(head)?);
         let git = GitRenames::with_config(repo.toplevel(), repo.git_config().clone());
         let registry = Registry::standard();
         let in_scope = |path: &str| match in_scope {
@@ -339,7 +345,7 @@ impl CodeChange {
         let mut warnings = Vec::new();
         let (base, head) = (base.to_string(), head.to_string());
         if changes.is_empty() {
-            return Ok((Self { base, head, changes, in_scope: Vec::new(), sides: None }, warnings));
+            return Ok((Self { base, head, commits, changes, in_scope: Vec::new(), sides: None }, warnings));
         }
         for change in &mut changes {
             let paths: Vec<&str> = change.from.iter().map(String::as_str).chain([change.path.as_str()]).collect();
@@ -362,7 +368,7 @@ impl CodeChange {
             file.symbols = symbols.map(|s| SymbolEdit::of(s, &file.hunks)).collect();
         }
         let in_scope = changes.iter().map(|c| in_scope(&c.path)).collect();
-        Ok((Self { base, head, changes, in_scope, sides: Some((head_code, base_code)) }, warnings))
+        Ok((Self { base, head, commits, changes, in_scope, sides: Some((head_code, base_code)) }, warnings))
     }
 
     pub fn base(&self) -> &str {
@@ -371,6 +377,11 @@ impl CodeChange {
 
     pub fn head(&self) -> &str {
         &self.head
+    }
+
+    /// The commits the base and head revisions named when the change was read.
+    pub fn commits(&self) -> &CommitPair {
+        &self.commits
     }
 
     /// Which of `head_nodes` (or of `base_nodes`, for a deleted file or where a renamed one came
@@ -438,5 +449,5 @@ pub fn impact(repo: &GitRepo, request: &ImpactRequest<'_>) -> Result<ImpactOutco
     let ImpactRequest { base, head, base_model, head_model, in_scope } = request;
     let (change, warnings) = CodeChange::read(repo, base, head, *in_scope)?;
     let report = change.report(&base_model.nodes, &head_model.nodes);
-    Ok(ImpactOutcome { report, warnings })
+    Ok(ImpactOutcome { report, warnings, commits: change.commits.clone() })
 }

@@ -12,7 +12,7 @@ use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
-const ALWAYS: [&str; 13] = [
+const ALWAYS: [&str; 14] = [
     "list_layers",
     "create_layer",
     "select_layer",
@@ -21,6 +21,7 @@ const ALWAYS: [&str; 13] = [
     "search",
     "diff",
     "impact",
+    "describe_code_change",
     "new_id",
     "set_layer_description",
     "annotate",
@@ -359,7 +360,7 @@ async fn wait_for_notifications(s: &Session, at_least: usize) {
 
 #[tokio::test]
 async fn test_refusals_use_one_envelope() {
-    let cases: [(&str, &str, Value, &str); 8] = [
+    let cases: [(&str, &str, Value, &str); 9] = [
         ("apply_ops", "apply_ops", json!({"ops": []}), "no_active_layer"),
         ("select unknown", "select_layer", json!({"name": "ghost"}), "unknown_layer"),
         ("bad layer name", "create_layer", json!({"name": "../x"}), "invalid_layer_name"),
@@ -368,6 +369,7 @@ async fn test_refusals_use_one_envelope() {
         ("no active layer", "diff", json!({}), "no_active_layer"),
         ("event without layer", "propose", json!({}), "no_active_layer"),
         ("impact without a repository", "impact", json!({}), "no_repository"),
+        ("describe without a repository", "describe_code_change", json!({"summaries": []}), "no_repository"),
     ];
     for (label, tool, args, code) in cases {
         let s = session().await;

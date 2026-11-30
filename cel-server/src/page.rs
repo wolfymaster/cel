@@ -195,13 +195,17 @@ const STYLE: &str = r#"
   .code-owner.none { font-style: italic; }
   .code-near { color: #d29922; }
   .code-note { pointer-events: none; }
+  .code-tag { pointer-events: auto; cursor: pointer; }
+  .code-tag:hover rect { fill: #134447; }
   .code-tag rect { fill: #0b2a2c; stroke: #39d0d8; stroke-width: 1; }
   .code-tag text { fill: #39d0d8; font: 10px ui-monospace, monospace; text-anchor: middle; dominant-baseline: middle; }
   .code-callout rect { fill: #0b1a1c; fill-opacity: .96; stroke: #39d0d8; stroke-width: 1.5; }
   .code-callout line { stroke: #39d0d8; stroke-width: 1.5; stroke-dasharray: 3 3; }
   .code-callout text { fill: #c9d1d9; font-family: ui-monospace, monospace; dominant-baseline: middle; }
   .code-callout text.head { fill: #39d0d8; font-weight: 700; }
-  .code-callout text.detail, .code-callout text.more { fill: #8b949e; }
+  .code-callout text.summary { fill: #e6edf3; font-family: system-ui, sans-serif; }
+  .code-callout text.file { fill: #8b949e; }
+  .code-callout text.hint, .code-callout text.more { fill: #8b949e; font-style: italic; }
   .worktree-mark { color: #d29922; }
   .model-invalid { color: #f85149; }
   .worktree-place { color: #8b949e; }
@@ -310,13 +314,14 @@ pub(crate) fn worktree_badges(mark: Option<&WorktreeMark>) -> String {
     out
 }
 
-/// Fires on any click inside the diagram: drills into the nearest node that has children, and
-/// clears the selection when the click lands on neither a box nor a line. The click that ends a pan
+/// Fires on any click inside the diagram: drills into the nearest node that has children, selects
+/// the box whose code-change tag was clicked (which opens its note), and clears the selection when
+/// the click lands on neither a box, a line nor a tag. The click that ends a pan
 /// never gets here: `PAN_ZOOM` swallows it. On a phone, where the sidebar floats over the canvas,
 /// using the canvas also folds the sidebar away.
 fn drill_handler() -> String {
     format!(
-        "const t = evt.target.closest('[data-focus]'); if (t) {{ $_trail = [...$_trail, $focus]; $focus = t.dataset.focus }} if (!evt.target.closest('.node, .edge')) {{ $selected = '' }} if ({mobile}) {{ $_sidebarCollapsed = true }}",
+        "const t = evt.target.closest('[data-focus]'); if (t) {{ $_trail = [...$_trail, $focus]; $focus = t.dataset.focus }} const c = evt.target.closest('.code-tag[data-select]'); if (c) {{ $selected = c.dataset.select }} else if (!evt.target.closest('.node, .edge')) {{ $selected = '' }} if ({mobile}) {{ $_sidebarCollapsed = true }}",
         mobile = mobile_test(),
     )
 }
