@@ -166,6 +166,17 @@ async fn test_unknown_routes_and_methods_use_the_error_envelope() {
 }
 
 #[tokio::test]
+async fn test_health_and_ready_answer_200_once_serving() {
+    let served = serve(app_with_base()).await;
+    let client = reqwest::Client::new();
+    for (path, status) in [("/healthz", "ok"), ("/ready", "ready")] {
+        let response = client.get(served.url(path)).send().await.expect("request");
+        assert_eq!(response.status(), 200, "{path}");
+        assert_eq!(response.json::<serde_json::Value>().await.expect("json")["status"], status, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn test_stream_patches_the_layers_panel_when_a_change_count_moves() {
     let app = app_with_base();
     app.create_layer("rel").expect("layer");

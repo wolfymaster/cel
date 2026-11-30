@@ -45,7 +45,7 @@ use axum::routing::get;
 use cel_app::{CodeChange, Error as AppError, GitRepo, LayerInfo, LiveApp, NarrationView, WorktreeMark};
 use cel_core::{Error as CoreError, Id, Layer, Ref};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
@@ -568,10 +568,28 @@ pub fn router(state: ServerState) -> Router {
         .route("/plans/{name}/stream", get(plan_stream))
         .route("/datastar.js", get(datastar_js))
         .route("/stream", get(stream_handler))
+        .route("/healthz", get(healthz))
+        .route("/ready", get(ready))
         .route("/impact", get(impact_state).post(impact_request).delete(impact_clear))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(state)
+}
+
+/// Liveness: the process answers requests.
+async fn healthz() -> Json<Value> {
+    Json(json!({"status": "ok"}))
+}
+
+/// Readiness: 200 while the server takes traffic. The model is loaded and the port bound before
+/// the router exists, so a probe that finds the port closed already knows the server is not ready;
+/// once shutdown begins this answers 503 so a load balancer stops sending requests while streams
+/// drain.
+async fn ready(State(state): State<ServerState>) -> Response {
+    if state.shutdown().is_cancelled() {
+        return envelope(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", "the server is shutting down");
+    }
+    Json(json!({"status": "ready"})).into_response()
 }
 
 async fn not_found() -> Response {
@@ -760,6 +778,14 @@ mod tests {
 
     use super::*;
     use crate::testing::{app, id, node};
+
+    #[tokio::test]
+    async fn test_ready_is_503_once_shutdown_begins() {
+        let state = state(app(AppConfig::default()));
+        assert_eq!(ready(State(state.clone())).await.status(), StatusCode::OK);
+        state.shutdown_token().cancel();
+        assert_eq!(ready(State(state)).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
 
     fn child(raw: &str, parent: &str, name: &str) -> Node {
         Node { parent_id: Some(id(parent)), name: name.to_owned(), ..node(raw) }
