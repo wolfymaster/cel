@@ -210,6 +210,7 @@ const STYLE: &str = r#"
     #sidebar :is(.row, .ref, .layer-head, .filter-btn, .show-more) { min-height: 32px; }
     #impact-form input { font-size: 16px; }
     #zoom-controls { display: flex; flex-direction: column; gap: 6px; position: absolute; z-index: 1; left: 8px; bottom: 8px; }
+    button { touch-action: manipulation; }
     #zoom-controls button { width: 40px; height: 40px; background: #161b22e6; color: inherit; border: 1px solid #30363d; border-radius: 8px; font: 700 18px system-ui, sans-serif; cursor: pointer; }
   }
 "#;
@@ -275,7 +276,8 @@ fn sidebar_nav_handler() -> String {
 const SIDEBAR_STORAGE_KEY: &str = "cel.sidebarCollapsed";
 /// Storage can be missing or throw (private mode, blocked site data); the sidebar then simply starts
 /// open on every visit, so the failure is deliberately ignored. On a phone the sidebar always
-/// starts folded, leaving the canvas the whole screen.
+/// starts folded, leaving the canvas the whole screen. "Phone" means the narrow layout, so a
+/// desktop window under the breakpoint behaves the same way: the floating sidebar is in force there.
 fn sidebar_restore_handler() -> String {
     format!(
         "if ({mobile}) {{ $_sidebarCollapsed = true }} else {{ try {{ $_sidebarCollapsed = localStorage.getItem('{SIDEBAR_STORAGE_KEY}') === 'true' }} catch (_) {{ }} }}",
@@ -353,8 +355,8 @@ const FIT_FILL = 0.94, FIT_MAX_ZOOM = 1.5;
 // blown up past SELECT_MAX_ZOOM, where its text would be larger than anywhere else.
 const SELECT_MARGIN = 1.6, SELECT_MAX_ZOOM = 1.25;
 // Pointer travel, in pixels, below which a press-and-release is a click with a shaky hand and above
-// which it is a pan.
-const PAN_CLICK_SLOP = 4;
+// which it is a pan. A finger drifts further than a mouse during a tap.
+const PAN_CLICK_SLOP = 4, PAN_TAP_SLOP = 12;
 let k = 1, tx = 0, ty = 0, pan = null, panned = false, fitted = null, selected = "", lastW = svg.clientWidth, lastH = svg.clientHeight;
 const apply = () => vp.setAttribute("transform", `translate(${tx} ${ty}) scale(${k})`);
 const fit = () => {
@@ -390,10 +392,12 @@ new ResizeObserver(() => {
   if (lastW > 0 && lastH > 0 && W > 0 && H > 0) { tx += (W - lastW) / 2; ty += (H - lastH) / 2; apply(); }
   lastW = W; lastH = H;
 }).observe(svg);
-// Zoom never goes past these, whatever the wheel, the fingers or the buttons ask for.
+// The wheel, the fingers and the buttons never zoom past these. A fit of a huge drawing may already
+// sit below ZOOM_MIN; zooming out then stays put rather than jumping in to the bound.
 const ZOOM_MIN = 0.02, ZOOM_MAX = 20, ZOOM_STEP = 1.25;
+const clampZoom = (nk, from = k) => Math.min(Math.max(ZOOM_MAX, from), Math.max(Math.min(ZOOM_MIN, from), nk));
 const zoomAt = (px, py, f) => {
-  const nk = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, k * f));
+  const nk = clampZoom(k * f);
   if (!Number.isFinite(nk) || nk <= 0) { return; }
   f = nk / k; tx = px - (px - tx) * f; ty = py - (py - ty) * f; k = nk; apply();
 };
@@ -424,12 +428,13 @@ svg.addEventListener("pointermove", (e) => {
   p.x = e.clientX; p.y = e.clientY;
   if (pinch && pointers.size >= 2) {
     const [a, b] = [...pointers.values()], m = local({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-    k = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, pinch.k * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d));
+    k = clampZoom(pinch.k * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, pinch.k);
     tx = m.x - pinch.wx * k; ty = m.y - pinch.wy * k; apply();
     return;
   }
   if (!pan || pan.id !== e.pointerId) { return; }
-  if (!panned && Math.hypot(e.clientX - pan.x0, e.clientY - pan.y0) > PAN_CLICK_SLOP) { panned = true; }
+  const slop = e.pointerType === "mouse" ? PAN_CLICK_SLOP : PAN_TAP_SLOP;
+  if (!panned && Math.hypot(e.clientX - pan.x0, e.clientY - pan.y0) > slop) { panned = true; }
   if (!panned) { return; }
   if (!pan.captured) { pan.captured = true; try { svg.setPointerCapture(e.pointerId); } catch (_) { } }
   tx = e.clientX - pan.sx; ty = e.clientY - pan.sy; apply();
@@ -795,7 +800,8 @@ mod tests {
         }
         // The fold on a phone is not saved over the desktop preference.
         let toggle = sidebar_toggle_handler();
-        assert!(toggle.find(&format!("if (!{})", mobile_test())) < toggle.find("localStorage"), "{toggle}");
+        let guard = toggle.find(&format!("if (!{})", mobile_test())).expect("guard");
+        assert!(guard < toggle.find("localStorage").expect("storage"), "{toggle}");
         // Only entries that navigate fold the sidebar, never ones that cannot.
         assert!(sidebar_nav_handler().contains("button.row:not([aria-disabled])"));
     }
