@@ -1,16 +1,27 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use cel_core::{Conventions, EngineId, Model, Ref, RuleDef, RuleName};
 
 use crate::error::Error;
+use crate::imports::ImportEngine;
 use crate::predicate::PredicateEngine;
 
-/// What an engine flags: one element, for one rule. Wording, severity and invariant are attached
-/// by the caller, so engines stay free of presentation.
+/// What an engine flags for one rule: a model element, or (for engines that read source files) a
+/// place in the code with no element of its own. Wording, severity and invariant are attached by
+/// the caller, so engines stay free of presentation.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Hit {
     pub rule: RuleName,
-    pub element: Ref,
+    pub element: Option<Ref>,
+    /// Where and what, appended to the rule's message so several hits on one element stay apart.
+    pub detail: Option<String>,
+}
+
+impl Hit {
+    pub fn on_element(rule: RuleName, element: Ref) -> Self {
+        Self { rule, element: Some(element), detail: None }
+    }
 }
 
 /// A way of evaluating rules, identified by the `engine` field of a rule file.
@@ -34,10 +45,21 @@ impl EngineRegistry {
         Self::default()
     }
 
-    /// A registry holding the built-in predicate engine.
+    /// A registry holding the built-in engines. The import engine has no source tree here, so it
+    /// reports nothing; use `with_source_root` where the files are at hand.
     pub fn with_defaults() -> Result<Self, Error> {
+        Self::with_import_engine(ImportEngine::detached()?)
+    }
+
+    /// `with_defaults`, with the import engine reading the source files under `root`.
+    pub fn with_source_root(root: PathBuf) -> Result<Self, Error> {
+        Self::with_import_engine(ImportEngine::at(root)?)
+    }
+
+    fn with_import_engine(imports: ImportEngine) -> Result<Self, Error> {
         let mut registry = Self::new();
         registry.register(Box::new(PredicateEngine::new()?))?;
+        registry.register(Box::new(imports))?;
         Ok(registry)
     }
 

@@ -11,6 +11,12 @@ pub enum Error {
     UnknownEngine(EngineId),
     #[error("no rule named {0}")]
     UnknownRule(RuleName),
+    #[error("rule {rule}: bad glob {glob:?}: {reason}")]
+    BadGlob { rule: RuleName, glob: String, reason: String },
+    #[error("engine {engine} cannot evaluate rule {rule}: its spec is not one this engine reads")]
+    UnsupportedSpec { engine: EngineId, rule: RuleName },
+    #[error("reading source files under {root}: {reason}")]
+    SourceRead { root: String, reason: String },
     /// A name this crate builds itself (an engine id, a synthetic rule name) failed validation.
     #[error("invalid built-in name: {0}")]
     InvalidBuiltinName(cel_core::Error),

@@ -36,6 +36,80 @@ impl TypeScriptExtractor {
     }
 }
 
+/// A piece of text found in a source file, with the 1-based line it starts on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Located {
+    pub text: String,
+    pub line: usize,
+}
+
+/// The import specifiers and string literals of one TypeScript file, in source order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceScan {
+    /// Specifiers as written, from `import`, `export ... from`, `import x = require()`, dynamic
+    /// `import()` and `require()` with a string argument.
+    pub imports: Vec<Located>,
+    /// Quoted string literals that are not import specifiers. Template strings are not included.
+    pub strings: Vec<Located>,
+    pub has_errors: bool,
+}
+
+/// Reads every import specifier and string literal of a `.ts` or `.tsx` file. Unlike the
+/// extractor, which keeps only imports that land on project files, this keeps the specifier text
+/// of every import, so a rule can see `@nestjs/core`. A file with syntax errors is read best
+/// effort and flagged.
+pub fn scan_typescript(path: &str, text: &str) -> Result<SourceScan, Error> {
+    let mut parser = Parser::new();
+    let language = if path.ends_with(".tsx") {
+        tree_sitter_typescript::LANGUAGE_TSX
+    } else {
+        tree_sitter_typescript::LANGUAGE_TYPESCRIPT
+    };
+    parser.set_language(&language.into())?;
+    let tree = parser.parse(text, None).ok_or_else(|| Error::ParseAborted { path: path.to_string() })?;
+    let src = text.as_bytes();
+    let mut scan = SourceScan { has_errors: tree.root_node().has_error(), ..SourceScan::default() };
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        let mut cursor = node.walk();
+        let children: Vec<Node> = node.children(&mut cursor).collect();
+        stack.extend(children.into_iter().rev());
+        if node.kind() == "string" {
+            let located = Located { text: unquote(&text_of(node, src)), line: node.start_position().row + 1 };
+            if is_specifier(node, src) {
+                scan.imports.push(located);
+            } else {
+                scan.strings.push(located);
+            }
+        }
+    }
+    Ok(scan)
+}
+
+fn unquote(raw: &str) -> String {
+    raw.trim_matches(|c| c == '"' || c == '\'' || c == '`').to_string()
+}
+
+/// Whether a string node is the module specifier of an import, a re-export, `require()` or
+/// dynamic `import()`.
+fn is_specifier(string: Node, src: &[u8]) -> bool {
+    let Some(parent) = string.parent() else {
+        return false;
+    };
+    match parent.kind() {
+        "import_statement" | "export_statement" | "import_require_clause" => true,
+        "arguments" => parent.parent().is_some_and(|call| {
+            call.kind() == "call_expression"
+                && call.child_by_field_name("function").is_some_and(|function| {
+                    function.kind() == "import"
+                        || (function.kind() == "identifier" && text_of(function, src) == "require")
+                })
+                && parent.named_child(0) == Some(string)
+        }),
+        _ => false,
+    }
+}
+
 struct ModuleFacts {
     symbols: Vec<Symbol>,
     specifiers: Vec<String>,
@@ -519,6 +593,40 @@ function late() {}
                 reason: UnresolvedReason::DeclarationOnly
             }]
         );
+    }
+
+    #[test]
+    fn test_scan_typescript_table() {
+        // (source, import specifiers, string literals)
+        let cases: [(&str, &[&str], &[&str]); 9] = [
+            ("import a from \"@nestjs/core\";", &["@nestjs/core"], &[]),
+            ("import type { T } from './t';", &["./t"], &[]),
+            ("export * from \"./re\";\nexport { x } from \"./re2\";", &["./re", "./re2"], &[]),
+            ("import fs = require(\"node:fs\");", &["node:fs"], &[]),
+            ("const m = await import(\"./lazy\"); const r = require('lib');", &["./lazy", "lib"], &[]),
+            ("const p = \"stream:read\"; f('a', \"b\");", &[], &["stream:read", "a", "b"]),
+            ("require(name); require(\"x\", \"not-a-spec\");", &["x"], &["not-a-spec"]),
+            ("const t = `tpl ${x}`; other(\"q\");", &[], &["q"]),
+            ("// import a from \"nope\";\nconst s = 1;", &[], &[]),
+        ];
+        for (source, imports, strings) in cases {
+            let scan = scan_typescript("a.ts", source).unwrap();
+            let got_imports: Vec<&str> = scan.imports.iter().map(|l| l.text.as_str()).collect();
+            let got_strings: Vec<&str> = scan.strings.iter().map(|l| l.text.as_str()).collect();
+            assert_eq!((got_imports.as_slice(), got_strings.as_slice()), (imports, strings), "{source}");
+            assert!(!scan.has_errors, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_scan_typescript_lines_tsx_and_syntax_errors() {
+        let scan =
+            scan_typescript("a.tsx", "const a = 1;\nimport b from \"b\";\nconst c = <div>{\"lit\"}</div>;").unwrap();
+        assert_eq!(scan.imports, [Located { text: "b".into(), line: 2 }]);
+        assert_eq!(scan.strings, [Located { text: "lit".into(), line: 3 }]);
+        let broken = scan_typescript("a.ts", "import a from \"kept\";\nconst = = ;").unwrap();
+        assert!(broken.has_errors);
+        assert_eq!(broken.imports.len(), 1);
     }
 
     #[test]

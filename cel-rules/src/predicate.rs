@@ -36,7 +36,7 @@ impl RuleEngine for PredicateEngine {
         let tree = Tree { model };
         let mut hits = Vec::new();
         for rule in rules {
-            let mut flag = |element: Ref| hits.push(Hit { rule: rule.name().clone(), element });
+            let mut flag = |element: Ref| hits.push(Hit::on_element(rule.name().clone(), element));
             match rule.spec() {
                 RuleSpec::EdgeFilter { when, unless } => edge_filter(&tree, when, unless, &mut flag),
                 RuleSpec::ServiceHasArea {} => service_has_area(model, &mut flag),
@@ -44,6 +44,11 @@ impl RuleEngine for PredicateEngine {
                 RuleSpec::MaxChildren {} => max_children(model, conventions.max_children, &mut flag),
                 RuleSpec::ContainmentAcyclic {} => containment_acyclic(&tree, &mut flag),
                 RuleSpec::ServiceDependsAcyclic {} => service_depends_acyclic(&tree, &mut flag),
+                RuleSpec::ForbidImports { .. }
+                | RuleSpec::ForbidCrossImports { .. }
+                | RuleSpec::ForbidStringLiterals { .. } => {
+                    return Err(Error::UnsupportedSpec { engine: self.id.clone(), rule: rule.name().clone() });
+                }
             }
         }
         Ok(hits)

@@ -75,8 +75,12 @@ impl<'a> RuleSet<'a> {
             for hit in self.registry.get(engine)?.run(model, self.conventions, &batch)? {
                 let rule =
                     batch.iter().find(|r| *r.name() == hit.rule).ok_or_else(|| Error::UnknownRule(hit.rule.clone()))?;
-                let flagged = vec![hit.element.clone()];
-                violations.extend(report(rule, links.get(&hit.rule), flagged, rule.message().to_owned()));
+                let message = match &hit.detail {
+                    Some(detail) => format!("{}: {detail}", rule.message()),
+                    None => rule.message().to_owned(),
+                };
+                let flagged = hit.element.into_iter().collect();
+                violations.extend(report(rule, links.get(&hit.rule), flagged, message));
             }
         }
         violations.sort_by(Violation::order);
