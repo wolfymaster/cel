@@ -343,6 +343,7 @@ mod tests {
             containers: BTreeMap::new(),
             edges: map(edges),
             nodes: map(nodes),
+            notes: BTreeMap::new(),
         }
     }
 
@@ -459,8 +460,8 @@ mod tests {
         let out = describe(&snapshot(&next));
         assert_eq!(
             out.len(),
-            10,
-            "style, extent, selection, three groups, the header badge, the sidebar, the banner and the code changes"
+            11,
+            "style, extent, selection, four groups, the header badge, the sidebar, the banner and the code changes"
         );
         assert!(out[3].ends_with(r#"<g id="containers"></g>"#), "{}", out[3]);
         assert!(out[4].ends_with(r#"<g id="edges"><g id="e-1"/></g>"#), "{}", out[4]);
@@ -530,7 +531,7 @@ mod tests {
         while out.recv().await.is_some() {
             frames += 1;
         }
-        assert_eq!(frames, 11, "snapshot (10) and layers panel, then the stream closes");
+        assert_eq!(frames, 12, "snapshot (11) and layers panel, then the stream closes");
     }
 
     #[tokio::test]

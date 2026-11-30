@@ -1,19 +1,27 @@
-//! The code-change overlay: which nodes of the diagram a change between two git revisions
-//! touches, held for every viewer, drawn on the diagram and listed in the sidebar.
+//! The code-change overlay: a change between two git revisions, read once and held for every
+//! viewer, then mapped onto each viewer's own diagram, the base with the layers that viewer has
+//! toggled on. Only nodes that diagram has are touched, so the overlay follows the layers. It is
+//! drawn on the diagram (marks on the nodes and a note of the files they changed) and listed as a
+//! tree of files in the sidebar's Code tab.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cel_app::{FileChange, ImpactReport};
+use cel_app::{CodeChange, FileChange, ImpactReport};
 use cel_core::{Id, Node, Ref};
 use serde::Deserialize;
 
+use crate::layout::NodeBox;
+use crate::page::js_literal;
 use crate::render::esc;
 use crate::scene::{NavResolver, World};
 use crate::sidebar::nav_handler;
 
 /// The id of the element the sidebar's code-change results live in.
 pub const IMPACT_RESULTS_ID: &str = "impact-results";
+
+/// The DOM id prefix of a node's code-change note on the diagram.
+pub const NOTE_ID_PREFIX: &str = "cn-";
 
 /// The node id prefix of the report's `node` strings.
 const NODE_REF_PREFIX: &str = "node:";
@@ -24,16 +32,28 @@ pub enum ImpactState {
     /// Nothing was asked for, or it was cleared.
     #[default]
     Idle,
-    Ready(Arc<ImpactReport>),
+    /// The change, and the layers of the request, which `GET /impact` reports against. Every
+    /// view maps the change onto its own layers.
+    Ready { change: Arc<CodeChange>, layers: Vec<String> },
     /// The request was refused; the text says why, for the person who asked.
     Failed(String),
+}
+
+impl ImpactState {
+    /// What the change touches among `nodes`, the nodes of one diagram; `None` unless one is ready.
+    pub fn report_for(&self, nodes: &BTreeMap<Id, Node>) -> Option<ImpactReport> {
+        match self {
+            ImpactState::Ready { change, .. } => Some(change.report(nodes, nodes)),
+            ImpactState::Idle | ImpactState::Failed(_) => None,
+        }
+    }
 }
 
 /// The signals `POST /impact` reads. The page sends all of its signals; the rest are ignored.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ImpactSignals {
-    /// The layers composed over the base, whose nodes the change is mapped to.
+    /// The layers composed over the base when the change was asked for.
     pub layers: Vec<String>,
     /// Revision to compare from; empty for the repository's default branch.
     pub impact_base: String,
@@ -50,16 +70,21 @@ pub enum Touch {
     Below,
 }
 
+/// The node id a report's `node` string names, when it names one.
+fn node_id(raw: &str) -> Option<Id> {
+    raw.strip_prefix(NODE_REF_PREFIX).and_then(|raw| Id::new(raw).ok())
+}
+
 /// The touched nodes and, as `Below`, every ancestor of one, so a change inside a collapsed
 /// container still shows on the container.
-pub fn touches(state: &ImpactState, nodes: &BTreeMap<Id, Node>) -> BTreeMap<Id, Touch> {
-    let ImpactState::Ready(report) = state else {
+pub fn touches(report: Option<&ImpactReport>, nodes: &BTreeMap<Id, Node>) -> BTreeMap<Id, Touch> {
+    let Some(report) = report else {
         return BTreeMap::new();
     };
     let mut marks = BTreeMap::new();
     for impacted in &report.nodes {
         // The report's ids come from the model, so one that does not parse names no node here.
-        let Some(id) = impacted.node.strip_prefix(NODE_REF_PREFIX).and_then(|raw| Id::new(raw).ok()) else {
+        let Some(id) = node_id(&impacted.node) else {
             continue;
         };
         if !nodes.contains_key(&id) {
@@ -79,62 +104,240 @@ pub fn touches(state: &ImpactState, nodes: &BTreeMap<Id, Node>) -> BTreeMap<Id, 
     marks
 }
 
-/// The whole `<div id="impact-results">`.
-pub fn results_html(state: &ImpactState, world: &World, max_depth: usize) -> String {
-    let body = match state {
-        ImpactState::Idle => String::new(),
-        ImpactState::Failed(message) => format!(r#"<p class="impact-error">{}</p>"#, esc(message)),
-        ImpactState::Ready(report) => ready_html(report, world, max_depth),
+/// The changed files of every touched node, by node.
+pub fn files_by_node(report: Option<&ImpactReport>) -> BTreeMap<Id, Vec<FileChange>> {
+    report
+        .into_iter()
+        .flat_map(|report| &report.nodes)
+        .filter_map(|impacted| Some((node_id(&impacted.node)?, impacted.files.clone())))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The sidebar's Code tab: a tree of the changed files.
+
+/// The whole `<div id="impact-results">`. `report` is the change mapped onto `world`, the
+/// viewer's diagram.
+pub fn results_html(state: &ImpactState, report: Option<&ImpactReport>, world: &World, max_depth: usize) -> String {
+    let body = match (state, report) {
+        (ImpactState::Failed(message), _) => format!(r#"<p class="impact-error">{}</p>"#, esc(message)),
+        (_, Some(report)) => tree_html(report, world, max_depth),
+        (_, None) => String::new(),
     };
     format!(r#"<div id="{IMPACT_RESULTS_ID}">{body}</div>"#)
 }
 
-fn ready_html(report: &ImpactReport, world: &World, max_depth: usize) -> String {
+/// A changed file and the drawable nodes it belongs to, first one first.
+struct Entry<'a> {
+    file: &'a FileChange,
+    /// The owner's id, its name and the click handler that shows it; `None` for one this view
+    /// cannot draw.
+    owners: Vec<(Id, &'a str, Option<String>)>,
+}
+
+#[derive(Default)]
+struct Dir<'a> {
+    dirs: BTreeMap<&'a str, Dir<'a>>,
+    files: BTreeMap<&'a str, Entry<'a>>,
+}
+
+impl<'a> Dir<'a> {
+    fn insert(&mut self, path: &'a str, file: &'a FileChange) -> &mut Entry<'a> {
+        let (dirs, name) = match path.rsplit_once('/') {
+            Some((dirs, name)) => (Some(dirs), name),
+            None => (None, path),
+        };
+        let mut here = self;
+        for part in dirs.into_iter().flat_map(|dirs| dirs.split('/')).filter(|p| !p.is_empty()) {
+            here = here.dirs.entry(part).or_default();
+        }
+        here.files.entry(name).or_insert_with(|| Entry { file, owners: Vec::new() })
+    }
+
+    fn file_count(&self) -> usize {
+        self.files.len() + self.dirs.values().map(Dir::file_count).sum::<usize>()
+    }
+}
+
+fn tree_html(report: &ImpactReport, world: &World, max_depth: usize) -> String {
     let mut resolver = NavResolver::new(world, max_depth);
+    let mut root = Dir::default();
+    for impacted in &report.nodes {
+        let Some(id) = node_id(&impacted.node) else {
+            continue;
+        };
+        let handler =
+            resolver.resolve(&Ref::Node(id.clone())).ok().map(|target| nav_handler(&target, &Ref::Node(id.clone())));
+        for file in &impacted.files {
+            let entry = root.insert(&file.path, file);
+            entry.owners.push((id.clone(), impacted.name.as_str(), handler.clone()));
+        }
+    }
+    for file in &report.unmapped {
+        root.insert(&file.path, file);
+    }
+    let files = root.file_count();
     let mut html = format!(
-        r#"<p class="impact-summary">{}..{}: {} nodes touched, {} unmapped files</p>"#,
+        r#"<p class="impact-summary">{}..{}: {files} files changed, {} nodes touched in the shown layers, {} unmapped</p>"#,
         esc(&report.base),
         esc(&report.head),
         report.nodes.len(),
         report.unmapped.len(),
     );
-    for impacted in &report.nodes {
-        let name = esc(&impacted.name);
-        let target = impacted
-            .node
-            .strip_prefix(NODE_REF_PREFIX)
-            .and_then(|raw| Id::new(raw).ok())
-            .and_then(|id| resolver.resolve(&Ref::Node(id.clone())).ok().map(|target| (id, target)));
-        let title = match target {
-            Some((id, target)) => format!(
-                r#"<button type="button" class="impact-node-name" data-on:click="{}">{name}</button>"#,
-                nav_handler(&target, &Ref::Node(id))
-            ),
-            None => format!(r#"<span class="impact-node-name">{name}</span>"#),
-        };
-        html.push_str(&format!(r#"<div class="impact-node">{title}{}</div>"#, files_html(&impacted.files)));
+    if files == 0 {
+        html.push_str(r#"<p class="empty">No files changed.</p>"#);
+        return html;
     }
-    if !report.unmapped.is_empty() {
-        html.push_str(&format!(
-            r#"<div class="impact-node"><span class="impact-node-name">Unmapped: no node has a place for these</span>{}</div>"#,
-            files_html(&report.unmapped)
-        ));
-    }
+    html.push_str(r#"<ul class="code-tree">"#);
+    dir_children_html(&root, &mut html);
+    html.push_str("</ul>");
     html
 }
 
-fn files_html(files: &[FileChange]) -> String {
-    files
+fn dir_children_html(dir: &Dir<'_>, html: &mut String) {
+    for (name, child) in &dir.dirs {
+        // A directory that only holds one directory is shown on one line with it, `src/app/`.
+        let mut label = (*name).to_owned();
+        let mut child = child;
+        while child.files.is_empty() && child.dirs.len() == 1 {
+            let Some((next, grandchild)) = child.dirs.iter().next() else {
+                break;
+            };
+            label.push('/');
+            label.push_str(next);
+            child = grandchild;
+        }
+        html.push_str(&format!(
+            r#"<li class="code-dir"><details open><summary>{}/ <small>{}</small></summary><ul>"#,
+            esc(&label),
+            child.file_count(),
+        ));
+        dir_children_html(child, html);
+        html.push_str("</ul></details></li>");
+    }
+    for (name, entry) in &dir.files {
+        html.push_str(&file_html(name, entry));
+    }
+}
+
+fn file_html(name: &str, entry: &Entry<'_>) -> String {
+    let file = entry.file;
+    let letter = file.label().chars().next().unwrap_or(' ');
+    let status = format!("status-{}", letter.to_ascii_lowercase());
+    let mut tooltip = vec![file.label()];
+    tooltip.extend(file.detail_lines());
+    let tooltip = esc(&tooltip.join("\n"));
+    let first = entry.owners.iter().find_map(|(id, _, handler)| handler.as_ref().map(|h| (id, h)));
+    let name_html = format!(r#"<span class="code-status">{letter}</span>{}"#, esc(name));
+    let link = match first {
+        Some((id, handler)) => format!(
+            r#"<button type="button" class="code-file-link {status}" title="{tooltip}" data-class="{{active: $selected === {selected}}}" data-on:click="{handler}">{name_html}</button>"#,
+            selected = js_literal(&Ref::Node(id.clone()).to_string()),
+        ),
+        None => format!(r#"<span class="code-file-link {status} unmapped" title="{tooltip}">{name_html}</span>"#),
+    };
+    let owners = if entry.owners.is_empty() {
+        r#"<span class="code-owner none">no node has a place for this</span>"#.to_owned()
+    } else {
+        entry
+            .owners
+            .iter()
+            .map(|(_, owner, handler)| match handler {
+                Some(handler) => {
+                    format!(
+                        r#"<button type="button" class="code-owner" data-on:click="{handler}">{}</button>"#,
+                        esc(owner)
+                    )
+                }
+                None => format!(r#"<span class="code-owner">{}</span>"#, esc(owner)),
+            })
+            .collect()
+    };
+    let near = if file.home {
+        r#" <small class="code-near" title="no node names this file; these are the nodes nearest to it">nearby</small>"#
+    } else {
+        ""
+    };
+    format!(r#"<li class="code-file">{link}<div class="code-owners">{owners}{near}</div></li>"#)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The notes on the diagram.
+
+/// Monospace text in a note: its size, line height and roughly the width of one character.
+const NOTE_FONT_PX: f64 = 11.0;
+const NOTE_LINE_PX: f64 = 15.0;
+const NOTE_CHAR_PX: f64 = 6.7;
+const NOTE_PAD_PX: f64 = 8.0;
+/// How far right of its node a note sits.
+const NOTE_GAP_PX: f64 = 18.0;
+/// Characters a note line is cut to, and the lines a note shows before it says how many more.
+const NOTE_MAX_CHARS: usize = 64;
+const NOTE_MAX_LINES: usize = 22;
+/// The tag on a node that is not selected.
+const TAG_HEIGHT_PX: f64 = 16.0;
+
+fn cut(text: &str) -> String {
+    if text.chars().count() <= NOTE_MAX_CHARS {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(NOTE_MAX_CHARS - 1).collect();
+    format!("{kept}\u{2026}")
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+/// The code-change note of a node drawn at `b`. A selected node gets the full note beside it:
+/// every changed file with its lines and symbols. Any other gets a small tag with the count, so
+/// the diagram shows where to look without covering its neighbours. Neither takes clicks.
+pub fn note_markup(id: &Id, b: &NodeBox, files: &[FileChange], expanded: bool) -> String {
+    let dom = format!("{NOTE_ID_PREFIX}{}", esc(id.as_str()));
+    let count = files.len();
+    let tooltip = esc(&files.iter().map(FileChange::label).collect::<Vec<_>>().join("\n"));
+    if !expanded {
+        let text = format!("{count} file{}", plural(count));
+        let w = text.chars().count() as f64 * NOTE_CHAR_PX + NOTE_PAD_PX;
+        let (x, y) = (b.right() - w - 6.0, b.bottom() - TAG_HEIGHT_PX / 2.0);
+        return format!(
+            r#"<g id="{dom}" class="code-note code-tag"><title>{tooltip}</title><rect x="{x:.1}" y="{y:.1}" width="{w:.1}" height="{TAG_HEIGHT_PX:.1}" rx="8"/><text x="{tx:.1}" y="{ty:.1}">{text}</text></g>"#,
+            tx = x + w / 2.0,
+            ty = y + TAG_HEIGHT_PX / 2.0,
+        );
+    }
+    let mut lines: Vec<(&str, String)> = vec![("head", format!("Code changes: {count} file{}", plural(count)))];
+    for file in files {
+        lines.push(("file", file.label()));
+        lines.extend(file.detail_lines().into_iter().map(|line| ("detail", format!("  {line}"))));
+    }
+    if lines.len() > NOTE_MAX_LINES {
+        let more = lines.len() - (NOTE_MAX_LINES - 1);
+        lines.truncate(NOTE_MAX_LINES - 1);
+        lines.push(("more", format!("+{more} more lines: see the Code tab")));
+    }
+    let lines: Vec<(&str, String)> = lines.into_iter().map(|(class, text)| (class, cut(&text))).collect();
+    let widest = lines.iter().map(|(_, text)| text.chars().count()).max().unwrap_or(0);
+    let w = widest as f64 * NOTE_CHAR_PX + 2.0 * NOTE_PAD_PX;
+    let h = lines.len() as f64 * NOTE_LINE_PX + 2.0 * NOTE_PAD_PX;
+    let (x, y) = (b.right() + NOTE_GAP_PX, b.top());
+    let text: String = lines
         .iter()
-        .map(|file| {
-            let details: String = file
-                .detail_lines()
-                .iter()
-                .map(|line| format!(r#"<div class="impact-detail">{}</div>"#, esc(line)))
-                .collect();
-            format!(r#"<div class="impact-file"><div class="impact-path">{}</div>{details}</div>"#, esc(&file.label()))
+        .enumerate()
+        .map(|(i, (class, line))| {
+            format!(
+                r#"<text class="{class}" x="{tx:.1}" y="{ty:.1}" xml:space="preserve">{}</text>"#,
+                esc(line),
+                tx = x + NOTE_PAD_PX,
+                ty = y + NOTE_PAD_PX + (i as f64 + 0.5) * NOTE_LINE_PX,
+            )
         })
-        .collect()
+        .collect();
+    format!(
+        r#"<g id="{dom}" class="code-note code-callout" font-size="{NOTE_FONT_PX}"><title>{tooltip}</title><line x1="{lx:.1}" y1="{ly:.1}" x2="{x:.1}" y2="{ly:.1}"/><rect x="{x:.1}" y="{y:.1}" width="{w:.1}" height="{h:.1}" rx="6"/>{text}</g>"#,
+        lx = b.right(),
+        ly = y + NOTE_PAD_PX + NOTE_LINE_PX / 2.0,
+    )
 }
 
 #[cfg(test)]
@@ -142,6 +345,7 @@ mod tests {
     use cel_app::{FileStatus, NodeImpact};
 
     use super::*;
+    use crate::layout::Point;
     use crate::testing::{id, node};
 
     fn file(path: &str) -> FileChange {
@@ -155,8 +359,8 @@ mod tests {
         }
     }
 
-    fn report(nodes: &[(&str, &[&str])], unmapped: &[&str]) -> ImpactState {
-        ImpactState::Ready(Arc::new(ImpactReport {
+    fn report(nodes: &[(&str, &[&str])], unmapped: &[&str]) -> ImpactReport {
+        ImpactReport {
             base: "main".to_owned(),
             head: "feat".to_owned(),
             nodes: nodes
@@ -168,7 +372,7 @@ mod tests {
                 })
                 .collect(),
             unmapped: unmapped.iter().map(|f| file(f)).collect(),
-        }))
+        }
     }
 
     /// Sys holds Billing, which holds Mod; Ext sits at the top.
@@ -180,7 +384,7 @@ mod tests {
 
     #[test]
     fn test_touches_marks_the_node_and_every_ancestor() {
-        let marks = touches(&report(&[("m", &["a.ts", "b.ts"])], &[]), &world().nodes);
+        let marks = touches(Some(&report(&[("m", &["a.ts", "b.ts"])], &[])), &world().nodes);
         let want = BTreeMap::from([
             (id("m"), Touch::Direct { files: 2 }),
             (id("svc"), Touch::Below),
@@ -191,50 +395,94 @@ mod tests {
 
     #[test]
     fn test_touches_a_direct_mark_beats_an_ancestor_mark_in_any_order() {
-        for order in [[("svc", 1usize), ("m", 1)], [("m", 1), ("svc", 1)]] {
-            let nodes: Vec<(&str, &[&str])> = order.iter().map(|(raw, _)| (*raw, &["a.ts"][..])).collect();
-            let marks = touches(&report(&nodes, &[]), &world().nodes);
+        for order in [["svc", "m"], ["m", "svc"]] {
+            let nodes: Vec<(&str, &[&str])> = order.iter().map(|raw| (*raw, &["a.ts"][..])).collect();
+            let marks = touches(Some(&report(&nodes, &[])), &world().nodes);
             assert_eq!(marks.get(&id("svc")), Some(&Touch::Direct { files: 1 }), "{order:?}");
             assert_eq!(marks.get(&id("sys")), Some(&Touch::Below), "{order:?}");
         }
     }
 
     #[test]
-    fn test_touches_skips_nodes_the_view_lacks_and_states_without_a_report() {
-        assert!(touches(&report(&[("gone", &["a.ts"])], &[]), &world().nodes).is_empty());
-        assert!(touches(&ImpactState::Idle, &world().nodes).is_empty());
-        assert!(touches(&ImpactState::Failed("no".to_owned()), &world().nodes).is_empty());
+    fn test_touches_skips_nodes_the_view_lacks_and_no_report() {
+        assert!(touches(Some(&report(&[("gone", &["a.ts"])], &[])), &world().nodes).is_empty());
+        assert!(touches(None, &world().nodes).is_empty());
     }
 
     #[test]
-    fn test_results_html_lists_nodes_files_and_the_unmapped() {
-        let html = results_html(&report(&[("m", &["src/m.ts"])], &["src/loose.ts"]), &world(), 3);
+    fn test_report_for_is_none_without_a_change() {
+        assert!(ImpactState::Idle.report_for(&world().nodes).is_none());
+        assert!(ImpactState::Failed("no".to_owned()).report_for(&world().nodes).is_none());
+    }
+
+    #[test]
+    fn test_results_html_is_a_tree_of_files_linking_to_their_nodes() {
+        let r = report(&[("m", &["src/app/m.ts", "src/app/n.ts"]), ("ext", &["src/app/m.ts"])], &["src/loose.ts"]);
+        let html = results_html(&ImpactState::Idle, Some(&r), &world(), 3);
         for needle in [
             r#"<div id="impact-results">"#,
-            "main..feat: 1 nodes touched, 1 unmapped files",
+            "main..feat: 3 files changed, 2 nodes touched in the shown layers, 1 unmapped",
+            r#"<ul class="code-tree">"#,
+            "<summary>src/ <small>3</small></summary>",
+            "<summary>app/ <small>2</small></summary>",
+            r#"<span class="code-status">M</span>m.ts"#,
             "m name",
-            "M src/m.ts",
-            "Unmapped: no node has a place for these",
-            "M src/loose.ts",
+            "ext name",
+            "loose.ts",
+            "no node has a place for this",
         ] {
             assert!(html.contains(needle), "missing {needle:?} in {html}");
         }
-        assert!(html.contains("$selected = &quot;node:m&quot;"), "a node the view draws is a link: {html}");
+        assert_eq!(html.matches(">m.ts<").count(), 1, "a file owned twice is listed once: {html}");
+        assert!(html.contains("$selected = &quot;node:m&quot;"), "a file links to its node: {html}");
         assert!(!html.contains("&amp;quot;"), "the handler is escaped once, for the attribute: {html}");
+    }
+
+    #[test]
+    fn test_results_html_joins_directories_that_hold_only_one_directory() {
+        let html = results_html(&ImpactState::Idle, Some(&report(&[("m", &["a/b/c/m.ts"])], &[])), &world(), 3);
+        assert!(html.contains("<summary>a/b/c/ <small>1</small></summary>"), "{html}");
     }
 
     #[test]
     fn test_results_html_escapes_what_comes_from_the_repository() {
         let evil = r#"<img src=x onerror=alert(1)>"#;
-        let html = results_html(&report(&[], &[evil]), &world(), 3);
+        let html = results_html(&ImpactState::Idle, Some(&report(&[], &[evil])), &world(), 3);
         assert!(!html.contains("<img"), "{html}");
         assert!(html.contains("&lt;img"), "{html}");
-        let failed = results_html(&ImpactState::Failed(evil.to_owned()), &world(), 3);
+        let failed = results_html(&ImpactState::Failed(evil.to_owned()), None, &world(), 3);
         assert!(!failed.contains("<img") && failed.contains(r#"class="impact-error""#), "{failed}");
     }
 
     #[test]
     fn test_results_html_idle_is_an_empty_element() {
-        assert_eq!(results_html(&ImpactState::Idle, &world(), 3), r#"<div id="impact-results"></div>"#);
+        assert_eq!(results_html(&ImpactState::Idle, None, &world(), 3), r#"<div id="impact-results"></div>"#);
+    }
+
+    fn at() -> NodeBox {
+        NodeBox { centre: Point { x: 100.0, y: 50.0 }, width: 120.0, height: 40.0, header: 0.0 }
+    }
+
+    #[test]
+    fn test_note_markup_tags_a_node_and_expands_on_the_selected_one() {
+        let files = [file("src/m.ts"), file("src/n.ts")];
+        let tag = note_markup(&id("m"), &at(), &files, false);
+        assert!(tag.starts_with(r#"<g id="cn-m" class="code-note code-tag">"#), "{tag}");
+        assert!(tag.contains(">2 files</text>"), "{tag}");
+        let note = note_markup(&id("m"), &at(), &files, true);
+        assert!(note.starts_with(r#"<g id="cn-m" class="code-note code-callout""#), "{note}");
+        for needle in ["Code changes: 2 files", ">M src/m.ts</text>", ">M src/n.ts</text>"] {
+            assert!(note.contains(needle), "missing {needle:?} in {note}");
+        }
+        assert!(note.contains(r#"<rect x="178.0" y="30.0""#), "beside the node: {note}");
+    }
+
+    #[test]
+    fn test_note_markup_cuts_long_notes_and_escapes() {
+        let files: Vec<FileChange> = (0..40).map(|i| file(&format!("src/<b>{i}.ts"))).collect();
+        let note = note_markup(&id("m"), &at(), &files, true);
+        assert_eq!(note.matches("<text ").count(), NOTE_MAX_LINES, "{note}");
+        assert!(note.contains("more lines: see the Code tab"), "{note}");
+        assert!(!note.contains("<b>") && note.contains("&lt;b&gt;"), "{note}");
     }
 }

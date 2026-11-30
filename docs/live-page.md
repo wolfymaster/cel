@@ -88,20 +88,23 @@ until one of the two is renamed.
 - **Drill down.** Click a box with children to open it; **Back** and the path beside it lead back
   up. Drag to pan, scroll to zoom.
 - **Layer buttons** in the header toggle each layer on and off.
-- **Changes sidebar.** For the toggled layers: per layer, the counts of added, modified and removed
+- **Changes sidebar.** Two tabs: **Layers** and **Code**. **Changes** collapses the sidebar; the
+  browser remembers the choice.
+- **Layers tab.** For the toggled layers: per layer, the counts of added, modified and removed
   elements and the rule problems it brings in, then the changed boxes and lines grouped by where
   they sit, each row saying in words what happened. Click a row to jump to the element, centred
-  and ringed. Rows that break a rule or conflict are marked. **Changes** collapses the sidebar; the
-  browser remembers the choice.
-- **Code changes.** The form at the top of the sidebar asks what a change between two git
-  revisions touches (blank fields mean the default branch and `HEAD`), judged against the
-  diagram you are looking at, layers included. Boxes that own or sit nearest to a changed file
-  get a cyan outline and glow, and boxes that hold one get the glow, so a change inside a
-  collapsed box still shows. The results list each box with its files, the lines that
-  changed, the functions and types they fall in, and the files no box has a place for; click a
-  box to go to it. **Clear** removes the marks. The result is shared: everyone with the page
-  open sees the same one. It needs a server over a git repository (`--repo` or `--project`);
-  without one, the panel says so.
+  and ringed. Rows that break a rule or conflict are marked.
+- **Code tab.** The form asks what a change between two git revisions touches (blank fields mean
+  the default branch and `HEAD`). The change is read once and shared, so everyone with the page
+  open sees the same one, but each viewer sees it mapped onto their own diagram: only boxes of
+  the layers they have toggled on are touched, and toggling a layer remaps it straight away.
+  The changed files are listed as a tree; under each file are the boxes it belongs to. Click a
+  file (or one of its boxes) to jump to that box. Boxes that own or sit nearest to a changed
+  file get a cyan outline, glow and a tag with their file count; boxes that hold one get the
+  glow, so a change inside a collapsed box still shows. The selected box gets a note beside it
+  on the diagram listing its files, the lines that changed and the functions and types they
+  fall in. Files no box has a place for are listed but not linked. **Clear** removes it all.
+  It needs a server over a git repository (`--repo` or `--project`); without one, the tab says so.
 - **Rule marks.** When the base has rules, a magenta ring marks what a `must` rule flags, a dashed
   amber ring a `should` rule, and a glow a box with a flagged element inside. Hover to read the
   rule and its invariant. **Rules** turns the marks on and off. Marks follow the toggled layers, so

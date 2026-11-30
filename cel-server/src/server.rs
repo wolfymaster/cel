@@ -34,9 +34,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 
-use cel_app::{
-    Error as AppError, GitRepo, ImpactReport, ImpactRequest, LayerInfo, LiveApp, NarrationView, WorktreeMark, impact,
-};
+use cel_app::{CodeChange, Error as AppError, GitRepo, LayerInfo, LiveApp, NarrationView, WorktreeMark};
 use cel_core::{Error as CoreError, Id, Layer, Ref};
 use serde::Deserialize;
 use serde_json::json;
@@ -48,7 +46,7 @@ use tokio_util::sync::CancellationToken;
 use crate::badge::StoreBadge;
 use crate::config::StreamConfig;
 use crate::error::Error;
-use crate::impact::{ImpactSignals, ImpactState, results_html, touches};
+use crate::impact::{ImpactSignals, ImpactState, files_by_node, results_html, touches};
 use crate::layered::LayeredEngine;
 use crate::layout::{Drawing, Layout, LayoutConfig, LayoutEngine, LayoutTree};
 use crate::narration::{LayerNarration, badge_notes, banner_html};
@@ -272,9 +270,9 @@ impl ServerState {
         })
     }
 
-    /// What a change between the revisions `signals` name touches in the diagram with the layers it
-    /// names composed. Shells out to git and extracts both revisions: call it on a blocking thread.
-    pub(crate) fn compute_impact(&self, signals: &ImpactSignals) -> Result<ImpactReport, Error> {
+    /// Reads the change between the revisions `signals` name, which each view then maps onto its own
+    /// layers. Shells out to git and extracts both revisions: call it on a blocking thread.
+    pub(crate) fn compute_impact(&self, signals: &ImpactSignals) -> Result<CodeChange, Error> {
         let repo = self.repo.as_ref().ok_or(Error::NoRepository)?;
         let named = |text: &str| Some(text.trim()).filter(|t| !t.is_empty()).map(str::to_owned);
         let base = match named(&signals.impact_base) {
@@ -282,14 +280,11 @@ impl ServerState {
             None => repo.default_branch(None, None)?,
         };
         let head = named(&signals.impact_head).unwrap_or_else(|| DEFAULT_IMPACT_HEAD.to_owned());
-        let model = self.app.composed_model(&signals.layers)?;
-        let request =
-            ImpactRequest { base: &base, head: &head, base_model: &model, head_model: &model, in_scope: None };
-        let outcome = impact(repo, &request)?;
-        for warning in &outcome.warnings {
+        let (change, warnings) = CodeChange::read(repo, &base, &head, None)?;
+        for warning in &warnings {
             tracing::warn!(warning, "reading code for the impact");
         }
-        Ok(outcome.report)
+        Ok(change)
     }
 
     /// Sets the colours the base manifest declares for its areas, keyed by area slug, and returns
@@ -435,9 +430,12 @@ impl ServerState {
         let diagrams = self.app.diagrams(&shown, &view.layers, view.rules)?;
         let badges = badge_notes(&view_scene, &view_world, &narrated);
         let banner = banner_html(&narrated);
+        // The change is mapped onto this view's own diagram, so only the shown layers' nodes are touched.
         let impact = self.impact_state();
-        let impacted = touches(&impact, &view_world.nodes);
-        let overlays = Overlays { selected: view.selected.as_ref(), badges: &badges, impacted: &impacted };
+        let report = impact.report_for(&view_world.nodes);
+        let impacted = touches(report.as_ref(), &view_world.nodes);
+        let code = files_by_node(report.as_ref());
+        let overlays = Overlays { selected: view.selected.as_ref(), badges: &badges, impacted: &impacted, code: &code };
         let mut fragments = render(&view_scene, &drawing, &diagrams, focus, overlays, config, &colours)?;
         let rules = if !view.rules {
             RulesState::Off
@@ -478,7 +476,7 @@ impl ServerState {
         };
         fragments.sidebar = sidebar_html(&sidebar_view(&inputs));
         fragments.banner = banner;
-        fragments.impact = results_html(&impact, &view_world, config.max_depth);
+        fragments.impact = results_html(&impact, report.as_ref(), &view_world, config.max_depth);
         Ok((fragments, drawing))
     }
 
@@ -529,13 +527,20 @@ fn no_events() -> Response {
     Sse::new(tokio_stream::empty::<Result<Event, Infallible>>()).into_response()
 }
 
-/// The overlay as JSON: `state` is `idle`, `ready` (with the `report`) or `failed` (with the `message`).
-async fn impact_state(State(state): State<ServerState>) -> Json<serde_json::Value> {
-    Json(match state.impact_state() {
+/// The overlay as JSON: `state` is `idle`, `ready` (with the `report`, mapped onto the layers the
+/// request named, and those `layers`) or `failed` (with the `message`).
+async fn impact_state(State(state): State<ServerState>) -> Result<Json<serde_json::Value>, Error> {
+    Ok(Json(match state.impact_state() {
         ImpactState::Idle => json!({"state": "idle"}),
-        ImpactState::Ready(report) => json!({"state": "ready", "report": *report}),
+        ImpactState::Ready { change, layers } => {
+            // A layer deleted since the request no longer counts; the rest still do.
+            let known: Vec<String> = state.app.layers()?.into_iter().map(|l| l.name).collect();
+            let layers: Vec<String> = layers.into_iter().filter(|l| known.contains(l)).collect();
+            let model = state.app.composed_model(&layers)?;
+            json!({"state": "ready", "layers": layers, "report": change.report(&model.nodes, &model.nodes)})
+        }
         ImpactState::Failed(message) => json!({"state": "failed", "message": message}),
-    })
+    }))
 }
 
 /// Works out what the change between the revisions the signals name touches and shows it to every
@@ -547,10 +552,11 @@ async fn impact_request(
 ) -> Result<Response, Error> {
     let Json(signals) = body.map_err(|e| Error::BadSignals(e.to_string()))?;
     let worker = state.clone();
+    let layers = signals.layers.clone();
     let outcome =
         tokio::task::spawn_blocking(move || worker.compute_impact(&signals)).await.map_err(Error::ImpactTask)?;
     state.set_impact(match outcome {
-        Ok(report) => ImpactState::Ready(Arc::new(report)),
+        Ok(change) => ImpactState::Ready { change: Arc::new(change), layers },
         Err(error) => {
             if error.status_and_code().0.is_server_error() {
                 tracing::error!(%error, "could not work out the impact of a code change");

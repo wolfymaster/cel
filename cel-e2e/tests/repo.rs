@@ -342,6 +342,9 @@ async fn test_repo_mode_code_change_overlay_marks_the_diagram_and_fills_the_side
     let tree = scratch.dir.path();
     git(tree, &["checkout", "--quiet", "-b", "feat", "main"]);
     std::fs::write(tree.join("src/api.ts"), "export function route(): void { /* v2 */ }\n").expect("edit");
+    // A file only a layer's node names: unmapped in the base, owned once that layer is shown.
+    std::fs::create_dir_all(tree.join("lib")).expect("lib");
+    std::fs::write(tree.join("lib/cache.ts"), "export const HIT = 1;\n").expect("cache");
     git(tree, &["add", "-A"]);
     git(tree, &["commit", "--quiet", "-m", "edit the route"]);
     git(tree, &["checkout", "--quiet", "--detach"]);
@@ -349,6 +352,10 @@ async fn test_repo_mode_code_change_overlay_marks_the_diagram_and_fills_the_side
     let repo_arg = repo.to_str().expect("utf8");
     let served =
         start(config_from(&["--repo", repo_arg, "--poll-interval", POLL_SECS, "--layer-store", "store"])).await;
+    let agent = Agent::connect(&served).await;
+    agent.ok("create_layer", json!({"name": "caching"})).await;
+    let cache = Node { code_refs: vec![code_ref("lib/cache.ts")], ..node("cache", "service", None, &[]) };
+    agent.ok("apply_ops", json!({"ops": [serde_json::to_value(Op::AddNode { node: cache }).expect("op")]})).await;
     let page = reqwest::get(served.url("/")).await.expect("page").text().await.expect("text");
     assert!(page.contains(r#"id="impact-form""#) && page.contains(r#"data-bind="impactBase""#), "{page}");
     assert_eq!(impact_state(&served).await["state"], "idle");
@@ -373,9 +380,34 @@ async fn test_repo_mode_code_change_overlay_marks_the_diagram_and_fills_the_side
     let marked = seen.iter().find(|frame| frame.contains(r#"id="n-platform""#)).expect("marked frame");
     assert!(!class_of(marked, "n-platform").contains(&"impacted"), "{marked}");
     let results = seen.iter().find(|frame| element_has(frame, "impact-results", "src/api.ts")).expect("results frame");
-    for needle in ["main..feat: 1 nodes touched, 0 unmapped files", "~ route 1 (edited 1)", "api name"] {
+    for needle in
+        ["main..feat: 2 files changed, 1 nodes touched in the shown layers, 1 unmapped", "api name", "cache.ts"]
+    {
         assert!(results.contains(needle), "missing {needle:?} in {results}");
     }
+    assert!(!results.contains("cache name"), "a layer that is not shown touches nothing: {results}");
+
+    // Selecting the touched node opens its note on the diagram, with the lines and symbols changed.
+    let mut selected =
+        SseReader::open(&served, json!({"layers": [], "focus": "platform", "selected": "node:api"})).await;
+    let note = selected.until(r#"id="cn-api""#).await;
+    for needle in ["code-callout", "M src/api.ts", "~ route 1 (edited 1)"] {
+        assert!(note.contains(needle), "missing {needle:?} in {note}");
+    }
+
+    // A view with the layer on maps the same change onto the layer's node too.
+    let mut layered = SseReader::open(&served, json!({"layers": ["caching"], "focus": ""})).await;
+    until_each(
+        &mut layered,
+        &[
+            ("the layer's node marked", &|frame| frame.contains(r#"id="n-cache""#) && frame.contains("impacted")),
+            ("the layer's node in the tree", &|frame| {
+                element_has(frame, "impact-results", "cache name")
+                    && element_has(frame, "impact-results", "2 nodes touched in the shown layers, 0 unmapped")
+            }),
+        ],
+    )
+    .await;
     let state = impact_state(&served).await;
     assert_eq!(
         (state["state"].as_str(), state["report"]["nodes"][0]["node"].as_str()),
@@ -411,7 +443,8 @@ async fn test_repo_mode_code_change_overlay_marks_the_diagram_and_fills_the_side
     assert_eq!(cleared.status(), 200);
     assert_eq!(impact_state(&served).await["state"], "idle");
 
-    served.stop(vec![view]).await;
+    agent.close().await;
+    served.stop(vec![view, selected, layered]).await;
 }
 
 #[tokio::test]
