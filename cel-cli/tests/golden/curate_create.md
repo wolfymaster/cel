@@ -763,6 +763,12 @@ How nodes are named, and what their ids look like.
 
 Rules the code must keep, and where each one is written down.
 
+## Working with an agent
+
+For non-trivial work, an agent creates a plan first, then a layer, and keeps both current as it
+goes (plan_start, plan_done, apply_ops), so you can watch the work take shape live. It links each
+plan step to the layer node it builds and runs check_rules before finishing.
+
 
 ## Curation unit
 
