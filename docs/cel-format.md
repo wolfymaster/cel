@@ -72,6 +72,7 @@ Unknown fields are rejected everywhere. A manifest that fails any rule below nev
 | `conventions.ids.separator` | one character | `-` | `-` or `_` |
 | `extract.languages` | strings | `[]` | |
 | `extract.include`, `extract.exclude` | glob strings | `[]` | syntax is checked by the extractor, not here |
+| `rule_packs[]` | `{name, version}` | `[]` | each pins one rule pack (see Rule packs); names unique; versions are `MAJOR.MINOR.PATCH` and match exactly |
 
 A node tagged `area:<name>` belongs to a declared area, and to at most one. A node tagged `level:<depth>` sits at a
 declared level; the depth is written in plain decimal (`level:3`, not `level:03`).
@@ -186,6 +187,15 @@ Spec kinds:
 | `max-children` | a node with more children than `conventions.max_children` |
 | `containment-acyclic` | a node that is its own ancestor |
 | `service-depends-acyclic` | a service that depends on itself through `depends` edges between services |
+| `forbid-imports` | an import in a source file matching a `paths` glob whose specifier, as written, matches a `specifiers` glob |
+| `forbid-cross-imports` | an import of a project file matching an `into` glob from a file matching a `from` glob |
+| `forbid-string-literals` | a string literal matching a `patterns` glob in a file that matches no `allowed_in` glob |
+
+The last three read source files, not the model, so their rules name `imports` as their engine. They
+read TypeScript (`.ts`, `.tsx`; `node_modules` skipped) only, and only `cel check --rules` runs them:
+a check of stored layers that has no source tree reports nothing for them. Globs use `globset`
+syntax, where `*` also crosses `/`, so `@nestjs/*` covers `@nestjs/core/testing`. Every glob list
+must hold at least one glob (`allowed_in` may be empty).
 
 A clause in an edge filter holds when every field it sets holds, and it must set at least one:
 
@@ -212,6 +222,24 @@ severity and no invariant. A `check` of `rule:<name>` with no matching rule file
 that is not a valid rule name, is reported as an `invariant-unknown-rule` violation (severity
 `must`) on the invariant. Both kinds of unresolved reference are reported on every run, even when
 only some rules are selected.
+
+### Rule packs
+
+A rule pack is a named, versioned set of rule files that several projects share. A pack is a
+directory holding `pack.json` and `rules/<name>.json`:
+
+| Field | Meaning |
+| --- | --- |
+| `format` | always `1` |
+| `name` | the pack's name, spelled like a rule name |
+| `version` | `MAJOR.MINOR.PATCH` |
+| `rules` | the names of the rule files the pack ships; at least one, none twice |
+
+A model uses a pack by pinning it in `cel.json` under `rule_packs` with the pack's name and exact
+version. `cel check --rules` looks for each pinned pack in its packs directory (`rule-packs/` by
+default, `--packs-dir` picks another) and fails when a pack is missing or its version is not the
+pinned one, so changing a pack is always a visible edit to the model. Rules from a pack run like
+rules in `rules/`.
 
 When layers are merged, `cel_core::merge` only composes them. Run the rules on the merged model
 as well (`cel_rules::merge_checked`): two layers that are each clean can break a rule together,
