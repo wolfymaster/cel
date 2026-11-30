@@ -187,6 +187,11 @@ it and commit: within a poll interval (2 seconds) the branch appears as a layer 
 edits. `cel diff feat/x` prints the same change in the terminal, and `--format markdown` as a pull
 request comment.
 
+The page opens on the top level with no layers on. The address bar follows what you look at, so a
+view can be bookmarked or shared and the browser's back button walks back through it:
+`/node/<id>` is the diagram of one node (`/` the top level), with one `layer` parameter per layer
+turned on, in the order they compose, as in `http://127.0.0.1:7878/node/api?layer=feat%2Fx`.
+
 **5. Add a rule and an invariant.** A rule file is a check a program runs; an invariant node says
 the rule matters and where it is written down:
 

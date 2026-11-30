@@ -10,6 +10,14 @@
 //! reconnect needs no special handling. Node positions are the only shared state, held in
 //! `Layout` so they survive the re-open.
 //!
+//! The address bar names the level and the layers: `/` is the top level and `/node/<id>` the
+//! diagram of one node, each with a `layer` query parameter per active layer in composition order
+//! (`/node/api?layer=feat%2Fx&layer=exp`). A page request opens on the view its URL names, with
+//! unknown layers dropped and a focus that is gone replaced by the top level; with no parameters it
+//! opens on the top level with no layers. The page keeps the URL in step with the signals, and each
+//! navigation (a drill, Back, a layer toggle) opens a browser history entry, so the browser's back
+//! and forward walk the views.
+//!
 //! A focus is laid out from the union of what every loaded source shows there: the base alone,
 //! each layer alone, and all layers together, plus the requested view itself. Toggling layers
 //! therefore never moves anything; only a change to a source (an edit, a new base) does. The
@@ -28,7 +36,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use axum::Json;
 use axum::Router;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
@@ -486,6 +494,43 @@ impl ServerState {
         tokio::task::spawn_blocking(move || state.render_view(&view)).await.map_err(Error::RenderTask)?
     }
 
+    /// `requested` without the layers that are not loaded and without repeats, in its order.
+    pub(crate) fn known_layers(&self, requested: &[String]) -> Result<Vec<String>, AppError> {
+        let known: Vec<String> = self.app.layers()?.into_iter().map(|layer| layer.name).collect();
+        let mut kept: Vec<String> = Vec::new();
+        for name in requested {
+            if known.contains(name) && !kept.contains(name) {
+                kept.push(name.clone());
+            }
+        }
+        Ok(kept)
+    }
+
+    /// The view a page URL names, made one that renders the way a stream reset would: unknown and
+    /// repeated layers are dropped, and a focus that is not a node of the composed model falls back
+    /// to the top level. The page then rewrites its URL to what it actually shows, so a stale link
+    /// lands somewhere sensible instead of on an error.
+    pub fn initial_view(&self, focus: Option<&str>, requested: &[String]) -> Result<page::Initial, Error> {
+        let layers = self.known_layers(requested)?;
+        let Some(focus) = focus.and_then(|raw| Id::new(raw).ok()) else {
+            return Ok(page::Initial { focus: String::new(), layers, trail: Vec::new() });
+        };
+        let named: Vec<Layer> = layers
+            .iter()
+            .map(|name| Ok(Layer { name: name.clone(), changes: self.app.diff(name)? }))
+            .collect::<Result<_, AppError>>()?;
+        let world = World::compose(&self.app.base(), &named);
+        if !world.nodes.contains_key(&focus) {
+            return Ok(page::Initial { focus: String::new(), layers, trail: Vec::new() });
+        }
+        let trail = view_world_ancestors(&world, &focus)
+            .into_iter()
+            .rev()
+            .map(|level| level.map(|id| id.as_str().to_owned()).unwrap_or_default())
+            .collect();
+        Ok(page::Initial { focus: focus.as_str().to_owned(), layers, trail })
+    }
+
     pub(crate) fn layers_panel(&self) -> Result<String, AppError> {
         let marks = self.worktree_marks.borrow().clone();
         Ok(page::layers_panel(&self.app.layers()?, &marks))
@@ -501,6 +546,7 @@ impl ServerState {
 pub fn router(state: ServerState) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/node/{focus}", get(node_index))
         .route("/datastar.js", get(datastar_js))
         .route("/stream", get(stream_handler))
         .route("/impact", get(impact_state).post(impact_request).delete(impact_clear))
@@ -517,9 +563,36 @@ async fn method_not_allowed() -> Response {
     envelope(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "method not allowed for this route")
 }
 
-async fn index(State(state): State<ServerState>) -> Result<Html<String>, Error> {
+/// The page at the top level: `/`, with one `layer` query parameter per active layer.
+async fn index(
+    State(state): State<ServerState>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Result<Html<String>, Error> {
+    page_response(&state, None, query).await
+}
+
+/// The page drilled into one node: `/node/<id>`, with the same `layer` parameters as `/`.
+async fn node_index(
+    State(state): State<ServerState>,
+    Path(focus): Path<String>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Result<Html<String>, Error> {
+    page_response(&state, Some(focus), query).await
+}
+
+async fn page_response(
+    state: &ServerState,
+    focus: Option<String>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Result<Html<String>, Error> {
+    let Query(pairs) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let layers: Vec<String> = pairs.into_iter().filter(|(k, _)| k == page::LAYER_PARAM).map(|(_, v)| v).collect();
+    let worker = state.clone();
+    let initial = tokio::task::spawn_blocking(move || worker.initial_view(focus.as_deref(), &layers))
+        .await
+        .map_err(Error::RenderTask)??;
     let marks = state.worktree_marks.borrow().clone();
-    Ok(Html(page::page(&state.app.layers()?, &marks, state.store_badge().as_ref())))
+    Ok(Html(page::page(&state.app.layers()?, &marks, state.store_badge().as_ref(), &initial)))
 }
 
 /// The answer to a page request whose outcome reaches the page through its open streams.
@@ -683,6 +756,27 @@ mod tests {
         let cel = cel_core::Cel { manifest: None, guide: None, model: app.base(), rules };
         app.set_base_cel(cel).expect("base");
         app
+    }
+
+    #[test]
+    fn test_initial_view_keeps_what_renders_and_drops_the_rest() {
+        let state = state(layered_app());
+        let strings = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let top = |layers: &[&str]| page::Initial { focus: String::new(), layers: strings(layers), trail: Vec::new() };
+        let cases: [(Option<&str>, &[&str], page::Initial); 5] = [
+            (None, &["nope", "rel", "rel"], top(&["rel"])),
+            (Some("b"), &[], top(&[])),
+            (Some("../x"), &["rel"], top(&["rel"])),
+            (Some("a"), &[], page::Initial { focus: "a".to_owned(), layers: Vec::new(), trail: strings(&[""]) }),
+            (
+                Some("b"),
+                &["rel"],
+                page::Initial { focus: "b".to_owned(), layers: strings(&["rel"]), trail: strings(&["", "a"]) },
+            ),
+        ];
+        for (focus, layers, expected) in cases {
+            assert_eq!(state.initial_view(focus, &strings(layers)).expect("view"), expected, "{focus:?} {layers:?}");
+        }
     }
 
     fn view(focus: Option<&str>, layers: &[&str]) -> View {
