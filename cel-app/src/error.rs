@@ -145,6 +145,8 @@ pub enum Error {
          once because one would be a directory inside the other"
     )]
     BranchNameClash { branch: String, existing: String },
+    #[error("this store cannot delete abandoned layers from its remote")]
+    LayerGcUnsupported,
     #[error("the {backend} store has no remote: there is nothing to pull from or push to")]
     NoRemote { backend: String },
     #[error(
@@ -190,11 +192,12 @@ pub enum Error {
     #[error("annotation anchor {anchor} is in neither the base nor the branch of layer {layer}")]
     UnknownAnchor { layer: String, anchor: crate::narration::Anchor },
     #[error(
-        "no credentials for {store}: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (and AWS_SESSION_TOKEN for \
-         temporary keys), or AWS_CONTAINER_CREDENTIALS_RELATIVE_URI, or AWS_WEB_IDENTITY_TOKEN_FILE with AWS_ROLE_ARN, \
-         or add credentials=instance to the store location"
+        "no credentials for {store}; tried {tried}. Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (and \
+         AWS_SESSION_TOKEN for temporary keys), or AWS_CONTAINER_CREDENTIALS_RELATIVE_URI, or \
+         AWS_WEB_IDENTITY_TOKEN_FILE with AWS_ROLE_ARN, or name a profile with AWS_PROFILE or profile=<name> in the \
+         store location, or add credentials=instance to it"
     )]
-    MissingCredentials { store: String },
+    MissingCredentials { store: String, tried: String },
     #[error("{store} refused the credentials (HTTP {status}): check the access key, its permissions and the bucket")]
     StoreAuth { store: String, status: u16 },
     #[error("{store} is unavailable: {operation} did not succeed after {attempts} tries")]

@@ -152,6 +152,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::LineageMismatch { .. }
         | AppError::BranchNameClash { .. } => "model_conflict",
         AppError::NoRemote { .. }
+        | AppError::LayerGcUnsupported
         | AppError::LocksAtomic { .. }
         | AppError::UnknownLock(_)
         | AppError::EmptyNarrationText { .. }
@@ -310,7 +311,7 @@ mod tests {
             ("unknown_anchor", AppError::UnknownAnchor { layer: "x".into(), anchor: cel_app::Anchor::Node(id("n")) }),
             ("internal", AppError::ModelTooLarge { what: "files", limit: 1 }),
             ("internal", AppError::Store("disk".into())),
-            ("internal", AppError::MissingCredentials { store: "s3://b".into() }),
+            ("internal", AppError::MissingCredentials { store: "s3://b".into(), tried: "env".into() }),
             ("internal", AppError::StoreAuth { store: "s3://b".into(), status: 403 }),
             (
                 "internal",
