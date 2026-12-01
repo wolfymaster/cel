@@ -151,6 +151,7 @@ mod tests {
             notes: String::new(),
             refs: Vec::new(),
             layer_link: None,
+            child_plan: None,
         };
         let mut nodes = vec![node("start", PlanNodeKind::Start)];
         nodes.extend(tasks.iter().map(|t| node(t, PlanNodeKind::Task)));
