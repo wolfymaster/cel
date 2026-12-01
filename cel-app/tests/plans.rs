@@ -5,7 +5,10 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-use cel_app::{App, AppChange, AppConfig, Error, InMemoryLayerStore, NeverMerged, PlanStore, PlanSummary, RepoConfig};
+use cel_app::{
+    App, AppChange, AppConfig, Error, InMemoryLayerStore, MAX_PLAN_TREE_DEPTH, NeverMerged, PlanParent, PlanStore,
+    PlanSummary, RepoConfig,
+};
 use cel_core::{Id, LayerLink, PlanNodeId, PlanOp, PlanStatus};
 use common::*;
 
@@ -49,7 +52,7 @@ fn test_plan_lifecycle_in_memory_with_events() {
     assert_eq!(h.app.get_plan("p1").expect("get"), plan);
     assert_eq!(
         h.app.list_plans().expect("list"),
-        [PlanSummary { name: "p1".into(), title: "First".into(), done: 0, total: 1 }]
+        [PlanSummary { name: "p1".into(), title: "First".into(), done: 0, total: 1, parent: None }]
     );
     h.app.delete_plan("p1").expect("delete");
     assert!(matches!(h.app.get_plan("p1"), Err(Error::UnknownPlan(_))));
@@ -91,13 +94,13 @@ fn test_plans_persist_as_files_and_survive_a_restart() {
     assert_eq!(restarted.get_plan("p1").expect("get").nodes.len(), 3);
     assert_eq!(restarted.list_plans().expect("list").len(), 1);
 
-    fs::write(plans_dir.join("p2.json"), "{").expect("plant");
-    assert!(matches!(restarted.get_plan("p2"), Err(Error::StoreLayout { .. })));
-    fs::write(plans_dir.join("p3.json"), fs::read(plans_dir.join("p1.json")).expect("read")).expect("plant");
-    assert!(matches!(restarted.get_plan("p3"), Err(Error::StoreLayout { .. })), "file name must match plan name");
-
+    let p1_bytes = fs::read(plans_dir.join("p1.json")).expect("read");
     restarted.delete_plan("p1").expect("delete");
     assert!(!plans_dir.join("p1.json").exists());
+    fs::write(plans_dir.join("p2.json"), "{").expect("plant");
+    assert!(matches!(restarted.get_plan("p2"), Err(Error::StoreLayout { .. })));
+    fs::write(plans_dir.join("p3.json"), p1_bytes).expect("plant");
+    assert!(matches!(restarted.get_plan("p3"), Err(Error::StoreLayout { .. })), "file name must match plan name");
 }
 
 #[test]
@@ -126,4 +129,182 @@ fn test_live_repo_app_keeps_plans_in_the_git_directory() {
     app.create_plan("p1", "First", "").expect("create");
     assert!(Path::new(&dir.path().join(".git/cel/plans/p1.json")).is_file());
     assert!(!dir.path().join(".cel/plans").exists());
+}
+
+fn link(node: &str, plan: Option<&str>) -> PlanOp {
+    PlanOp::LinkPlan { id: nid(node), plan: plan.map(str::to_owned) }
+}
+
+fn set(node: &str, status: PlanStatus) -> PlanOp {
+    PlanOp::SetStatus { id: nid(node), status }
+}
+
+/// `root` with a task `a`, linked to the empty plan `kid`.
+fn nested() -> Harness {
+    let h = harness();
+    h.app.create_plan("root", "Root", "").expect("create");
+    h.app.apply_plan_ops("root", &task("a")).expect("add");
+    h.app.create_plan("kid", "Kid", "").expect("create");
+    h.app.apply_plan_ops("root", &[link("a", Some("kid"))]).expect("link");
+    h
+}
+
+#[test]
+fn test_link_refusals_change_nothing() {
+    let h = nested();
+    h.app.create_plan("other", "Other", "").expect("create");
+    h.app.apply_plan_ops("other", &task("x")).expect("add");
+    h.app.create_plan("deep", "Deep", "").expect("create");
+    h.app.apply_plan_ops("kid", &task("k")).expect("add");
+    h.app.apply_plan_ops("kid", &[link("k", Some("deep"))]).expect("link");
+    h.app.apply_plan_ops("deep", &task("d")).expect("add");
+
+    type Case = (&'static str, &'static str, PlanOp, fn(&Error) -> bool);
+    let cases: Vec<Case> = vec![
+        ("unknown plan", "other", link("x", Some("ghost")), |e| matches!(e, Error::UnknownPlan(p) if p == "ghost")),
+        (
+            "already has a parent",
+            "other",
+            link("x", Some("kid")),
+            |e| matches!(e, Error::PlanHasParent { plan, parent } if plan == "kid" && parent == "root"),
+        ),
+        (
+            "cycle through a grandchild",
+            "deep",
+            link("d", Some("root")),
+            |e| matches!(e, Error::PlanCycle { plan, child } if plan == "deep" && child == "root"),
+        ),
+        ("self link", "other", link("x", Some("other")), |e| matches!(e, Error::InvalidPlan(_))),
+        ("start node", "other", link("start", Some("deep")), |e| matches!(e, Error::InvalidPlan(_))),
+    ];
+    for (name, plan, op, expected) in cases {
+        let before = h.app.get_plan(plan).expect("get");
+        let error = h.app.apply_plan_ops(plan, &[op]).expect_err(name);
+        assert!(expected(&error), "{name}: {error:?}");
+        assert_eq!(h.app.get_plan(plan).expect("get"), before, "{name}");
+    }
+}
+
+#[test]
+fn test_node_with_a_child_plan_is_done_only_when_the_child_is_complete() {
+    let h = nested();
+    h.app.apply_plan_ops("root", &[set("a", PlanStatus::InProgress)]).expect("go");
+    let error = h.app.apply_plan_ops("root", &[set("a", PlanStatus::Done)]).expect_err("child open");
+    assert!(
+        matches!(error, Error::ChildPlanIncomplete { ref node, ref child } if node.as_str() == "a" && child == "kid")
+    );
+    assert_eq!(h.app.get_plan("root").expect("get").progress(), (0, 1));
+
+    h.app.apply_plan_ops("kid", &[set("complete", PlanStatus::Done)]).expect("finish child");
+    h.app.apply_plan_ops("root", &[set("a", PlanStatus::Done)]).expect("now allowed");
+    assert_eq!(h.app.get_plan("root").expect("get").progress(), (1, 1));
+}
+
+#[test]
+fn test_linking_a_done_node_to_an_open_child_is_refused() {
+    let h = harness();
+    h.app.create_plan("root", "Root", "").expect("create");
+    h.app.apply_plan_ops("root", &task("a")).expect("add");
+    h.app.apply_plan_ops("root", &[set("a", PlanStatus::InProgress), set("a", PlanStatus::Done)]).expect("done");
+    h.app.create_plan("kid", "Kid", "").expect("create");
+    let error = h.app.apply_plan_ops("root", &[link("a", Some("kid"))]).expect_err("open child");
+    assert!(matches!(error, Error::ChildPlanIncomplete { .. }), "{error:?}");
+}
+
+#[test]
+fn test_child_plan_is_in_use_until_unlinked() {
+    let h = nested();
+    let error = h.app.delete_plan("kid").expect_err("in use");
+    assert!(matches!(error, Error::PlanInUse { ref plan, ref parent } if plan == "kid" && parent == "root"));
+    h.app.apply_plan_ops("root", &[link("a", None)]).expect("unlink");
+    h.app.delete_plan("kid").expect("now free");
+}
+
+#[test]
+fn test_plan_tree_parent_and_summaries() {
+    let h = nested();
+    h.app.apply_plan_ops("kid", &task("k")).expect("add");
+    let tree = h.app.plan_tree("root").expect("tree");
+    assert_eq!((tree.name.as_str(), tree.done, tree.total, tree.complete), ("root", 0, 1, false));
+    assert_eq!(tree.children.len(), 1);
+    assert_eq!(tree.children[0].node_id, nid("a"));
+    assert_eq!((tree.children[0].plan.name.as_str(), tree.children[0].plan.total), ("kid", 1));
+
+    let parent = PlanParent { plan: "root".into(), node: nid("a") };
+    assert_eq!(h.app.plan_parent("kid").expect("parent"), Some(parent.clone()));
+    assert_eq!(h.app.plan_parent("root").expect("parent"), None);
+    assert!(matches!(h.app.plan_parent("ghost"), Err(Error::UnknownPlan(_))));
+    assert!(matches!(h.app.plan_tree("ghost"), Err(Error::UnknownPlan(_))));
+
+    let summaries = h.app.list_plans().expect("list");
+    let parents: Vec<_> = summaries.iter().map(|s| (s.name.as_str(), s.parent.clone())).collect();
+    assert_eq!(parents, [("kid", Some(parent)), ("root", None)]);
+}
+
+#[test]
+fn test_plan_tree_stops_at_the_depth_limit() {
+    let h = harness();
+    let names: Vec<String> = (0..MAX_PLAN_TREE_DEPTH + 3).map(|n| format!("p{n}")).collect();
+    for name in &names {
+        h.app.create_plan(name, name, "").expect("create");
+    }
+    for pair in names.windows(2) {
+        h.app.apply_plan_ops(&pair[0], &task("t")).expect("add");
+        h.app.apply_plan_ops(&pair[0], &[link("t", Some(&pair[1]))]).expect("link");
+    }
+    let tree = h.app.plan_tree("p0").expect("tree");
+    let mut level = &tree;
+    let mut depth = 0;
+    while let Some(child) = level.children.first() {
+        level = &child.plan;
+        depth += 1;
+    }
+    assert_eq!(depth, MAX_PLAN_TREE_DEPTH);
+}
+
+#[test]
+fn test_link_events_reach_both_plans_and_ancestors() {
+    let h = nested();
+    h.app.create_plan("top", "Top", "").expect("create");
+    h.app.apply_plan_ops("top", &task("t")).expect("add");
+    h.app.apply_plan_ops("top", &[link("t", Some("root"))]).expect("link");
+    let mut events = h.app.subscribe();
+    h.app.apply_plan_ops("kid", &[set("complete", PlanStatus::Done)]).expect("finish");
+    let mut seen = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        seen.push(event.change);
+    }
+    let named = |n: &str| AppChange::PlanChanged { name: n.into() };
+    assert_eq!(seen, [named("kid"), named("root"), named("top")]);
+
+    h.app.apply_plan_ops("root", &[link("a", None)]).expect("unlink");
+    let mut seen = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        seen.push(event.change);
+    }
+    assert_eq!(seen, [named("kid"), named("root"), named("top")], "the unlinked child hears of it too");
+}
+
+#[test]
+fn test_create_child_plan_is_all_or_nothing() {
+    let h = harness();
+    h.app.create_plan("root", "Root", "").expect("create");
+    h.app.apply_plan_ops("root", &task("a")).expect("add");
+    let parent = PlanParent { plan: "root".into(), node: nid("a") };
+    let child = h.app.create_child_plan(&parent, "kid", "Kid", "why").expect("child");
+    assert_eq!(child.description, "why");
+    assert_eq!(h.app.plan_parent("kid").expect("parent"), Some(parent.clone()));
+
+    let mut events = h.app.subscribe();
+    let refused = [
+        ("fixed node", PlanParent { plan: "root".into(), node: nid("start") }, "second"),
+        ("unknown parent plan", PlanParent { plan: "ghost".into(), node: nid("a") }, "third"),
+        ("unknown parent node", PlanParent { plan: "root".into(), node: nid("nope") }, "fourth"),
+    ];
+    for (name, parent, child) in refused {
+        assert!(h.app.create_child_plan(&parent, child, "T", "").is_err(), "{name}");
+        assert!(matches!(h.app.get_plan(child), Err(Error::UnknownPlan(_))), "{name}: left a plan behind");
+    }
+    assert!(matches!(h.app.create_child_plan(&parent, "kid", "T", ""), Err(Error::PlanExists(_))));
+    assert!(events.try_recv().is_err(), "refusals publish nothing");
 }

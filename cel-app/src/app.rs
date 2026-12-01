@@ -21,6 +21,7 @@ use crate::narration::{
     Anchor, Annotation, AnnotationSeverity, AnnotationStatus, AnnotationView, Description, DescriptionView, Narration,
     NarrationView, NewAnnotation,
 };
+use crate::plan_tree::{self, MAX_PLAN_TREE_DEPTH, PlanMap, PlanParent, PlanTree};
 use crate::plans::PlanStore;
 use crate::search::{SearchHit, search_nodes};
 use crate::source::ModelSource;
@@ -61,6 +62,7 @@ pub struct PlanSummary {
     pub title: String,
     pub done: usize,
     pub total: usize,
+    pub parent: Option<PlanParent>,
 }
 
 /// The base model, its rules and the conventions they read, and the content identity of the
@@ -231,15 +233,26 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         });
     }
 
-    /// Every plan with its progress, ordered by name.
+    fn emit_plans(&self, names: &[String]) {
+        for name in names {
+            self.emit_plan(name);
+        }
+    }
+
+    fn plan_snapshot(&self) -> Result<PlanMap, Error> {
+        Ok(plan_tree::snapshot(self.plans.list()?))
+    }
+
+    /// Every plan with its progress and the node it hangs from, ordered by name.
     pub fn list_plans(&self) -> Result<Vec<PlanSummary>, Error> {
-        Ok(self
-            .plans
-            .list()?
-            .into_iter()
+        let plans = self.plan_snapshot()?;
+        let mut parents = plan_tree::parents(&plans);
+        Ok(plans
+            .into_values()
             .map(|plan| {
                 let (done, total) = plan.progress();
-                PlanSummary { name: plan.name, title: plan.title, done, total }
+                let parent = parents.remove(&plan.name);
+                PlanSummary { name: plan.name, title: plan.title, done, total, parent }
             })
             .collect())
     }
@@ -247,6 +260,22 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     /// Fails with `UnknownPlan` (or `InvalidPlan` for a bad name).
     pub fn get_plan(&self, name: &str) -> Result<Plan, Error> {
         self.plans.get(name)?.ok_or_else(|| Error::UnknownPlan(name.to_owned()))
+    }
+
+    /// The plan `name` with the plans nested under its nodes, down to `MAX_PLAN_TREE_DEPTH`
+    /// levels. Fails with `UnknownPlan` for `name` or for a link to a plan that is gone.
+    pub fn plan_tree(&self, name: &str) -> Result<PlanTree, Error> {
+        plan_tree::tree(&self.plan_snapshot()?, name, MAX_PLAN_TREE_DEPTH)
+    }
+
+    /// The node the plan `name` hangs from, or `None` for a top-level plan. Fails with
+    /// `UnknownPlan` when there is no such plan.
+    pub fn plan_parent(&self, name: &str) -> Result<Option<PlanParent>, Error> {
+        let plans = self.plan_snapshot()?;
+        if !plans.contains_key(name) {
+            return Err(Error::UnknownPlan(name.to_owned()));
+        }
+        Ok(plan_tree::parents(&plans).remove(name))
     }
 
     /// A new plan holding only `start` and `complete`. Fails with `InvalidPlan` when a field does
@@ -258,24 +287,79 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         Ok(plan)
     }
 
+    /// `create_plan` that also links the new plan to `parent`, or creates nothing: it fails with
+    /// what `create_plan` and `apply_plan_ops` fail with, and a refused link takes the new plan
+    /// back out before any event is sent.
+    pub fn create_child_plan(
+        &self,
+        parent: &PlanParent,
+        name: &str,
+        title: &str,
+        description: &str,
+    ) -> Result<Plan, Error> {
+        let plan = Plan::new(name, title)?.apply(&[PlanOp::SetDescription { description: description.to_owned() }])?;
+        self.plans.create(&plan)?;
+        let link = PlanOp::LinkPlan { id: parent.node.clone(), plan: Some(name.to_owned()) };
+        match self.apply_plan_ops_quietly(&parent.plan, &[link]) {
+            Ok((_, mut affected)) => {
+                affected.push(name.to_owned());
+                self.emit_plans(&affected);
+                Ok(plan)
+            }
+            Err(refusal) => {
+                self.plans.delete(name)?;
+                Err(refusal)
+            }
+        }
+    }
+
     /// Applies `ops` to the plan atomically: all of them or none. Fails with `UnknownPlan`,
     /// `InvalidLayerName` for a layer link naming no valid layer, and `InvalidPlan` for every
     /// refused edit. A link to a layer or node that does not exist is accepted: plans are drafts.
+    ///
+    /// A link to a child plan is refused with `UnknownPlan` (no such plan), `PlanHasParent` or
+    /// `PlanCycle`, and a node with a child plan cannot become done until that plan is complete
+    /// (`ChildPlanIncomplete`). The plans a change reaches (the plan, its ancestors, the children
+    /// linked or unlinked) each get an event.
     pub fn apply_plan_ops(&self, name: &str, ops: &[PlanOp]) -> Result<Plan, Error> {
+        let (plan, affected) = self.apply_plan_ops_quietly(name, ops)?;
+        self.emit_plans(&affected);
+        Ok(plan)
+    }
+
+    /// `apply_plan_ops` without the events: the new plan and the names that need one.
+    fn apply_plan_ops_quietly(&self, name: &str, ops: &[PlanOp]) -> Result<(Plan, Vec<String>), Error> {
         for op in ops {
             if let PlanOp::LinkLayer { link: Some(link), .. } = op {
                 validate_layer_name(&link.layer)?;
             }
         }
-        let plan = self.plans.modify(name, |plan| Ok(plan.apply(ops)?))?;
-        self.emit_plan(name);
-        Ok(plan)
+        let mut plans = self.plan_snapshot()?;
+        let before = plans.get(name).ok_or_else(|| Error::UnknownPlan(name.to_owned()))?.clone();
+        let next = before.apply(ops)?;
+        plans.insert(name.to_owned(), next.clone());
+        plan_tree::check_links(&plans, &before, &next)?;
+        let affected = plan_tree::affected(&plans, &before, &next);
+        // The store's lock covers only this write: a link checked above can go stale if another
+        // plan changes in between, which one server owning the store does not allow.
+        let stored = self.plans.modify(name, |plan| Ok(plan.apply(ops)?))?;
+        Ok((stored, affected))
     }
 
-    /// Fails with `UnknownPlan`.
+    /// Fails with `UnknownPlan`, and with `PlanInUse` while the plan is the child of another.
     pub fn delete_plan(&self, name: &str) -> Result<(), Error> {
+        let plans = self.plan_snapshot()?;
+        if let Some(parent) = plan_tree::parents(&plans).remove(name) {
+            return Err(Error::PlanInUse { plan: name.to_owned(), parent: parent.plan });
+        }
+        let orphans: Vec<String> = plans
+            .get(name)
+            .into_iter()
+            .flat_map(|plan| plan.nodes.iter().filter_map(|node| node.child_plan.clone()))
+            .collect();
         self.plans.delete(name)?;
         self.emit_plan(name);
+        self.emit_plans(&orphans);
         Ok(())
     }
 
