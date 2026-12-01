@@ -188,7 +188,9 @@ pub const INSTRUCTIONS: &str = "\
 For non-trivial work, show your work live. First create_plan, then add task nodes, edges and refs \
 with update_plan. Then create_layer and model what you build with apply_ops, and tie each plan node \
 to its layer node with update_plan link_layer. Mark progress as you go with plan_start and plan_done, \
-keep node notes current, and run check_rules before you finish. Plan replies carry a `hints` list \
+keep node notes current, and run check_rules before you finish. When a task has several steps, create a \
+child plan for them with create_plan parent=... and work that plan; the task is done once its child plan is. \
+Plan replies carry a `hints` list \
 of suggested next steps.";
 
 fn text_result(text: String, is_error: bool) -> CallToolResponse {

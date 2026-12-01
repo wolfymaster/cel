@@ -876,7 +876,7 @@ async fn test_plan_flow_from_create_to_complete() {
     assert_eq!(updated["hints"], json!(["no task started: plan_start one of the ready nodes: a"]));
 
     let listed = json_of(&s.ok("list_plans", json!({})).await);
-    assert_eq!(listed["plans"], json!([{"name": "p", "title": "P", "done": 0, "total": 2}]));
+    assert_eq!(listed["plans"], json!([{"name": "p", "title": "P", "done": 0, "total": 2, "parent": null}]));
 
     let started = json_of(&s.ok("plan_start", json!({"name": "p", "node": "a"})).await);
     assert_eq!(started["hints"], json!(["node a has no layer: create_layer then update_plan link_layer"]));
@@ -914,5 +914,63 @@ async fn test_plan_refusals() {
     assert_eq!(s.error_code("delete_plan", json!({"name": "ghost"})).await, "unknown_plan");
     let unchanged = json_of(&s.ok("get_plan", json!({"name": "p"})).await);
     assert_eq!(unchanged["plan"]["nodes"].as_array().expect("nodes").len(), 4);
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_nested_plans_flow() {
+    let s = session().await;
+    s.ok("create_plan", json!({"name": "root", "title": "Root"})).await;
+    s.ok("update_plan", json!({"name": "root", "ops": add_task("a", "start", "complete")})).await;
+
+    let kid = json_of(
+        &s.ok("create_plan", json!({"name": "kid", "title": "Kid", "parent": {"plan": "root", "node": "a"}})).await,
+    );
+    assert_eq!(kid["parent"], json!({"plan": "root", "node": "a"}));
+    assert_eq!(kid["children"], json!([]));
+    let listed = json_of(&s.ok("list_plans", json!({})).await);
+    assert_eq!(listed["plans"][0]["parent"], json!({"plan": "root", "node": "a"}));
+    assert_eq!(listed["plans"][1]["parent"], json!(null));
+
+    s.ok("plan_start", json!({"name": "root", "node": "a"})).await;
+    let root = json_of(&s.ok("get_plan", json!({"name": "root"})).await);
+    assert_eq!(
+        root["children"],
+        json!([{"node": "a", "name": "kid", "title": "Kid", "done": 0, "total": 0, "complete": false}])
+    );
+    assert!(root["hints"].to_string().contains("work it with get_plan kid"), "{}", root["hints"]);
+    assert_eq!(s.error_code("plan_done", json!({"name": "root", "node": "a"})).await, "child_plan_incomplete");
+    assert_eq!(s.error_code("delete_plan", json!({"name": "kid"})).await, "plan_in_use");
+
+    s.ok("plan_done", json!({"name": "kid", "node": "complete"})).await;
+    let root = json_of(&s.ok("get_plan", json!({"name": "root"})).await);
+    assert_eq!(root["children"][0]["complete"], true);
+    assert!(root["hints"].to_string().contains("plan_done a is now allowed"), "{}", root["hints"]);
+    s.ok("plan_done", json!({"name": "root", "node": "a"})).await;
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_nested_plan_refusals() {
+    let s = session().await;
+    s.ok("create_plan", json!({"name": "root", "title": "Root"})).await;
+    s.ok("update_plan", json!({"name": "root", "ops": add_task("a", "start", "complete")})).await;
+    s.ok("create_plan", json!({"name": "kid", "title": "Kid", "parent": {"plan": "root", "node": "a"}})).await;
+    s.ok("create_plan", json!({"name": "solo", "title": "Solo"})).await;
+    s.ok("update_plan", json!({"name": "solo", "ops": add_task("x", "start", "complete")})).await;
+
+    let link = |plan: &str| json!({"name": "solo", "ops": [{"op": "link_plan", "id": "x", "plan": plan}]});
+    assert_eq!(s.error_code("update_plan", link("kid")).await, "plan_has_parent");
+    assert_eq!(s.error_code("update_plan", link("ghost")).await, "unknown_plan");
+    assert_eq!(s.error_code("update_plan", link("solo")).await, "invalid_plan");
+    let on_start = json!({"name": "kid", "ops": [{"op": "link_plan", "id": "start", "plan": "root"}]});
+    assert_eq!(s.error_code("update_plan", on_start).await, "invalid_plan");
+    s.ok("update_plan", json!({"name": "kid", "ops": add_task("k", "start", "complete")})).await;
+    let cycle = json!({"name": "kid", "ops": [{"op": "link_plan", "id": "k", "plan": "root"}]});
+    assert_eq!(s.error_code("update_plan", cycle).await, "plan_cycle");
+
+    let failed = json!({"name": "late", "title": "L", "parent": {"plan": "root", "node": "start"}});
+    assert_eq!(s.error_code("create_plan", failed).await, "invalid_plan");
+    assert_eq!(s.error_code("get_plan", json!({"name": "late"})).await, "unknown_plan", "nothing was created");
     s.finish().await;
 }
