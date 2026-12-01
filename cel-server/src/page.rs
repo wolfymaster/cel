@@ -247,6 +247,10 @@ const STYLE: &str = r#"
 /// Below this width the page is laid out for a phone: the layers become a scrolling bar, the legend
 /// folds behind a toggle, the sidebar floats over the canvas and folds away when the canvas is used,
 /// and zoom buttons appear. `STYLE` repeats it in its `@media` rule.
+const CANVAS_ID: &str = "canvas";
+const VIEWPORT_ID: &str = "viewport";
+const ZOOM_CONTROLS_ID: &str = "zoom-controls";
+
 pub(crate) const MOBILE_QUERY: &str = "(max-width: 720px)";
 /// A JavaScript test of whether the mobile layout is in force.
 fn mobile_test() -> String {
@@ -424,7 +428,7 @@ fn stream_effect() -> String {
     )
 }
 
-/// Pan and zoom on `#viewport`, a fit of the drawing's extent (`#extent`) into view each time the
+/// Pan and zoom on the viewport group, a fit of the drawing's extent into view each time the
 /// server sends the extent of another focus, and a centring on the selection ring (`#selection`)
 /// each time its `data-select` changes. An extent that is empty, zero-sized or not a number resets
 /// to the identity instead of producing a NaN transform; a bad ring leaves the view alone. The
@@ -445,9 +449,14 @@ fn stream_effect() -> String {
 /// Two fingers pinch: the zoom follows the change in their distance and the drawing point between
 /// them stays under their midpoint, so moving both pans too. Lifting one finger carries on as a
 /// one-finger pan from where it is, without a jump, and the click that ends a pinch is swallowed
-/// like a pan's. The `#zoom-controls` buttons (shown on phones) zoom about the centre and refit.
+/// like a pan's. The buttons of the zoom controls (shown on phones) zoom about the centre and refit.
+///
+/// The ids it works on are filled in by `pan_zoom_script`, so the diagram and the plan page run
+/// this one implementation. A morph that rewrites the viewport group drops its `transform`; the
+/// observer puts the view back, so a live patch never resets it.
 const PAN_ZOOM: &str = r#"
-const svg = document.getElementById("canvas"), vp = document.getElementById("viewport");
+const svg = document.getElementById(__SVG__), vp = document.getElementById(__VIEWPORT__);
+const EXTENT_ID = __EXTENT__, CONTROLS_ID = __CONTROLS__;
 const FIT_FILL = 0.94, FIT_MAX_ZOOM = 1.5;
 // The ring fills 1/SELECT_MARGIN of the view so its neighbours stay visible; a tiny box is not
 // blown up past SELECT_MAX_ZOOM, where its text would be larger than anywhere else.
@@ -456,9 +465,10 @@ const SELECT_MARGIN = 1.6, SELECT_MAX_ZOOM = 1.25;
 // which it is a pan. A finger drifts further than a mouse during a tap.
 const PAN_CLICK_SLOP = 4, PAN_TAP_SLOP = 12;
 let k = 1, tx = 0, ty = 0, pan = null, panned = false, fitted = null, selected = "", lastW = svg.clientWidth, lastH = svg.clientHeight;
-const apply = () => vp.setAttribute("transform", `translate(${tx} ${ty}) scale(${k})`);
+const transformValue = () => `translate(${tx} ${ty}) scale(${k})`;
+const apply = () => vp.setAttribute("transform", transformValue());
 const fit = () => {
-  const e = document.getElementById("extent"), view = e && e.getAttribute("data-view");
+  const e = document.getElementById(EXTENT_ID), view = e && e.getAttribute("data-view");
   if (view === null || view === fitted) { return; }
   fitted = view;
   const [x, y, w, h] = ["x", "y", "width", "height"].map((a) => parseFloat(e.getAttribute(a)));
@@ -484,7 +494,11 @@ document.addEventListener("cel:reveal", (e) => {
   const r = document.getElementById("selection");
   if (r && r.getAttribute("data-select") === e.detail) { selected = ""; reveal(); }
 });
-new MutationObserver(() => { fit(); reveal(); }).observe(svg, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-view", "data-select"] });
+new MutationObserver(() => {
+  fit(); reveal();
+  if (vp.getAttribute("transform") !== transformValue()) { apply(); }
+}).observe(svg, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-view", "data-select", "transform"] });
+fit(); reveal();
 new ResizeObserver(() => {
   const W = svg.clientWidth, H = svg.clientHeight;
   if (lastW > 0 && lastH > 0 && W > 0 && H > 0) { tx += (W - lastW) / 2; ty += (H - lastH) / 2; apply(); }
@@ -547,10 +561,26 @@ svg.addEventListener("pointerup", release);
 svg.addEventListener("pointercancel", release);
 svg.addEventListener("click", (e) => { if (panned) { panned = false; e.stopPropagation(); e.preventDefault(); } }, true);
 const zoomCentre = (f) => zoomAt(svg.clientWidth / 2, svg.clientHeight / 2, f);
-document.getElementById("zoom-in").addEventListener("click", () => zoomCentre(ZOOM_STEP));
-document.getElementById("zoom-out").addEventListener("click", () => zoomCentre(1 / ZOOM_STEP));
-document.getElementById("zoom-fit").addEventListener("click", () => { fitted = null; fit(); });
+const controls = CONTROLS_ID && document.getElementById(CONTROLS_ID);
+if (controls) {
+  controls.querySelector("[id='zoom-in']").addEventListener("click", () => zoomCentre(ZOOM_STEP));
+  controls.querySelector("[id='zoom-out']").addEventListener("click", () => zoomCentre(1 / ZOOM_STEP));
+  controls.querySelector("[id='zoom-fit']").addEventListener("click", () => { fitted = null; fit(); });
+}
 "#;
+
+/// The pan-and-zoom script for the svg `svg_id`, moving the group `viewport_id` and fitting the
+/// rect `extent_id`; `controls_id` names a container holding the `zoom-in`, `zoom-out` and
+/// `zoom-fit` buttons, or is `None` for a page without them. The ids come from constants, never
+/// from user text.
+pub(crate) fn pan_zoom_script(svg_id: &str, viewport_id: &str, extent_id: &str, controls_id: Option<&str>) -> String {
+    let literal = |text: &str| serde_json::Value::String(text.to_owned()).to_string();
+    PAN_ZOOM
+        .replace("__SVG__", &literal(svg_id))
+        .replace("__VIEWPORT__", &literal(viewport_id))
+        .replace("__EXTENT__", &literal(extent_id))
+        .replace("__CONTROLS__", &controls_id.map_or_else(|| "null".to_owned(), literal))
+}
 
 /// The arrow every edge ends in.
 const DEFS: &str = r#"<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>"#;
@@ -561,7 +591,7 @@ const BACKGROUND: &str = "#0d1117";
 
 /// The pan-and-zoom group with the extent, the selection ring and the member groups, empty or filled.
 fn viewport(extent: &str, selection: &str, groups: &[String]) -> String {
-    format!(r#"<g id="viewport">{extent}{selection}{}</g>"#, groups.concat())
+    format!(r#"<g id="{VIEWPORT_ID}">{extent}{selection}{}</g>"#, groups.concat())
 }
 
 /// A standalone SVG document of `fragments` with the page stylesheet, sized to `bounds`, for
@@ -677,18 +707,18 @@ pub fn page(
 </header>
 <div id="banner-slot" data-init="{banner_restore}"><button type="button" class="banner-toggle" aria-controls="{banner_body}" data-attr="{{'aria-expanded': $_bannerHidden ? 'false' : 'true'}}" data-on:click="{banner_toggle}" data-text="$_bannerHidden ? 'Show description' : 'Hide description'">Hide description</button><div id="narration-banner"></div></div>
 <main id="workspace">
-<svg id="canvas" data-on:click="{drill}">
+<svg id="{CANVAS_ID}" data-on:click="{drill}">
 {defs}
 <style id="{style_id}"></style>
 {viewport}
 </svg>
-<div id="zoom-controls"><button id="zoom-in" type="button" aria-label="Zoom in">+</button><button id="zoom-out" type="button" aria-label="Zoom out">&minus;</button><button id="zoom-fit" type="button" aria-label="Fit to screen">&#x2922;</button></div>
+<div id="{ZOOM_CONTROLS_ID}"><button id="zoom-in" type="button" aria-label="Zoom in">+</button><button id="zoom-out" type="button" aria-label="Zoom out">&minus;</button><button id="zoom-fit" type="button" aria-label="Fit to screen">&#x2922;</button></div>
 <aside id="sidebar" data-class="{{collapsed: $_sidebarCollapsed}}" data-init="{sidebar_restore}">
 <button id="sidebar-toggle" type="button" aria-expanded="true" aria-controls="sidebar-scroll" data-attr="{{'aria-expanded': $_sidebarCollapsed ? 'false' : 'true'}}" data-on:click="{sidebar_toggle}"><span aria-hidden="true" data-text="$_sidebarCollapsed ? '\u25c0' : '\u25b6'">&#9654;</span>Changes</button>
 {tabs}
 </aside>
 </main>
-<script>{PAN_ZOOM}</script>
+<script>{pan_zoom}</script>
 </body></html>"##,
         signals = esc(&signals.to_string()),
         effect = esc(&stream_effect()),
@@ -708,6 +738,7 @@ pub fn page(
         tabs = sidebar_tabs(),
         style_id = AREA_STYLE_ID,
         defs = DEFS,
+        pan_zoom = pan_zoom_script(CANVAS_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID)),
         viewport = viewport(
             &format!(r#"<rect id="{EXTENT_ID}"/>"#),
             &format!(r#"<rect id="{SELECTION_ID}"/>"#),
@@ -981,6 +1012,23 @@ mod tests {
         for needle in ["pointercancel", "startPinch", "setPointerCapture", "ZOOM_MIN", "ZOOM_MAX"] {
             assert!(PAN_ZOOM.contains(needle), "{needle}");
         }
+    }
+
+    #[test]
+    fn test_pan_zoom_script_fills_in_the_ids_and_the_optional_controls() {
+        let with = pan_zoom_script("c", "v", "e", Some("z"));
+        for needle in [r#"getElementById("c")"#, r#"getElementById("v")"#, r#"EXTENT_ID = "e""#, r#"CONTROLS_ID = "z""#]
+        {
+            assert!(with.contains(needle), "{needle}");
+        }
+        let without = pan_zoom_script("c", "v", "e", None);
+        assert!(without.contains("CONTROLS_ID = null") && !without.contains("__"), "{without}");
+    }
+
+    #[test]
+    fn test_page_emits_the_shared_pan_zoom_script_for_its_own_ids() {
+        let html = page(&[], &BTreeMap::new(), None, &Initial::default());
+        assert!(html.contains(&pan_zoom_script("canvas", "viewport", "extent", Some("zoom-controls"))));
     }
 
     #[test]
