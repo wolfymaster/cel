@@ -16,9 +16,6 @@ use crate::watcher::{RepoWatcher, SyncSettings};
 /// Who the locks of a background pull are taken as when the environment names nobody.
 const SERVER_LOCK_OWNER: &str = "cel-server";
 
-/// Where plans live inside the git directory, next to the other local state (`cel/sync.json`).
-const PLANS_DIR: &str = "cel/plans";
-
 /// The app as the server and MCP binaries run it.
 pub type LiveApp = App<SystemClock, OsEntropy>;
 
@@ -77,7 +74,7 @@ pub fn live_repo_app(
     repo_config: RepoConfig,
     config: AppConfig,
 ) -> Result<(LiveApp, RepoWatcher<SystemClock>), Error> {
-    let plans = PlanStore::in_dir(project.git_dir()?.join(PLANS_DIR));
+    let plans = PlanStore::in_git_dir(&project.git_dir()?);
     let StoreWiring { resolved, env, config: store_config, services, branch } = wiring;
     let models = StoreRegistry::builtin().open(
         &resolved.spec,

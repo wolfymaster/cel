@@ -46,6 +46,19 @@ pub enum Command {
     Scan,
     /// Split the repository into curation units and store the plan in the git directory.
     Plan,
+    /// List, show, create and link the plans an agent keeps while it works, without a server.
+    ///
+    /// Reads and writes the same plans the server shows (they live in the git directory, not in
+    /// .cel/). A plan task with several steps of its own can have a child plan; a task is done
+    /// only once its child plan is complete.
+    ///
+    /// Exit status: 0 when done; 1 when the command was refused (no such plan, a name already in
+    /// use, a link that would loop or give a plan two parents, a plan still linked); 2 when it
+    /// could not run.
+    Plans {
+        #[command(subcommand)]
+        command: PlansCommand,
+    },
     /// Validate .cel/ and resolve every code ref at HEAD.
     ///
     /// A code ref resolves when its path is a file at HEAD, or a directory holding a file; with a
@@ -208,6 +221,79 @@ pub enum Command {
     /// also settles the branch's open conflicts, which is how an edited export resolves a pull.
     /// The in-repo store takes only the checked-out branch's model.
     Import(ImportModelArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PlansCommand {
+    /// List the top-level plans, each with the plans nested under its tasks.
+    List(PlansFormatArgs),
+    /// Show a plan: its tasks and their status, what can start now, refs, links and child plans.
+    Show(PlansShowArgs),
+    /// Show a plan with the progress of every plan nested under it.
+    Tree(PlanNameArgs),
+    /// Create an empty plan, optionally as the child plan of a task in another plan.
+    Create(PlansCreateArgs),
+    /// Make a plan the child plan of a task.
+    Link(PlansLinkArgs),
+    /// Take a task's child plan away (the child plan itself stays).
+    Unlink(PlansUnlinkArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PlansFormatArgs {
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: CheckFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct PlanNameArgs {
+    /// Plan name.
+    pub name: String,
+}
+
+#[derive(Debug, Args)]
+pub struct PlansShowArgs {
+    /// Plan name.
+    pub name: String,
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: CheckFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct PlansCreateArgs {
+    /// Name of the new plan.
+    pub name: String,
+    #[arg(long)]
+    pub title: String,
+    /// What the plan is for.
+    #[arg(long, default_value = "")]
+    pub description: String,
+    /// Create the plan as the child plan of --node in this plan; nothing is created if the link
+    /// is refused.
+    #[arg(long, requires = "node")]
+    pub parent: Option<String>,
+    /// The task of --parent that the new plan belongs to.
+    #[arg(long, requires = "parent")]
+    pub node: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct PlansLinkArgs {
+    /// The plan holding the task.
+    pub name: String,
+    /// The task, by its node id.
+    pub node: String,
+    /// The plan to nest under the task.
+    #[arg(long)]
+    pub plan: String,
+}
+
+#[derive(Debug, Args)]
+pub struct PlansUnlinkArgs {
+    /// The plan holding the task.
+    pub name: String,
+    /// The task, by its node id.
+    pub node: String,
 }
 
 #[derive(Debug, Subcommand)]

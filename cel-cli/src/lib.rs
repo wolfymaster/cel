@@ -18,6 +18,7 @@ pub mod invariants;
 pub mod layer;
 pub mod narrate;
 pub mod plan;
+pub mod plans;
 pub mod prompt;
 pub mod remote;
 pub mod repo;
@@ -85,6 +86,11 @@ pub fn run(
             }
             BackendCommand::Set(args) => remote::backend_set(&project, &args.spec, args.committed, env, out),
         };
+    }
+    if let Command::Plans { command } = &cli.command {
+        // Plans live in the git directory, so they work with no model store and no .cel/.
+        let project = Repo::open(cli.repo.as_deref().or(cli.project.as_deref()).unwrap_or(Path::new(".")), services)?;
+        return plans::run(&project, command, out);
     }
     let repo = match &cli.repo {
         Some(path) => Repo::open(path, services)?,
@@ -239,6 +245,7 @@ pub fn run(
             Ok(EXIT_OK)
         }
         Command::Layer { command } => layer::run(&repo, command, out, reporter),
+        Command::Plans { .. } => Err(Error::InvalidConfig("plans is answered before the store is opened".into())),
         Command::Backend { .. } => Err(Error::InvalidConfig("backend is answered before the store is opened".into())),
         Command::Pull(args) => remote::pull(&repo, &owner, args.theirs, out),
         Command::Push => remote::push(&repo, &owner, out),

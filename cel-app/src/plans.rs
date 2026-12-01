@@ -14,6 +14,8 @@ use crate::fsutil::{io_error, layout_error, read_capped, write_atomic};
 /// Largest plan file read back; a plan within its caps is far smaller.
 const MAX_PLAN_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const PLAN_FILE_EXTENSION: &str = "json";
+/// Where plans live inside the git directory, next to the other local state (`cel/sync.json`).
+const PLANS_DIR: &str = "cel/plans";
 
 /// Plans are ephemeral: not part of the model, not tracked by git. With a directory every plan is
 /// `<dir>/<name>.json`, written atomically; without one they live and die with the process.
@@ -33,6 +35,11 @@ impl PlanStore {
     /// Files under `dir`, which is created on the first write.
     pub fn in_dir(dir: PathBuf) -> Self {
         Self { dir: Some(dir), memory: Mutex::new(BTreeMap::new()) }
+    }
+
+    /// The plans of the repository whose git directory is `git_dir`: the store the server uses.
+    pub fn in_git_dir(git_dir: &Path) -> Self {
+        Self::in_dir(git_dir.join(PLANS_DIR))
     }
 
     fn path(dir: &Path, name: &str) -> Result<PathBuf, Error> {
