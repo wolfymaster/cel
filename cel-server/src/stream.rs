@@ -110,7 +110,8 @@ pub(crate) async fn run_plan(
             let relevant = tokio::select! {
                 () = state.shutdown().cancelled() => return,
                 received = events.recv() => match received {
-                    Ok(event) => matches!(&event.change, AppChange::PlanChanged { name: changed } if *changed == name),
+                    // Any plan: a child's progress shows on this plan's canvas, and a re-render is idempotent.
+                    Ok(event) => matches!(&event.change, AppChange::PlanChanged { .. }),
                     Err(RecvError::Lagged(_)) => true,
                     Err(RecvError::Closed) => return,
                 },
@@ -119,8 +120,8 @@ pub(crate) async fn run_plan(
                 break;
             }
         }
-        html = match state.plan(name.clone()).await {
-            Ok(plan) => plan_page::plan_fragment(&plan),
+        html = match state.plan_view(name.clone()).await {
+            Ok((plan, nesting)) => plan_page::plan_fragment(&plan, &nesting),
             Err(Error::App(AppError::UnknownPlan(_))) => {
                 // The stream ends either way, so a client that left needs no further handling.
                 let _ = send_all(&state, &tx, to_events(vec![PatchElements::new(plan_page::deleted_fragment())])).await;

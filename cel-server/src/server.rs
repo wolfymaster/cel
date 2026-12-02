@@ -546,10 +546,17 @@ impl ServerState {
         Ok(page::layers_panel(&self.app.layers()?, &marks))
     }
 
-    /// The plan `name`, read on a blocking thread; `UnknownPlan` when there is none.
-    pub(crate) async fn plan(&self, name: String) -> Result<cel_core::Plan, Error> {
+    /// The plan `name` and where it sits among the other plans, read on a blocking thread.
+    pub(crate) async fn plan_view(&self, name: String) -> Result<(cel_core::Plan, plan_page::Nesting), Error> {
         let app = self.app.clone();
-        Ok(tokio::task::spawn_blocking(move || app.get_plan(&name)).await.map_err(Error::RenderTask)??)
+        let view = tokio::task::spawn_blocking(move || {
+            let plan = app.get_plan(&name)?;
+            let nesting = plan_page::Nesting::of(&name, app.list_plans()?);
+            Ok::<_, AppError>((plan, nesting))
+        })
+        .await
+        .map_err(Error::RenderTask)??;
+        Ok(view)
     }
 
     pub(crate) fn stream_queue(&self) -> usize {
@@ -640,17 +647,18 @@ async fn plans_index(State(state): State<ServerState>) -> Result<Html<String>, E
 }
 
 async fn plan_index(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Html<String>, Error> {
-    Ok(Html(plan_page::plan_page(&state.plan(name).await?)))
+    let (plan, nesting) = state.plan_view(name).await?;
+    Ok(Html(plan_page::plan_page(&plan, &nesting)))
 }
 
 /// The follow-up of a plan page: its canvas now, then again each time the plan changes.
 async fn plan_stream(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Response, Error> {
     // Subscribe before the first render so no event between the two is missed.
     let events = state.app.subscribe();
-    let first = state.plan(name.clone()).await?;
+    let (first, nesting) = state.plan_view(name.clone()).await?;
     let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
-    tokio::spawn(stream::run_plan(state, name, events, plan_page::plan_fragment(&first), tx));
+    tokio::spawn(stream::run_plan(state, name, events, plan_page::plan_fragment(&first, &nesting), tx));
     Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).keep_alive(keep_alive).into_response())
 }
 

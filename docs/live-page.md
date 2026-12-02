@@ -137,7 +137,8 @@ Plans are the proposed and in-progress efforts of agents; layers hold the real, 
 diagrams. The header of the diagram page has a **Plans** link, and the plan pages link back to
 **Diagram**.
 
-- `/plans` lists every plan with its title and how many of its steps are done.
+- `/plans` lists every plan with its title and how many of its steps are done. A plan nested
+  under a step of another plan is listed beneath that plan, marked with the step it hangs from.
 - `/plans/<name>` draws one plan as a left-to-right flow from **Start** to **Complete**. Each step
   is a box with a status: proposed (muted), in progress (blue, gently pulsing unless the system
   asks for less motion), done (green, with a check) or blocked (red). A dashed outline marks the
@@ -148,6 +149,8 @@ diagrams. The header of the diagram page has a **Plans** link, and the plan page
 - The flow moves like the diagram: drag to pan, scroll or pinch to zoom, and it opens fitted to
   the window. On a phone, buttons at the corner of the flow zoom in, zoom out and fit it again.
   There are no scrollbars.
+- A step with a child plan shows `↳ done/total` on the canvas, and its panel links to the child
+  plan with its progress. A child plan's page opens with a "Part of" link back to the parent.
 - The page stays live: when an agent edits the plan, the open page redraws, keeping the step you
   picked and the place and zoom you had. A plan that is deleted while open says so. Plans themselves are not part of the model
   and are never saved with it.
