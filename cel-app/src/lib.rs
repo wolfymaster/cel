@@ -20,6 +20,7 @@ mod fsutil;
 mod impact;
 mod namespace;
 mod narration;
+mod plan_tree;
 mod plans;
 mod repo;
 mod search;
@@ -54,6 +55,7 @@ pub use narration::{
     Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, AnnotationView, Description,
     DescriptionView, MergeNote, Narration, NarrationField, NarrationView, NewAnnotation,
 };
+pub use plan_tree::{MAX_PLAN_TREE_DEPTH, PlanParent, PlanTree, PlanTreeChild};
 pub use plans::PlanStore;
 pub use repo::{Branch, BranchListing, CelRef, CelRefKind, GitRepo, TreeEntry, TreeHash, TreeListing};
 pub use search::{SearchField, SearchHit};

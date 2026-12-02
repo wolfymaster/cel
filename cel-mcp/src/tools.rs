@@ -5,7 +5,9 @@
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cel_app::{Anchor, AnnotationStatus, App, Error as AppError, GitRepo, ImpactRequest, NewAnnotation, impact};
+use cel_app::{
+    Anchor, AnnotationStatus, App, Error as AppError, GitRepo, ImpactRequest, NewAnnotation, PlanParent, impact,
+};
 use cel_core::{Clock, Entropy, Id, LifecycleEvent, Plan, PlanNodeId, PlanOp, PlanStatus, RuleName};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
@@ -157,6 +159,18 @@ struct CreatePlanArgs {
     title: String,
     /// What the plan is for; omit for none.
     description: Option<String>,
+    /// Make this plan the child of a task node of another plan, in one step: when the link is
+    /// refused, no plan is created. Use it when a task has several steps of its own.
+    parent: Option<PlanParentArgs>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PlanParentArgs {
+    /// Name of the plan holding the task.
+    plan: String,
+    /// Id of the task node in that plan.
+    node: PlanNodeId,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -248,8 +262,11 @@ impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
         })
     }
 
-    fn plan_reply(&self, plan: &Plan) -> Value {
-        plan_view_json(plan, &plan_hints(plan, self.active_name().as_deref()))
+    fn plan_reply(&self, plan: &Plan) -> Result<Value, Failure> {
+        let tree = self.app.plan_tree(&plan.name)?;
+        let parent = self.app.plan_parent(&plan.name)?;
+        let hints = plan_hints(plan, self.active_name().as_deref(), &tree.children);
+        Ok(plan_view_json(plan, &tree.children, parent.as_ref(), &hints))
     }
 
     fn set_active(&self, name: &str) {
@@ -399,28 +416,28 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
         },
         ToolSpec {
             name: TOOL_LIST_PLANS,
-            description: "List every plan with its progress: `{plans: [{name, title, done, total}]}`, `done` and `total` counting task nodes.",
+            description: "List every plan with its progress: `{plans: [{name, title, done, total, parent}]}`, `done` and `total` counting task nodes and `parent` being `{plan, node}` for a child plan, else `null`.",
             schema: schema::<NoArgs>,
             handler: list_plans,
             shows: Shows::Always,
         },
         ToolSpec {
             name: TOOL_CREATE_PLAN,
-            description: "Create a plan: an ephemeral workflow graph for tracking your work. It starts with only the `start` and `complete` nodes. Returns `{plan, ready, progress}`.",
+            description: "Create a plan: an ephemeral workflow graph for tracking your work. It starts with only the `start` and `complete` nodes. When a task has several steps of its own, create a child plan for them with `parent: {plan, node}`: it is created and linked in one step, or not at all. Returns `{plan, ready, progress, children, parent}`.",
             schema: schema::<CreatePlanArgs>,
             handler: create_plan,
             shows: Shows::Always,
         },
         ToolSpec {
             name: TOOL_GET_PLAN,
-            description: "Read a plan: `{plan, ready, progress}`. `ready` lists the ids of the nodes that can be started now (proposed, every predecessor done).",
+            description: "Read a plan: `{plan, ready, progress, children, parent}`. `ready` lists the ids of the nodes that can be started now (proposed, every predecessor done). `children` summarizes the child plans of its nodes (`{node, name, title, done, total, complete}`) and `parent` is the `{plan, node}` this plan hangs from, or null.",
             schema: schema::<PlanNameArgs>,
             handler: get_plan,
             shows: Shows::Always,
         },
         ToolSpec {
             name: TOOL_UPDATE_PLAN,
-            description: "Apply a batch of plan ops atomically, all or nothing; returns `{plan, ready, progress}`. Ops: add_node, update_node, remove_node, add_edge, remove_edge, set_status, add_ref, link_layer, set_description. Adding a task needs `add_node` plus the `add_edge` ops that connect it into a path from `start` to `complete`, in the same batch.",
+            description: "Apply a batch of plan ops atomically, all or nothing; returns `{plan, ready, progress, children, parent}`. Ops: add_node, update_node, remove_node, add_edge, remove_edge, set_status, add_ref, link_layer, link_plan (`{id, plan}`: a task's child plan, or null to unlink), set_description. A node whose child plan is not complete cannot be marked done. Adding a task needs `add_node` plus the `add_edge` ops that connect it into a path from `start` to `complete`, in the same batch.",
             schema: schema::<UpdatePlanArgs>,
             handler: update_plan,
             shows: Shows::Always,
@@ -712,19 +729,25 @@ fn list_plans<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObjec
 }
 
 fn create_plan<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
-    let CreatePlanArgs { name, title, description } = parse_args(args)?;
-    let plan = ctx.app.create_plan(&name, &title, &description.unwrap_or_default())?;
-    Ok(Reply::Json(ctx.plan_reply(&plan)))
+    let CreatePlanArgs { name, title, description, parent } = parse_args(args)?;
+    let description = description.unwrap_or_default();
+    let plan = match parent {
+        Some(PlanParentArgs { plan, node }) => {
+            ctx.app.create_child_plan(&PlanParent { plan, node }, &name, &title, &description)?
+        }
+        None => ctx.app.create_plan(&name, &title, &description)?,
+    };
+    Ok(Reply::Json(ctx.plan_reply(&plan)?))
 }
 
 fn get_plan<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     let PlanNameArgs { name } = parse_args(args)?;
-    Ok(Reply::Json(ctx.plan_reply(&ctx.app.get_plan(&name)?)))
+    Ok(Reply::Json(ctx.plan_reply(&ctx.app.get_plan(&name)?)?))
 }
 
 fn update_plan<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     let UpdatePlanArgs { name, ops } = parse_args(args)?;
-    Ok(Reply::Json(ctx.plan_reply(&ctx.app.apply_plan_ops(&name, &ops)?)))
+    Ok(Reply::Json(ctx.plan_reply(&ctx.app.apply_plan_ops(&name, &ops)?)?))
 }
 
 fn set_plan_status<C: Clock + Clone, E: Entropy>(
@@ -734,7 +757,7 @@ fn set_plan_status<C: Clock + Clone, E: Entropy>(
 ) -> Result<Reply, Failure> {
     let PlanNodeArgs { name, node } = parse_args(args)?;
     let plan = ctx.app.apply_plan_ops(&name, &[PlanOp::SetStatus { id: node, status }])?;
-    Ok(Reply::Json(ctx.plan_reply(&plan)))
+    Ok(Reply::Json(ctx.plan_reply(&plan)?))
 }
 
 fn plan_start<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {

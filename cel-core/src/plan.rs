@@ -172,6 +172,11 @@ pub struct PlanNode {
     pub refs: Vec<PlanRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_link: Option<LayerLink>,
+    /// Name of a plan holding this task's inner stages. The app owns the checks that need other
+    /// plans (it exists, no cycle, one parent, done only once it is complete); the plan stores
+    /// the name and checks only that it is a plan name other than its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_plan: Option<String>,
 }
 
 /// `from` must finish before `to` can start.
@@ -243,6 +248,11 @@ pub enum PlanOp {
     SetDescription {
         description: String,
     },
+    /// Links a `task` to the plan holding its inner stages, or unlinks it with `null`.
+    LinkPlan {
+        id: PlanNodeId,
+        plan: Option<String>,
+    },
 }
 
 /// Every way a plan or an edit of it is refused.
@@ -288,6 +298,10 @@ pub enum PlanError {
     FixedNode(PlanNodeId),
     #[error("node {node} is {status} and cannot be removed")]
     NodeBusy { node: PlanNodeId, status: PlanStatus },
+    #[error("node {0} is start or complete and cannot have a child plan")]
+    ChildPlanOnFixedNode(PlanNodeId),
+    #[error("plan {0} cannot be its own child plan")]
+    ChildPlanIsSelf(String),
     #[error("start is always done")]
     StartIsDone,
     #[error("node {node} cannot go from {from} to {to}")]
@@ -306,6 +320,7 @@ impl PlanNode {
             notes: String::new(),
             refs: Vec::new(),
             layer_link: None,
+            child_plan: None,
         }
     }
 }
@@ -434,6 +449,7 @@ impl Plan {
                     notes: notes.clone(),
                     refs: Vec::new(),
                     layer_link: None,
+                    child_plan: None,
                 });
             }
             PlanOp::UpdateNode { id, title, notes } => {
@@ -473,6 +489,12 @@ impl Plan {
             PlanOp::AddRef { id, reference } => self.node_mut(id)?.refs.push(reference.clone()),
             PlanOp::LinkLayer { id, link } => self.node_mut(id)?.layer_link = link.clone(),
             PlanOp::SetDescription { description } => self.description = description.clone(),
+            PlanOp::LinkPlan { id, plan } => {
+                if let Some(plan) = plan {
+                    validate_plan_name(plan)?;
+                }
+                self.node_mut(id)?.child_plan = plan.clone();
+            }
         }
         Ok(())
     }
@@ -544,6 +566,15 @@ impl Plan {
                 return Err(PlanError::TooMany { what: "references on a node", limit: MAX_REFS_PER_NODE });
             }
             node.refs.iter().try_for_each(check_ref)?;
+            if let Some(child) = &node.child_plan {
+                validate_plan_name(child)?;
+                if child == &self.name {
+                    return Err(PlanError::ChildPlanIsSelf(child.clone()));
+                }
+                if node.kind != PlanNodeKind::Task {
+                    return Err(PlanError::ChildPlanOnFixedNode(node.id.clone()));
+                }
+            }
         }
         for (kind, id) in [(PlanNodeKind::Start, START_ID), (PlanNodeKind::Complete, COMPLETE_ID)] {
             let fixed: Vec<&PlanNode> = self.nodes.iter().filter(|node| node.kind == kind).collect();
@@ -813,6 +844,34 @@ mod tests {
         let finished = step(&b_done, &[status("complete", PlanStatus::Done)]);
         assert!(finished.is_complete());
         assert_eq!(finished.progress(), (2, 2));
+    }
+
+    #[test]
+    fn test_link_plan_is_validated() {
+        type Case = (&'static str, Vec<PlanOp>, fn(&PlanError) -> bool);
+        let link = |id: &str, plan: &str| PlanOp::LinkPlan { id: nid(id), plan: Some(plan.to_owned()) };
+        let cases: Vec<Case> = vec![
+            ("start", vec![link("start", "kid")], |e| matches!(e, PlanError::ChildPlanOnFixedNode(_))),
+            ("complete", vec![link("complete", "kid")], |e| matches!(e, PlanError::ChildPlanOnFixedNode(_))),
+            ("self", vec![link("a", "p")], |e| matches!(e, PlanError::ChildPlanIsSelf(_))),
+            ("bad name", vec![link("a", "a/b")], |e| matches!(e, PlanError::InvalidName { .. })),
+            ("unknown node", vec![link("ghost", "kid")], |e| matches!(e, PlanError::UnknownNode(_))),
+        ];
+        for (name, ops, expected) in cases {
+            let error = chain().apply(&ops).expect_err(name);
+            assert!(expected(&error), "{name}: {error:?}");
+        }
+        let linked = step(&chain(), &[link("a", "kid")]);
+        assert_eq!(linked.node(&nid("a")).unwrap().child_plan.as_deref(), Some("kid"));
+        let unlinked = step(&linked, &[PlanOp::LinkPlan { id: nid("a"), plan: None }]);
+        assert_eq!(unlinked, chain());
+    }
+
+    #[test]
+    fn test_plan_files_without_child_plan_still_load() {
+        let text = serde_json::to_string(&chain()).unwrap();
+        assert!(!text.contains("child_plan"));
+        assert_eq!(serde_json::from_str::<Plan>(&text).unwrap(), chain());
     }
 
     #[test]

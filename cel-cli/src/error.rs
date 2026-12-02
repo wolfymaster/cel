@@ -106,6 +106,15 @@ impl Error {
         match self {
             Error::AlreadyExists(_) | Error::Refused(_) | Error::ServerRefused { .. } => EXIT_FINDINGS,
             Error::App(
+                App::UnknownPlan(_)
+                | App::PlanExists(_)
+                | App::InvalidPlan(_)
+                | App::PlanCycle { .. }
+                | App::PlanHasParent { .. }
+                | App::ChildPlanIncomplete { .. }
+                | App::PlanInUse { .. },
+            ) => EXIT_FINDINGS,
+            Error::App(
                 App::StalePush { .. }
                 | App::UnresolvedConflicts { .. }
                 | App::RemoteLocked { .. }

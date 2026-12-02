@@ -406,6 +406,7 @@ mod tests {
                 note: Some(HOSTILE.to_owned()),
             }],
             layer_link: Some(LayerLink { layer: HOSTILE.to_owned(), node: Id::new("api").expect("id") }),
+            child_plan: None,
         };
         Plan {
             name: "p".to_owned(),
@@ -432,7 +433,7 @@ mod tests {
     #[test]
     fn test_plan_page_escapes_the_title_and_index_escapes_summaries() {
         assert!(!plan_page(&hostile_plan()).contains("<script>alert"));
-        let summary = PlanSummary { name: "p".to_owned(), title: HOSTILE.to_owned(), done: 1, total: 2 };
+        let summary = PlanSummary { name: "p".to_owned(), title: HOSTILE.to_owned(), done: 1, total: 2, parent: None };
         let index = plans_index_page(&[summary]);
         assert!(!index.contains("<script>alert") && !index.contains("<img"));
         assert!(index.contains("1 of 2 done") && index.contains("width:50%"));

@@ -199,6 +199,33 @@ cel layer check "pr-$NUMBER" --format json
 cel layer abandon "pr-$NUMBER"
 ```
 
+## Plans
+
+While an agent works it can keep a plan: a short list of tasks and the order they must happen in. A
+task that has several steps of its own can have a plan of its own, nested under it. `cel plans` lets
+you read and change these plans from the terminal; it does not need a server, and it works in any
+git repository, with or without a model.
+
+- `plans list [--format text|json]` shows every top-level plan with its progress, and the plans
+  nested under its tasks, indented.
+- `plans show NAME [--format text|json]` shows one plan: each task and where it stands, what can
+  start now, the files and layer nodes each task points at, and any plan nested under a task.
+- `plans tree NAME` shows a plan with the progress of everything nested under it.
+- `plans create NAME --title TITLE [--description TEXT]` starts an empty plan. Add
+  `--parent PLAN --node TASK` to nest it under a task of another plan in the same step; if that
+  cannot be done, no plan is created.
+- `plans link NAME TASK --plan CHILD` nests an existing plan under a task, and
+  `plans unlink NAME TASK` takes it out again (the nested plan itself is kept).
+
+The rules: a plan can sit under only one task, a plan cannot end up inside itself, and a task with
+a nested plan can be marked done only once that plan is complete. The command refuses anything
+that breaks them and says why, leaving the plans as they were.
+
+Exit codes: 0 done; 1 refused (no such plan, a name already taken, a link the rules forbid); 2 the
+command could not run (a plan file that cannot be read, or a mistake in the command line).
+
+Plans live in the repository's git directory, not in `.cel/`, so they are never committed.
+
 ## Stores
 
 - `backend show`, `backend set SPEC [--committed]`: where the model is kept and who chose it, or

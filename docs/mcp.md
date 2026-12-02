@@ -127,6 +127,10 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 | `no_repository` | `impact` or `describe_code_change` on a server that has no git repository |
 | `unknown_plan` | no plan has that name |
 | `plan_exists` | `create_plan` with a name already in use |
+| `plan_cycle` | a plan link would make a plan its own descendant |
+| `plan_has_parent` | a plan link names a plan that is already the child of another node |
+| `child_plan_incomplete` | a node was marked `done` while its child plan is not complete |
+| `plan_in_use` | `delete_plan` of a plan that is the child of a node; unlink it there first |
 | `invalid_plan` | a plan name, text or id is invalid, or an edit was refused (a status guard such as starting a node whose predecessor is not done, a cycle, a task not on a path from `start` to `complete`, a size limit) |
 | `stale_version` | another write to the layer won a race; retry |
 | `model_conflict` | the model store refused the write (it moved, is locked or has unresolved conflicts) |
@@ -244,21 +248,27 @@ A plan is an ephemeral workflow graph an agent keeps while it works: a `start` n
 `complete` node and task nodes between them, joined by edges (`from` must be done before `to`).
 Plans are not tied to a layer, so these tools are always listed. A node has `id`, `kind`
 (`start`, `task`, `complete`), `title`, `status` (`proposed`, `in_progress`, `done`, `blocked`),
-`notes`, `refs` (`{path, symbol?, note?}`) and an optional `layer_link` (`{layer, node}`).
+`notes`, `refs` (`{path, symbol?, note?}`), an optional `layer_link` (`{layer, node}`) and an
+optional `child_plan` (the name of a plan holding the task's inner steps).
 
-Every tool but `list_plans` and `delete_plan` returns `{plan, ready, progress, hints}`: the plan as
+Every tool but `list_plans` and `delete_plan` returns `{plan, ready, progress, children, parent,
+hints}`: the plan as
 `{name, title, description, nodes, edges}`, `ready` the ids of the frontier (nodes that are
 `proposed` with every predecessor `done`, so they can be started now), and `progress` as
-`{done, total}` counting task nodes, and `hints` a list of short suggested next steps (empty
+`{done, total}` counting task nodes, `children` the plans nested under its nodes (one `{node, name,
+title, done, total, complete}` each; empty when there are none), `parent` the `{plan, node}` this
+plan hangs from (`null` for a top-level plan), and `hints` a list of short suggested next steps (empty
 when there are none). Hints say, for example, that a started node has no layer yet (create one,
 then `link_layer`), that no task is started and which ones are ready, or that every predecessor
-of `complete` is done and `plan_done complete` is next.
+of `complete` is done and `plan_done complete` is next. A started node with a child plan gets a
+hint to work that plan, and once the child plan is complete a hint that `plan_done` on the node is
+now allowed.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `list_plans` | none | `{plans: [{name, title, done, total}]}`, ordered by name |
-| `create_plan` | `name`, `title`, `description?` | a new plan holding only `start` and `complete` |
-| `get_plan` | `name` | the plan with `ready` and `progress` |
+| `list_plans` | none | `{plans: [{name, title, done, total, parent}]}`, ordered by name; `parent` is `{plan, node}` or `null` |
+| `create_plan` | `name`, `title`, `description?`, `parent?` | a new plan holding only `start` and `complete`; with `parent: {plan, node}` it is also linked as that task's child plan in one step, and nothing is created when the link is refused |
+| `get_plan` | `name` | the plan with `ready`, `progress`, `children` and `parent` |
 | `update_plan` | `name`, `ops` | the updated plan; the batch is atomic, all ops apply or none |
 | `plan_start` | `name`, `node` | the plan after setting the node `in_progress` |
 | `plan_done` | `name`, `node` | the plan after setting the node `done` |
@@ -267,14 +277,22 @@ of `complete` is done and `plan_done complete` is next.
 - `update_plan` ops are `add_node` (`id`, `title`, `notes?`; a `task`, `proposed`), `update_node`
   (`id`, `title?`, `notes?`), `remove_node` (`id`; only a `proposed` or `blocked` task),
   `add_edge` / `remove_edge` (`from`, `to`), `set_status` (`id`, `status`), `add_ref` (`id`,
-  `ref`), `link_layer` (`id`, `link`: `{layer, node}` or `null`) and `set_description`
-  (`description`). Adding a task needs `add_node` plus the `add_edge` ops that connect it into a
+  `ref`), `link_layer` (`id`, `link`: `{layer, node}` or `null`), `link_plan` (`id`, `plan`: the
+  name of the task's child plan, or `null` to unlink) and `set_description` (`description`). Adding a task needs `add_node` plus the `add_edge` ops that connect it into a
   path from `start` to `complete`, in the same batch; the result is validated as a whole.
 - `plan_start` and `plan_done` are `set_status` shortcuts for the common case. A task starts only
   when every predecessor is `done` and is `done` only after it was started; `complete` is marked
   `done` once every predecessor is. A violation is refused with `invalid_plan` and changes nothing.
 - Node ids are 1 to 64 characters of `a-z`, `0-9` and `-`; `start` and `complete` are reserved.
 - A `layer_link` to a layer or node that does not exist is accepted: plans are drafts.
+- Nested plans: when a task has several steps of its own, give it a child plan (`create_plan` with
+  `parent`, or `link_plan`). `link_plan` applies to tasks only (not `start` or `complete`), and the
+  child plan must exist (`unknown_plan`), must not be the child of another node (`plan_has_parent`)
+  and must not lead back to the plan holding the link (`plan_cycle`); a plan linking to itself is
+  `invalid_plan`. A node with a child plan can be marked `done` only once that plan is complete
+  (`child_plan_incomplete`, naming the child). A child plan cannot be deleted while it is linked
+  (`plan_in_use`, naming the parent); unlink it first. Deleting a parent leaves its children as
+  top-level plans.
 
 ## Working with plans and layers
 

@@ -4,7 +4,7 @@
 
 use cel_app::{
     Anchor, Annotation, ChangeStatus, DescriptionView, Diagram, DiagramEdge, DiagramNode, ImpactOutcome, LayerInfo,
-    NarrationView, PlanSummary, RuleReport, SearchField, SearchHit,
+    NarrationView, PlanParent, PlanSummary, PlanTreeChild, RuleReport, SearchField, SearchHit,
 };
 use cel_core::{Change, ChangeKind, Diff, Element, Plan};
 use cel_rules::Violation;
@@ -217,19 +217,53 @@ pub fn rule_report_json(report: &RuleReport) -> Value {
     json!(report)
 }
 
-/// `{plans: [{name, title, done, total}]}`.
+/// `{plans: [{name, title, done, total, parent}]}`, `parent` being `{plan, node}` or `null`.
 pub fn plan_summary_json(plans: &[PlanSummary]) -> Value {
     let plans: Vec<Value> = plans
         .iter()
-        .map(|plan| json!({ "name": plan.name, "title": plan.title, "done": plan.done, "total": plan.total }))
+        .map(|plan| {
+            json!({
+                "name": plan.name,
+                "title": plan.title,
+                "done": plan.done,
+                "total": plan.total,
+                "parent": plan.parent.as_ref().map(parent_json),
+            })
+        })
         .collect();
     json!({ "plans": plans })
 }
 
-/// `{plan, ready: [node id], progress: {done, total}, hints: [text]}`: the plan, what an agent may
-/// start next, and suggested next steps.
-pub fn plan_view_json(plan: &Plan, hints: &[String]) -> Value {
+fn parent_json(parent: &PlanParent) -> Value {
+    json!({ "plan": parent.plan, "node": parent.node })
+}
+
+/// `{plan, ready: [node id], progress: {done, total}, children, parent, hints: [text]}`: the plan,
+/// what an agent may start next, the plans nested under its nodes (`{node, name, title, done, total,
+/// complete}` each, one level), the node it hangs from (`{plan, node}` or `null`), and suggested
+/// next steps.
+pub fn plan_view_json(plan: &Plan, children: &[PlanTreeChild], parent: Option<&PlanParent>, hints: &[String]) -> Value {
     let (done, total) = plan.progress();
     let ready: Vec<&str> = plan.ready().iter().map(|node| node.id.as_str()).collect();
-    json!({ "plan": plan, "ready": ready, "progress": { "done": done, "total": total }, "hints": hints })
+    let children: Vec<Value> = children
+        .iter()
+        .map(|child| {
+            json!({
+                "node": child.node_id,
+                "name": child.plan.name,
+                "title": child.plan.title,
+                "done": child.plan.done,
+                "total": child.plan.total,
+                "complete": child.plan.complete,
+            })
+        })
+        .collect();
+    json!({
+        "plan": plan,
+        "ready": ready,
+        "progress": { "done": done, "total": total },
+        "children": children,
+        "parent": parent.map(parent_json),
+        "hints": hints,
+    })
 }

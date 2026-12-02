@@ -41,6 +41,14 @@ pub enum Error {
     UnknownPlan(String),
     #[error("plan {0} already exists")]
     PlanExists(String),
+    #[error("plan {plan} would loop back onto itself through its child plan {child}")]
+    PlanCycle { plan: String, child: String },
+    #[error("plan {plan} is already the child plan of {parent}")]
+    PlanHasParent { plan: String, parent: String },
+    #[error("plan node {node} cannot be done: its child plan {child} is not complete")]
+    ChildPlanIncomplete { node: cel_core::PlanNodeId, child: String },
+    #[error("plan {plan} is the child plan of {parent}: unlink it there first")]
+    PlanInUse { plan: String, parent: String },
     #[error("invalid plan: {0}")]
     InvalidPlan(#[from] cel_core::PlanError),
     #[error("search query must not be empty")]
