@@ -145,6 +145,9 @@ diagrams. The header of the diagram page has a **Plans** link, and the plan page
   a layer, which one. Click (or press Enter on) a step to read its notes, files and layer link in
   the panel beside the flow (below it on phones); the layer link opens the diagram on that box
   with its layer toggled on. A progress bar above the flow shows done out of total.
+- The flow moves like the diagram: drag to pan, scroll or pinch to zoom, and it opens fitted to
+  the window. On a phone, buttons at the corner of the flow zoom in, zoom out and fit it again.
+  There are no scrollbars.
 - The page stays live: when an agent edits the plan, the open page redraws, keeping the step you
-  picked. A plan that is deleted while open says so. Plans themselves are not part of the model
+  picked and the place and zoom you had. A plan that is deleted while open says so. Plans themselves are not part of the model
   and are never saved with it.

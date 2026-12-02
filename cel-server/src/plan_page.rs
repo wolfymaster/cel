@@ -5,14 +5,15 @@
 //!
 //! The picked node is the page-local signal `_sel`; every node's inspector panel is in the page and
 //! shown by that signal, so picking needs no round trip. `#plan-root` is the one element a live
-//! update morphs.
+//! update morphs. The graph pans and zooms with the diagram page's script; a morph keeps the view
+//! because that script puts its transform back.
 
 use std::fmt::Write;
 
 use cel_app::PlanSummary;
 use cel_core::{LayerLink, Plan, PlanNode, PlanNodeKind, PlanRef, PlanStatus};
 
-use crate::page::{LAYER_PARAM, NODE_ROUTE};
+use crate::page::{LAYER_PARAM, NODE_ROUTE, pan_zoom_script};
 use crate::plan_layout::{PlacedEdge, PlacedNode, PlanLayout, layout};
 use crate::render::esc;
 
@@ -20,11 +21,10 @@ pub(crate) const PLANS_ROUTE: &str = "/plans";
 pub(crate) const PLAN_ROOT_ID: &str = "plan-root";
 /// The picked node's id, or empty for none. Underscore-prefixed signals stay in the browser.
 const SELECTED_SIGNAL: &str = "_sel";
-/// The graph's zoom in percent on a phone; 100 fits the canvas width.
-const ZOOM_SIGNAL: &str = "_zoom";
-const ZOOM_FIT: u32 = 100;
-const ZOOM_MAX: u32 = 400;
-const ZOOM_STEP: u32 = 25;
+const SVG_ID: &str = "plan-svg";
+const VIEWPORT_ID: &str = "plan-viewport";
+const EXTENT_ID: &str = "plan-extent";
+const ZOOM_CONTROLS_ID: &str = "zoom-controls";
 /// Reconnects Datastar makes to a plan's stream before it gives up; see `page::STREAM_RETRY_MAX_COUNT`.
 const STREAM_RETRY_MAX_COUNT: u32 = 1000;
 const TITLE_CLIP_CHARS: usize = 26;
@@ -51,10 +51,10 @@ const STYLE: &str = r#"
   .plan-cards a:hover, .plan-cards a:focus-visible { border-color: var(--accent); }
   .plan-cards strong { display: block; overflow-wrap: anywhere; }
   .plan-cards .bar { margin: 8px 0 4px; }
-  #plan-zoom { display: none; }
+  #zoom-controls { display: none; }
   #plan-body { display: flex; gap: 16px; align-items: flex-start; }
-  #plan-canvas { flex: 1 1 auto; min-width: 0; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-  #plan-canvas svg { display: block; max-width: none; }
+  #plan-canvas { position: relative; flex: 1 1 auto; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  #plan-svg { display: block; width: 100%; height: 70vh; touch-action: none; }
   #plan-inspector { flex: none; width: 22rem; border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--panel); }
   #plan-close { float: right; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   #plan-inspector h2 { margin: 0 0 4px; font-size: 15px; overflow-wrap: anywhere; }
@@ -90,10 +90,10 @@ const STYLE: &str = r#"
     header a { display: inline-flex; align-items: center; min-height: 36px; box-sizing: border-box; }
     main { padding: 12px; }
     #plan-body { flex-direction: column; align-items: stretch; }
-    #plan-canvas { width: 100%; box-sizing: border-box; overscroll-behavior: contain; touch-action: pan-x pan-y; }
-    #plan-canvas svg { width: calc(100% * var(--zoom, 1)); height: auto; }
-    #plan-zoom { display: flex; gap: 6px; }
-    #plan-zoom button { min-width: 44px; min-height: 36px; font: 700 16px system-ui, sans-serif; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; touch-action: manipulation; }
+    #plan-canvas { width: 100%; box-sizing: border-box; }
+    #plan-svg { height: 55vh; }
+    #zoom-controls { display: flex; flex-direction: column; gap: 6px; position: absolute; z-index: 1; left: 8px; bottom: 8px; }
+    #zoom-controls button { min-width: 44px; min-height: 36px; font: 700 16px system-ui, sans-serif; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; touch-action: manipulation; }
     #plan-inspector { display: none; position: fixed; z-index: 2; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 55vh; overflow: auto; box-sizing: border-box; box-shadow: 0 6px 24px #0008; }
     #plan-inspector.open { display: block; }
     #plan-inspector > .empty { display: none; }
@@ -166,7 +166,7 @@ fn nav(current_is_list: bool) -> String {
     format!(r#"<header><a href="/">Diagram</a><a href="{PLANS_ROUTE}"{}>Plans</a></header>"#, current(current_is_list))
 }
 
-fn shell(title: &str, body_attrs: &str, content: &str, current_is_list: bool) -> String {
+fn shell(title: &str, body_attrs: &str, content: &str, script: &str, current_is_list: bool) -> String {
     format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
@@ -174,10 +174,11 @@ fn shell(title: &str, body_attrs: &str, content: &str, current_is_list: bool) ->
 <style>{STYLE}</style></head>
 <body{body_attrs}>
 {nav}
-<main>{content}</main>
+<main>{content}</main>{script_tag}
 </body></html>"#,
         title = esc(title),
         nav = nav(current_is_list),
+        script_tag = if script.is_empty() { String::new() } else { format!("<script>{script}</script>") },
     )
 }
 
@@ -201,20 +202,21 @@ pub(crate) fn plans_index_page(plans: &[PlanSummary]) -> String {
             .collect();
         format!(r#"<h1>Plans</h1><ul class="plan-cards">{cards}</ul>"#)
     };
-    shell("cel plans", "", &content, true)
+    shell("cel plans", "", &content, "", true)
 }
 
 /// The page of one plan, which opens a stream that keeps `#plan-root` current.
 pub(crate) fn plan_page(plan: &Plan) -> String {
     let attrs = format!(
         r#" data-signals="{signals}" data-init="{init}""#,
-        signals = esc(&format!("{{\"{SELECTED_SIGNAL}\": \"\", \"{ZOOM_SIGNAL}\": {ZOOM_FIT}}}")),
+        signals = esc(&format!("{{\"{SELECTED_SIGNAL}\": \"\"}}")),
         init = esc(&format!(
             "@get('{PLANS_ROUTE}/{}/stream', {{retry: 'always', retryMaxCount: {STREAM_RETRY_MAX_COUNT}}})",
             percent_encode(&plan.name)
         )),
     );
-    shell(&format!("{} - cel plan", plan.title), &attrs, &plan_fragment(plan), false)
+    let script = pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID));
+    shell(&format!("{} - cel plan", plan.title), &attrs, &plan_fragment(plan), &script, false)
 }
 
 /// What a stream sends when the plan it follows is gone.
@@ -228,7 +230,7 @@ pub(crate) fn plan_fragment(plan: &Plan) -> String {
     let (done, total) = plan.progress();
     let placed = layout(plan);
     format!(
-        r#"<div id="{PLAN_ROOT_ID}"><h1>{title}</h1><div class="muted">{name}</div><p class="description">{description}</p><div class="progress">{bar}<span>{done} of {total} done</span></div><div id="plan-body">{zoom}<div id="plan-canvas" data-attr:style="{zoom_style}">{canvas}</div><aside id="plan-inspector" aria-live="polite" data-class="{open_class}">{close}{panels}</aside></div></div>"#,
+        r#"<div id="{PLAN_ROOT_ID}"><h1>{title}</h1><div class="muted">{name}</div><p class="description">{description}</p><div class="progress">{bar}<span>{done} of {total} done</span></div><div id="plan-body"><div id="plan-canvas">{canvas}{zoom}</div><aside id="plan-inspector" aria-live="polite" data-class="{open_class}">{close}{panels}</aside></div></div>"#,
         title = esc(&plan.title),
         name = esc(&plan.name),
         description = esc(&plan.description),
@@ -236,20 +238,14 @@ pub(crate) fn plan_fragment(plan: &Plan) -> String {
         canvas = canvas(plan, &placed),
         open_class = esc(&format!("{{open: ${SELECTED_SIGNAL} !== ''}}")),
         zoom = zoom_controls(),
-        zoom_style = esc(&format!("'--zoom:' + (${ZOOM_SIGNAL} / {ZOOM_FIT})")),
         close = close_button(),
         panels = inspector(plan),
     )
 }
 
 fn zoom_controls() -> String {
-    let (signal, step) = (ZOOM_SIGNAL, ZOOM_STEP);
-    let attr = |expr: String| esc(&expr);
     format!(
-        r#"<div id="plan-zoom"><button type="button" aria-label="Zoom out" data-on:click="{out}">&minus;</button><button type="button" aria-label="Zoom in" data-on:click="{inn}">+</button><button type="button" aria-label="Fit to width" data-on:click="{fit}">Fit</button></div>"#,
-        out = attr(format!("${signal} = Math.max(${signal} - {step}, {ZOOM_FIT})")),
-        inn = attr(format!("${signal} = Math.min(${signal} + {step}, {ZOOM_MAX})")),
-        fit = attr(format!("${signal} = {ZOOM_FIT}")),
+        r#"<div id="{ZOOM_CONTROLS_ID}"><button id="zoom-in" type="button" aria-label="Zoom in">+</button><button id="zoom-out" type="button" aria-label="Zoom out">&minus;</button><button id="zoom-fit" type="button" aria-label="Fit to screen">&#x2922;</button></div>"#
     )
 }
 
@@ -268,9 +264,10 @@ fn canvas(plan: &Plan, placed: &PlanLayout) -> String {
         .map(|at| node_group(&plan.nodes[at.index], at, ready.contains(&plan.nodes[at.index].id.as_str())))
         .collect();
     format!(
-        r#"<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="group" aria-label="{label}">{ARROW_DEFS}{edges}{nodes}</svg>"#,
+        r#"<svg id="{SVG_ID}" role="group" aria-label="{label}">{ARROW_DEFS}<g id="{VIEWPORT_ID}"><rect id="{EXTENT_ID}" data-view="{view}" x="0" y="0" width="{w}" height="{h}" fill="none" stroke="none" pointer-events="none"/>{edges}{nodes}</g></svg>"#,
         w = placed.width,
         h = placed.height,
+        view = esc(&plan.name),
         label = esc(&format!("Plan {}", plan.title)),
     )
 }
@@ -451,11 +448,36 @@ mod tests {
     fn test_plan_page_has_a_mobile_layout_with_sheet_zoom_and_close() {
         assert!(STYLE.contains(&format!("@media {} {{", crate::page::MOBILE_QUERY)));
         let html = plan_fragment(&hostile_plan());
-        for part in ["id=\"plan-zoom\"", "id=\"plan-close\"", "Fit to width", "data-attr:style="] {
+        for part in ["id=\"zoom-controls\"", "id=\"plan-close\"", "Fit to screen"] {
             assert!(html.contains(part), "{part} missing: {html}");
         }
         assert!(html.contains("{open: $_sel !== &#39;&#39;}") || html.contains("open: $_sel"), "{html}");
-        assert!(plan_page(&hostile_plan()).contains("_zoom"));
+    }
+
+    #[test]
+    fn test_plan_canvas_pans_and_zooms_with_the_shared_script_and_does_not_scroll() {
+        let page = plan_page(&hostile_plan());
+        assert!(page.contains(&pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID))));
+        for part in [r#"id="plan-svg""#, r#"id="plan-viewport""#, r#"id="plan-extent""#, "data-view=\"p\""] {
+            assert!(page.contains(part), "{part} missing: {page}");
+        }
+        let canvas_rules: Vec<&str> =
+            STYLE.lines().filter(|l| l.contains("#plan-canvas") || l.contains("#plan-svg")).collect();
+        assert!(!canvas_rules.is_empty() && canvas_rules.iter().all(|l| !l.contains("overflow")), "{canvas_rules:?}");
+        assert!(!page.contains("_zoom") && !page.contains("--zoom"));
+    }
+
+    #[test]
+    fn test_plan_index_has_no_pan_zoom_script() {
+        assert!(!plans_index_page(&[]).contains("<script>"));
+    }
+
+    #[test]
+    fn test_plan_fragment_keeps_every_node_clickable_inside_the_viewport() {
+        let html = plan_fragment(&hostile_plan());
+        let start = html.find(r#"id="plan-viewport""#).expect("viewport");
+        let end = html.find("</svg>").expect("svg end");
+        assert_eq!(html[start..end].matches("data-on:click=").count(), 3, "{html}");
     }
 
     #[test]
