@@ -242,7 +242,9 @@ mod tests {
             &[card_of("api", vec![waiting("api", "p", "n")]), card_of("web", vec![waiting("web", "p", "n")])],
             None,
         );
-        assert!(html.find("Waiting on you").expect("section") < html.find("project-cards").expect("cards"));
+        assert!(
+            html.find("Waiting on you").expect("section") < html.find(r#"<ul class="project-cards">"#).expect("cards")
+        );
         assert!(html.contains(r#"data-blocker="api/p/n""#) && html.contains(r#"data-blocker="web/p/n""#));
         assert!(
             html.contains(r#"href="/p/api/plans/p#plan-chat""#) && html.contains(r#"href="/p/web/plans/p#plan-chat""#)

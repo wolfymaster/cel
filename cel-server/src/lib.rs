@@ -30,8 +30,8 @@ mod stream;
 
 pub use badge::StoreBadge;
 pub use config::{
-    Cli, DEFAULT_BIND, DEFAULT_SHUTDOWN_TIMEOUT_SECS, MAX_POLL_INTERVAL_SECS, MAX_SHUTDOWN_TIMEOUT_SECS, ModelSource,
-    ServerConfig, StoreChoice, StreamConfig,
+    Cli, DEFAULT_BIND, DEFAULT_SHUTDOWN_TIMEOUT_SECS, HubConfig, MAX_POLL_INTERVAL_SECS, MAX_SHUTDOWN_TIMEOUT_SECS,
+    ModelSource, ServerConfig, StoreChoice, StreamConfig,
 };
 pub use error::Error;
 pub use impact::{ImpactSignals, ImpactState, Touch};
