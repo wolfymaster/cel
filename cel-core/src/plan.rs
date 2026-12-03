@@ -605,13 +605,7 @@ impl Plan {
     /// The plan with one more chat line from `author` at `at` (unix milliseconds). Fails when the
     /// text is empty, too long or has a control character, when `node` is not in the plan, or
     /// when the chat is full.
-    pub fn post(
-        &self,
-        author: Author,
-        node: Option<PlanNodeId>,
-        text: &str,
-        at: u64,
-    ) -> Result<Plan, PlanError> {
+    pub fn post(&self, author: Author, node: Option<PlanNodeId>, text: &str, at: u64) -> Result<Plan, PlanError> {
         if text.trim().is_empty() {
             return Err(PlanError::InvalidMessage("must not be empty"));
         }
