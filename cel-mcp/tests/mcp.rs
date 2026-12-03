@@ -1087,3 +1087,74 @@ async fn test_release_flow_groups_plans_orders_them_and_waits_for_the_person_to_
     assert_eq!(plans["plans"][0]["release"], json!("r"));
     s.finish().await;
 }
+
+fn fork_ops() -> Vec<Value> {
+    vec![
+        json!({"op": "add_decision", "id": "d", "question": "Which store?", "options": [
+            {"id": "pg", "label": "Postgres"}, {"id": "lite", "label": "SQLite", "description": "embedded"}
+        ]}),
+        json!({"op": "add_node", "id": "x", "title": "wire postgres"}),
+        json!({"op": "add_node", "id": "y", "title": "wire sqlite"}),
+        json!({"op": "add_edge", "from": "start", "to": "d"}),
+        json!({"op": "add_branch", "decision": "d", "option": "pg", "to": "x"}),
+        json!({"op": "add_branch", "decision": "d", "option": "lite", "to": "y"}),
+        json!({"op": "add_edge", "from": "x", "to": "complete"}),
+        json!({"op": "add_edge", "from": "y", "to": "complete"}),
+    ]
+}
+
+fn hint_with(reply: &Value, needle: &str) -> bool {
+    reply["hints"].as_array().expect("hints").iter().any(|h| h.as_str().is_some_and(|h| h.contains(needle)))
+}
+
+#[tokio::test]
+async fn test_a_decision_forks_the_plan_and_deciding_skips_the_other_branch() {
+    let s = session().await;
+    s.ok("create_plan", json!({"name": "p", "title": "P"})).await;
+    let forked = json_of(&s.ok("update_plan", json!({"name": "p", "ops": fork_ops()})).await);
+    assert_eq!(forked["ready"], json!(["d"]));
+    assert!(hint_with(&forked, "decision d is ready"), "{forked}");
+    assert_eq!(s.error_code("plan_done", json!({"name": "p", "node": "d"})).await, "invalid_plan");
+    assert_eq!(s.error_code("plan_start", json!({"name": "p", "node": "x"})).await, "invalid_plan");
+    assert_eq!(
+        s.error_code("update_plan", json!({"name": "p", "ops": [{"op": "decide", "id": "d", "option": "mongo"}]}))
+            .await,
+        "invalid_plan"
+    );
+    assert_eq!(
+        s.error_code("update_plan", json!({"name": "p", "ops": [{"op": "add_edge", "from": "d", "to": "complete"}]}))
+            .await,
+        "invalid_plan",
+        "an edge out of a decision must name an option"
+    );
+
+    let decided = json_of(
+        &s.ok("update_plan", json!({"name": "p", "ops": [{"op": "decide", "id": "d", "option": "lite"}]})).await,
+    );
+    let node = |id: &str| {
+        decided["plan"]["nodes"].as_array().expect("nodes").iter().find(|n| n["id"] == id).expect("node").clone()
+    };
+    assert_eq!(
+        (node("d")["status"].clone(), node("x")["status"].clone(), node("y")["status"].clone()),
+        (json!("done"), json!("skipped"), json!("proposed"))
+    );
+    assert_eq!(node("d")["decision"], json!("lite"));
+    assert_eq!(decided["ready"], json!(["y"]));
+    assert_eq!(decided["progress"], json!({"done": 0, "total": 1}), "the skipped step is not counted");
+    assert!(!hint_with(&decided, "decision d"), "{decided}");
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_a_blocked_decision_tells_the_agent_to_wait_for_the_person() {
+    let s = session().await;
+    s.ok("create_plan", json!({"name": "p", "title": "P"})).await;
+    s.ok("update_plan", json!({"name": "p", "ops": fork_ops()})).await;
+    let asked = json_of(
+        &s.ok("update_plan", json!({"name": "p", "ops": [{"op": "block", "id": "d", "question": "Which store?"}]}))
+            .await,
+    );
+    assert!(hint_with(&asked, "decision d is waiting on the person"), "{asked}");
+    assert!(!hint_with(&asked, "decision d is ready"), "{asked}");
+    s.finish().await;
+}

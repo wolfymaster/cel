@@ -227,6 +227,15 @@ diagrams. The header of the diagram page has a **Plans** link, and the plan page
   reads it with `plan_chat`, so you can steer it without access to its terminal. A message of
   yours shows "not read yet" until the agent has read it. Anyone who can open the page can write
   to the agent, so keep the server off untrusted networks.
+- A decision is a diamond holding the question, with one labelled arrow per option leading to the
+  steps of that option. While it is open its panel lists the options (with what each says and how
+  many steps follow it) as buttons, and a blocked decision shows the same buttons in the banner
+  above the plan. Picking one takes the decision at once and leaves a line in the plan's chat for
+  the agent; picking again is refused. Once it is taken the diamond names the option, the arrows
+  of the option taken are emphasised, the others dashed and dim, and the steps only the other
+  options led to are shown dimmed as skipped (skipped steps do not count in the progress bar).
+  The choice is picked up by `POST /plans/<name>/nodes/<node>/decide/<option>`; a decision that is
+  already taken answers 409 `decision_taken` and an unknown node or option 400 `invalid_decision`.
 - The page stays live: when an agent edits the plan, the open page redraws, keeping the step you
   picked and the place and zoom you had. A plan that is deleted while open says so. Plans themselves are not part of the model
   and are never saved with it.

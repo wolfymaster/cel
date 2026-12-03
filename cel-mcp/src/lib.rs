@@ -199,7 +199,9 @@ The person watches the plan in a browser and cannot reach your terminal. When yo
 information from them, do not guess and do not stop: put the question on the node with the update_plan \
 op block (node and question), then call plan_chat with wait_seconds in a loop until they answer, and \
 carry on from the answer with set_status proposed and plan_start. Use plan_chat to read and answer \
-their messages at any time. Plan replies carry an `inbox` of unread messages and a `hints` list of \
+their messages at any time. When the work forks on a choice, add a decision node with the options you see \
+(update_plan add_decision, then one add_branch per option) instead of choosing silently; if the person should \
+choose, block the decision with a question and wait with plan_chat, and do not decide for them. Plan replies carry an `inbox` of unread messages and a `hints` list of \
 suggested next steps.";
 
 fn text_result(text: String, is_error: bool) -> CallToolResponse {

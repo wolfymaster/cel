@@ -110,3 +110,131 @@ async fn test_plan_stream_ignores_other_plans() {
     let next = sse.next_frame().await.expect("frame");
     assert!(next.contains("changed text"), "the other plan's event sent nothing: {next}");
 }
+
+#[tokio::test]
+async fn test_posting_a_message_stores_it_and_tells_the_page_to_empty_the_chat_box() {
+    let app = app_with_plan();
+    let served = serve(app.clone()).await;
+    let response = reqwest::Client::new()
+        .post(served.url("/plans/ship/messages"))
+        .json(&serde_json::json!({"chatText": "use postgres", "chatNode": "build"}))
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.expect("body");
+    assert!(body.contains("datastar-patch-signals"), "{body}");
+    assert!(body.contains(r#""chatText":"""#) && body.contains(r#""chatNode":"""#), "{body}");
+    let messages = app.get_plan("ship").expect("plan").messages;
+    assert_eq!((messages.len(), messages[0].text.as_str()), (1, "use postgres"));
+    assert_eq!(messages[0].node.as_ref().map(PlanNodeId::as_str), Some("build"));
+
+    let empty = reqwest::Client::new()
+        .post(served.url("/plans/ship/messages"))
+        .json(&serde_json::json!({"chatText": "  ", "chatNode": ""}))
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(empty.status(), 400, "an empty message is refused and not stored");
+    assert_eq!(app.get_plan("ship").expect("plan").messages.len(), 1);
+}
+
+#[tokio::test]
+async fn test_chat_form_leaves_clearing_the_box_to_the_server() {
+    let served = serve(app_with_plan()).await;
+    let html = get(&served, "/plans/ship").await.text().await.expect("body");
+    let form = html.split(r#"id="chat-form""#).nth(1).and_then(|rest| rest.split('>').next()).expect("form tag");
+    assert!(form.contains("@post(") && !form.contains("= ''"), "{form}");
+}
+
+/// Plan `fork`: start -> d; d -pg-> x; d -sqlite-> y; x -> complete; y -> complete.
+fn app_with_decision() -> std::sync::Arc<cel_app::LiveApp> {
+    let app = app_with_base();
+    app.create_plan("fork", "Fork", "").expect("plan");
+    let option =
+        |id: &str| cel_core::DecisionOption { id: pid(id), label: id.to_uppercase(), description: String::new() };
+    let task = |id: &str| PlanOp::AddNode { id: pid(id), title: id.to_owned(), notes: String::new() };
+    app.apply_plan_ops(
+        "fork",
+        &[
+            task("x"),
+            task("y"),
+            PlanOp::AddDecision {
+                id: pid("d"),
+                question: "Which store?".to_owned(),
+                notes: String::new(),
+                options: vec![option("pg"), option("sqlite")],
+            },
+            PlanOp::RemoveEdge { from: pid("start"), to: pid("complete") },
+            PlanOp::AddEdge { from: pid("start"), to: pid("d") },
+            PlanOp::AddBranch { decision: pid("d"), option: pid("pg"), to: pid("x") },
+            PlanOp::AddBranch { decision: pid("d"), option: pid("sqlite"), to: pid("y") },
+            PlanOp::AddEdge { from: pid("x"), to: pid("complete") },
+            PlanOp::AddEdge { from: pid("y"), to: pid("complete") },
+        ],
+    )
+    .expect("fork");
+    app
+}
+
+async fn decide(served: &Served, path: &str) -> reqwest::Response {
+    reqwest::Client::new().post(served.url(path)).send().await.expect("post")
+}
+
+#[tokio::test]
+async fn test_picking_an_option_takes_the_decision_skips_the_rest_and_tells_the_agent() {
+    let app = app_with_decision();
+    let served = serve(app.clone()).await;
+    let page = get(&served, "/plans/fork").await.text().await.expect("body");
+    assert!(page.contains("/plans/fork/nodes/d/decide/sqlite"), "{page}");
+
+    let response = decide(&served, "/plans/fork/nodes/d/decide/sqlite").await;
+    assert_eq!(response.status(), 200);
+    let plan = app.get_plan("fork").expect("plan");
+    let status = |id: &str| plan.node(&pid(id)).map(|n| n.status);
+    assert_eq!(status("d"), Some(PlanStatus::Done));
+    assert_eq!(status("x"), Some(PlanStatus::Skipped));
+    assert_eq!(status("y"), Some(PlanStatus::Proposed));
+    assert_eq!(plan.messages.len(), 1, "the agent finds the pick in its chat");
+    assert_eq!(plan.messages[0].text, "I chose \"SQLITE\" for: Which store?");
+
+    let page = get(&served, "/plans/fork").await.text().await.expect("body");
+    assert!(page.contains("pn task skipped") && page.contains("edge chosen"), "{page}");
+    assert!(!page.contains("/decide/sqlite"), "a taken decision offers no buttons");
+}
+
+#[tokio::test]
+async fn test_a_decision_is_taken_once_and_bad_picks_are_refused_in_the_envelope() {
+    let app = app_with_decision();
+    let served = serve(app.clone()).await;
+    for (path, status, code) in [
+        ("/plans/nope/nodes/d/decide/pg", 404, "unknown_plan"),
+        ("/plans/fork/nodes/d/decide/zzz", 400, "invalid_decision"),
+        ("/plans/fork/nodes/x/decide/pg", 400, "invalid_decision"),
+        ("/plans/fork/nodes/ghost/decide/pg", 400, "invalid_decision"),
+        ("/plans/fork/nodes/BAD!/decide/pg", 400, "invalid_signals"),
+    ] {
+        let response = decide(&served, path).await;
+        assert_eq!(response.status(), status, "{path}");
+        assert_eq!(response.json::<Value>().await.expect("json")["error"]["code"], code, "{path}");
+    }
+    assert!(app.get_plan("fork").expect("plan").messages.is_empty(), "refused picks leave no trace");
+
+    assert_eq!(decide(&served, "/plans/fork/nodes/d/decide/pg").await.status(), 200);
+    let again = decide(&served, "/plans/fork/nodes/d/decide/sqlite").await;
+    assert_eq!(again.status(), 409);
+    assert_eq!(again.json::<Value>().await.expect("json")["error"]["code"], "decision_taken");
+    assert_eq!(app.get_plan("fork").expect("plan").messages.len(), 1);
+}
+
+#[tokio::test]
+async fn test_plan_stream_redraws_when_a_decision_is_taken() {
+    let app = app_with_decision();
+    let served = serve(app.clone()).await;
+    let mut sse = open_plan_stream(&served, "fork").await;
+    let first = sse.until("plan-root").await;
+    assert!(first.contains("pn decision proposed"), "{first}");
+    assert_eq!(decide(&served, "/plans/fork/nodes/d/decide/pg").await.status(), 200);
+    let patched = sse.until("pn task skipped").await;
+    assert!(patched.contains("event: datastar-patch-elements") && patched.contains("Decided"), "{patched}");
+}

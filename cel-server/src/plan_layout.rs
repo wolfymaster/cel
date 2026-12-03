@@ -39,6 +39,8 @@ impl PlacedNode {
 /// An edge from the right-middle of one box to the left-middle of another.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PlacedEdge {
+    /// Position in `Plan::edges`, so a renderer can read the edge's option.
+    pub plan_edge: usize,
     pub from: usize,
     pub to: usize,
     pub start: (f64, f64),
@@ -49,7 +51,8 @@ pub(crate) struct PlacedEdge {
 pub(crate) struct PlanLayout {
     /// In the order of `Plan::nodes`.
     pub nodes: Vec<PlacedNode>,
-    /// In the order of `Plan::edges`; edges naming an unknown node are skipped.
+    /// In the order of `Plan::edges`; edges naming an unknown node are skipped (so an entry's
+    /// position can differ from its `plan_edge`).
     pub edges: Vec<PlacedEdge>,
     pub width: f64,
     pub height: f64,
@@ -57,7 +60,7 @@ pub(crate) struct PlanLayout {
 
 fn size_of(kind: PlanNodeKind) -> (f64, f64) {
     match kind {
-        PlanNodeKind::Task => (TASK_WIDTH, TASK_HEIGHT),
+        PlanNodeKind::Task | PlanNodeKind::Decision => (TASK_WIDTH, TASK_HEIGHT),
         PlanNodeKind::Start | PlanNodeKind::Complete => (PILL_WIDTH, PILL_HEIGHT),
     }
 }
@@ -85,11 +88,13 @@ fn columns(count: usize, edges: &[(usize, usize)]) -> Vec<usize> {
 
 pub(crate) fn layout(plan: &Plan) -> PlanLayout {
     let index_of: BTreeMap<&str, usize> = plan.nodes.iter().enumerate().map(|(i, n)| (n.id.as_str(), i)).collect();
-    let pairs: Vec<(usize, usize)> = plan
+    let known: Vec<(usize, (usize, usize))> = plan
         .edges
         .iter()
-        .filter_map(|e| Some((*index_of.get(e.from.as_str())?, *index_of.get(e.to.as_str())?)))
+        .enumerate()
+        .filter_map(|(i, e)| Some((i, (*index_of.get(e.from.as_str())?, *index_of.get(e.to.as_str())?))))
         .collect();
+    let pairs: Vec<(usize, usize)> = known.iter().map(|&(_, pair)| pair).collect();
     let column_of = columns(plan.nodes.len(), &pairs);
     let column_count = column_of.iter().max().map_or(0, |m| m + 1);
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); column_count];
@@ -125,11 +130,11 @@ pub(crate) fn layout(plan: &Plan) -> PlanLayout {
         x += column_width + COLUMN_GAP;
     }
     let nodes: Vec<PlacedNode> = placed.into_iter().flatten().collect();
-    let edges = pairs
+    let edges = known
         .iter()
-        .map(|&(from, to)| {
+        .map(|&(plan_edge, (from, to))| {
             let (a, b) = (&nodes[from], &nodes[to]);
-            PlacedEdge { from, to, start: (a.x + a.width, a.centre_y()), end: (b.x, b.centre_y()) }
+            PlacedEdge { plan_edge, from, to, start: (a.x + a.width, a.centre_y()), end: (b.x, b.centre_y()) }
         })
         .collect();
     let width = if column_count == 0 { 2.0 * MARGIN } else { x - COLUMN_GAP + MARGIN };
@@ -153,6 +158,8 @@ mod tests {
             layer_link: None,
             child_plan: None,
             blocker: None,
+            options: Vec::new(),
+            decision: None,
         };
         let mut nodes = vec![node("start", PlanNodeKind::Start)];
         nodes.extend(tasks.iter().map(|t| node(t, PlanNodeKind::Task)));
@@ -163,7 +170,7 @@ mod tests {
             title: "P".to_owned(),
             description: String::new(),
             nodes,
-            edges: edges.iter().map(|(a, b)| PlanEdge { from: id(a), to: id(b) }).collect(),
+            edges: edges.iter().map(|(a, b)| PlanEdge { from: id(a), to: id(b), option: None }).collect(),
             messages: Vec::new(),
             agent_read: 0,
             release: None,
@@ -221,6 +228,19 @@ mod tests {
         let (from, to) = (&first.nodes[edge.from], &first.nodes[edge.to]);
         assert_eq!(edge.start.0, from.x + from.width);
         assert_eq!(edge.end.0, to.x);
+    }
+
+    #[test]
+    fn test_layout_fork_places_both_branches_in_one_column_without_overlap() {
+        let mut p =
+            plan(&["d", "x", "y"], &[("start", "d"), ("d", "x"), ("d", "y"), ("x", "complete"), ("y", "complete")]);
+        p.nodes[1].kind = PlanNodeKind::Decision;
+        let l = layout(&p);
+        assert_eq!(column(&l, &p, "x"), column(&l, &p, "y"));
+        let (x, y) = (&l.nodes[2], &l.nodes[3]);
+        assert!(x.y + x.height <= y.y || y.y + y.height <= x.y, "the branches do not overlap");
+        assert_eq!((l.nodes[1].width, l.nodes[1].height), (TASK_WIDTH, TASK_HEIGHT));
+        assert_eq!(l.edges.iter().map(|e| e.plan_edge).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
     }
 
     #[test]

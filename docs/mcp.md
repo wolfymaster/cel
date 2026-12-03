@@ -296,6 +296,19 @@ now allowed.
   `wait_seconds` while blocked), then move the node on with `set_status`, which clears the
   question. Every plan reply carries `inbox`, the unread messages, and the plan inside it leaves
   the chat out.
+- A decision is a node of kind `decision` that holds a question (its title) and two to eight
+  `options` (`{id, label, description?}`). `add_decision` (`id`, `question`, `notes?`, `options`)
+  adds it as `proposed`; `add_edge` connects what comes before it, and `add_branch` (`decision`,
+  `option`, `to`) connects each option to what it leads to. Every edge that leaves a decision must be
+  an `add_branch`, and no other edge may name an option. `decide` (`id`, `option`) takes the
+  decision: it becomes `done`, `decision` records the option, and every `proposed` step that only
+  the other options lead to becomes `skipped`. A `skipped` step counts as done for the steps after
+  it and is left out of `progress`; steps already started are left alone. `plan_done` and
+  `set_status done` on a decision are refused with `invalid_plan` (use `decide`), and a decision
+  is taken once. Block a decision with a question to let the person choose: their pick in the
+  browser takes the decision itself and arrives in the `inbox`, so do not decide for them. Hints:
+  a ready decision says to decide it or ask the person; a blocked one says to wait with
+  `plan_chat`.
 - `plan_start` and `plan_done` are `set_status` shortcuts for the common case. A task starts only
   when every predecessor is `done` and is `done` only after it was started; `complete` is marked
   `done` once every predecessor is. A violation is refused with `invalid_plan` and changes nothing.

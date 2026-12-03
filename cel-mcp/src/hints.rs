@@ -38,8 +38,21 @@ pub fn plan_hints(plan: &Plan, active_layer: Option<&str>, children: &[PlanTreeC
         ));
     }
     for node in plan.blocked() {
+        hints.push(if node.kind == PlanNodeKind::Decision {
+            format!(
+                "decision {id} is waiting on the person: call plan_chat with wait_seconds and do not decide for them; their pick takes the decision and arrives in your inbox",
+                id = node.id
+            )
+        } else {
+            format!(
+                "node {id} is blocked on the person: call plan_chat with wait_seconds until they answer, then set_status it to proposed and plan_start it",
+                id = node.id
+            )
+        });
+    }
+    for node in plan.ready().iter().filter(|n| n.kind == PlanNodeKind::Decision) {
         hints.push(format!(
-            "node {id} is blocked on the person: call plan_chat with wait_seconds until they answer, then set_status it to proposed and plan_start it",
+            "decision {id} is ready: take it yourself with the decide op (pick an option and say why in the node notes), or ask the person: block {id} with a question and call plan_chat with wait_seconds; their pick decides it and arrives in your inbox",
             id = node.id
         ));
     }
@@ -51,7 +64,11 @@ pub fn plan_hints(plan: &Plan, active_layer: Option<&str>, children: &[PlanTreeC
             ));
         }
     }
-    for node in plan.nodes.iter().filter(|n| n.status == PlanStatus::InProgress && n.layer_link.is_none()) {
+    for node in plan
+        .nodes
+        .iter()
+        .filter(|n| n.kind == PlanNodeKind::Task && n.status == PlanStatus::InProgress && n.layer_link.is_none())
+    {
         hints.push(match active_layer {
             Some(layer) => format!(
                 "node {id} has no layer: model its work on layer {layer} with apply_ops, then update_plan link_layer",
@@ -124,6 +141,30 @@ mod tests {
         Plan::new("p", "P").expect("plan").apply(&all).expect("apply")
     }
 
+    /// start -> d; d -a-> x; d -b-> y; x -> complete; y -> complete, with `ops` applied on top.
+    fn forked(ops: Vec<PlanOp>) -> Plan {
+        let option =
+            |o: &str| cel_core::DecisionOption { id: id(o), label: o.to_uppercase(), description: String::new() };
+        let mut all = vec![
+            PlanOp::AddNode { id: id("x"), title: "X".into(), notes: String::new() },
+            PlanOp::AddNode { id: id("y"), title: "Y".into(), notes: String::new() },
+            PlanOp::AddDecision {
+                id: id("d"),
+                question: "Which?".into(),
+                notes: String::new(),
+                options: vec![option("a"), option("b")],
+            },
+            PlanOp::RemoveEdge { from: id("start"), to: id("complete") },
+            PlanOp::AddEdge { from: id("start"), to: id("d") },
+            PlanOp::AddBranch { decision: id("d"), option: id("a"), to: id("x") },
+            PlanOp::AddBranch { decision: id("d"), option: id("b"), to: id("y") },
+            PlanOp::AddEdge { from: id("x"), to: id("complete") },
+            PlanOp::AddEdge { from: id("y"), to: id("complete") },
+        ];
+        all.extend(ops);
+        released(Plan::new("p", "P").expect("plan").apply(&all).expect("apply"))
+    }
+
     fn set(node: &str, status: PlanStatus) -> PlanOp {
         PlanOp::SetStatus { id: id(node), status }
     }
@@ -194,6 +235,28 @@ mod tests {
                 vec![
                     "node a is blocked on the person: call plan_chat with wait_seconds until they answer, then set_status it to proposed and plan_start it",
                 ],
+            ),
+            (
+                "ready decision",
+                forked(vec![]),
+                None,
+                vec![
+                    "decision d is ready: take it yourself with the decide op (pick an option and say why in the node notes), or ask the person: block d with a question and call plan_chat with wait_seconds; their pick decides it and arrives in your inbox",
+                ],
+            ),
+            (
+                "blocked decision",
+                forked(vec![PlanOp::Block { id: id("d"), question: "which?".into() }]),
+                None,
+                vec![
+                    "decision d is waiting on the person: call plan_chat with wait_seconds and do not decide for them; their pick takes the decision and arrives in your inbox",
+                ],
+            ),
+            (
+                "decided: the skipped branch needs no hint",
+                forked(vec![PlanOp::Decide { id: id("d"), option: id("a") }]),
+                None,
+                vec!["no task started: plan_start one of the ready nodes: x"],
             ),
             (
                 "unread chat",

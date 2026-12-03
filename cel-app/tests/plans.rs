@@ -355,3 +355,43 @@ fn test_chat_refusals_change_nothing_and_publish_nothing() {
     assert!(h.app.get_plan("p").expect("get").messages.is_empty());
     assert!(events.try_recv().is_err());
 }
+
+#[test]
+fn test_the_persons_pick_takes_the_decision_and_tells_the_agent() {
+    let h = harness();
+    h.app.create_plan("p", "P", "").expect("create");
+    let option =
+        |id: &str| cel_core::DecisionOption { id: nid(id), label: id.to_uppercase(), description: String::new() };
+    h.app
+        .apply_plan_ops(
+            "p",
+            &[
+                PlanOp::AddNode { id: nid("x"), title: "x".into(), notes: String::new() },
+                PlanOp::AddNode { id: nid("y"), title: "y".into(), notes: String::new() },
+                PlanOp::AddDecision {
+                    id: nid("d"),
+                    question: "Which store?".into(),
+                    notes: String::new(),
+                    options: vec![option("pg"), option("sqlite")],
+                },
+                PlanOp::RemoveEdge { from: nid("start"), to: nid("complete") },
+                PlanOp::AddEdge { from: nid("start"), to: nid("d") },
+                PlanOp::AddBranch { decision: nid("d"), option: nid("pg"), to: nid("x") },
+                PlanOp::AddBranch { decision: nid("d"), option: nid("sqlite"), to: nid("y") },
+                PlanOp::AddEdge { from: nid("x"), to: nid("complete") },
+                PlanOp::AddEdge { from: nid("y"), to: nid("complete") },
+            ],
+        )
+        .expect("fork");
+    let mut events = h.app.subscribe();
+    assert!(matches!(h.app.decide_plan("p", &nid("d"), &nid("nope")), Err(Error::InvalidPlan(_))));
+    assert!(h.app.get_plan("p").expect("get").messages.is_empty(), "a refused pick leaves no trace");
+
+    let plan = h.app.decide_plan("p", &nid("d"), &nid("sqlite")).expect("decide");
+    assert_eq!(plan.node(&nid("y")).map(|n| n.status), Some(PlanStatus::Proposed));
+    assert_eq!(plan.node(&nid("x")).map(|n| n.status), Some(PlanStatus::Skipped));
+    assert_eq!(plan.unread_for_agent().len(), 1);
+    assert_eq!(plan.messages[0].text, "I chose \"SQLITE\" for: Which store?");
+    assert_eq!(events.try_recv().expect("event").change, AppChange::PlanChanged { name: "p".into() });
+    assert!(matches!(h.app.decide_plan("p", &nid("d"), &nid("pg")), Err(Error::InvalidPlan(_))), "taken once");
+}
