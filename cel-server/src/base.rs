@@ -42,10 +42,6 @@ impl Base {
     pub fn name(&self) -> Option<&str> {
         self.0.strip_prefix(PROJECTS_MOUNT).and_then(|rest| rest.strip_prefix('/'))
     }
-
-    pub fn is_root(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 #[cfg(test)]
@@ -57,6 +53,7 @@ mod tests {
         assert_eq!(Base::root().url("/plans"), "/plans");
         assert_eq!(Base::project("api").url("/plans"), "/p/api/plans");
         assert_eq!(Base::project("api").url("/"), "/p/api/");
-        assert!(Base::root().is_root() && !Base::project("api").is_root());
+        assert_eq!(Base::project("api").name(), Some("api"));
+        assert_eq!(Base::root().name(), None);
     }
 }

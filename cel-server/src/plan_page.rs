@@ -68,6 +68,14 @@ const STYLE: &str = r#"
   .plan-cards ul { list-style: none; margin: 8px 0 0 16px; padding: 0 0 0 12px; border-left: 2px solid var(--line); display: grid; gap: 8px; }
   .plan-cards .nested-in { display: block; }
   .crumb { margin: 0 0 8px; }
+  .project-name { margin: 0 4px; }
+  .project-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr)); }
+  .project-cards > li { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  .project-cards strong, .project-cards .muted { display: block; overflow-wrap: anywhere; }
+  .project-releases { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+  .project-releases .bar { margin: 4px 0; }
+  .project-links { display: flex; gap: 8px; margin: 8px 0 0; }
+  .project-links a { color: inherit; text-decoration: none; border: 1px solid var(--line); border-radius: 6px; padding: 2px 10px; }
   .filters { display: flex; gap: 8px; margin: 0 0 12px; }
   .filters a { color: inherit; text-decoration: none; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 4px 10px; }
   .filters a[aria-current="true"] { border-color: var(--accent); }
@@ -251,6 +259,8 @@ pub(crate) fn progress_bar(done: usize, total: usize) -> String {
 /// Which header link a page lights up.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Section {
+    /// The page of every project, which has no project to link into.
+    Projects,
     Releases,
     Plans,
     /// A single plan or release: the header lights nothing.
@@ -258,6 +268,9 @@ pub(crate) enum Section {
 }
 
 fn nav(base: &Base, current: Section) -> String {
+    if current == Section::Projects {
+        return format!(r#"<header><a href="{PROJECTS_ROUTE}" aria-current="page">Projects</a></header>"#);
+    }
     let here = |section: Section| if current == section { r#" aria-current="page""# } else { "" };
     let project = base.name().map_or_else(String::new, |name| {
         format!(r#"<a href="{PROJECTS_ROUTE}">Projects</a><strong class="project-name">{}</strong>"#, esc(name))

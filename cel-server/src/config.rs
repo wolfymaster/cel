@@ -2,7 +2,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use cel_app::{BranchName, LayerStoreKind, NamedSource, RepoConfig, SourceSpec, StoreEnv, StoreSpec, check_unique};
+use cel_app::{
+    BranchName, LayerStoreKind, NamedSource, ProjectRegistry, RepoConfig, SourceSpec, StoreEnv, StoreSpec, check_unique,
+};
 use clap::{ArgGroup, Parser};
 
 use crate::error::Error;
@@ -25,11 +27,11 @@ const DEFAULT_STREAM_QUEUE: usize = 64;
 
 /// Raw command line. Sources and layer names are parsed by clap through their `FromStr`;
 /// `ServerConfig::from_cli` checks what spans arguments.
-#[derive(Debug, Parser)]
+#[derive(Clone, Debug, Parser)]
 #[command(
     name = "cel-server",
     about = "Serves a cel model and its branch layers as a live diagram",
-    group(ArgGroup::new("model").required(true).args(["base", "repo", "project"])),
+    group(ArgGroup::new("model").required(true).args(["base", "repo", "project", "registry"])),
 )]
 pub struct Cli {
     /// Model of main: a directory holding `.cel/`, or `<repo-dir>@<rev>` for `.cel/` at a git revision.
@@ -53,6 +55,20 @@ pub struct Cli {
     /// `.cel/`. Exclusive with --base and --repo.
     #[arg(long, value_name = "PATH")]
     pub project: Option<PathBuf>,
+
+    /// Serve every project in the registry file `cel init` writes (default: `projects.toml` in the
+    /// user's cel config directory) under `/p/<name>/`, picking up projects added or removed while
+    /// running. Each project keeps its model where its own configuration says. Exclusive with
+    /// --base, --repo, --project, --store and --branch; the polling and layer-store options apply to
+    /// every project.
+    #[arg(
+        long,
+        value_name = "FILE",
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with_all = ["base", "repo", "project", "store", "branch", "layers"],
+    )]
+    pub registry: Option<PathBuf>,
 
     /// Where the model is kept, as `<backend>:<location>` (in-repo, local-dir, hidden-refs,
     /// sidecar, object-store), instead of what the configuration files choose. Only with --project. A password in
@@ -166,7 +182,29 @@ pub enum ModelSource {
     /// The default branch of a git repository as the base, other branches as layers kept current by
     /// polling, the models read from `store`.
     Repo { path: PathBuf, config: RepoConfig, store: Box<StoreChoice> },
+    /// Every project the registry `file` lists, each served like `Repo` over its own store choice
+    /// and followed while the file changes.
+    Registry { file: PathBuf, config: RepoConfig, env: StoreEnv, hub: HubConfig },
 }
+
+/// Tunables of a server hosting several projects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HubConfig {
+    /// How often the registry file is read for changes.
+    pub registry_poll: Duration,
+    /// How long a project that failed to start waits before the next attempt, when the registry has
+    /// not changed in the meantime.
+    pub retry_interval: Duration,
+}
+
+impl Default for HubConfig {
+    fn default() -> Self {
+        Self { registry_poll: DEFAULT_REGISTRY_POLL, retry_interval: DEFAULT_PROJECT_RETRY }
+    }
+}
+
+const DEFAULT_REGISTRY_POLL: Duration = Duration::from_secs(2);
+const DEFAULT_PROJECT_RETRY: Duration = Duration::from_secs(30);
 
 /// Which model store a repo-mode server reads.
 #[derive(Clone, Debug, PartialEq)]
@@ -195,6 +233,12 @@ impl ServerConfig {
     /// Checks what spans the arguments of `cli`. `env` is the process environment the model store
     /// is resolved in (home directory, credentials for remotes), read once by the caller.
     pub fn from_cli(cli: Cli, env: StoreEnv) -> Result<Self, Error> {
+        if let Some(file) = &cli.registry {
+            return Self::registry_from_cli(&cli, file, env);
+        }
+        // Checked first: it reads fields the arms below move out of `cli`. --base conflicts with
+        // every option it reads, so it sees only defaults then.
+        let repo_options = repo_config(&cli)?;
         let (repo, in_repo) = match (cli.repo, cli.project) {
             (Some(path), None) => (Some(path), true),
             (None, project) => (project, false),
@@ -230,34 +274,64 @@ impl ServerConfig {
                 let branch =
                     cli.branch.as_deref().map(str::parse).transpose().map_err(|e| Error::Branch(Box::new(e)))?;
                 let store = Box::new(StoreChoice { spec, in_repo, branch, env });
-                let defaults = RepoConfig::default();
-                let config = RepoConfig {
-                    poll_interval: cli.poll_interval.map_or(defaults.poll_interval, Duration::from_secs),
-                    include_remote: cli.include_remote,
-                    include_working_tree: cli.include_working_tree,
-                    include_worktrees: cli.include_worktrees,
-                    default_branch: cli.default_branch,
-                    // 0 turns fetching off.
-                    fetch_interval: cli.fetch_interval.filter(|secs| *secs > 0).map(Duration::from_secs),
-                    layer_store: cli.layer_store.unwrap_or(defaults.layer_store),
-                    ..defaults
-                };
-                config.validate().map_err(|e| Error::Repo(Box::new(e)))?;
-                ModelSource::Repo { path, config, store }
+                ModelSource::Repo { path, config: repo_options, store }
             }
             // Clap's group prevents this for parsed arguments; a hand-built `Cli` can still get here.
             _ => return Err(Error::ModelSource),
         };
-        if let Some(bad) = cli.allowed_hosts.iter().find(|h| h.is_empty() || h.contains(['/', ' ', '@'])) {
+        Self::finish(cli.allowed_hosts, cli.bind, cli.shutdown_timeout, source)
+    }
+
+    fn registry_from_cli(cli: &Cli, file: &std::path::Path, env: StoreEnv) -> Result<Self, Error> {
+        // `--registry` alone leaves the value empty: the user's own registry.
+        let file = if file.as_os_str().is_empty() {
+            ProjectRegistry::path(&env).ok_or(Error::NoRegistryPath)?
+        } else {
+            file.to_path_buf()
+        };
+        let config = repo_config(cli)?;
+        Self::finish(
+            cli.allowed_hosts.clone(),
+            cli.bind,
+            cli.shutdown_timeout,
+            ModelSource::Registry { file, config, env, hub: HubConfig::default() },
+        )
+    }
+
+    fn finish(
+        allowed_hosts: Vec<String>,
+        bind: SocketAddr,
+        shutdown_timeout: u64,
+        source: ModelSource,
+    ) -> Result<Self, Error> {
+        if let Some(bad) = allowed_hosts.iter().find(|h| h.is_empty() || h.contains(['/', ' ', '@'])) {
             return Err(Error::AllowedHost(bad.clone()));
         }
         Ok(Self {
             source,
-            bind: cli.bind,
-            allowed_hosts: cli.allowed_hosts,
-            shutdown_timeout: Duration::from_secs(cli.shutdown_timeout),
+            bind,
+            allowed_hosts,
+            shutdown_timeout: Duration::from_secs(shutdown_timeout),
             layout: LayoutConfig::default(),
             stream: StreamConfig::default(),
         })
     }
+}
+
+/// The polling, fetching and layer-store options of `cli`, checked.
+fn repo_config(cli: &Cli) -> Result<RepoConfig, Error> {
+    let defaults = RepoConfig::default();
+    let config = RepoConfig {
+        poll_interval: cli.poll_interval.map_or(defaults.poll_interval, Duration::from_secs),
+        include_remote: cli.include_remote,
+        include_working_tree: cli.include_working_tree,
+        include_worktrees: cli.include_worktrees,
+        default_branch: cli.default_branch.clone(),
+        // 0 turns fetching off.
+        fetch_interval: cli.fetch_interval.filter(|secs| *secs > 0).map(Duration::from_secs),
+        layer_store: cli.layer_store.unwrap_or(defaults.layer_store),
+        ..defaults
+    };
+    config.validate().map_err(|e| Error::Repo(Box::new(e)))?;
+    Ok(config)
 }

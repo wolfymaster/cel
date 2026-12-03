@@ -197,7 +197,7 @@ impl Error {
 }
 
 /// The one error shape every route answers with.
-fn envelope(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn envelope(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({"error": {"code": code, "message": message}}))).into_response()
 }
 
@@ -645,7 +645,7 @@ pub fn router(state: ServerState) -> Router {
 }
 
 /// Liveness: the process answers requests.
-async fn healthz() -> Json<Value> {
+pub(crate) async fn healthz() -> Json<Value> {
     Json(json!({"status": "ok"}))
 }
 
@@ -901,7 +901,7 @@ async fn impact_clear(State(state): State<ServerState>) -> Response {
     no_events()
 }
 
-async fn datastar_js() -> impl IntoResponse {
+pub(crate) async fn datastar_js() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, DATASTAR_CACHE_CONTROL)],
         DATASTAR_JS,

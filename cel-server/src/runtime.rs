@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use cel_app::suggest_project_name;
 use cel_app::{
     AppConfig, BackendId, ConfigOrigin, Error as AppError, GitRepo, LiveApp, RepoConfig, RepoWatcher, ResolvedStore,
     Services, StoreConfig, StoreSpec, StoreWiring, SystemClock, live_app, live_repo_app, load_store_choice,
@@ -13,12 +14,15 @@ use cel_mcp::{CelMcp, LiveMcp};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{ModelSource, ServerConfig, StoreChoice};
+use crate::config::{ModelSource, ServerConfig, StoreChoice, StreamConfig};
 use crate::error::Error;
+use crate::hub::{Hub, ProjectBuild, RegistryWatch, hub_router};
+use crate::layout::LayoutConfig;
 use crate::refresh::{self, apply_manifest};
-use crate::server::{ServerState, router};
+use crate::server::ServerState;
 
 pub const MCP_PATH: &str = "/mcp";
 
@@ -79,7 +83,7 @@ pub fn mcp_allowed_hosts(config: &ServerConfig) -> Vec<String> {
 /// `tests/mcp.rs`). A client that negotiates an older version gets a session (`mcp-session-id`).
 /// Turning the mode off would remove those sessions, so it stays on.
 pub fn mcp_service(app: Arc<LiveApp>, config: &ServerConfig, shutdown: &CancellationToken) -> McpService {
-    mcp_service_over(app, None, config, shutdown)
+    mcp_service_over(app, None, mcp_allowed_hosts(config), shutdown)
 }
 
 /// `mcp_service` for an app whose code lives in `repo`, so its sessions can compare revisions.
@@ -89,18 +93,17 @@ pub fn mcp_service_in_repo(
     config: &ServerConfig,
     shutdown: &CancellationToken,
 ) -> McpService {
-    mcp_service_over(app, Some(repo), config, shutdown)
+    mcp_service_over(app, Some(repo), mcp_allowed_hosts(config), shutdown)
 }
 
 fn mcp_service_over(
     app: Arc<LiveApp>,
     repo: Option<GitRepo>,
-    config: &ServerConfig,
+    hosts: Vec<String>,
     shutdown: &CancellationToken,
 ) -> McpService {
-    let http = StreamableHttpServerConfig::default()
-        .with_allowed_hosts(mcp_allowed_hosts(config))
-        .with_cancellation_token(shutdown.child_token());
+    let http =
+        StreamableHttpServerConfig::default().with_allowed_hosts(hosts).with_cancellation_token(shutdown.child_token());
     let session = move || {
         Ok(match &repo {
             Some(repo) => CelMcp::in_repo(app.clone(), repo.clone()),
@@ -155,7 +158,7 @@ fn repo_app(
     Ok((live, watcher, project))
 }
 
-/// Repo mode's polling, started when the server starts serving. `period` is the watcher's
+/// A project's refresh task, started when the server starts serving. `period` is the watcher's
 /// `tick_interval`.
 struct Polling {
     app: Arc<LiveApp>,
@@ -166,66 +169,131 @@ struct Polling {
     home: Option<PathBuf>,
 }
 
-/// A server with its model loaded and its port bound, not yet serving. Splitting this from
+/// What loading one project yields: its pages' state, its MCP endpoint and, in repo mode, the task
+/// that keeps it current with the repository.
+pub(crate) struct ProjectParts {
+    pub(crate) state: ServerState,
+    pub(crate) mcp: McpService,
+    polling: Option<Polling>,
+}
+
+impl ProjectParts {
+    /// Starts the refresh task, if the project has one. It ends when the project's shutdown token
+    /// is cancelled, and fails when a refresh panics.
+    pub(crate) fn spawn_poller(&mut self) -> Option<JoinHandle<Result<(), Error>>> {
+        let p = self.polling.take()?;
+        let token = self.state.shutdown_token();
+        Some(tokio::spawn(async move { refresh::poll(p.app, p.watcher, p.state, p.period, p.home, token).await }))
+    }
+}
+
+/// Loads the project `source` describes. The project's shutdown token is a child of `parent`, so
+/// cancelling `parent` ends its streams and MCP sessions. A registry names projects and is not one.
+pub(crate) async fn load_project(
+    source: ModelSource,
+    layout: &LayoutConfig,
+    stream: &StreamConfig,
+    mcp_hosts: &[String],
+    parent: Option<&CancellationToken>,
+) -> Result<ProjectParts, Error> {
+    // Loading shells out to git, so it stays off the async threads.
+    let (app, watcher, repo, home) = tokio::task::spawn_blocking(move || match source {
+        ModelSource::Fixed { base, layers } => live_app(&base, &layers, AppConfig::default())
+            .map(|app| (app, None, None, None))
+            .map_err(|e| Error::StartApp(Box::new(e))),
+        ModelSource::Repo { path, config, store } => {
+            let home = store.env.home.clone();
+            repo_app(&path, config, *store).map(|(app, watcher, repo)| (app, Some(watcher), Some(repo), home))
+        }
+        ModelSource::Registry { .. } => Err(Error::ModelSource),
+    })
+    .await
+    .map_err(Error::ServerTask)??;
+    let app = Arc::new(app);
+    let mut state = ServerState::new(app.clone(), layout.clone(), stream.clone())?;
+    if let Some(repo) = &repo {
+        state = state.with_repo(repo.clone());
+    }
+    if let Some(parent) = parent {
+        state = state.under(parent);
+    }
+    let shutdown = state.shutdown_token();
+    let polling = watcher.map(|watcher| {
+        if let Some(report) = watcher.last_report() {
+            refresh::log_report(report);
+        }
+        apply_manifest(&state, watcher.manifest());
+        refresh::publish_store_badge(&state, &watcher, home.as_deref());
+        state.set_worktree_marks(watcher.worktree_marks());
+        let period = watcher.tick_interval();
+        Polling { app: app.clone(), watcher, state: state.clone(), period, home }
+    });
+    let mcp = mcp_service_over(app, repo, mcp_hosts.to_vec(), &shutdown);
+    Ok(ProjectParts { state, mcp, polling })
+}
+
+/// A server with its models loaded and its port bound, not yet serving. Splitting this from
 /// `serve` lets a caller learn the bound address (for port 0) before it starts.
 pub struct PreparedServer {
     listener: TcpListener,
     router: Router,
     shutdown: CancellationToken,
     timeout: Duration,
+    /// The one project's refresh task of a server started over a single repository.
     polling: Option<Polling>,
+    /// The registry follower of a server hosting the registry's projects.
+    registry: Option<(RegistryWatch, Arc<Hub>)>,
 }
 
-/// Loads the model described by `config.source` and binds `config.bind`. Fails when the model
-/// cannot be loaded (repo mode: the repository, or its default branch, is unusable) or the
-/// address is taken.
+/// The name a server over one source files its project under: the repository's directory name.
+fn single_project(source: &ModelSource) -> (String, PathBuf) {
+    match source {
+        ModelSource::Repo { path, .. } => (suggest_project_name(path, None), path.clone()),
+        ModelSource::Fixed { .. } | ModelSource::Registry { .. } => ("default".to_owned(), PathBuf::new()),
+    }
+}
+
+/// Loads the models `config.source` describes and binds `config.bind`. Fails when a model cannot
+/// be loaded (repo mode: the repository, or its default branch, is unusable), the registry cannot
+/// be read, or the address is taken. A project of a registry that fails to start does not fail
+/// the server: the Projects page shows why.
 pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
-    let source = config.source.clone();
-    // Loading shells out to git, so it stays off the async threads.
-    let (app, watcher, repo) = tokio::task::spawn_blocking(move || match source {
-        ModelSource::Fixed { base, layers } => live_app(&base, &layers, AppConfig::default())
-            .map(|app| (app, None, None))
-            .map_err(|e| Error::StartApp(Box::new(e))),
-        ModelSource::Repo { path, config, store } => {
-            repo_app(&path, config, *store).map(|(app, watcher, repo)| (app, Some(watcher), Some(repo)))
+    let hosts = mcp_allowed_hosts(config);
+    let shutdown = CancellationToken::new();
+    let hub = Hub::new(shutdown.clone(), config.stream.clone());
+    let (polling, registry) = match &config.source {
+        ModelSource::Registry { file, config: repo, env, hub: tunables } => {
+            let build = ProjectBuild {
+                config: repo.clone(),
+                env: env.clone(),
+                layout: config.layout.clone(),
+                stream: config.stream.clone(),
+                mcp_hosts: hosts,
+            };
+            let mut watch = RegistryWatch::new(file.clone(), build, tunables.clone());
+            watch.tick(&hub).await?;
+            (None, Some((watch, hub.clone())))
         }
-    })
-    .await
-    .map_err(Error::ServerTask)??;
-    let app = Arc::new(app);
-    let state = ServerState::new(app.clone(), config.layout.clone(), config.stream.clone())?;
-    let state = match &repo {
-        Some(repo) => state.with_repo(repo.clone()),
-        None => state,
+        source => {
+            let (name, path) = single_project(source);
+            let mut parts =
+                load_project(source.clone(), &config.layout, &config.stream, &hosts, Some(&shutdown)).await?;
+            let polling = parts.polling.take();
+            let layers = parts.state.app().layers().map_err(|e| Error::StartApp(Box::new(e)))?.len();
+            tracing::info!(project = %name, layers, "project loaded");
+            hub.add(&name, path, parts.state, &parts.mcp, None);
+            (polling, None)
+        }
     };
-    let shutdown = state.shutdown_token();
     let listener = bind(config.bind).await?;
-    let polling = match (watcher, &config.source) {
-        (Some(watcher), ModelSource::Repo { store, .. }) => {
-            if let Some(report) = watcher.last_report() {
-                refresh::log_report(report);
-            }
-            apply_manifest(&state, watcher.manifest());
-            let home = store.env.home.clone();
-            refresh::publish_store_badge(&state, &watcher, home.as_deref());
-            state.set_worktree_marks(watcher.worktree_marks());
-            let period = watcher.tick_interval();
-            Some(Polling { app: app.clone(), watcher, state: state.clone(), period, home })
-        }
-        _ => None,
-    };
-    let layers = app.layers().map_err(|e| Error::StartApp(Box::new(e)))?.len();
-    tracing::info!(addr = %listener.local_addr().map_err(Error::Serve)?, layers, "serving");
-    let mcp = match repo {
-        Some(repo) => mcp_service_in_repo(app, repo, config, &shutdown),
-        None => mcp_service(app, config, &shutdown),
-    };
+    tracing::info!(addr = %listener.local_addr().map_err(Error::Serve)?, "serving");
     Ok(PreparedServer {
         listener,
-        router: with_mcp(router(state), mcp),
+        router: hub_router(hub),
         shutdown,
         timeout: config.shutdown_timeout,
         polling,
+        registry,
     })
 }
 
@@ -240,14 +308,15 @@ impl PreparedServer {
     }
 
     /// Serves until `stop` resolves or the shutdown token is cancelled, then shuts down: streams
-    /// end, in-flight requests finish and the polling task stops, together within one shutdown
+    /// end, in-flight requests finish and the polling tasks stop, together within one shutdown
     /// timeout counted from the moment shutdown begins.
     ///
     /// Fails with the polling task's error when it dies, which also shuts the server down so the
-    /// process cannot go on serving a model that no longer follows the repository. Dropping the
-    /// returned future cancels the token, so the polling task never outlives it.
+    /// process cannot go on serving a model that no longer follows the repository. (A server
+    /// hosting a registry's projects keeps serving the others and shows the failure on the
+    /// Projects page.) Dropping the returned future cancels the token, so no task outlives it.
     pub async fn serve(self, stop: impl Future<Output = ()>) -> Result<(), Error> {
-        let Self { listener, router, shutdown, timeout, polling } = self;
+        let Self { listener, router, shutdown, timeout, polling, registry } = self;
         let _cancel_on_drop = shutdown.clone().drop_guard();
         let poller = polling.map(|p| {
             let token = shutdown.clone();
@@ -257,6 +326,7 @@ impl PreparedServer {
                 ended
             })
         });
+        let following = registry.map(|(watch, hub)| tokio::spawn(watch.run(hub, shutdown.clone())));
         let drain = async {
             let served = serve(listener, router, shutdown.clone(), stop, timeout).await;
             shutdown.cancel();
@@ -272,8 +342,18 @@ impl PreparedServer {
                 Err(_) => Err(Error::RefreshStuck(timeout)),
             }
         };
-        let (served, polled) = tokio::join!(drain, stop_poller);
-        served.and(polled)
+        let stop_following = async {
+            let Some(following) = following else {
+                return Ok(());
+            };
+            shutdown.cancelled().await;
+            match tokio::time::timeout(timeout, following).await {
+                Ok(joined) => joined.map_err(Error::ServerTask),
+                Err(_) => Err(Error::RefreshStuck(timeout)),
+            }
+        };
+        let (served, polled, followed) = tokio::join!(drain, stop_poller, stop_following);
+        served.and(polled).and(followed)
     }
 }
 

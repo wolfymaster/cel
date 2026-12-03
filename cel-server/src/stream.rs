@@ -11,6 +11,7 @@ use datastar::prelude::{PatchElements, PatchSignals};
 use serde_json::json;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc, watch};
+use tokio_util::sync::CancellationToken;
 
 use axum::response::sse::Event;
 
@@ -142,47 +143,50 @@ pub(crate) async fn run_plan(
 }
 
 /// What a following stream sends next.
-enum Next {
+pub(crate) enum Next {
     Show(String),
     /// The last thing to say: the thing followed is gone, so the stream ends after it.
     Last(String),
 }
 
-/// Sends `first`, then whatever `render` makes of the app each time `relevant` says an event
-/// changed what is shown, until the client leaves, the server shuts down or `render` says it is
+/// Sends `first`, then whatever `render` makes of `context` each time `relevant` says an event
+/// changed what is shown, until the client leaves, `shutdown` is cancelled or `render` says it is
 /// done. Pages morph by id, so a repeat is harmless and a lagged receiver just resends.
-async fn follow<F, Fut>(
-    state: ServerState,
-    mut events: broadcast::Receiver<AppEvent>,
+pub(crate) async fn follow<C, E, F, Fut>(
+    context: C,
+    shutdown: CancellationToken,
+    mut events: broadcast::Receiver<E>,
     first: String,
     tx: mpsc::Sender<Event>,
-    relevant: fn(&AppChange) -> bool,
+    relevant: fn(&E) -> bool,
     render: F,
 ) where
-    F: Fn(ServerState) -> Fut,
+    C: Clone,
+    E: Clone,
+    F: Fn(C) -> Fut,
     Fut: std::future::Future<Output = Result<Next, Error>>,
 {
     let mut html = first;
     loop {
-        if send_all(&state, &tx, to_events(vec![PatchElements::new(html)])).await.is_some() {
+        if send_until(&shutdown, &tx, to_events(vec![PatchElements::new(html)])).await.is_some() {
             return;
         }
         loop {
             tokio::select! {
-                () = state.shutdown().cancelled() => return,
+                () = shutdown.cancelled() => return,
                 received = events.recv() => match received {
-                    Ok(event) if relevant(&event.change) => break,
+                    Ok(event) if relevant(&event) => break,
                     Ok(_) => {}
                     Err(RecvError::Lagged(_)) => break,
                     Err(RecvError::Closed) => return,
                 },
             }
         }
-        html = match render(state.clone()).await {
+        html = match render(context.clone()).await {
             Ok(Next::Show(html)) => html,
             Ok(Next::Last(html)) => {
                 // The stream ends either way, so a client that left needs no further handling.
-                let _ = send_all(&state, &tx, to_events(vec![PatchElements::new(html)])).await;
+                let _ = send_until(&shutdown, &tx, to_events(vec![PatchElements::new(html)])).await;
                 return;
             }
             Err(error) => {
@@ -193,8 +197,8 @@ async fn follow<F, Fut>(
     }
 }
 
-fn plan_or_release_changed(change: &AppChange) -> bool {
-    matches!(change, AppChange::PlanChanged { .. } | AppChange::ReleaseChanged { .. })
+fn plan_or_release_changed(event: &AppEvent) -> bool {
+    matches!(event.change, AppChange::PlanChanged { .. } | AppChange::ReleaseChanged { .. })
 }
 
 /// The follow-up of the plans list: sends the list again each time any plan changes.
@@ -205,8 +209,8 @@ pub(crate) async fn run_plans_index(
     first: String,
     tx: mpsc::Sender<Event>,
 ) {
-    let relevant = |change: &AppChange| matches!(change, AppChange::PlanChanged { .. });
-    follow(state, events, first, tx, relevant, move |state| async move {
+    let relevant = |event: &AppEvent| matches!(event.change, AppChange::PlanChanged { .. });
+    follow(state.clone(), state.shutdown().clone(), events, first, tx, relevant, move |state| async move {
         Ok(Next::Show(plan_page::plans_index_fragment(state.base(), &state.plan_summaries().await?, filter)))
     })
     .await;
@@ -220,10 +224,18 @@ pub(crate) async fn run_board(
     first: String,
     tx: mpsc::Sender<Event>,
 ) {
-    follow(state, events, first, tx, plan_or_release_changed, move |state| async move {
-        let (views, plans) = state.release_board().await?;
-        Ok(Next::Show(release_page::board_fragment(state.base(), &views, &plans, filter)))
-    })
+    follow(
+        state.clone(),
+        state.shutdown().clone(),
+        events,
+        first,
+        tx,
+        plan_or_release_changed,
+        move |state| async move {
+            let (views, plans) = state.release_board().await?;
+            Ok(Next::Show(release_page::board_fragment(state.base(), &views, &plans, filter)))
+        },
+    )
     .await;
 }
 
@@ -235,7 +247,7 @@ pub(crate) async fn run_release(
     first: String,
     tx: mpsc::Sender<Event>,
 ) {
-    follow(state, events, first, tx, plan_or_release_changed, move |state| {
+    follow(state.clone(), state.shutdown().clone(), events, first, tx, plan_or_release_changed, move |state| {
         let name = name.clone();
         async move {
             match state.release_view(name).await {
@@ -269,10 +281,15 @@ pub(crate) fn view_reset_event(state: &ServerState, requested_layers: &[String])
 
 /// Sends `events` in order. Returns why it stopped early: the client left or the server is shutting down.
 async fn send_all(state: &ServerState, tx: &mpsc::Sender<Event>, events: Vec<Event>) -> Option<Stop> {
+    send_until(state.shutdown(), tx, events).await
+}
+
+/// `send_all` for a stream that is not tied to one project's state.
+async fn send_until(shutdown: &CancellationToken, tx: &mpsc::Sender<Event>, events: Vec<Event>) -> Option<Stop> {
     for event in events {
         tokio::select! {
             sent = tx.send(event) => if sent.is_err() { return Some(Stop::ClientGone); },
-            () = state.shutdown().cancelled() => return Some(Stop::Shutdown),
+            () = shutdown.cancelled() => return Some(Stop::Shutdown),
         }
     }
     None
