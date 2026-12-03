@@ -57,7 +57,7 @@ pub(crate) struct PlanLayout {
 
 fn size_of(kind: PlanNodeKind) -> (f64, f64) {
     match kind {
-        PlanNodeKind::Task => (TASK_WIDTH, TASK_HEIGHT),
+        PlanNodeKind::Task | PlanNodeKind::Decision => (TASK_WIDTH, TASK_HEIGHT),
         PlanNodeKind::Start | PlanNodeKind::Complete => (PILL_WIDTH, PILL_HEIGHT),
     }
 }
@@ -153,6 +153,8 @@ mod tests {
             layer_link: None,
             child_plan: None,
             blocker: None,
+            options: Vec::new(),
+            decision: None,
         };
         let mut nodes = vec![node("start", PlanNodeKind::Start)];
         nodes.extend(tasks.iter().map(|t| node(t, PlanNodeKind::Task)));
@@ -163,7 +165,7 @@ mod tests {
             title: "P".to_owned(),
             description: String::new(),
             nodes,
-            edges: edges.iter().map(|(a, b)| PlanEdge { from: id(a), to: id(b) }).collect(),
+            edges: edges.iter().map(|(a, b)| PlanEdge { from: id(a), to: id(b), option: None }).collect(),
             messages: Vec::new(),
             agent_read: 0,
             release: None,

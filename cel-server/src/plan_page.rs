@@ -200,6 +200,7 @@ pub(crate) fn status_class(status: PlanStatus) -> &'static str {
         PlanStatus::InProgress => "in-progress",
         PlanStatus::Done => "done",
         PlanStatus::Blocked => "blocked",
+        PlanStatus::Skipped => "skipped",
     }
 }
 
@@ -209,6 +210,7 @@ pub(crate) fn status_label(status: PlanStatus) -> &'static str {
         PlanStatus::InProgress => "in progress",
         PlanStatus::Done => "done \u{2713}",
         PlanStatus::Blocked => "blocked",
+        PlanStatus::Skipped => "skipped",
     }
 }
 
@@ -216,6 +218,7 @@ fn kind_class(kind: PlanNodeKind) -> &'static str {
     match kind {
         PlanNodeKind::Start => "start",
         PlanNodeKind::Task => "task",
+        PlanNodeKind::Decision => "decision",
         PlanNodeKind::Complete => "complete",
     }
 }
@@ -661,7 +664,7 @@ fn node_group(node: &PlanNode, at: &PlacedNode, ready: bool, child: Option<&Plan
         format!("pn {} {}{}", kind_class(node.kind), status_class(node.status), if ready { " ready" } else { "" });
     let (x, y, w, h) = (at.x, at.y, at.width, at.height);
     let body = match node.kind {
-        PlanNodeKind::Task => task_text(node, at, child),
+        PlanNodeKind::Task | PlanNodeKind::Decision => task_text(node, at, child),
         PlanNodeKind::Start | PlanNodeKind::Complete => format!(
             r#"<text class="pill-title" x="{}" y="{}">{}</text>"#,
             x + w / 2.0,
@@ -800,6 +803,8 @@ mod tests {
             layer_link: Some(LayerLink { layer: HOSTILE.to_owned(), node: Id::new("api").expect("id") }),
             child_plan: None,
             blocker: None,
+            options: Vec::new(),
+            decision: None,
         };
         Plan {
             name: "p".to_owned(),
@@ -810,7 +815,10 @@ mod tests {
                 node("t", PlanNodeKind::Task, PlanStatus::Proposed),
                 node("complete", PlanNodeKind::Complete, PlanStatus::Proposed),
             ],
-            edges: vec![PlanEdge { from: id("start"), to: id("t") }, PlanEdge { from: id("t"), to: id("complete") }],
+            edges: vec![
+                PlanEdge { from: id("start"), to: id("t"), option: None },
+                PlanEdge { from: id("t"), to: id("complete"), option: None },
+            ],
             messages: Vec::new(),
             agent_read: 0,
             release: None,

@@ -388,6 +388,8 @@ fn graph(view: &ReleaseView, started: &BTreeSet<String>) -> (Plan, Nesting) {
         layer_link: None,
         child_plan,
         blocker: None,
+        options: Vec::new(),
+        decision: None,
     };
     let (start, complete) = (PlanNodeId::new(START_ID), PlanNodeId::new(COMPLETE_ID));
     let (Ok(start), Ok(complete)) = (start, complete) else {
@@ -421,7 +423,7 @@ fn graph(view: &ReleaseView, started: &BTreeSet<String>) -> (Plan, Nesting) {
     let mut edges = Vec::new();
     for need in &view.release.needs {
         if let (Some(from), Some(to)) = (ids.get(need.needs.as_str()), ids.get(need.plan.as_str())) {
-            edges.push(PlanEdge { from: from.clone(), to: to.clone() });
+            edges.push(PlanEdge { from: from.clone(), to: to.clone(), option: None });
         }
     }
     for plan in &roots {
@@ -429,14 +431,14 @@ fn graph(view: &ReleaseView, started: &BTreeSet<String>) -> (Plan, Nesting) {
             continue;
         };
         if !edges.iter().any(|e| &e.to == id) {
-            edges.push(PlanEdge { from: start.clone(), to: id.clone() });
+            edges.push(PlanEdge { from: start.clone(), to: id.clone(), option: None });
         }
         if !edges.iter().any(|e| &e.from == id) {
-            edges.push(PlanEdge { from: id.clone(), to: complete.clone() });
+            edges.push(PlanEdge { from: id.clone(), to: complete.clone(), option: None });
         }
     }
     if ids.is_empty() {
-        edges.push(PlanEdge { from: start, to: complete });
+        edges.push(PlanEdge { from: start, to: complete, option: None });
     }
     let plan = Plan {
         name: view.release.name.clone(),
