@@ -22,6 +22,7 @@ mod namespace;
 mod narration;
 mod plan_tree;
 mod plans;
+mod projects;
 mod releases;
 mod repo;
 mod search;
@@ -58,6 +59,7 @@ pub use narration::{
 };
 pub use plan_tree::{MAX_PLAN_TREE_DEPTH, PlanParent, PlanTree, PlanTreeChild};
 pub use plans::PlanStore;
+pub use projects::{ProjectEntry, ProjectRegistry, RegistryConflict, suggest_project_name};
 pub use repo::{Branch, BranchListing, CelRef, CelRefKind, GitRepo, TreeEntry, TreeHash, TreeListing};
 pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};
