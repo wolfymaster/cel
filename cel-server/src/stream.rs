@@ -135,6 +135,40 @@ pub(crate) async fn run_plan(
     }
 }
 
+/// The follow-up of the plans list: sends the list again each time any plan changes, until the
+/// client leaves or the server shuts down. Like `run_plan`, a repeat is harmless.
+pub(crate) async fn run_plans_index(
+    state: ServerState,
+    filter: plan_page::PlanFilter,
+    mut events: broadcast::Receiver<AppEvent>,
+    first: String,
+    tx: mpsc::Sender<Event>,
+) {
+    let mut html = first;
+    loop {
+        if send_all(&state, &tx, to_events(vec![PatchElements::new(html)])).await.is_some() {
+            return;
+        }
+        loop {
+            tokio::select! {
+                () = state.shutdown().cancelled() => return,
+                received = events.recv() => match received {
+                    Ok(event) if matches!(event.change, AppChange::PlanChanged { .. }) => break,
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                },
+            }
+        }
+        html = match state.plan_summaries().await {
+            Ok(plans) => plan_page::plans_index_fragment(&plans, filter),
+            Err(error) => {
+                tracing::error!(%error, "could not re-read the plans; ending the list stream");
+                return;
+            }
+        };
+    }
+}
+
 /// Why the stream task ended; only used for the log line.
 #[derive(Debug, PartialEq, Eq)]
 enum Stop {

@@ -40,7 +40,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 
 use cel_app::{CodeChange, Error as AppError, GitRepo, LayerInfo, LiveApp, NarrationView, WorktreeMark};
 use cel_core::{Error as CoreError, Id, Layer, Ref};
@@ -571,7 +571,9 @@ pub fn router(state: ServerState) -> Router {
         .route("/", get(index))
         .route("/node/{focus}", get(node_index))
         .route("/plans", get(plans_index))
+        .route("/plans/stream", get(plans_index_stream))
         .route("/plans/{name}", get(plan_index))
+        .route("/plans/{name}/messages", post(plan_message))
         .route("/plans/{name}/stream", get(plan_stream))
         .route("/datastar.js", get(datastar_js))
         .route("/stream", get(stream_handler))
@@ -639,11 +641,69 @@ async fn page_response(
     Ok(Html(page::page(&state.app.layers()?, &marks, state.store_badge().as_ref(), &initial)))
 }
 
-/// The list of plans with their progress.
-async fn plans_index(State(state): State<ServerState>) -> Result<Html<String>, Error> {
+#[derive(Deserialize, Default)]
+struct IndexQuery {
+    #[serde(default)]
+    show: plan_page::PlanFilter,
+}
+
+impl ServerState {
+    pub(crate) async fn plan_summaries(&self) -> Result<Vec<cel_app::PlanSummary>, Error> {
+        let app = self.app.clone();
+        Ok(tokio::task::spawn_blocking(move || app.list_plans()).await.map_err(Error::RenderTask)??)
+    }
+}
+
+/// The list of plans with their progress, the questions waiting on the person first.
+async fn plans_index(
+    State(state): State<ServerState>,
+    query: Result<Query<IndexQuery>, QueryRejection>,
+) -> Result<Html<String>, Error> {
+    let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    Ok(Html(plan_page::plans_index_page(&state.plan_summaries().await?, query.show)))
+}
+
+/// The follow-up of the plans list: it redraws each time any plan changes.
+async fn plans_index_stream(
+    State(state): State<ServerState>,
+    query: Result<Query<IndexQuery>, QueryRejection>,
+) -> Result<Response, Error> {
+    let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    // Subscribe before the first render so no event between the two is missed.
+    let events = state.app.subscribe();
+    let first = plan_page::plans_index_fragment(&state.plan_summaries().await?, query.show);
+    let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
+    let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
+    tokio::spawn(stream::run_plans_index(state, query.show, events, first, tx));
+    Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).keep_alive(keep_alive).into_response())
+}
+
+/// What the plan page's chat box sends.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatSignals {
+    chat_text: String,
+    #[serde(default)]
+    chat_node: String,
+}
+
+/// The person writing to the agent: the message joins the plan's chat, and every open page of the
+/// plan shows it through its stream.
+async fn plan_message(
+    State(state): State<ServerState>,
+    Path(name): Path<String>,
+    body: Result<Json<ChatSignals>, JsonRejection>,
+) -> Result<Response, Error> {
+    let Json(signals) = body.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let node = match signals.chat_node.as_str() {
+        "" => None,
+        raw => Some(cel_core::PlanNodeId::new(raw).map_err(|e| Error::BadSignals(e.to_string()))?),
+    };
     let app = state.app.clone();
-    let plans = tokio::task::spawn_blocking(move || app.list_plans()).await.map_err(Error::RenderTask)??;
-    Ok(Html(plan_page::plans_index_page(&plans)))
+    tokio::task::spawn_blocking(move || app.post_plan_message(&name, cel_core::Author::User, node, &signals.chat_text))
+        .await
+        .map_err(Error::RenderTask)??;
+    Ok(no_events())
 }
 
 async fn plan_index(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Html<String>, Error> {

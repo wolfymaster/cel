@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use cel_app::{PlanParent, PlanSummary};
-use cel_core::{LayerLink, Plan, PlanNode, PlanNodeKind, PlanRef, PlanStatus};
+use cel_core::{Author, LayerLink, MAX_MESSAGE_CHARS, Plan, PlanMessage, PlanNode, PlanNodeKind, PlanRef, PlanStatus};
+use serde::Deserialize;
 
 use crate::page::{LAYER_PARAM, NODE_ROUTE, pan_zoom_script};
 use crate::plan_layout::{PlacedEdge, PlacedNode, PlanLayout, layout};
@@ -20,8 +21,14 @@ use crate::render::esc;
 
 pub(crate) const PLANS_ROUTE: &str = "/plans";
 pub(crate) const PLAN_ROOT_ID: &str = "plan-root";
+pub(crate) const PLANS_ROOT_ID: &str = "plans-root";
 /// The picked node's id, or empty for none. Underscore-prefixed signals stay in the browser.
 const SELECTED_SIGNAL: &str = "_sel";
+/// The chat box and the node it is about. Unlike `_sel` these are sent with the post.
+pub(crate) const CHAT_TEXT_SIGNAL: &str = "chatText";
+pub(crate) const CHAT_NODE_SIGNAL: &str = "chatNode";
+/// How many of the newest chat messages a plan page shows.
+const CHAT_SHOWN: usize = 50;
 const SVG_ID: &str = "plan-svg";
 const VIEWPORT_ID: &str = "plan-viewport";
 const EXTENT_ID: &str = "plan-extent";
@@ -57,6 +64,25 @@ const STYLE: &str = r#"
   .plan-cards ul { list-style: none; margin: 8px 0 0 16px; padding: 0 0 0 12px; border-left: 2px solid var(--line); display: grid; gap: 8px; }
   .plan-cards .nested-in { display: block; }
   .crumb { margin: 0 0 8px; }
+  .filters { display: flex; gap: 8px; margin: 0 0 12px; }
+  .filters a { color: inherit; text-decoration: none; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 4px 10px; }
+  .filters a[aria-current="true"] { border-color: var(--accent); }
+  #blockers { margin: 0 0 16px; padding: 12px; border: 2px solid var(--bad); border-radius: 8px; background: color-mix(in srgb, var(--bad) 8%, var(--bg)); }
+  #blockers h2, .blocker-banner h2 { margin: 0 0 8px; font-size: 15px; color: var(--bad); }
+  #blockers ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  #blockers a { color: inherit; }
+  .blocker-banner { margin: 0 0 12px; padding: 12px; border: 2px solid var(--bad); border-radius: 8px; background: color-mix(in srgb, var(--bad) 8%, var(--bg)); }
+  .blocker-banner p { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  #notify-enable { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  #plan-chat { margin-top: 16px; max-width: 48rem; }
+  #plan-chat h2 { font-size: 15px; margin: 0 0 8px; }
+  #chat-log { display: grid; gap: 6px; max-height: 40vh; overflow: auto; margin-bottom: 8px; }
+  .msg { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; white-space: pre-wrap; }
+  .msg.user { border-color: var(--accent); }
+  .msg .who { display: block; font-size: 11px; color: var(--muted); }
+  #chat-form { max-width: 48rem; display: grid; gap: 6px; }
+  #chat-form textarea { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-height: 3.5em; resize: vertical; }
+  #chat-form button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; justify-self: start; }
   #zoom-controls { display: none; }
   #plan-body { display: flex; gap: 16px; align-items: flex-start; }
   #plan-canvas { position: relative; flex: 1 1 auto; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
@@ -106,6 +132,39 @@ const STYLE: &str = r#"
     #plan-body:has(#plan-inspector.open) { padding-bottom: 55vh; }
   }
 "#;
+
+/// Tells the person, in the tab title and (where the browser allows it) a desktop notification,
+/// when a blocker they have not seen appears. The blockers present on load are not new. Desktop
+/// notifications need a secure context (https or localhost); the tab title works anywhere.
+const NOTIFY_SCRIPT: &str = r#"(function () {
+  var seen = null;
+  var base = document.title;
+  function blockers() {
+    return Array.prototype.map.call(document.querySelectorAll('[data-blocker]'), function (el) {
+      return { key: el.getAttribute('data-blocker') + '|' + el.getAttribute('data-question'), text: el.getAttribute('data-question') };
+    });
+  }
+  function canNotify() { return 'Notification' in window && window.isSecureContext; }
+  function scan() {
+    var now = blockers();
+    document.title = now.length ? '(' + now.length + ' waiting) ' + base : base;
+    if (seen !== null && canNotify() && Notification.permission === 'granted') {
+      now.filter(function (b) { return seen.indexOf(b.key) < 0; }).forEach(function (b) {
+        new Notification('cel is waiting on you', { body: b.text, tag: b.key });
+      });
+    }
+    seen = now.map(function (b) { return b.key; });
+    var button = document.getElementById('notify-enable');
+    if (button && canNotify() && Notification.permission === 'default') {
+      button.style.display = '';
+      button.onclick = function () { Notification.requestPermission().then(scan); };
+    } else if (button) {
+      button.style.display = 'none';
+    }
+  }
+  new MutationObserver(scan).observe(document.body, { childList: true, subtree: true });
+  scan();
+})();"#;
 
 const ARROW_DEFS: &str = r#"<defs><marker id="plan-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>"#;
 
@@ -188,21 +247,99 @@ fn shell(title: &str, body_attrs: &str, content: &str, script: &str, current_is_
     )
 }
 
-pub(crate) fn plans_index_page(plans: &[PlanSummary]) -> String {
-    let content = if plans.is_empty() {
-        r#"<h1>Plans</h1><p class="empty">No plans yet. An agent creates one to lay out the steps of an effort.</p>"#
-            .to_owned()
+/// Which plans the index lists. A plan is finished once its `complete` node is done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PlanFilter {
+    /// Plans still running or not started.
+    #[default]
+    Active,
+    All,
+}
+
+impl PlanFilter {
+    pub(crate) fn param(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::All => "all",
+        }
+    }
+
+    fn keeps(self, plan: &PlanSummary) -> bool {
+        self == Self::All || !plan.complete
+    }
+}
+
+pub(crate) fn plans_index_page(plans: &[PlanSummary], filter: PlanFilter) -> String {
+    let attrs = format!(
+        r#" data-init="{}""#,
+        esc(&format!(
+            "@get('{PLANS_ROUTE}/stream?show={}', {{retry: 'always', retryMaxCount: {STREAM_RETRY_MAX_COUNT}}})",
+            filter.param()
+        ))
+    );
+    shell("cel plans", &attrs, &plans_index_fragment(plans, filter), NOTIFY_SCRIPT, true)
+}
+
+/// The part of the index a live update morphs.
+pub(crate) fn plans_index_fragment(plans: &[PlanSummary], filter: PlanFilter) -> String {
+    let roots: Vec<&PlanSummary> = plans.iter().filter(|p| p.parent.is_none()).collect();
+    let listed = cards(&roots, plans, filter, 0);
+    let body = if plans.is_empty() {
+        r#"<p class="empty">No plans yet. An agent creates one to lay out the steps of an effort.</p>"#.to_owned()
+    } else if listed.is_empty() {
+        r#"<p class="empty">No running or unstarted plans. Show all plans to see the finished ones.</p>"#.to_owned()
     } else {
-        let roots: Vec<&PlanSummary> = plans.iter().filter(|p| p.parent.is_none()).collect();
-        format!(r#"<h1>Plans</h1><ul class="plan-cards">{}</ul>"#, cards(&roots, plans, 0))
+        format!(r#"<ul class="plan-cards">{listed}</ul>"#)
     };
-    shell("cel plans", "", &content, "", true)
+    format!(
+        r#"<div id="{PLANS_ROOT_ID}"><h1>Plans</h1>{blockers}{filters}{body}</div>"#,
+        blockers = blockers_section(plans),
+        filters = filter_links(filter),
+    )
+}
+
+fn filter_links(current: PlanFilter) -> String {
+    let link = |filter: PlanFilter, label: &str| {
+        format!(r#"<a href="{PLANS_ROUTE}?show={}" aria-current="{}">{label}</a>"#, filter.param(), current == filter)
+    };
+    format!(
+        r#"<nav class="filters" aria-label="Which plans to show">{}{}</nav>"#,
+        link(PlanFilter::Active, "Running and not started"),
+        link(PlanFilter::All, "All plans")
+    )
+}
+
+/// Everything waiting on the person, across all plans, above the list; empty when nothing is.
+fn blockers_section(plans: &[PlanSummary]) -> String {
+    let items: String = plans
+        .iter()
+        .flat_map(|plan| plan.blocked.iter().map(move |blocked| (plan, blocked)))
+        .map(|(plan, blocked)| {
+            format!(
+                r#"<li data-blocker="{key}" data-question="{question}"><a href="{href}#plan-chat"><strong>{plan_title}</strong> &rsaquo; {node}</a><br>{question_text}</li>"#,
+                key = esc(&format!("{}/{}", plan.name, blocked.node)),
+                question = esc(&blocked.question),
+                href = esc(&plan_href(&plan.name)),
+                plan_title = esc(&plan.title),
+                node = esc(&blocked.title),
+                question_text = esc(&blocked.question),
+            )
+        })
+        .collect();
+    if items.is_empty() {
+        return String::new();
+    }
+    format!(
+        r#"<section id="blockers" aria-live="polite"><h2>Waiting on you</h2><ul>{items}</ul><button id="notify-enable" type="button" style="display:none">Notify me in the browser</button></section>"#
+    )
 }
 
 /// One card per plan, each followed by the plans nested under its nodes.
-fn cards(level: &[&PlanSummary], all: &[PlanSummary], depth: usize) -> String {
+fn cards(level: &[&PlanSummary], all: &[PlanSummary], filter: PlanFilter, depth: usize) -> String {
     level
         .iter()
+        .filter(|p| shows(p, all, filter, depth))
         .map(|p| {
             let nested_in = p.parent.as_ref().map_or_else(String::new, |parent| {
                 format!(
@@ -216,19 +353,30 @@ fn cards(level: &[&PlanSummary], all: &[PlanSummary], depth: usize) -> String {
             let nested = if children.is_empty() || depth >= INDEX_MAX_DEPTH {
                 String::new()
             } else {
-                format!("<ul>{}</ul>", cards(&children, all, depth + 1))
+                format!("<ul>{}</ul>", cards(&children, all, filter, depth + 1))
             };
             format!(
-                r#"<li><a href="{PLANS_ROUTE}/{name}"><strong>{title}</strong><span class="muted">{name_text}</span>{nested_in}{bar}<span class="muted">{done} of {total} done</span></a>{nested}</li>"#,
+                r#"<li><a href="{PLANS_ROUTE}/{name}"><strong>{title}</strong><span class="muted">{name_text}</span>{nested_in}{waiting}{bar}<span class="muted">{done} of {total} done</span></a>{nested}</li>"#,
                 name = esc(&percent_encode(&p.name)),
                 name_text = esc(&p.name),
                 title = esc(&p.title),
+                waiting = if p.blocked.is_empty() { String::new() } else { format!(r#"<span class="badge blocked">{} waiting on you</span>"#, p.blocked.len()) },
                 bar = progress_bar(p.done, p.total),
                 done = p.done,
                 total = p.total,
             )
         })
         .collect()
+}
+
+/// Whether the card of `plan` is listed: it passes the filter, or a plan nested under it does.
+fn shows(plan: &PlanSummary, all: &[PlanSummary], filter: PlanFilter, depth: usize) -> bool {
+    filter.keeps(plan)
+        || (depth < INDEX_MAX_DEPTH
+            && all
+                .iter()
+                .filter(|c| c.parent.as_ref().is_some_and(|parent| parent.plan == plan.name))
+                .any(|c| shows(c, all, filter, depth + 1)))
 }
 
 /// Where a plan sits among the others: the node it hangs from, and the plans hanging from its nodes.
@@ -261,14 +409,18 @@ fn plan_href(name: &str) -> String {
 pub(crate) fn plan_page(plan: &Plan, nesting: &Nesting) -> String {
     let attrs = format!(
         r#" data-signals="{signals}" data-init="{init}""#,
-        signals = esc(&format!("{{\"{SELECTED_SIGNAL}\": \"\"}}")),
+        signals = esc(&format!(
+            "{{\"{SELECTED_SIGNAL}\": \"\", \"{CHAT_TEXT_SIGNAL}\": \"\", \"{CHAT_NODE_SIGNAL}\": \"\"}}"
+        )),
         init = esc(&format!(
             "@get('{PLANS_ROUTE}/{}/stream', {{retry: 'always', retryMaxCount: {STREAM_RETRY_MAX_COUNT}}})",
             percent_encode(&plan.name)
         )),
     );
-    let script = pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID));
-    shell(&format!("{} - cel plan", plan.title), &attrs, &plan_fragment(plan, nesting), &script, false)
+    let script =
+        format!("{}\n{NOTIFY_SCRIPT}", pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID)));
+    let content = format!("{}{}", plan_fragment(plan, nesting), chat_form(&plan.name));
+    shell(&format!("{} - cel plan", plan.title), &attrs, &content, &script, false)
 }
 
 /// What a stream sends when the plan it follows is gone.
@@ -282,8 +434,9 @@ pub(crate) fn plan_fragment(plan: &Plan, nesting: &Nesting) -> String {
     let (done, total) = plan.progress();
     let placed = layout(plan);
     format!(
-        r#"<div id="{PLAN_ROOT_ID}">{crumb}<h1>{title}</h1><div class="muted">{name}</div><p class="description">{description}</p><div class="progress">{bar}<span>{done} of {total} done</span></div><div id="plan-body"><div id="plan-canvas">{canvas}{zoom}</div><aside id="plan-inspector" aria-live="polite" data-class="{open_class}">{close}{panels}</aside></div></div>"#,
+        r#"<div id="{PLAN_ROOT_ID}">{crumb}{banner}<h1>{title}</h1><div class="muted">{name}</div><p class="description">{description}</p><div class="progress">{bar}<span>{done} of {total} done</span></div><div id="plan-body"><div id="plan-canvas">{canvas}{zoom}</div><aside id="plan-inspector" aria-live="polite" data-class="{open_class}">{close}{panels}</aside></div>{chat}</div>"#,
         crumb = crumb(nesting),
+        banner = blocker_banner(plan),
         title = esc(&plan.title),
         name = esc(&plan.name),
         description = esc(&plan.description),
@@ -293,6 +446,62 @@ pub(crate) fn plan_fragment(plan: &Plan, nesting: &Nesting) -> String {
         zoom = zoom_controls(),
         close = close_button(),
         panels = inspector(plan, nesting),
+        chat = chat_log(plan),
+    )
+}
+
+/// What the agent is waiting to hear from the person, with a button that aims the chat box at it.
+fn blocker_banner(plan: &Plan) -> String {
+    let items: String = plan
+        .blocked()
+        .into_iter()
+        .map(|node| {
+            let id = esc(node.id.as_str());
+            let question = node.blocker.as_deref().unwrap_or_default();
+            format!(
+                r#"<div data-blocker="{key}" data-question="{q}"><p><strong>{title}</strong> needs an answer:</p><p>{q}</p><button type="button" data-on:click="${CHAT_NODE_SIGNAL} = '{id}'; document.getElementById('chat-text').focus()">Answer</button></div>"#,
+                key = esc(&format!("{}/{}", plan.name, node.id)),
+                q = esc(question),
+                title = esc(&node.title),
+            )
+        })
+        .collect();
+    if items.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<section class="blocker-banner" aria-live="polite"><h2>Waiting on you</h2>{items}</section>"#)
+    }
+}
+
+fn chat_log(plan: &Plan) -> String {
+    let skipped = plan.messages.len().saturating_sub(CHAT_SHOWN);
+    let lines: String = plan.messages[skipped..].iter().map(|m| message_line(m, plan.agent_read)).collect();
+    let empty = if lines.is_empty() {
+        r#"<p class="empty">Nothing yet. Write to the agent below; it reads this chat as it works.</p>"#
+    } else {
+        ""
+    };
+    format!(r#"<section id="plan-chat"><h2>Chat</h2><div id="chat-log">{lines}{empty}</div></section>"#)
+}
+
+fn message_line(message: &PlanMessage, agent_read: u64) -> String {
+    let (class, who) = match message.author {
+        Author::User => ("user", "You"),
+        Author::Agent => ("agent", "Agent"),
+    };
+    let node = message.node.as_ref().map_or_else(String::new, |node| format!(" &middot; about {}", esc(node.as_str())));
+    let unread = if message.author == Author::User && message.id > agent_read { " &middot; not read yet" } else { "" };
+    format!(r#"<div class="msg {class}"><span class="who">{who}{node}{unread}</span>{}</div>"#, esc(&message.text))
+}
+
+/// Outside `#plan-root` so a live redraw never replaces what the person is typing.
+fn chat_form(plan_name: &str) -> String {
+    format!(
+        r#"<form id="chat-form" data-on:submit__prevent="@post('{route}/messages'); ${text} = ''"><span data-show="${node} !== ''" style="display:none">About step <strong data-text="${node}"></strong> <button type="button" data-on:click="${node} = ''">Clear</button></span><textarea id="chat-text" data-bind:{text} maxlength="{max}" placeholder="Answer a question or ask the agent something" aria-label="Message to the agent" data-on:keydown="(evt.key === 'Enter' && !evt.shiftKey) && (evt.preventDefault(), el.form.requestSubmit())"></textarea><button type="submit" data-attr:disabled="${text}.trim() === ''">Send</button></form>"#,
+        route = esc(&plan_href(plan_name)),
+        text = CHAT_TEXT_SIGNAL,
+        node = CHAT_NODE_SIGNAL,
+        max = MAX_MESSAGE_CHARS,
     )
 }
 
@@ -494,6 +703,7 @@ mod tests {
             }],
             layer_link: Some(LayerLink { layer: HOSTILE.to_owned(), node: Id::new("api").expect("id") }),
             child_plan: None,
+            blocker: None,
         };
         Plan {
             name: "p".to_owned(),
@@ -505,6 +715,8 @@ mod tests {
                 node("complete", PlanNodeKind::Complete, PlanStatus::Proposed),
             ],
             edges: vec![PlanEdge { from: id("start"), to: id("t") }, PlanEdge { from: id("t"), to: id("complete") }],
+            messages: Vec::new(),
+            agent_read: 0,
         }
     }
 
@@ -520,8 +732,8 @@ mod tests {
     #[test]
     fn test_plan_page_escapes_the_title_and_index_escapes_summaries() {
         assert!(!plan_page(&hostile_plan(), &Nesting::default()).contains("<script>alert"));
-        let summary = PlanSummary { name: "p".to_owned(), title: HOSTILE.to_owned(), done: 1, total: 2, parent: None };
-        let index = plans_index_page(&[summary]);
+        let summary = summary("p", 1, 2, None, HOSTILE);
+        let index = plans_index_page(&[summary], PlanFilter::All);
         assert!(!index.contains("<script>alert") && !index.contains("<img"));
         assert!(index.contains("1 of 2 done") && index.contains("width:50%"));
     }
@@ -557,7 +769,7 @@ mod tests {
 
     #[test]
     fn test_plan_index_has_no_pan_zoom_script() {
-        assert!(!plans_index_page(&[]).contains("<script>"));
+        assert!(!plans_index_page(&[], PlanFilter::All).contains("plan-viewport"));
     }
 
     #[test]
@@ -568,12 +780,15 @@ mod tests {
         assert_eq!(html[start..end].matches("data-on:click=").count(), 3, "{html}");
     }
 
-    fn summary(name: &str, done: usize, total: usize, parent: Option<(&str, &str)>) -> PlanSummary {
+    fn summary(name: &str, done: usize, total: usize, parent: Option<(&str, &str)>, title: &str) -> PlanSummary {
         PlanSummary {
             name: name.to_owned(),
-            title: name.to_owned(),
+            title: title.to_owned(),
             done,
             total,
+            complete: total > 0 && done == total,
+            blocked: Vec::new(),
+            unread: 0,
             parent: parent
                 .map(|(plan, node)| PlanParent { plan: plan.to_owned(), node: PlanNodeId::new(node).expect("id") }),
         }
@@ -581,10 +796,13 @@ mod tests {
 
     #[test]
     fn test_plans_index_nests_children_under_their_parent() {
-        let html = plans_index_page(&[
-            summary("launchpad", 0, 2, None),
-            summary("launchpad-core", 3, 18, Some(("launchpad", "phase-1-core"))),
-        ]);
+        let html = plans_index_page(
+            &[
+                summary("launchpad", 0, 2, None, "launchpad"),
+                summary("launchpad-core", 3, 18, Some(("launchpad", "phase-1-core")), "launchpad-core"),
+            ],
+            PlanFilter::All,
+        );
         let child_at = html.find("launchpad-core").expect("child card");
         let parent_end = html.find("</a><ul>").expect("nested list after the parent card");
         assert!(html.find("launchpad").expect("parent card") < parent_end && parent_end < child_at);
@@ -596,8 +814,10 @@ mod tests {
     fn test_plan_page_links_a_node_to_its_child_plan_and_back_to_the_parent() {
         let mut plan = hostile_plan();
         plan.nodes[1].child_plan = Some("kid".to_owned());
-        let nesting =
-            Nesting::of("p", vec![summary("p", 0, 1, Some(("up", "n"))), summary("kid", 3, 18, Some(("p", "t")))]);
+        let nesting = Nesting::of(
+            "p",
+            vec![summary("p", 0, 1, Some(("up", "n")), "p"), summary("kid", 3, 18, Some(("p", "t")), "kid")],
+        );
         let html = plan_fragment(&plan, &nesting);
         assert!(html.contains("&#x21b3; 3/18"));
         assert!(html.contains(r#"<h3>Child plan</h3><a href="/plans/kid">"#));
@@ -608,6 +828,68 @@ mod tests {
     fn test_plan_page_without_nesting_has_no_child_or_parent_markup() {
         let html = plan_fragment(&hostile_plan(), &Nesting::default());
         assert!(!html.contains("Child plan") && !html.contains("Part of") && !html.contains("&#x21b3;"));
+    }
+
+    fn blocked_summary(name: &str, question: &str) -> PlanSummary {
+        PlanSummary {
+            blocked: vec![cel_app::BlockedNode {
+                node: PlanNodeId::new("a").expect("id"),
+                title: "Pick a store".to_owned(),
+                question: question.to_owned(),
+            }],
+            ..summary(name, 0, 1, None, name)
+        }
+    }
+
+    #[test]
+    fn test_index_lists_blockers_first_and_escapes_the_question() {
+        let html = plans_index_fragment(
+            &[summary("calm", 0, 1, None, "calm"), blocked_summary("busy", HOSTILE)],
+            PlanFilter::All,
+        );
+        assert!(html.find("Waiting on you").expect("section") < html.find("plan-cards").expect("cards"));
+        assert!(html.contains(r#"data-blocker="busy/a""#) && html.contains("1 waiting on you"));
+        assert!(!html.contains("<script>alert") && !html.contains("<img"));
+        assert!(
+            !plans_index_fragment(&[summary("calm", 0, 1, None, "calm")], PlanFilter::All).contains("Waiting on you")
+        );
+    }
+
+    #[test]
+    fn test_index_filter_hides_finished_plans_unless_a_nested_plan_is_active() {
+        let plans = [
+            summary("done-one", 2, 2, None, "done-one"),
+            summary("done-parent", 2, 2, None, "done-parent"),
+            summary("live-kid", 0, 3, Some(("done-parent", "a")), "live-kid"),
+            summary("live", 1, 3, None, "live"),
+        ];
+        let active = plans_index_fragment(&plans, PlanFilter::Active);
+        assert!(!active.contains("done-one") && active.contains("done-parent") && active.contains("live-kid"));
+        assert!(active.contains("live"));
+        let all = plans_index_fragment(&plans, PlanFilter::All);
+        assert!(all.contains("done-one"));
+        assert_eq!(PlanFilter::default(), PlanFilter::Active);
+    }
+
+    #[test]
+    fn test_plan_page_shows_the_blocker_and_the_chat_with_unread_marks() {
+        let id = |s: &str| PlanNodeId::new(s).expect("id");
+        let plan = hostile_plan()
+            .post(Author::Agent, Some(id("t")), HOSTILE, 1)
+            .and_then(|p| p.post(Author::User, None, HOSTILE, 2))
+            .expect("chat");
+        let mut plan = plan;
+        plan.nodes[1].status = PlanStatus::Blocked;
+        plan.nodes[1].blocker = Some(HOSTILE.to_owned());
+        let html = plan_fragment(&plan, &Nesting::default());
+        assert!(html.contains("blocker-banner") && html.contains(r#"data-blocker="p/t""#));
+        assert!(html.contains("not read yet") && html.contains("about t"));
+        assert!(!html.contains("<script>alert") && !html.contains("<img"));
+        let page = plan_page(&plan, &Nesting::default());
+        assert!(page.contains(r#"@post('/plans/p/messages')"#) && page.contains("chatText"));
+        let (root_end, form) =
+            (page.find("</div><form id=\"chat-form\"").expect("form after the root"), page.find("chat-form"));
+        assert!(form.is_some() && root_end > 0, "the chat box sits outside the morphed root");
     }
 
     #[test]

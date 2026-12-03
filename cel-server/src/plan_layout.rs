@@ -152,6 +152,7 @@ mod tests {
             refs: Vec::new(),
             layer_link: None,
             child_plan: None,
+            blocker: None,
         };
         let mut nodes = vec![node("start", PlanNodeKind::Start)];
         nodes.extend(tasks.iter().map(|t| node(t, PlanNodeKind::Task)));
@@ -163,6 +164,8 @@ mod tests {
             description: String::new(),
             nodes,
             edges: edges.iter().map(|(a, b)| PlanEdge { from: id(a), to: id(b) }).collect(),
+            messages: Vec::new(),
+            agent_read: 0,
         }
     }
 
