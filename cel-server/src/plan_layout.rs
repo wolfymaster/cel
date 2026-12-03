@@ -166,6 +166,7 @@ mod tests {
             edges: edges.iter().map(|(a, b)| PlanEdge { from: id(a), to: id(b) }).collect(),
             messages: Vec::new(),
             agent_read: 0,
+            release: None,
         }
     }
 

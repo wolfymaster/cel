@@ -18,6 +18,7 @@ use crate::badge::StoreBadge;
 use crate::error::Error;
 use crate::impact::ImpactState;
 use crate::plan_page;
+use crate::release_page;
 use crate::render::Fragments;
 use crate::server::{AreaColours, ServerState, View, WorktreeMarks};
 
@@ -135,15 +136,27 @@ pub(crate) async fn run_plan(
     }
 }
 
-/// The follow-up of the plans list: sends the list again each time any plan changes, until the
-/// client leaves or the server shuts down. Like `run_plan`, a repeat is harmless.
-pub(crate) async fn run_plans_index(
+/// What a following stream sends next.
+enum Next {
+    Show(String),
+    /// The last thing to say: the thing followed is gone, so the stream ends after it.
+    Last(String),
+}
+
+/// Sends `first`, then whatever `render` makes of the app each time `relevant` says an event
+/// changed what is shown, until the client leaves, the server shuts down or `render` says it is
+/// done. Pages morph by id, so a repeat is harmless and a lagged receiver just resends.
+async fn follow<F, Fut>(
     state: ServerState,
-    filter: plan_page::PlanFilter,
     mut events: broadcast::Receiver<AppEvent>,
     first: String,
     tx: mpsc::Sender<Event>,
-) {
+    relevant: fn(&AppChange) -> bool,
+    render: F,
+) where
+    F: Fn(ServerState) -> Fut,
+    Fut: std::future::Future<Output = Result<Next, Error>>,
+{
     let mut html = first;
     loop {
         if send_all(&state, &tx, to_events(vec![PatchElements::new(html)])).await.is_some() {
@@ -153,20 +166,81 @@ pub(crate) async fn run_plans_index(
             tokio::select! {
                 () = state.shutdown().cancelled() => return,
                 received = events.recv() => match received {
-                    Ok(event) if matches!(event.change, AppChange::PlanChanged { .. }) => break,
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Ok(event) if relevant(&event.change) => break,
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => break,
                     Err(RecvError::Closed) => return,
                 },
             }
         }
-        html = match state.plan_summaries().await {
-            Ok(plans) => plan_page::plans_index_fragment(&plans, filter),
+        html = match render(state.clone()).await {
+            Ok(Next::Show(html)) => html,
+            Ok(Next::Last(html)) => {
+                // The stream ends either way, so a client that left needs no further handling.
+                let _ = send_all(&state, &tx, to_events(vec![PatchElements::new(html)])).await;
+                return;
+            }
             Err(error) => {
-                tracing::error!(%error, "could not re-read the plans; ending the list stream");
+                tracing::error!(%error, "could not re-read what a page follows; ending its stream");
                 return;
             }
         };
     }
+}
+
+fn plan_or_release_changed(change: &AppChange) -> bool {
+    matches!(change, AppChange::PlanChanged { .. } | AppChange::ReleaseChanged { .. })
+}
+
+/// The follow-up of the plans list: sends the list again each time any plan changes.
+pub(crate) async fn run_plans_index(
+    state: ServerState,
+    filter: plan_page::PlanFilter,
+    events: broadcast::Receiver<AppEvent>,
+    first: String,
+    tx: mpsc::Sender<Event>,
+) {
+    let relevant = |change: &AppChange| matches!(change, AppChange::PlanChanged { .. });
+    follow(state, events, first, tx, relevant, move |state| async move {
+        Ok(Next::Show(plan_page::plans_index_fragment(&state.plan_summaries().await?, filter)))
+    })
+    .await;
+}
+
+/// The follow-up of the release board: sends it again each time a plan or a release changes.
+pub(crate) async fn run_board(
+    state: ServerState,
+    filter: release_page::ReleaseFilter,
+    events: broadcast::Receiver<AppEvent>,
+    first: String,
+    tx: mpsc::Sender<Event>,
+) {
+    follow(state, events, first, tx, plan_or_release_changed, move |state| async move {
+        let (views, plans) = state.release_board().await?;
+        Ok(Next::Show(release_page::board_fragment(&views, &plans, filter)))
+    })
+    .await;
+}
+
+/// The follow-up of one release page; ends, after saying so, when the release is deleted.
+pub(crate) async fn run_release(
+    state: ServerState,
+    name: String,
+    events: broadcast::Receiver<AppEvent>,
+    first: String,
+    tx: mpsc::Sender<Event>,
+) {
+    follow(state, events, first, tx, plan_or_release_changed, move |state| {
+        let name = name.clone();
+        async move {
+            match state.release_view(name).await {
+                Ok((view, started)) => Ok(Next::Show(release_page::release_fragment(&view, &started))),
+                Err(Error::App(AppError::UnknownRelease(_))) => Ok(Next::Last(release_page::deleted_fragment())),
+                Err(error) => Err(error),
+            }
+        }
+    })
+    .await;
 }
 
 /// Why the stream task ended; only used for the log line.
