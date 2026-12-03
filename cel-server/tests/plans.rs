@@ -110,3 +110,39 @@ async fn test_plan_stream_ignores_other_plans() {
     let next = sse.next_frame().await.expect("frame");
     assert!(next.contains("changed text"), "the other plan's event sent nothing: {next}");
 }
+
+#[tokio::test]
+async fn test_posting_a_message_stores_it_and_tells_the_page_to_empty_the_chat_box() {
+    let app = app_with_plan();
+    let served = serve(app.clone()).await;
+    let response = reqwest::Client::new()
+        .post(served.url("/plans/ship/messages"))
+        .json(&serde_json::json!({"chatText": "use postgres", "chatNode": "build"}))
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.expect("body");
+    assert!(body.contains("datastar-patch-signals"), "{body}");
+    assert!(body.contains(r#""chatText":"""#) && body.contains(r#""chatNode":"""#), "{body}");
+    let messages = app.get_plan("ship").expect("plan").messages;
+    assert_eq!((messages.len(), messages[0].text.as_str()), (1, "use postgres"));
+    assert_eq!(messages[0].node.as_ref().map(PlanNodeId::as_str), Some("build"));
+
+    let empty = reqwest::Client::new()
+        .post(served.url("/plans/ship/messages"))
+        .json(&serde_json::json!({"chatText": "  ", "chatNode": ""}))
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(empty.status(), 400, "an empty message is refused and not stored");
+    assert_eq!(app.get_plan("ship").expect("plan").messages.len(), 1);
+}
+
+#[tokio::test]
+async fn test_chat_form_leaves_clearing_the_box_to_the_server() {
+    let served = serve(app_with_plan()).await;
+    let html = get(&served, "/plans/ship").await.text().await.expect("body");
+    let form = html.split(r#"id="chat-form""#).nth(1).and_then(|rest| rest.split('>').next()).expect("form tag");
+    assert!(form.contains("@post(") && !form.contains("= ''"), "{form}");
+}
