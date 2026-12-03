@@ -122,10 +122,15 @@ pub(crate) async fn run_plan(
             }
         }
         html = match state.plan_view(name.clone()).await {
-            Ok((plan, nesting)) => plan_page::plan_fragment(&plan, &nesting),
+            Ok((plan, nesting)) => plan_page::plan_fragment(state.base(), &plan, &nesting),
             Err(Error::App(AppError::UnknownPlan(_))) => {
                 // The stream ends either way, so a client that left needs no further handling.
-                let _ = send_all(&state, &tx, to_events(vec![PatchElements::new(plan_page::deleted_fragment())])).await;
+                let _ = send_all(
+                    &state,
+                    &tx,
+                    to_events(vec![PatchElements::new(plan_page::deleted_fragment(state.base()))]),
+                )
+                .await;
                 return;
             }
             Err(error) => {
@@ -202,7 +207,7 @@ pub(crate) async fn run_plans_index(
 ) {
     let relevant = |change: &AppChange| matches!(change, AppChange::PlanChanged { .. });
     follow(state, events, first, tx, relevant, move |state| async move {
-        Ok(Next::Show(plan_page::plans_index_fragment(&state.plan_summaries().await?, filter)))
+        Ok(Next::Show(plan_page::plans_index_fragment(state.base(), &state.plan_summaries().await?, filter)))
     })
     .await;
 }
@@ -217,7 +222,7 @@ pub(crate) async fn run_board(
 ) {
     follow(state, events, first, tx, plan_or_release_changed, move |state| async move {
         let (views, plans) = state.release_board().await?;
-        Ok(Next::Show(release_page::board_fragment(&views, &plans, filter)))
+        Ok(Next::Show(release_page::board_fragment(state.base(), &views, &plans, filter)))
     })
     .await;
 }
@@ -234,8 +239,10 @@ pub(crate) async fn run_release(
         let name = name.clone();
         async move {
             match state.release_view(name).await {
-                Ok((view, started)) => Ok(Next::Show(release_page::release_fragment(&view, &started))),
-                Err(Error::App(AppError::UnknownRelease(_))) => Ok(Next::Last(release_page::deleted_fragment())),
+                Ok((view, started)) => Ok(Next::Show(release_page::release_fragment(state.base(), &view, &started))),
+                Err(Error::App(AppError::UnknownRelease(_))) => {
+                    Ok(Next::Last(release_page::deleted_fragment(state.base())))
+                }
                 Err(error) => Err(error),
             }
         }

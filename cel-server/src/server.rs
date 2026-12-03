@@ -52,6 +52,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::badge::StoreBadge;
+use crate::base::Base;
 use crate::config::StreamConfig;
 use crate::error::Error;
 use crate::impact::{ImpactSignals, ImpactState, files_by_node, results_html, touches};
@@ -232,6 +233,7 @@ pub struct ServerState {
     impact: Arc<watch::Sender<ImpactState>>,
     /// The repository the app's code lives in; `None` for a server over fixed sources.
     repo: Option<GitRepo>,
+    base: Base,
     shutdown: CancellationToken,
 }
 
@@ -260,6 +262,7 @@ impl ServerState {
             worktree_marks: Arc::new(watch::Sender::new(WorktreeMarks::default())),
             impact: Arc::new(watch::Sender::new(ImpactState::default())),
             repo: None,
+            base: Base::root(),
             shutdown: CancellationToken::new(),
         })
     }
@@ -269,6 +272,21 @@ impl ServerState {
     pub fn with_repo(mut self, repo: GitRepo) -> Self {
         self.repo = Some(repo);
         self
+    }
+
+    /// The same project's pages served under `base`: its views, streams and shutdown are shared.
+    pub(crate) fn with_base(&self, base: Base) -> Self {
+        Self { base, ..self.clone() }
+    }
+
+    /// This server's shutdown token is `parent`'s child, so cancelling the parent ends its streams.
+    pub(crate) fn under(mut self, parent: &CancellationToken) -> Self {
+        self.shutdown = parent.child_token();
+        self
+    }
+
+    pub(crate) fn base(&self) -> &Base {
+        &self.base
     }
 
     /// What the viewers currently see of the last code-change request.
@@ -679,7 +697,7 @@ async fn page_response(
         .await
         .map_err(Error::RenderTask)??;
     let marks = state.worktree_marks.borrow().clone();
-    Ok(Html(page::page(&state.app.layers()?, &marks, state.store_badge().as_ref(), &initial)))
+    Ok(Html(page::page(state.base(), &state.app.layers()?, &marks, state.store_badge().as_ref(), &initial)))
 }
 
 #[derive(Deserialize, Default)]
@@ -701,7 +719,7 @@ async fn plans_index(
     query: Result<Query<IndexQuery>, QueryRejection>,
 ) -> Result<Html<String>, Error> {
     let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
-    Ok(Html(plan_page::plans_index_page(&state.plan_summaries().await?, query.show)))
+    Ok(Html(plan_page::plans_index_page(state.base(), &state.plan_summaries().await?, query.show)))
 }
 
 /// The follow-up of the plans list: it redraws each time any plan changes.
@@ -712,7 +730,7 @@ async fn plans_index_stream(
     let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
     // Subscribe before the first render so no event between the two is missed.
     let events = state.app.subscribe();
-    let first = plan_page::plans_index_fragment(&state.plan_summaries().await?, query.show);
+    let first = plan_page::plans_index_fragment(state.base(), &state.plan_summaries().await?, query.show);
     let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
     tokio::spawn(stream::run_plans_index(state, query.show, events, first, tx));
@@ -732,7 +750,7 @@ async fn releases_board(
 ) -> Result<Html<String>, Error> {
     let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
     let (views, plans) = state.release_board().await?;
-    Ok(Html(release_page::board_page(&views, &plans, query.show)))
+    Ok(Html(release_page::board_page(state.base(), &views, &plans, query.show)))
 }
 
 /// The follow-up of the board: it redraws each time a plan or a release changes.
@@ -744,7 +762,7 @@ async fn releases_stream(
     // Subscribe before the first render so no event between the two is missed.
     let events = state.app.subscribe();
     let (views, plans) = state.release_board().await?;
-    let first = release_page::board_fragment(&views, &plans, query.show);
+    let first = release_page::board_fragment(state.base(), &views, &plans, query.show);
     let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
     tokio::spawn(stream::run_board(state, query.show, events, first, tx));
@@ -753,14 +771,14 @@ async fn releases_stream(
 
 async fn release_index(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Html<String>, Error> {
     let (view, started) = state.release_view(name).await?;
-    Ok(Html(release_page::release_page(&view, &started)))
+    Ok(Html(release_page::release_page(state.base(), &view, &started)))
 }
 
 /// The follow-up of a release page: its graph now, then again each time a plan or a release changes.
 async fn release_stream(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Response, Error> {
     let events = state.app.subscribe();
     let (view, started) = state.release_view(name.clone()).await?;
-    let first = release_page::release_fragment(&view, &started);
+    let first = release_page::release_fragment(state.base(), &view, &started);
     let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
     tokio::spawn(stream::run_release(state, name, events, first, tx));
@@ -805,7 +823,7 @@ async fn plan_message(
 
 async fn plan_index(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Html<String>, Error> {
     let (plan, nesting) = state.plan_view(name).await?;
-    Ok(Html(plan_page::plan_page(&plan, &nesting)))
+    Ok(Html(plan_page::plan_page(state.base(), &plan, &nesting)))
 }
 
 /// The follow-up of a plan page: its canvas now, then again each time the plan changes.
@@ -815,7 +833,8 @@ async fn plan_stream(State(state): State<ServerState>, Path(name): Path<String>)
     let (first, nesting) = state.plan_view(name.clone()).await?;
     let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
-    tokio::spawn(stream::run_plan(state, name, events, plan_page::plan_fragment(&first, &nesting), tx));
+    let html = plan_page::plan_fragment(state.base(), &first, &nesting);
+    tokio::spawn(stream::run_plan(state, name, events, html, tx));
     Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).keep_alive(keep_alive).into_response())
 }
 

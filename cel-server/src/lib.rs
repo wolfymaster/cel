@@ -6,6 +6,7 @@
 //! for callers that nest further services on the same router.
 
 mod badge;
+mod base;
 mod config;
 mod error;
 mod impact;

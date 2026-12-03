@@ -15,11 +15,14 @@ use cel_app::{PlanParent, PlanSummary};
 use cel_core::{Author, LayerLink, MAX_MESSAGE_CHARS, Plan, PlanMessage, PlanNode, PlanNodeKind, PlanRef, PlanStatus};
 use serde::Deserialize;
 
+use crate::base::Base;
 use crate::page::{LAYER_PARAM, NODE_ROUTE, pan_zoom_script};
 use crate::plan_layout::{PlacedEdge, PlacedNode, PlanLayout, layout};
 use crate::render::esc;
 
 pub(crate) const PLANS_ROUTE: &str = "/plans";
+/// The page of every project; global, so it carries no project base.
+pub(crate) const PROJECTS_ROUTE: &str = "/projects";
 pub(crate) const RELEASES_ROUTE: &str = "/releases";
 pub(crate) const PLAN_ROOT_ID: &str = "plan-root";
 pub(crate) const PLANS_ROOT_ID: &str = "plans-root";
@@ -230,8 +233,12 @@ pub(crate) fn percent_encode(text: &str) -> String {
 }
 
 /// The diagram page with the layer on and the node drilled into.
-fn layer_link_href(link: &LayerLink) -> String {
-    format!("{NODE_ROUTE}{}?{LAYER_PARAM}={}", percent_encode(link.node.as_str()), percent_encode(&link.layer))
+pub(crate) fn layer_link_href(base: &Base, link: &LayerLink) -> String {
+    base.url(&format!(
+        "{NODE_ROUTE}{}?{LAYER_PARAM}={}",
+        percent_encode(link.node.as_str()),
+        percent_encode(&link.layer)
+    ))
 }
 
 pub(crate) fn progress_bar(done: usize, total: usize) -> String {
@@ -250,16 +257,29 @@ pub(crate) enum Section {
     Other,
 }
 
-fn nav(current: Section) -> String {
+fn nav(base: &Base, current: Section) -> String {
     let here = |section: Section| if current == section { r#" aria-current="page""# } else { "" };
+    let project = base.name().map_or_else(String::new, |name| {
+        format!(r#"<a href="{PROJECTS_ROUTE}">Projects</a><strong class="project-name">{}</strong>"#, esc(name))
+    });
     format!(
-        r#"<header><a href="/">Diagram</a><a href="{RELEASES_ROUTE}"{}>Releases</a><a href="{PLANS_ROUTE}"{}>Plans</a></header>"#,
+        r#"<header>{project}<a href="{diagram}">Diagram</a><a href="{releases}"{}>Releases</a><a href="{plans}"{}>Plans</a></header>"#,
         here(Section::Releases),
-        here(Section::Plans)
+        here(Section::Plans),
+        diagram = base.url("/"),
+        releases = base.url(RELEASES_ROUTE),
+        plans = base.url(PLANS_ROUTE),
     )
 }
 
-pub(crate) fn shell(title: &str, body_attrs: &str, content: &str, script: &str, current: Section) -> String {
+pub(crate) fn shell(
+    base: &Base,
+    title: &str,
+    body_attrs: &str,
+    content: &str,
+    script: &str,
+    current: Section,
+) -> String {
     format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
@@ -270,7 +290,7 @@ pub(crate) fn shell(title: &str, body_attrs: &str, content: &str, script: &str, 
 <main>{content}</main>{script_tag}
 </body></html>"#,
         title = esc(title),
-        nav = nav(current),
+        nav = nav(base, current),
         script_tag = if script.is_empty() { String::new() } else { format!("<script>{script}</script>") },
     )
 }
@@ -298,21 +318,22 @@ impl PlanFilter {
     }
 }
 
-pub(crate) fn plans_index_page(plans: &[PlanSummary], filter: PlanFilter) -> String {
+pub(crate) fn plans_index_page(base: &Base, plans: &[PlanSummary], filter: PlanFilter) -> String {
     let attrs = format!(
         r#" data-init="{}""#,
         esc(&format!(
-            "@get('{PLANS_ROUTE}/stream?show={}', {{retry: 'always', retryMaxCount: {STREAM_RETRY_MAX_COUNT}}})",
+            "@get('{}/stream?show={}', {{retry: 'always', retryMaxCount: {STREAM_RETRY_MAX_COUNT}}})",
+            base.url(PLANS_ROUTE),
             filter.param()
         ))
     );
-    shell("cel plans", &attrs, &plans_index_fragment(plans, filter), NOTIFY_SCRIPT, Section::Plans)
+    shell(base, "cel plans", &attrs, &plans_index_fragment(base, plans, filter), NOTIFY_SCRIPT, Section::Plans)
 }
 
 /// The part of the index a live update morphs.
-pub(crate) fn plans_index_fragment(plans: &[PlanSummary], filter: PlanFilter) -> String {
+pub(crate) fn plans_index_fragment(base: &Base, plans: &[PlanSummary], filter: PlanFilter) -> String {
     let roots: Vec<&PlanSummary> = plans.iter().filter(|p| p.parent.is_none()).collect();
-    let listed = cards(&roots, plans, filter, 0);
+    let listed = cards(base, &roots, plans, filter, 0);
     let body = if plans.is_empty() {
         r#"<p class="empty">No plans yet. An agent creates one to lay out the steps of an effort.</p>"#.to_owned()
     } else if listed.is_empty() {
@@ -322,14 +343,19 @@ pub(crate) fn plans_index_fragment(plans: &[PlanSummary], filter: PlanFilter) ->
     };
     format!(
         r#"<div id="{PLANS_ROOT_ID}"><h1>Plans</h1>{blockers}{filters}{body}</div>"#,
-        blockers = blockers_section(plans),
-        filters = filter_links(filter),
+        blockers = blockers_section(base, plans),
+        filters = filter_links(base, filter),
     )
 }
 
-fn filter_links(current: PlanFilter) -> String {
+fn filter_links(base: &Base, current: PlanFilter) -> String {
     let link = |filter: PlanFilter, label: &str| {
-        format!(r#"<a href="{PLANS_ROUTE}?show={}" aria-current="{}">{label}</a>"#, filter.param(), current == filter)
+        format!(
+            r#"<a href="{}?show={}" aria-current="{}">{label}</a>"#,
+            base.url(PLANS_ROUTE),
+            filter.param(),
+            current == filter
+        )
     };
     format!(
         r#"<nav class="filters" aria-label="Which plans to show">{}{}</nav>"#,
@@ -339,7 +365,7 @@ fn filter_links(current: PlanFilter) -> String {
 }
 
 /// Everything waiting on the person, across all plans, above the list; empty when nothing is.
-pub(crate) fn blockers_section(plans: &[PlanSummary]) -> String {
+pub(crate) fn blockers_section(base: &Base, plans: &[PlanSummary]) -> String {
     let items: String = plans
         .iter()
         .flat_map(|plan| plan.blocked.iter().map(move |blocked| (plan, blocked)))
@@ -348,7 +374,7 @@ pub(crate) fn blockers_section(plans: &[PlanSummary]) -> String {
                 r#"<li data-blocker="{key}" data-question="{question}"><a href="{href}#plan-chat"><strong>{plan_title}</strong> &rsaquo; {node}</a><br>{question_text}</li>"#,
                 key = esc(&format!("{}/{}", plan.name, blocked.node)),
                 question = esc(&blocked.question),
-                href = esc(&plan_href(&plan.name)),
+                href = esc(&plan_href(base, &plan.name)),
                 plan_title = esc(&plan.title),
                 node = esc(&blocked.title),
                 question_text = esc(&blocked.question),
@@ -364,7 +390,13 @@ pub(crate) fn blockers_section(plans: &[PlanSummary]) -> String {
 }
 
 /// One card per plan, each followed by the plans nested under its nodes.
-pub(crate) fn cards(level: &[&PlanSummary], all: &[PlanSummary], filter: PlanFilter, depth: usize) -> String {
+pub(crate) fn cards(
+    base: &Base,
+    level: &[&PlanSummary],
+    all: &[PlanSummary],
+    filter: PlanFilter,
+    depth: usize,
+) -> String {
     level
         .iter()
         .filter(|p| shows(p, all, filter, depth))
@@ -381,11 +413,11 @@ pub(crate) fn cards(level: &[&PlanSummary], all: &[PlanSummary], filter: PlanFil
             let nested = if children.is_empty() || depth >= INDEX_MAX_DEPTH {
                 String::new()
             } else {
-                format!("<ul>{}</ul>", cards(&children, all, filter, depth + 1))
+                format!("<ul>{}</ul>", cards(base, &children, all, filter, depth + 1))
             };
             format!(
-                r#"<li><a href="{PLANS_ROUTE}/{name}"><strong>{title}</strong><span class="muted">{name_text}</span>{nested_in}{release}{waiting}{bar}<span class="muted">{done} of {total} done</span></a>{nested}</li>"#,
-                name = esc(&percent_encode(&p.name)),
+                r#"<li><a href="{href}"><strong>{title}</strong><span class="muted">{name_text}</span>{nested_in}{release}{waiting}{bar}<span class="muted">{done} of {total} done</span></a>{nested}</li>"#,
+                href = esc(&plan_href(base, &p.name)),
                 name_text = esc(&p.name),
                 release = match (&p.release, &p.parent) {
                     (Some(release), None) => format!(r#"<span class="muted">release {}</span>"#, esc(release)),
@@ -441,41 +473,42 @@ impl Nesting {
     }
 }
 
-pub(crate) fn plan_href(name: &str) -> String {
-    format!("{PLANS_ROUTE}/{}", percent_encode(name))
+pub(crate) fn plan_href(base: &Base, name: &str) -> String {
+    base.url(&format!("{PLANS_ROUTE}/{}", percent_encode(name)))
 }
 
 /// The page of one plan, which opens a stream that keeps `#plan-root` current.
-pub(crate) fn plan_page(plan: &Plan, nesting: &Nesting) -> String {
+pub(crate) fn plan_page(base: &Base, plan: &Plan, nesting: &Nesting) -> String {
     let attrs = format!(
         r#" data-signals="{signals}" data-init="{init}""#,
         signals = esc(&format!(
             "{{\"{SELECTED_SIGNAL}\": \"\", \"{CHAT_TEXT_SIGNAL}\": \"\", \"{CHAT_NODE_SIGNAL}\": \"\"}}"
         )),
         init = esc(&format!(
-            "@get('{PLANS_ROUTE}/{}/stream', {{retry: 'always', retryMaxCount: {STREAM_RETRY_MAX_COUNT}}})",
-            percent_encode(&plan.name)
+            "@get('{}/stream', {{retry: 'always', retryMaxCount: {STREAM_RETRY_MAX_COUNT}}})",
+            plan_href(base, &plan.name)
         )),
     );
     let script =
         format!("{}\n{NOTIFY_SCRIPT}", pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID)));
-    let content = format!("{}{}", plan_fragment(plan, nesting), chat_form(&plan.name));
-    shell(&format!("{} - cel plan", plan.title), &attrs, &content, &script, Section::Other)
+    let content = format!("{}{}", plan_fragment(base, plan, nesting), chat_form(base, &plan.name));
+    shell(base, &format!("{} - cel plan", plan.title), &attrs, &content, &script, Section::Other)
 }
 
 /// What a stream sends when the plan it follows is gone.
-pub(crate) fn deleted_fragment() -> String {
+pub(crate) fn deleted_fragment(base: &Base) -> String {
     format!(
-        r#"<div id="{PLAN_ROOT_ID}"><h1>Plan deleted</h1><p class="empty">This plan no longer exists. <a href="{PLANS_ROUTE}">Back to plans</a></p></div>"#
+        r#"<div id="{PLAN_ROOT_ID}"><h1>Plan deleted</h1><p class="empty">This plan no longer exists. <a href="{}">Back to plans</a></p></div>"#,
+        base.url(PLANS_ROUTE)
     )
 }
 
-pub(crate) fn plan_fragment(plan: &Plan, nesting: &Nesting) -> String {
+pub(crate) fn plan_fragment(base: &Base, plan: &Plan, nesting: &Nesting) -> String {
     let (done, total) = plan.progress();
     let placed = layout(plan);
     format!(
         r#"<div id="{PLAN_ROOT_ID}">{crumb}{banner}<h1>{title}</h1><div class="muted">{name}</div><p class="description">{description}</p><div class="progress">{bar}<span>{done} of {total} done</span></div><div id="plan-body"><div id="plan-canvas">{canvas}{zoom}</div><aside id="plan-inspector" aria-live="polite" data-class="{open_class}">{close}{panels}</aside></div>{chat}</div>"#,
-        crumb = crumb(nesting),
+        crumb = crumb(base, nesting),
         banner = blocker_banner(plan),
         title = esc(&plan.title),
         name = esc(&plan.name),
@@ -485,7 +518,7 @@ pub(crate) fn plan_fragment(plan: &Plan, nesting: &Nesting) -> String {
         open_class = esc(&format!("{{open: ${SELECTED_SIGNAL} !== ''}}")),
         zoom = zoom_controls(),
         close = close_button(),
-        panels = inspector(plan, nesting),
+        panels = inspector(base, plan, nesting),
         chat = chat_log(plan),
     )
 }
@@ -535,28 +568,28 @@ fn message_line(message: &PlanMessage, agent_read: u64) -> String {
 }
 
 /// Outside `#plan-root` so a live redraw never replaces what the person is typing.
-fn chat_form(plan_name: &str) -> String {
+fn chat_form(base: &Base, plan_name: &str) -> String {
     format!(
         r#"<form id="chat-form" data-on:submit__prevent="@post('{route}/messages'); ${text} = ''"><span data-show="${node} !== ''" style="display:none">About step <strong data-text="${node}"></strong> <button type="button" data-on:click="${node} = ''">Clear</button></span><textarea id="chat-text" data-bind:{text} maxlength="{max}" placeholder="Answer a question or ask the agent something" aria-label="Message to the agent" data-on:keydown="(evt.key === 'Enter' && !evt.shiftKey) && (evt.preventDefault(), el.form.requestSubmit())"></textarea><button type="submit" data-attr:disabled="${text}.trim() === ''">Send</button></form>"#,
-        route = esc(&plan_href(plan_name)),
+        route = esc(&plan_href(base, plan_name)),
         text = CHAT_TEXT_SIGNAL,
         node = CHAT_NODE_SIGNAL,
         max = MAX_MESSAGE_CHARS,
     )
 }
 
-fn crumb(nesting: &Nesting) -> String {
+fn crumb(base: &Base, nesting: &Nesting) -> String {
     let release = nesting.release.as_ref().map_or_else(String::new, |release| {
         format!(
-            r#"<p class="crumb muted">Release: <a href="{RELEASES_ROUTE}/{}">{}</a></p>"#,
-            esc(&percent_encode(release)),
+            r#"<p class="crumb muted">Release: <a href="{}">{}</a></p>"#,
+            esc(&base.url(&format!("{RELEASES_ROUTE}/{}", percent_encode(release)))),
             esc(release)
         )
     });
     let parent = nesting.parent.as_ref().map_or_else(String::new, |parent| {
         format!(
             r#"<p class="crumb muted">Part of <a href="{}">{}</a> &rsaquo; {}</p>"#,
-            esc(&plan_href(&parent.plan)),
+            esc(&plan_href(base, &parent.plan)),
             esc(&parent.plan),
             esc(parent.node.as_str())
         )
@@ -673,17 +706,17 @@ fn task_text(node: &PlanNode, at: &PlacedNode, child: Option<&PlanSummary>) -> S
     out
 }
 
-pub(crate) fn inspector(plan: &Plan, nesting: &Nesting) -> String {
+pub(crate) fn inspector(base: &Base, plan: &Plan, nesting: &Nesting) -> String {
     let mut out = format!(
         r#"<p class="empty" data-show="${SELECTED_SIGNAL} === ''">Select a step to see its notes, files and link to the diagram.</p>"#
     );
     for node in &plan.nodes {
-        out.push_str(&panel(node, nesting.children.get(node.id.as_str())));
+        out.push_str(&panel(base, node, nesting.children.get(node.id.as_str())));
     }
     out
 }
 
-fn panel(node: &PlanNode, child: Option<&PlanSummary>) -> String {
+fn panel(base: &Base, node: &PlanNode, child: Option<&PlanSummary>) -> String {
     let notes = if node.notes.is_empty() {
         String::new()
     } else {
@@ -697,7 +730,7 @@ fn panel(node: &PlanNode, child: Option<&PlanSummary>) -> String {
     let link = node.layer_link.as_ref().map_or_else(String::new, |link| {
         format!(
             r#"<h3>Diagram</h3><a href="{}">{} &middot; {}</a>"#,
-            esc(&layer_link_href(link)),
+            esc(&layer_link_href(base, link)),
             esc(&link.layer),
             esc(link.node.as_str())
         )
@@ -705,7 +738,7 @@ fn panel(node: &PlanNode, child: Option<&PlanSummary>) -> String {
     let child = child.map_or_else(String::new, |child| {
         format!(
             r#"<h3>Child plan</h3><a href="{}">{}</a>{}<span class="muted">{} of {} done</span>"#,
-            esc(&plan_href(&child.name)),
+            esc(&plan_href(base, &child.name)),
             esc(&child.title),
             progress_bar(child.done, child.total),
             child.done,
@@ -771,7 +804,7 @@ mod tests {
 
     #[test]
     fn test_plan_fragment_escapes_every_piece_of_plan_text() {
-        let html = plan_fragment(&hostile_plan(), &Nesting::default());
+        let html = plan_fragment(&Base::root(), &hostile_plan(), &Nesting::default());
         for raw in ["<script", "<img", r#"onerror=1>"#, r#""q""#] {
             assert!(!html.contains(raw), "{raw} leaked: {html}");
         }
@@ -780,9 +813,9 @@ mod tests {
 
     #[test]
     fn test_plan_page_escapes_the_title_and_index_escapes_summaries() {
-        assert!(!plan_page(&hostile_plan(), &Nesting::default()).contains("<script>alert"));
+        assert!(!plan_page(&Base::root(), &hostile_plan(), &Nesting::default()).contains("<script>alert"));
         let summary = summary("p", 1, 2, None, HOSTILE);
-        let index = plans_index_page(&[summary], PlanFilter::All);
+        let index = plans_index_page(&Base::root(), &[summary], PlanFilter::All);
         assert!(!index.contains("<script>alert") && !index.contains("<img"));
         assert!(index.contains("1 of 2 done") && index.contains("width:50%"));
     }
@@ -790,13 +823,13 @@ mod tests {
     #[test]
     fn test_layer_link_percent_encodes_layer_and_node() {
         let link = LayerLink { layer: "feat/x y".to_owned(), node: Id::new("api").expect("id") };
-        assert_eq!(layer_link_href(&link), "/node/api?layer=feat%2Fx%20y");
+        assert_eq!(layer_link_href(&Base::root(), &link), "/node/api?layer=feat%2Fx%20y");
     }
 
     #[test]
     fn test_plan_page_has_a_mobile_layout_with_sheet_zoom_and_close() {
         assert!(STYLE.contains(&format!("@media {} {{", crate::page::MOBILE_QUERY)));
-        let html = plan_fragment(&hostile_plan(), &Nesting::default());
+        let html = plan_fragment(&Base::root(), &hostile_plan(), &Nesting::default());
         for part in ["id=\"zoom-controls\"", "id=\"plan-close\"", "Fit to screen"] {
             assert!(html.contains(part), "{part} missing: {html}");
         }
@@ -805,7 +838,7 @@ mod tests {
 
     #[test]
     fn test_plan_canvas_pans_and_zooms_with_the_shared_script_and_does_not_scroll() {
-        let page = plan_page(&hostile_plan(), &Nesting::default());
+        let page = plan_page(&Base::root(), &hostile_plan(), &Nesting::default());
         assert!(page.contains(&pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID))));
         for part in [r#"id="plan-svg""#, r#"id="plan-viewport""#, r#"id="plan-extent""#, "data-view=\"p\""] {
             assert!(page.contains(part), "{part} missing: {page}");
@@ -818,12 +851,12 @@ mod tests {
 
     #[test]
     fn test_plan_index_has_no_pan_zoom_script() {
-        assert!(!plans_index_page(&[], PlanFilter::All).contains("plan-viewport"));
+        assert!(!plans_index_page(&Base::root(), &[], PlanFilter::All).contains("plan-viewport"));
     }
 
     #[test]
     fn test_plan_fragment_keeps_every_node_clickable_inside_the_viewport() {
-        let html = plan_fragment(&hostile_plan(), &Nesting::default());
+        let html = plan_fragment(&Base::root(), &hostile_plan(), &Nesting::default());
         let start = html.find(r#"id="plan-viewport""#).expect("viewport");
         let end = html.find("</svg>").expect("svg end");
         assert_eq!(html[start..end].matches("data-on:click=").count(), 3, "{html}");
@@ -847,6 +880,7 @@ mod tests {
     #[test]
     fn test_plans_index_nests_children_under_their_parent() {
         let html = plans_index_page(
+            &Base::root(),
             &[
                 summary("launchpad", 0, 2, None, "launchpad"),
                 summary("launchpad-core", 3, 18, Some(("launchpad", "phase-1-core")), "launchpad-core"),
@@ -868,7 +902,7 @@ mod tests {
             "p",
             vec![summary("p", 0, 1, Some(("up", "n")), "p"), summary("kid", 3, 18, Some(("p", "t")), "kid")],
         );
-        let html = plan_fragment(&plan, &nesting);
+        let html = plan_fragment(&Base::root(), &plan, &nesting);
         assert!(html.contains("&#x21b3; 3/18"));
         assert!(html.contains(r#"<h3>Child plan</h3><a href="/plans/kid">"#));
         assert!(html.contains(r#"Part of <a href="/plans/up">up</a> &rsaquo; n"#));
@@ -876,7 +910,7 @@ mod tests {
 
     #[test]
     fn test_plan_page_without_nesting_has_no_child_or_parent_markup() {
-        let html = plan_fragment(&hostile_plan(), &Nesting::default());
+        let html = plan_fragment(&Base::root(), &hostile_plan(), &Nesting::default());
         assert!(!html.contains("Child plan") && !html.contains("Part of") && !html.contains("&#x21b3;"));
     }
 
@@ -894,6 +928,7 @@ mod tests {
     #[test]
     fn test_index_lists_blockers_first_and_escapes_the_question() {
         let html = plans_index_fragment(
+            &Base::root(),
             &[summary("calm", 0, 1, None, "calm"), blocked_summary("busy", HOSTILE)],
             PlanFilter::All,
         );
@@ -901,7 +936,8 @@ mod tests {
         assert!(html.contains(r#"data-blocker="busy/a""#) && html.contains("1 waiting on you"));
         assert!(!html.contains("<script>alert") && !html.contains("<img"));
         assert!(
-            !plans_index_fragment(&[summary("calm", 0, 1, None, "calm")], PlanFilter::All).contains("Waiting on you")
+            !plans_index_fragment(&Base::root(), &[summary("calm", 0, 1, None, "calm")], PlanFilter::All)
+                .contains("Waiting on you")
         );
     }
 
@@ -913,10 +949,10 @@ mod tests {
             summary("live-kid", 0, 3, Some(("done-parent", "a")), "live-kid"),
             summary("live", 1, 3, None, "live"),
         ];
-        let active = plans_index_fragment(&plans, PlanFilter::Active);
+        let active = plans_index_fragment(&Base::root(), &plans, PlanFilter::Active);
         assert!(!active.contains("done-one") && active.contains("done-parent") && active.contains("live-kid"));
         assert!(active.contains("live"));
-        let all = plans_index_fragment(&plans, PlanFilter::All);
+        let all = plans_index_fragment(&Base::root(), &plans, PlanFilter::All);
         assert!(all.contains("done-one"));
         assert_eq!(PlanFilter::default(), PlanFilter::Active);
     }
@@ -931,11 +967,11 @@ mod tests {
         let mut plan = plan;
         plan.nodes[1].status = PlanStatus::Blocked;
         plan.nodes[1].blocker = Some(HOSTILE.to_owned());
-        let html = plan_fragment(&plan, &Nesting::default());
+        let html = plan_fragment(&Base::root(), &plan, &Nesting::default());
         assert!(html.contains("blocker-banner") && html.contains(r#"data-blocker="p/t""#));
         assert!(html.contains("not read yet") && html.contains("about t"));
         assert!(!html.contains("<script>alert") && !html.contains("<img"));
-        let page = plan_page(&plan, &Nesting::default());
+        let page = plan_page(&Base::root(), &plan, &Nesting::default());
         assert!(page.contains(r#"@post('/plans/p/messages')"#) && page.contains("chatText"));
         let (root_end, form) =
             (page.find("</div><form id=\"chat-form\"").expect("form after the root"), page.find("chat-form"));
