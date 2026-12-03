@@ -66,6 +66,8 @@ pub struct Cli {
         value_name = "FILE",
         num_args = 0..=1,
         default_missing_value = "",
+        // The path parser refuses the empty value that stands for the user's own registry.
+        value_parser = clap::builder::TypedValueParser::map(clap::builder::OsStringValueParser::new(), PathBuf::from),
         conflicts_with_all = ["base", "repo", "project", "store", "branch", "layers"],
     )]
     pub registry: Option<PathBuf>,

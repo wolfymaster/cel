@@ -140,7 +140,6 @@ fn test_serve_over_a_chosen_store_shows_it_in_the_header() {
 }
 
 #[test]
-#[ignore = "needs cel-server's --registry flag, which lands with the multi-project server"]
 fn test_serve_all_serves_the_registry_and_exits_zero_on_sigterm() {
     let repo = served_repo();
     let home = tempfile::tempdir().unwrap();
