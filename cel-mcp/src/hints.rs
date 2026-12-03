@@ -1,11 +1,15 @@
-use cel_app::PlanTreeChild;
-use cel_core::{Plan, PlanNodeKind, PlanStatus};
+use cel_app::{PlanTreeChild, ReleaseView};
+use cel_core::{Plan, PlanNodeKind, PlanStatus, ReleaseStatus};
 
 /// Next-step nudges for a plan reply: pure, so every rule is a table row in the tests.
 /// `active_layer` is the session's active layer, if any; `children` are the plans linked to the
-/// plan's nodes.
-pub fn plan_hints(plan: &Plan, active_layer: Option<&str>, children: &[PlanTreeChild]) -> Vec<String> {
+/// plan's nodes; `top_level` is false for a plan nested under a step of another plan, which ships
+/// with its parent's release.
+pub fn plan_hints(plan: &Plan, active_layer: Option<&str>, children: &[PlanTreeChild], top_level: bool) -> Vec<String> {
     let mut hints = Vec::new();
+    if top_level && plan.release.is_none() {
+        hints.push("plan has no release: create_release, then update_plan set_release".to_owned());
+    }
     for child in children {
         let started = plan.node(&child.node_id).is_some_and(|node| node.status == PlanStatus::InProgress);
         if !started {
@@ -68,9 +72,33 @@ pub fn plan_hints(plan: &Plan, active_layer: Option<&str>, children: &[PlanTreeC
     hints
 }
 
+/// Next-step nudges for a release reply. Shipping is a person's sign-off, so a ready release
+/// only asks the agent to say so.
+pub fn release_hints(view: &ReleaseView) -> Vec<String> {
+    let mut hints = Vec::new();
+    match view.status {
+        ReleaseStatus::Shipped => return hints,
+        ReleaseStatus::Ready => {
+            hints.push("release is ready: tell the person, who signs it off (you cannot ship it)".to_owned());
+        }
+        ReleaseStatus::Planned | ReleaseStatus::InProgress => {}
+    }
+    if view.plans.is_empty() {
+        hints.push("release has no plans: create_plan with release set to this release".to_owned());
+    }
+    for plan in view.plans.iter().filter(|p| !p.blocked.is_empty()) {
+        hints.push(format!(
+            "plan {name} is blocked on the person, so the release cannot be ready: see its get_plan hints",
+            name = plan.name
+        ));
+    }
+    hints
+}
+
 #[cfg(test)]
 mod tests {
-    use cel_core::{LayerLink, PlanNodeId, PlanOp};
+    use cel_app::PlanSummary;
+    use cel_core::{LayerLink, PlanNodeId, PlanOp, Release};
 
     use super::*;
 
@@ -78,9 +106,14 @@ mod tests {
         PlanNodeId::new(raw).expect("id")
     }
 
-    /// start -> a -> b -> complete, with the given ops applied on top.
+    fn released(plan: Plan) -> Plan {
+        plan.apply(&[PlanOp::SetRelease { release: Some("r".into()) }]).expect("release")
+    }
+
+    /// start -> a -> b -> complete, in release `r`, with the given ops applied on top.
     fn chain(ops: Vec<PlanOp>) -> Plan {
         let mut all = vec![
+            PlanOp::SetRelease { release: Some("r".into()) },
             PlanOp::AddNode { id: id("a"), title: "A".into(), notes: String::new() },
             PlanOp::AddNode { id: id("b"), title: "B".into(), notes: String::new() },
             PlanOp::AddEdge { from: id("start"), to: id("a") },
@@ -102,9 +135,18 @@ mod tests {
         let cases: Vec<(&str, Plan, Option<&str>, Vec<&str>)> = vec![
             (
                 "empty plan",
-                Plan::new("p", "P").expect("plan"),
+                released(Plan::new("p", "P").expect("plan")),
                 None,
                 vec!["every predecessor of complete is done: plan_done complete"],
+            ),
+            (
+                "no release",
+                Plan::new("p", "P").expect("plan"),
+                None,
+                vec![
+                    "plan has no release: create_release, then update_plan set_release",
+                    "every predecessor of complete is done: plan_done complete",
+                ],
             ),
             (
                 "ready task, none started",
@@ -164,7 +206,60 @@ mod tests {
             ),
         ];
         for (name, plan, layer, want) in cases {
-            assert_eq!(plan_hints(&plan, layer, &[]), want, "{name}");
+            assert_eq!(plan_hints(&plan, layer, &[], true), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn test_a_nested_plan_needs_no_release_of_its_own() {
+        let plan = Plan::new("p", "P").expect("plan");
+        assert_eq!(plan_hints(&plan, None, &[], false), ["every predecessor of complete is done: plan_done complete"]);
+    }
+
+    fn view(status: ReleaseStatus, plans: Vec<PlanSummary>) -> ReleaseView {
+        ReleaseView { release: Release::new("r", "R").expect("release"), status, plans, done: 0, total: 0 }
+    }
+
+    fn summary(name: &str, blocked: bool) -> PlanSummary {
+        PlanSummary {
+            name: name.into(),
+            title: name.into(),
+            done: 0,
+            total: 1,
+            parent: None,
+            complete: false,
+            blocked: if blocked {
+                vec![cel_app::BlockedNode { node: id("a"), title: "A".into(), question: "q".into() }]
+            } else {
+                Vec::new()
+            },
+            unread: 0,
+            release: Some("r".into()),
+        }
+    }
+
+    #[test]
+    fn test_release_hints_table() {
+        let cases = vec![
+            (
+                "empty",
+                view(ReleaseStatus::Planned, vec![]),
+                vec!["release has no plans: create_plan with release set to this release"],
+            ),
+            (
+                "ready",
+                view(ReleaseStatus::Ready, vec![summary("a", false)]),
+                vec!["release is ready: tell the person, who signs it off (you cannot ship it)"],
+            ),
+            (
+                "blocked",
+                view(ReleaseStatus::InProgress, vec![summary("a", true), summary("b", false)]),
+                vec!["plan a is blocked on the person, so the release cannot be ready: see its get_plan hints"],
+            ),
+            ("shipped", view(ReleaseStatus::Shipped, vec![]), vec![]),
+        ];
+        for (name, view, want) in cases {
+            assert_eq!(release_hints(&view), want, "{name}");
         }
     }
 
@@ -186,15 +281,15 @@ mod tests {
             assert_eq!(hints, [extra, "node a has no layer: create_layer then update_plan link_layer"]);
         };
         layered(
-            plan_hints(&started(), None, &[child(false, 1)]),
+            plan_hints(&started(), None, &[child(false, 1)], true),
             "node a has a child plan, kid (1/3 done): work it with get_plan kid",
         );
         layered(
-            plan_hints(&started(), None, &[child(true, 3)]),
+            plan_hints(&started(), None, &[child(true, 3)], true),
             "child plan kid is complete: plan_done a is now allowed",
         );
         assert_eq!(
-            plan_hints(&chain(vec![]), None, &[child(false, 0)]),
+            plan_hints(&chain(vec![]), None, &[child(false, 0)], true),
             ["no task started: plan_start one of the ready nodes: a"],
             "a child plan says nothing until its node is started"
         );

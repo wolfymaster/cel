@@ -131,6 +131,15 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 | `plan_has_parent` | a plan link names a plan that is already the child of another node |
 | `child_plan_incomplete` | a node was marked `done` while its child plan is not complete |
 | `plan_in_use` | `delete_plan` of a plan that is the child of a node; unlink it there first |
+| `unknown_release` | no release has that name |
+| `release_exists` | `create_release` with a name already in use |
+| `invalid_release` | a release name or text is invalid, or an edit was refused (a need that names itself, repeats or loops, a size limit, any edit of a shipped release) |
+| `release_shipped` | a plan tried to join or leave a release that has shipped |
+| `release_not_ready` | shipping a release whose plans are not all complete, or that has a blocked node |
+| `release_in_use` | deleting a release that still holds plans |
+| `need_not_in_release` | `add_need` names a plan that is not one of the release's plans |
+| `plan_not_top_level` | `set_release` on a plan nested under a step of another plan: it ships with its parent's release |
+| `plan_in_release` | `link_plan` of a plan that belongs to a release: take it out of the release first |
 | `invalid_plan` | a plan name, text or id is invalid, or an edit was refused (a status guard such as starting a node whose predecessor is not done, a cycle, a task not on a path from `start` to `complete`, a size limit) |
 | `stale_version` | another write to the layer won a race; retry |
 | `model_conflict` | the model store refused the write (it moved, is locked or has unresolved conflicts) |
@@ -300,6 +309,36 @@ now allowed.
   (`child_plan_incomplete`, naming the child). A child plan cannot be deleted while it is linked
   (`plan_in_use`, naming the parent); unlink it first. Deleting a parent leaves its children as
   top-level plans.
+
+### Releases
+
+A release (or feature) is the unit of shipping: it groups related plans, and every plan of a
+release must be complete before it ships. Several releases can be open at once; they are usually
+unrelated. Start with `create_release`, then `create_plan` with `release` for each workstream. A
+top-level plan belongs to one release (`set_release` in `update_plan` moves it, `null` takes it
+out); a plan nested under a step of another plan ships with its parent's release.
+
+A release's `status` is derived from its plans, never set: `planned` (nothing started),
+`in_progress`, `ready` (at least one plan, every plan complete, nothing blocked) and `shipped`.
+Shipping is a person's sign-off, in the browser or with `cel releases ship`; there is no tool for
+it, and an agent whose release is `ready` says so and waits. Releases are always listed.
+
+| Tool | Arguments | Returns |
+| --- | --- | --- |
+| `list_releases` | none | `{releases: [{name, title, status, done, total, plans, shipped_at}]}`, ordered by name; `plans` counts nested plans too |
+| `create_release` | `name`, `title`, `description?` | `{release, status, progress, plans, hints}` |
+| `get_release` | `name` | the same: `release` is `{name, title, description, layer?, needs, shipped_at?}`, `plans` lists its plans as `list_plans` does (nested ones carry `parent`) |
+| `update_release` | `name`, `ops` | the updated release; the batch is atomic |
+
+- `update_release` ops are `set_title` (`title`), `set_description` (`description`), `set_layer`
+  (`layer`: the layer that models the whole release, or `null`), `add_need` and `remove_need`
+  (`plan`, `needs`: `plan` finishes after `needs`; both must be top-level plans of the release,
+  and needs must not loop).
+- `list_plans` and `create_plan` carry the plan's `release`. `create_plan` takes `release` or
+  `parent`, not both.
+- A shipped release refuses every edit, and no plan joins or leaves it.
+- Release replies carry `hints`: an empty release says to create plans in it, a blocked plan is
+  named, and a `ready` release asks the agent to tell the person.
 
 ## Working with plans and layers
 

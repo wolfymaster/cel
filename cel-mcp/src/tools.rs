@@ -6,9 +6,10 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cel_app::{
-    Anchor, AnnotationStatus, App, Error as AppError, GitRepo, ImpactRequest, NewAnnotation, PlanParent, impact,
+    Anchor, AnnotationStatus, App, Error as AppError, GitRepo, ImpactRequest, NewAnnotation, PlanParent, ReleaseView,
+    impact,
 };
-use cel_core::{Author, Clock, Entropy, Id, LifecycleEvent, Plan, PlanNodeId, PlanOp, PlanStatus, RuleName};
+use cel_core::{Author, Clock, Entropy, Id, LifecycleEvent, Plan, PlanNodeId, PlanOp, PlanStatus, ReleaseOp, RuleName};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
 use schemars::JsonSchema;
@@ -17,10 +18,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::error::ToolError;
-use crate::hints::plan_hints;
+use crate::hints::{plan_hints, release_hints};
 use crate::render::{
     annotation_json, describe_json, diagram_json, diff_json, hits_json, impact_json, layer_json, narration_json,
-    plan_summary_json, plan_view_json, rule_report_json,
+    plan_summary_json, plan_view_json, release_summary_json, release_view_json, rule_report_json,
 };
 use crate::wire::{AnchorWire, AnnotateArgs, ListAnnotationsArgs, ResolveAnnotationArgs, SetLayerDescriptionArgs};
 
@@ -49,6 +50,10 @@ pub const TOOL_PLAN_START: &str = "plan_start";
 pub const TOOL_PLAN_DONE: &str = "plan_done";
 pub const TOOL_DELETE_PLAN: &str = "delete_plan";
 pub const TOOL_PLAN_CHAT: &str = "plan_chat";
+pub const TOOL_LIST_RELEASES: &str = "list_releases";
+pub const TOOL_CREATE_RELEASE: &str = "create_release";
+pub const TOOL_GET_RELEASE: &str = "get_release";
+pub const TOOL_UPDATE_RELEASE: &str = "update_release";
 /// The longest a `plan_chat` call waits for the person, so a tool call never outlives a client timeout.
 const MAX_CHAT_WAIT_SECONDS: u32 = 55;
 /// How often a waiting `plan_chat` looks for a new message.
@@ -167,6 +172,37 @@ struct CreatePlanArgs {
     /// Make this plan the child of a task node of another plan, in one step: when the link is
     /// refused, no plan is created. Use it when a task has several steps of its own.
     parent: Option<PlanParentArgs>,
+    /// The release this plan ships with. A top-level plan belongs to one release (create it with
+    /// create_release first); a child plan ships with its parent's, so give `release` or `parent`,
+    /// not both.
+    release: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateReleaseArgs {
+    /// Release name: the key every other release tool takes.
+    name: String,
+    /// One-line title: the feature or release being built.
+    title: String,
+    /// What the release delivers; omit for none.
+    description: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReleaseNameArgs {
+    /// Release name.
+    name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdateReleaseArgs {
+    /// Release name.
+    name: String,
+    /// Edits applied atomically in order, e.g. `{"op": "add_need", "plan": "ui", "needs": "api"}`.
+    ops: Vec<ReleaseOp>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -285,13 +321,17 @@ impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
     fn plan_reply(&self, plan: &Plan) -> Result<Value, Failure> {
         let tree = self.app.plan_tree(&plan.name)?;
         let parent = self.app.plan_parent(&plan.name)?;
-        let hints = plan_hints(plan, self.active_name().as_deref(), &tree.children);
+        let hints = plan_hints(plan, self.active_name().as_deref(), &tree.children, parent.is_none());
         Ok(plan_view_json(plan, &tree.children, parent.as_ref(), &hints))
     }
 
     fn set_active(&self, name: &str) {
         *self.active.lock().unwrap_or_else(PoisonError::into_inner) = Some(name.to_owned());
     }
+}
+
+fn release_reply(view: &ReleaseView) -> Value {
+    release_view_json(view, &release_hints(view))
 }
 
 type Handler<C, E> = fn(&Ctx<'_, C, E>, JsonObject) -> Result<Reply, Failure>;
@@ -443,7 +483,7 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
         },
         ToolSpec {
             name: TOOL_CREATE_PLAN,
-            description: "Create a plan: an ephemeral workflow graph for tracking your work. It starts with only the `start` and `complete` nodes. When a task has several steps of its own, create a child plan for them with `parent: {plan, node}`: it is created and linked in one step, or not at all. Returns `{plan, ready, progress, children, parent}`.",
+            description: "Create a plan: an ephemeral workflow graph for tracking your work. Give `release` (the release it ships with, made with create_release) unless it is a child plan. It starts with only the `start` and `complete` nodes. When a task has several steps of its own, create a child plan for them with `parent: {plan, node}`: it is created and linked in one step, or not at all. Returns `{plan, ready, progress, children, parent}`.",
             schema: schema::<CreatePlanArgs>,
             handler: create_plan,
             shows: Shows::Always,
@@ -457,7 +497,7 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
         },
         ToolSpec {
             name: TOOL_UPDATE_PLAN,
-            description: "Apply a batch of plan ops atomically, all or nothing; returns `{plan, ready, progress, children, parent}`. Ops: add_node, update_node, remove_node, add_edge, remove_edge, set_status, add_ref, link_layer, link_plan (`{id, plan}`: a task's child plan, or null to unlink), set_description. A node whose child plan is not complete cannot be marked done. Adding a task needs `add_node` plus the `add_edge` ops that connect it into a path from `start` to `complete`, in the same batch.",
+            description: "Apply a batch of plan ops atomically, all or nothing; returns `{plan, ready, progress, children, parent}`. Ops: add_node, update_node, remove_node, add_edge, remove_edge, set_status, add_ref, link_layer, set_release (`{release}`: move a top-level plan into a release, or null to take it out), link_plan (`{id, plan}`: a task's child plan, or null to unlink), set_description. A node whose child plan is not complete cannot be marked done. Adding a task needs `add_node` plus the `add_edge` ops that connect it into a path from `start` to `complete`, in the same batch.",
             schema: schema::<UpdatePlanArgs>,
             handler: update_plan,
             shows: Shows::Always,
@@ -481,6 +521,34 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             description: "The chat of a plan between you and the person watching it in the browser, who cannot reach your terminal. Returns `{messages}`: what the person has written since you last called this (`{id, node, text, at}`), which it then counts as read. Pass `say` to write to them first (an answer, a question, a status note) and `node` to tie it to a plan node. When a node is blocked on a question (op `block` in update_plan), call this with `wait_seconds` (at most 55) in a loop until the person answers, then move the node on with set_status.",
             schema: schema::<PlanChatArgs>,
             handler: plan_chat,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_LIST_RELEASES,
+            description: "List every release (a feature or release being shipped, which groups related plans): `{releases: [{name, title, status, done, total, plans, shipped_at}]}`. `status` is planned, in_progress, ready or shipped, derived from its plans.",
+            schema: schema::<NoArgs>,
+            handler: list_releases,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_CREATE_RELEASE,
+            description: "Start a release (or feature): the unit of shipping. Create it before its plans, then create_plan with `release` set. Several releases may be open at once; the plans of one release are related and must all be complete before it ships. Returns `{release, status, progress, plans, hints}`.",
+            schema: schema::<CreateReleaseArgs>,
+            handler: create_release,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_GET_RELEASE,
+            description: "Read a release: `{release, status, progress: {done, total}, plans, hints}`. `release.needs` orders its plans (`{plan, needs}`: `plan` finishes after `needs`). `plans` lists its plans, nested ones included, as list_plans shows them. A release is `ready` once every plan is complete and nothing is blocked; a person then signs it off, which you cannot do.",
+            schema: schema::<ReleaseNameArgs>,
+            handler: get_release,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_UPDATE_RELEASE,
+            description: "Apply a batch of release ops atomically, all or nothing; returns what get_release returns. Ops: set_title, set_description, set_layer (`{layer}`: the layer that models the whole release, or null), add_need and remove_need (`{plan, needs}`: both must be plans of the release; no loops). A shipped release refuses every edit.",
+            schema: schema::<UpdateReleaseArgs>,
+            handler: update_release,
             shows: Shows::Always,
         },
         ToolSpec {
@@ -756,13 +824,21 @@ fn list_plans<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObjec
 }
 
 fn create_plan<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
-    let CreatePlanArgs { name, title, description, parent } = parse_args(args)?;
+    let CreatePlanArgs { name, title, description, parent, release } = parse_args(args)?;
     let description = description.unwrap_or_default();
-    let plan = match parent {
-        Some(PlanParentArgs { plan, node }) => {
+    let plan = match (parent, release) {
+        (Some(_), Some(_)) => {
+            return Err(ToolError::new(
+                "invalid_value",
+                "give release or parent, not both: a child plan ships with its parent's release",
+            )
+            .into());
+        }
+        (Some(PlanParentArgs { plan, node }), None) => {
             ctx.app.create_child_plan(&PlanParent { plan, node }, &name, &title, &description)?
         }
-        None => ctx.app.create_plan(&name, &title, &description)?,
+        (None, Some(release)) => ctx.app.create_release_plan(&release, &name, &title, &description)?,
+        (None, None) => ctx.app.create_plan(&name, &title, &description)?,
     };
     Ok(Reply::Json(ctx.plan_reply(&plan)?))
 }
@@ -810,6 +886,27 @@ fn plan_chat<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject
     Ok(Reply::Json(json!({ "messages": taken })))
 }
 
+fn list_releases<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    parse_args::<NoArgs>(args)?;
+    Ok(Reply::Json(release_summary_json(&ctx.app.list_releases()?)))
+}
+
+fn create_release<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let CreateReleaseArgs { name, title, description } = parse_args(args)?;
+    let view = ctx.app.create_release(&name, &title, &description.unwrap_or_default())?;
+    Ok(Reply::Json(release_reply(&view)))
+}
+
+fn get_release<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let ReleaseNameArgs { name } = parse_args(args)?;
+    Ok(Reply::Json(release_reply(&ctx.app.get_release(&name)?)))
+}
+
+fn update_release<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let UpdateReleaseArgs { name, ops } = parse_args(args)?;
+    Ok(Reply::Json(release_reply(&ctx.app.update_release(&name, &ops)?)))
+}
+
 fn delete_plan<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     let PlanNameArgs { name } = parse_args(args)?;
     ctx.app.delete_plan(&name)?;
@@ -855,6 +952,10 @@ mod tests {
             TOOL_PLAN_DONE,
             TOOL_DELETE_PLAN,
             TOOL_PLAN_CHAT,
+            TOOL_LIST_RELEASES,
+            TOOL_CREATE_RELEASE,
+            TOOL_GET_RELEASE,
+            TOOL_UPDATE_RELEASE,
         ] {
             assert!(fixed.contains(&plan_tool), "{plan_tool} is not a fixed tool");
         }
