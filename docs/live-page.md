@@ -1,7 +1,8 @@
 # The server and the live page
 
 `cel-server` (and `cel serve`, which runs the same server for the CLI's project) serves the model
-as a live diagram at `/`, its SSE stream at `/stream` and MCP at `/mcp` ([mcp.md](mcp.md)). The page
+as a live diagram at `/`, its SSE stream at `/stream` and MCP at `/mcp` ([mcp.md](mcp.md)); a server
+hosting several projects serves each under `/p/<name>/` ([below](#several-projects-on-one-server)). The page
 is server-rendered SVG driven by Datastar: the server lays the diagram out, and every change reaches
 open pages as an SSE patch, without a reload.
 
@@ -17,11 +18,54 @@ cel-server --project /path/to/repo [--store SPEC] [--branch NAME] ...
 
 # fixed sources: a directory holding .cel/, or <repo-dir>@<rev>
 cel-server --base /path/to/repo@master --layer feat/x=/path/to/repo@feat/x
+
+# every project in the registry `cel init` writes, one server for all of them
+cel-server --registry [FILE] [--poll-interval SECS] ...
 ```
 
 Common flags: `--bind ADDR` (default `127.0.0.1:7878`), `--allow-host HOST` (extra `Host` values
 the MCP endpoint accepts), `--shutdown-timeout SECS` (default 10). SIGINT and SIGTERM stop it
 gracefully. The log level comes from `RUST_LOG`.
+
+## Several projects on one server
+
+`--registry` serves every project listed in a registry file (default: `projects.toml` in the user's
+cel config directory, `~/.config/cel/` unless `XDG_CONFIG_HOME` says otherwise). The registry names
+each project and the repository it lives in:
+
+```toml
+[[project]]
+name = "api"
+path = "/home/me/code/api"
+```
+
+Each project is loaded the way `--project PATH` loads it: its model is kept where its own
+`cel.toml`, else the user's `stores.toml`, else its `.cel/` says. The polling options
+(`--poll-interval`, `--fetch-interval`, `--include-*`, `--layer-store`, `--default-branch`) apply to
+every project. The registry is read again every couple of seconds: a project added to it starts, a
+project removed from it stops (its open streams and MCP sessions end), and a project whose path
+changed is restarted. A project that cannot start does not stop the others: it is listed with the
+reason on the Projects page, answers `503 project_unavailable`, and is tried again when the registry
+changes or, failing that, every thirty seconds. A registry that cannot be read at startup is an
+error; one that breaks while running leaves the projects as they are and says so on the Projects
+page.
+
+Where things are:
+
+- `/p/<name>/` is a project's whole UI (`/p/<name>/plans`, `/p/<name>/releases`, `/p/<name>/stream`,
+  ...), and `/p/<name>/mcp` is its MCP endpoint. Every link and stream a project's pages use stays
+  under that prefix.
+- `/projects` is the Projects page: a card per project with its repository, plan count and
+  unshipped releases and their status, and above them **Waiting on you**, every blocked step in
+  every project with its question, linking to that plan's chat. Its notification button and tab
+  title work as on the plans page. It redraws live as projects start and stop and as plans and
+  releases change. Inside a project the header has a **Projects** link and the project's name.
+- A server that hosts exactly one project (a registry with one entry, or `--repo`, `--project` or
+  `--base`) also answers at the root, with the same pages and no prefix (`/`, `/plans`, `/mcp`), so
+  URLs configured before projects existed keep working. With zero or several projects `/` is the
+  Projects page, the other root pages are `404`, and `/mcp` answers `409 ambiguous_project` listing
+  each project's MCP endpoint.
+- `/datastar.js`, `/healthz` and `/ready` belong to the server, not to a project.
 
 ## Repo mode
 
