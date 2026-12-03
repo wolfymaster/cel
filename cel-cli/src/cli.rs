@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::diff::DiffFormat;
-use crate::narrate::{DEFAULT_SERVER_URL, TextSource, parse_server_url};
+use crate::narrate::{TextSource, parse_server_url};
 use crate::rules::RuleSelection;
 use cel_app::{AnnotationKind, AnnotationSeverity, AnnotationStatus};
 use cel_mcp::AnchorWire;
@@ -40,8 +40,27 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Create .cel/cel.json and .cel/guide.md from the repository's facts.
-    Init,
+    /// Create .cel/cel.json and .cel/guide.md from the repository's facts, and register the
+    /// project with the cel server.
+    ///
+    /// The project is registered in the user's project registry (projects.toml in the config
+    /// directory) under a name inferred from the manifest or the directory, so one server and one
+    /// UI can host many projects: its pages live at /p/<name>/ and its MCP endpoint at
+    /// /p/<name>/mcp. Running init again in an initialised repository registers it without
+    /// touching the model, which is how an older project joins. A name that is already taken is
+    /// asked about on a terminal; without one, pass --name or --no-register.
+    ///
+    /// Exit status: 0 when done; 1 when the model exists already, or the project name is taken and
+    /// there is nobody to ask; 2 when it could not run.
+    Init(InitArgs),
+    /// List, add, remove and show the projects registered with the cel server.
+    ///
+    /// Exit status: 0 when done; 1 when the command was refused (a name or path already in use, an
+    /// unknown project); 2 when it could not run.
+    Projects {
+        #[command(subcommand)]
+        command: ProjectsCommand,
+    },
     /// Print deterministic facts about the repository as JSON.
     Scan,
     /// Split the repository into curation units and store the plan in the git directory.
@@ -254,6 +273,46 @@ pub enum PlansCommand {
     Unlink(PlansUnlinkArgs),
     /// Move a top-level plan into a release, or out of any with `none`.
     Move(PlansMoveArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// The project's name in the cel server's URLs, instead of the inferred one. A name that is
+    /// taken by another project is an error, not a question.
+    #[arg(long, value_name = "NAME", conflicts_with = "no_register")]
+    pub name: Option<String>,
+    /// Do not register the project with the cel server.
+    #[arg(long)]
+    pub no_register: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectsCommand {
+    /// List the registered projects.
+    List(PlansFormatArgs),
+    /// Register a repository without initialising it (default: the current one).
+    Add(ProjectsAddArgs),
+    /// Take a project out of the registry; its files are left alone.
+    Remove(PlanNameArgs),
+    /// Show a project's name, path and URLs (default: the project of the current directory).
+    Show(ProjectsShowArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectsAddArgs {
+    /// A directory inside the repository; defaults to the current one.
+    pub path: Option<PathBuf>,
+    /// The name to register it under, instead of the inferred one.
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectsShowArgs {
+    /// Project name; defaults to the project of the current directory.
+    pub name: Option<String>,
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: CheckFormat,
 }
 
 #[derive(Debug, Subcommand)]
@@ -736,6 +795,10 @@ pub struct ImportArgs {
 /// The repo-mode options of the server, passed through to its own parser.
 #[derive(Debug, Args)]
 pub struct ServeArgs {
+    /// Serve every project in the registry (see `cel projects list`) instead of this repository.
+    /// Projects added later by `cel init` join while the server runs.
+    #[arg(long, conflicts_with_all = ["include_remote", "include_working_tree", "include_worktrees", "default_branch", "fetch_interval", "layer_store"])]
+    pub all: bool,
     /// Address to listen on; default 127.0.0.1:7878.
     #[arg(long, value_name = "ADDR")]
     pub bind: Option<String>,
@@ -768,9 +831,11 @@ pub struct ServeArgs {
 
 #[derive(Debug, Args)]
 pub struct ServerArgs {
-    /// MCP endpoint of the cel server to talk to (http or https).
-    #[arg(long, value_name = "URL", default_value = DEFAULT_SERVER_URL, value_parser = parse_server_url)]
-    pub server: String,
+    /// MCP endpoint of the cel server to talk to (http or https). Defaults to the MCP endpoint of
+    /// this repository's project when it is registered (/p/<name>/mcp), else to the single-project
+    /// endpoint at 127.0.0.1:7878.
+    #[arg(long, value_name = "URL", value_parser = parse_server_url)]
+    pub server: Option<String>,
 }
 
 #[derive(Debug, Args)]
