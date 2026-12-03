@@ -8,9 +8,10 @@
 //! update morphs. The graph pans and zooms with the diagram page's script; a morph keeps the view
 //! because that script puts its transform back.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use cel_app::PlanSummary;
+use cel_app::{PlanParent, PlanSummary};
 use cel_core::{LayerLink, Plan, PlanNode, PlanNodeKind, PlanRef, PlanStatus};
 
 use crate::page::{LAYER_PARAM, NODE_ROUTE, pan_zoom_script};
@@ -29,6 +30,8 @@ const ZOOM_CONTROLS_ID: &str = "zoom-controls";
 const STREAM_RETRY_MAX_COUNT: u32 = 1000;
 const TITLE_CLIP_CHARS: usize = 26;
 const CHIP_CLIP_CHARS: usize = 30;
+/// Matches `cel_app::MAX_PLAN_TREE_DEPTH`, so the list shows as many levels as the tree command.
+const INDEX_MAX_DEPTH: usize = 8;
 
 const STYLE: &str = r#"
   :root { color-scheme: light dark; --bg: #ffffff; --fg: #1f2328; --muted: #656d76; --line: #d0d7de; --panel: #f6f8fa; --accent: #0969da; --ok: #1a7f37; --bad: #cf222e; }
@@ -51,6 +54,9 @@ const STYLE: &str = r#"
   .plan-cards a:hover, .plan-cards a:focus-visible { border-color: var(--accent); }
   .plan-cards strong { display: block; overflow-wrap: anywhere; }
   .plan-cards .bar { margin: 8px 0 4px; }
+  .plan-cards ul { list-style: none; margin: 8px 0 0 16px; padding: 0 0 0 12px; border-left: 2px solid var(--line); display: grid; gap: 8px; }
+  .plan-cards .nested-in { display: block; }
+  .crumb { margin: 0 0 8px; }
   #zoom-controls { display: none; }
   #plan-body { display: flex; gap: 16px; align-items: flex-start; }
   #plan-canvas { position: relative; flex: 1 1 auto; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
@@ -187,26 +193,72 @@ pub(crate) fn plans_index_page(plans: &[PlanSummary]) -> String {
         r#"<h1>Plans</h1><p class="empty">No plans yet. An agent creates one to lay out the steps of an effort.</p>"#
             .to_owned()
     } else {
-        let cards: String = plans
-            .iter()
-            .map(|p| {
-                format!(
-                    r#"<li><a href="{PLANS_ROUTE}/{name}"><strong>{title}</strong><span class="muted">{name}</span>{bar}<span class="muted">{done} of {total} done</span></a></li>"#,
-                    name = esc(&percent_encode(&p.name)),
-                    title = esc(&p.title),
-                    bar = progress_bar(p.done, p.total),
-                    done = p.done,
-                    total = p.total,
-                )
-            })
-            .collect();
-        format!(r#"<h1>Plans</h1><ul class="plan-cards">{cards}</ul>"#)
+        let roots: Vec<&PlanSummary> = plans.iter().filter(|p| p.parent.is_none()).collect();
+        format!(r#"<h1>Plans</h1><ul class="plan-cards">{}</ul>"#, cards(&roots, plans, 0))
     };
     shell("cel plans", "", &content, "", true)
 }
 
+/// One card per plan, each followed by the plans nested under its nodes.
+fn cards(level: &[&PlanSummary], all: &[PlanSummary], depth: usize) -> String {
+    level
+        .iter()
+        .map(|p| {
+            let nested_in = p.parent.as_ref().map_or_else(String::new, |parent| {
+                format!(
+                    r#"<span class="muted nested-in">inside {} &rsaquo; {}</span>"#,
+                    esc(&parent.plan),
+                    esc(parent.node.as_str())
+                )
+            });
+            let children: Vec<&PlanSummary> =
+                all.iter().filter(|c| c.parent.as_ref().is_some_and(|parent| parent.plan == p.name)).collect();
+            let nested = if children.is_empty() || depth >= INDEX_MAX_DEPTH {
+                String::new()
+            } else {
+                format!("<ul>{}</ul>", cards(&children, all, depth + 1))
+            };
+            format!(
+                r#"<li><a href="{PLANS_ROUTE}/{name}"><strong>{title}</strong><span class="muted">{name_text}</span>{nested_in}{bar}<span class="muted">{done} of {total} done</span></a>{nested}</li>"#,
+                name = esc(&percent_encode(&p.name)),
+                name_text = esc(&p.name),
+                title = esc(&p.title),
+                bar = progress_bar(p.done, p.total),
+                done = p.done,
+                total = p.total,
+            )
+        })
+        .collect()
+}
+
+/// Where a plan sits among the others: the node it hangs from, and the plans hanging from its nodes.
+#[derive(Default)]
+pub(crate) struct Nesting {
+    parent: Option<PlanParent>,
+    /// Keyed by the id of the node the child plan hangs from.
+    children: BTreeMap<String, PlanSummary>,
+}
+
+impl Nesting {
+    pub(crate) fn of(plan: &str, summaries: Vec<PlanSummary>) -> Self {
+        let mut nesting = Self::default();
+        for summary in summaries {
+            if summary.name == plan {
+                nesting.parent.clone_from(&summary.parent);
+            } else if let Some(parent) = summary.parent.clone().filter(|parent| parent.plan == plan) {
+                nesting.children.insert(parent.node.as_str().to_owned(), summary);
+            }
+        }
+        nesting
+    }
+}
+
+fn plan_href(name: &str) -> String {
+    format!("{PLANS_ROUTE}/{}", percent_encode(name))
+}
+
 /// The page of one plan, which opens a stream that keeps `#plan-root` current.
-pub(crate) fn plan_page(plan: &Plan) -> String {
+pub(crate) fn plan_page(plan: &Plan, nesting: &Nesting) -> String {
     let attrs = format!(
         r#" data-signals="{signals}" data-init="{init}""#,
         signals = esc(&format!("{{\"{SELECTED_SIGNAL}\": \"\"}}")),
@@ -216,7 +268,7 @@ pub(crate) fn plan_page(plan: &Plan) -> String {
         )),
     );
     let script = pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID));
-    shell(&format!("{} - cel plan", plan.title), &attrs, &plan_fragment(plan), &script, false)
+    shell(&format!("{} - cel plan", plan.title), &attrs, &plan_fragment(plan, nesting), &script, false)
 }
 
 /// What a stream sends when the plan it follows is gone.
@@ -226,21 +278,33 @@ pub(crate) fn deleted_fragment() -> String {
     )
 }
 
-pub(crate) fn plan_fragment(plan: &Plan) -> String {
+pub(crate) fn plan_fragment(plan: &Plan, nesting: &Nesting) -> String {
     let (done, total) = plan.progress();
     let placed = layout(plan);
     format!(
-        r#"<div id="{PLAN_ROOT_ID}"><h1>{title}</h1><div class="muted">{name}</div><p class="description">{description}</p><div class="progress">{bar}<span>{done} of {total} done</span></div><div id="plan-body"><div id="plan-canvas">{canvas}{zoom}</div><aside id="plan-inspector" aria-live="polite" data-class="{open_class}">{close}{panels}</aside></div></div>"#,
+        r#"<div id="{PLAN_ROOT_ID}">{crumb}<h1>{title}</h1><div class="muted">{name}</div><p class="description">{description}</p><div class="progress">{bar}<span>{done} of {total} done</span></div><div id="plan-body"><div id="plan-canvas">{canvas}{zoom}</div><aside id="plan-inspector" aria-live="polite" data-class="{open_class}">{close}{panels}</aside></div></div>"#,
+        crumb = crumb(nesting),
         title = esc(&plan.title),
         name = esc(&plan.name),
         description = esc(&plan.description),
         bar = progress_bar(done, total),
-        canvas = canvas(plan, &placed),
+        canvas = canvas(plan, &placed, nesting),
         open_class = esc(&format!("{{open: ${SELECTED_SIGNAL} !== ''}}")),
         zoom = zoom_controls(),
         close = close_button(),
-        panels = inspector(plan),
+        panels = inspector(plan, nesting),
     )
+}
+
+fn crumb(nesting: &Nesting) -> String {
+    nesting.parent.as_ref().map_or_else(String::new, |parent| {
+        format!(
+            r#"<p class="crumb muted">Part of <a href="{}">{}</a> &rsaquo; {}</p>"#,
+            esc(&plan_href(&parent.plan)),
+            esc(&parent.plan),
+            esc(parent.node.as_str())
+        )
+    })
 }
 
 fn zoom_controls() -> String {
@@ -255,13 +319,16 @@ fn close_button() -> String {
     )
 }
 
-fn canvas(plan: &Plan, placed: &PlanLayout) -> String {
+fn canvas(plan: &Plan, placed: &PlanLayout, nesting: &Nesting) -> String {
     let ready: Vec<&str> = plan.ready().iter().map(|n| n.id.as_str()).collect();
     let edges: String = placed.edges.iter().map(edge_path).collect();
     let nodes: String = placed
         .nodes
         .iter()
-        .map(|at| node_group(&plan.nodes[at.index], at, ready.contains(&plan.nodes[at.index].id.as_str())))
+        .map(|at| {
+            let node = &plan.nodes[at.index];
+            node_group(node, at, ready.contains(&node.id.as_str()), nesting.children.get(node.id.as_str()))
+        })
         .collect();
     format!(
         r#"<svg id="{SVG_ID}" role="group" aria-label="{label}">{ARROW_DEFS}<g id="{VIEWPORT_ID}"><rect id="{EXTENT_ID}" data-view="{view}" x="0" y="0" width="{w}" height="{h}" fill="none" stroke="none" pointer-events="none"/>{edges}{nodes}</g></svg>"#,
@@ -282,14 +349,14 @@ fn edge_path(edge: &PlacedEdge) -> String {
     )
 }
 
-fn node_group(node: &PlanNode, at: &PlacedNode, ready: bool) -> String {
+fn node_group(node: &PlanNode, at: &PlacedNode, ready: bool, child: Option<&PlanSummary>) -> String {
     let id = esc(node.id.as_str());
     let signal = SELECTED_SIGNAL;
     let classes =
         format!("pn {} {}{}", kind_class(node.kind), status_class(node.status), if ready { " ready" } else { "" });
     let (x, y, w, h) = (at.x, at.y, at.width, at.height);
     let body = match node.kind {
-        PlanNodeKind::Task => task_text(node, at),
+        PlanNodeKind::Task => task_text(node, at, child),
         PlanNodeKind::Start | PlanNodeKind::Complete => format!(
             r#"<text class="pill-title" x="{}" y="{}">{}</text>"#,
             x + w / 2.0,
@@ -308,7 +375,7 @@ fn node_group(node: &PlanNode, at: &PlacedNode, ready: bool) -> String {
     )
 }
 
-fn task_text(node: &PlanNode, at: &PlacedNode) -> String {
+fn task_text(node: &PlanNode, at: &PlacedNode, child: Option<&PlanSummary>) -> String {
     let left = at.x + 14.0;
     let mut out = format!(
         r#"<text x="{left}" y="{}">{}</text><text class="s" x="{left}" y="{}">{}</text>"#,
@@ -336,20 +403,30 @@ fn task_text(node: &PlanNode, at: &PlacedNode) -> String {
             esc(&clip(&chip, CHIP_CLIP_CHARS))
         );
     }
-    out
-}
-
-fn inspector(plan: &Plan) -> String {
-    let mut out = format!(
-        r#"<p class="empty" data-show="${SELECTED_SIGNAL} === ''">Select a step to see its notes, files and link to the diagram.</p>"#
-    );
-    for node in &plan.nodes {
-        out.push_str(&panel(node));
+    if let Some(child) = child {
+        let _ = write!(
+            out,
+            r#"<text class="c" x="{}" y="{}" text-anchor="end">&#x21b3; {}/{}</text>"#,
+            at.x + at.width - 14.0,
+            at.y + 66.0,
+            child.done,
+            child.total
+        );
     }
     out
 }
 
-fn panel(node: &PlanNode) -> String {
+fn inspector(plan: &Plan, nesting: &Nesting) -> String {
+    let mut out = format!(
+        r#"<p class="empty" data-show="${SELECTED_SIGNAL} === ''">Select a step to see its notes, files and link to the diagram.</p>"#
+    );
+    for node in &plan.nodes {
+        out.push_str(&panel(node, nesting.children.get(node.id.as_str())));
+    }
+    out
+}
+
+fn panel(node: &PlanNode, child: Option<&PlanSummary>) -> String {
     let notes = if node.notes.is_empty() {
         String::new()
     } else {
@@ -368,8 +445,18 @@ fn panel(node: &PlanNode) -> String {
             esc(link.node.as_str())
         )
     });
+    let child = child.map_or_else(String::new, |child| {
+        format!(
+            r#"<h3>Child plan</h3><a href="{}">{}</a>{}<span class="muted">{} of {} done</span>"#,
+            esc(&plan_href(&child.name)),
+            esc(&child.title),
+            progress_bar(child.done, child.total),
+            child.done,
+            child.total
+        )
+    });
     format!(
-        r#"<section data-show="${SELECTED_SIGNAL} === '{id}'" style="display:none"><h2>{title}</h2><span class="badge {status}">{label}</span>{notes}{refs}{link}</section>"#,
+        r#"<section data-show="${SELECTED_SIGNAL} === '{id}'" style="display:none"><h2>{title}</h2><span class="badge {status}">{label}</span>{notes}{refs}{link}{child}</section>"#,
         id = esc(node.id.as_str()),
         title = esc(&node.title),
         status = status_class(node.status),
@@ -423,7 +510,7 @@ mod tests {
 
     #[test]
     fn test_plan_fragment_escapes_every_piece_of_plan_text() {
-        let html = plan_fragment(&hostile_plan());
+        let html = plan_fragment(&hostile_plan(), &Nesting::default());
         for raw in ["<script", "<img", r#"onerror=1>"#, r#""q""#] {
             assert!(!html.contains(raw), "{raw} leaked: {html}");
         }
@@ -432,7 +519,7 @@ mod tests {
 
     #[test]
     fn test_plan_page_escapes_the_title_and_index_escapes_summaries() {
-        assert!(!plan_page(&hostile_plan()).contains("<script>alert"));
+        assert!(!plan_page(&hostile_plan(), &Nesting::default()).contains("<script>alert"));
         let summary = PlanSummary { name: "p".to_owned(), title: HOSTILE.to_owned(), done: 1, total: 2, parent: None };
         let index = plans_index_page(&[summary]);
         assert!(!index.contains("<script>alert") && !index.contains("<img"));
@@ -448,7 +535,7 @@ mod tests {
     #[test]
     fn test_plan_page_has_a_mobile_layout_with_sheet_zoom_and_close() {
         assert!(STYLE.contains(&format!("@media {} {{", crate::page::MOBILE_QUERY)));
-        let html = plan_fragment(&hostile_plan());
+        let html = plan_fragment(&hostile_plan(), &Nesting::default());
         for part in ["id=\"zoom-controls\"", "id=\"plan-close\"", "Fit to screen"] {
             assert!(html.contains(part), "{part} missing: {html}");
         }
@@ -457,7 +544,7 @@ mod tests {
 
     #[test]
     fn test_plan_canvas_pans_and_zooms_with_the_shared_script_and_does_not_scroll() {
-        let page = plan_page(&hostile_plan());
+        let page = plan_page(&hostile_plan(), &Nesting::default());
         assert!(page.contains(&pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID))));
         for part in [r#"id="plan-svg""#, r#"id="plan-viewport""#, r#"id="plan-extent""#, "data-view=\"p\""] {
             assert!(page.contains(part), "{part} missing: {page}");
@@ -475,10 +562,52 @@ mod tests {
 
     #[test]
     fn test_plan_fragment_keeps_every_node_clickable_inside_the_viewport() {
-        let html = plan_fragment(&hostile_plan());
+        let html = plan_fragment(&hostile_plan(), &Nesting::default());
         let start = html.find(r#"id="plan-viewport""#).expect("viewport");
         let end = html.find("</svg>").expect("svg end");
         assert_eq!(html[start..end].matches("data-on:click=").count(), 3, "{html}");
+    }
+
+    fn summary(name: &str, done: usize, total: usize, parent: Option<(&str, &str)>) -> PlanSummary {
+        PlanSummary {
+            name: name.to_owned(),
+            title: name.to_owned(),
+            done,
+            total,
+            parent: parent
+                .map(|(plan, node)| PlanParent { plan: plan.to_owned(), node: PlanNodeId::new(node).expect("id") }),
+        }
+    }
+
+    #[test]
+    fn test_plans_index_nests_children_under_their_parent() {
+        let html = plans_index_page(&[
+            summary("launchpad", 0, 2, None),
+            summary("launchpad-core", 3, 18, Some(("launchpad", "phase-1-core"))),
+        ]);
+        let child_at = html.find("launchpad-core").expect("child card");
+        let parent_end = html.find("</a><ul>").expect("nested list after the parent card");
+        assert!(html.find("launchpad").expect("parent card") < parent_end && parent_end < child_at);
+        assert_eq!(html.matches(r#"href="/plans/launchpad-core""#).count(), 1);
+        assert!(html.contains("inside launchpad &rsaquo; phase-1-core"));
+    }
+
+    #[test]
+    fn test_plan_page_links_a_node_to_its_child_plan_and_back_to_the_parent() {
+        let mut plan = hostile_plan();
+        plan.nodes[1].child_plan = Some("kid".to_owned());
+        let nesting =
+            Nesting::of("p", vec![summary("p", 0, 1, Some(("up", "n"))), summary("kid", 3, 18, Some(("p", "t")))]);
+        let html = plan_fragment(&plan, &nesting);
+        assert!(html.contains("&#x21b3; 3/18"));
+        assert!(html.contains(r#"<h3>Child plan</h3><a href="/plans/kid">"#));
+        assert!(html.contains(r#"Part of <a href="/plans/up">up</a> &rsaquo; n"#));
+    }
+
+    #[test]
+    fn test_plan_page_without_nesting_has_no_child_or_parent_markup() {
+        let html = plan_fragment(&hostile_plan(), &Nesting::default());
+        assert!(!html.contains("Child plan") && !html.contains("Part of") && !html.contains("&#x21b3;"));
     }
 
     #[test]
