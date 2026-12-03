@@ -228,6 +228,11 @@ pub struct Plan {
     /// The chat about this plan, oldest first. Written through [`Plan::post`], never through ops.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<PlanMessage>,
+    /// The release this plan ships with. Only a top-level plan names one: a plan nested under a
+    /// step of another plan ships with that plan's release. The app owns the checks that need
+    /// other records (the release exists and has not shipped, the plan is top level).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
     /// Id of the last message the agent has read; 0 before it reads any.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub agent_read: u64,
@@ -293,6 +298,10 @@ pub enum PlanOp {
     },
     SetDescription {
         description: String,
+    },
+    /// Moves the plan into a release, or out of any with `null`.
+    SetRelease {
+        release: Option<String>,
     },
     /// Links a `task` to the plan holding its inner stages, or unlinks it with `null`.
     LinkPlan {
@@ -432,6 +441,7 @@ impl Plan {
                 PlanNode::fixed(COMPLETE_ID, PlanNodeKind::Complete, "Complete", PlanStatus::Proposed),
             ],
             edges: vec![PlanEdge { from: PlanNodeId::fixed(START_ID), to: PlanNodeId::fixed(COMPLETE_ID) }],
+            release: None,
             messages: Vec::new(),
             agent_read: 0,
         };
@@ -561,6 +571,12 @@ impl Plan {
             PlanOp::AddRef { id, reference } => self.node_mut(id)?.refs.push(reference.clone()),
             PlanOp::LinkLayer { id, link } => self.node_mut(id)?.layer_link = link.clone(),
             PlanOp::SetDescription { description } => self.description = description.clone(),
+            PlanOp::SetRelease { release } => {
+                if let Some(release) = release {
+                    validate_plan_name(release)?;
+                }
+                self.release.clone_from(release);
+            }
             PlanOp::LinkPlan { id, plan } => {
                 if let Some(plan) = plan {
                     validate_plan_name(plan)?;
@@ -640,6 +656,9 @@ impl Plan {
     /// storage.
     pub fn validate(&self) -> Result<(), PlanError> {
         validate_plan_name(&self.name)?;
+        if let Some(release) = &self.release {
+            validate_plan_name(release)?;
+        }
         check_text("plan title", &self.title, MAX_TITLE_CHARS, false)?;
         check_text("plan description", &self.description, MAX_TEXT_CHARS, true)?;
         if self.nodes.len() > MAX_PLAN_NODES {
