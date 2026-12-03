@@ -32,7 +32,7 @@ mod system;
 mod watcher;
 mod worktree;
 
-pub use app::{App, Applied, LayerInfo, PlanSummary, RuleReport};
+pub use app::{App, Applied, BlockedNode, LayerInfo, PlanSummary, RuleReport};
 pub use cel_extract::CancelFlag;
 pub use config::{
     AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, ObjectStoreConfig, RepoConfig,

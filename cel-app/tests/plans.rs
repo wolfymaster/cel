@@ -6,10 +6,10 @@ use std::process::Command;
 use std::sync::Arc;
 
 use cel_app::{
-    App, AppChange, AppConfig, Error, InMemoryLayerStore, MAX_PLAN_TREE_DEPTH, NeverMerged, PlanParent, PlanStore,
-    PlanSummary, RepoConfig,
+    App, AppChange, AppConfig, BlockedNode, Error, InMemoryLayerStore, MAX_PLAN_TREE_DEPTH, NeverMerged, PlanParent,
+    PlanStore, PlanSummary, RepoConfig,
 };
-use cel_core::{Id, LayerLink, PlanNodeId, PlanOp, PlanStatus};
+use cel_core::{Author, Id, LayerLink, PlanNodeId, PlanOp, PlanStatus};
 use common::*;
 
 fn nid(raw: &str) -> PlanNodeId {
@@ -52,7 +52,16 @@ fn test_plan_lifecycle_in_memory_with_events() {
     assert_eq!(h.app.get_plan("p1").expect("get"), plan);
     assert_eq!(
         h.app.list_plans().expect("list"),
-        [PlanSummary { name: "p1".into(), title: "First".into(), done: 0, total: 1, parent: None }]
+        [PlanSummary {
+            name: "p1".into(),
+            title: "First".into(),
+            done: 0,
+            total: 1,
+            parent: None,
+            complete: false,
+            blocked: Vec::new(),
+            unread: 0,
+        }]
     );
     h.app.delete_plan("p1").expect("delete");
     assert!(matches!(h.app.get_plan("p1"), Err(Error::UnknownPlan(_))));
@@ -307,4 +316,41 @@ fn test_create_child_plan_is_all_or_nothing() {
     }
     assert!(matches!(h.app.create_child_plan(&parent, "kid", "T", ""), Err(Error::PlanExists(_))));
     assert!(events.try_recv().is_err(), "refusals publish nothing");
+}
+
+#[test]
+fn test_a_blocked_node_and_unread_chat_show_in_the_summary_until_answered() {
+    let h = harness();
+    h.app.create_plan("p", "P", "").expect("create");
+    h.app.apply_plan_ops("p", &task("a")).expect("add");
+    h.app.apply_plan_ops("p", &[PlanOp::Block { id: nid("a"), question: "which database?".into() }]).expect("block");
+    h.app.post_plan_message("p", Author::User, Some(nid("a")), "postgres").expect("post");
+    let summary = h.app.list_plans().expect("list").remove(0);
+    assert_eq!(
+        summary.blocked,
+        [BlockedNode { node: nid("a"), title: "a".into(), question: "which database?".into() }]
+    );
+    assert_eq!(summary.unread, 1);
+
+    let (plan, unread) = h.app.take_plan_messages("p").expect("take");
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread[0].text, "postgres");
+    assert_eq!(unread[0].at, h.app.get_plan("p").expect("get").messages[0].at);
+    assert!(plan.unread_for_agent().is_empty());
+    assert!(h.app.take_plan_messages("p").expect("again").1.is_empty(), "a message is handed over once");
+
+    h.app.apply_plan_ops("p", &[PlanOp::SetStatus { id: nid("a"), status: PlanStatus::Proposed }]).expect("answered");
+    let summary = h.app.list_plans().expect("list").remove(0);
+    assert!(summary.blocked.is_empty() && summary.unread == 0);
+}
+
+#[test]
+fn test_chat_refusals_change_nothing_and_publish_nothing() {
+    let h = harness();
+    h.app.create_plan("p", "P", "").expect("create");
+    let mut events = h.app.subscribe();
+    assert!(matches!(h.app.post_plan_message("p", Author::User, None, " "), Err(Error::InvalidPlan(_))));
+    assert!(matches!(h.app.post_plan_message("nope", Author::User, None, "hi"), Err(Error::UnknownPlan(_))));
+    assert!(h.app.get_plan("p").expect("get").messages.is_empty());
+    assert!(events.try_recv().is_err());
 }
