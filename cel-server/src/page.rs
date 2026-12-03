@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use cel_app::{LayerInfo, WorktreeMark};
 
 use crate::badge::StoreBadge;
+use crate::base::Base;
 use crate::layout::Bounds;
+use crate::plan_page::{PLANS_ROUTE, PROJECTS_ROUTE};
 use crate::render::{AREA_STYLE_ID, EXTENT_ID, Fragments, SELECTION_ID, esc};
 use crate::sidebar::SIDEBAR_ROW_CAP;
 
@@ -262,7 +264,12 @@ const SECONDS_PER_DAY: u64 = 86_400;
 /// The sidebar's code-change form and the element its results are patched into. The inputs are
 /// bound to the `impactBase` and `impactHead` signals; submitting posts every signal, and the
 /// answer arrives through the open stream, which re-renders the results.
-const IMPACT_FORM: &str = r#"<form id="impact-form" data-on:submit__prevent="@post('/impact')"><input type="text" data-bind="impactBase" placeholder="base revision (default branch)" aria-label="base revision" autocomplete="off"><input type="text" data-bind="impactHead" placeholder="head revision (HEAD)" aria-label="head revision" autocomplete="off"><div class="impact-buttons"><button type="submit">Show</button><button type="button" data-on:click="@delete('/impact')">Clear</button></div></form><div id="impact-results"></div>"#;
+fn impact_form(base: &Base) -> String {
+    format!(
+        r#"<form id="impact-form" data-on:submit__prevent="@post('{impact}')"><input type="text" data-bind="impactBase" placeholder="base revision (default branch)" aria-label="base revision" autocomplete="off"><input type="text" data-bind="impactHead" placeholder="head revision (HEAD)" aria-label="head revision" autocomplete="off"><div class="impact-buttons"><button type="submit">Show</button><button type="button" data-on:click="@delete('{impact}')">Clear</button></div></form><div id="impact-results"></div>"#,
+        impact = base.url(IMPACT_ROUTE),
+    )
+}
 
 /// The tab the sidebar shows: `layers`, the changes of every active layer, or `code`, the files a
 /// code change edits.
@@ -271,7 +278,7 @@ const TAB_CODE: &str = "code";
 
 /// The tab bar and the two tab panels. Only the panel shown is visible; both stay in the page, so
 /// the stream keeps patching the hidden one and switching back shows it current.
-fn sidebar_tabs() -> String {
+fn sidebar_tabs(base: &Base) -> String {
     let tab = |name: &str, label: &str| {
         let literal = js_literal(name);
         format!(
@@ -291,7 +298,7 @@ fn sidebar_tabs() -> String {
         code = TAB_CODE,
         show_layers = show(TAB_LAYERS),
         show_code = show(TAB_CODE),
-        form = IMPACT_FORM,
+        form = impact_form(base),
         nav = esc(&sidebar_nav_handler()),
     )
 }
@@ -384,6 +391,10 @@ fn back_handler() -> String {
 
 /// The path of the diagram of one node; the top level is `/`. Ids are path-safe by construction.
 pub const NODE_ROUTE: &str = "/node/";
+/// Where the sidebar's code-change form posts.
+pub const IMPACT_ROUTE: &str = "/impact";
+/// The live stream of the diagram page.
+pub const STREAM_ROUTE: &str = "/stream";
 /// The query parameter naming one active layer, repeated in composition order.
 pub const LAYER_PARAM: &str = "layer";
 
@@ -398,19 +409,21 @@ const PUSH_HISTORY: &str = "history.pushState(history.state, '', location.href);
 /// `layer` parameter per active layer, in toggle order. The breadcrumb trail rides along in the
 /// entry's state so the browser's back and forward restore it; it is copied out of the signal
 /// because history state must be cloneable.
-fn url_sync_effect() -> String {
+fn url_sync_effect(base: &Base) -> String {
     format!(
-        "const q = new URLSearchParams(); $layers.forEach(l => q.append('{LAYER_PARAM}', l)); const s = q.toString(); history.replaceState({{trail: [...$_trail]}}, '', ($focus ? '{NODE_ROUTE}' + encodeURIComponent($focus) : '/') + (s ? '?' + s : ''))"
+        "const q = new URLSearchParams(); $layers.forEach(l => q.append('{LAYER_PARAM}', l)); const s = q.toString(); history.replaceState({{trail: [...$_trail]}}, '', ($focus ? '{base}{NODE_ROUTE}' + encodeURIComponent($focus) : '{base}/') + (s ? '?' + s : ''))",
+        base = base.as_str(),
     )
 }
 
 /// The browser's back and forward: reads the view back out of the URL it landed on, and the trail
 /// out of the entry's state (an entry without one, such as a link opened by hand, has none). The
 /// signals change, which re-opens the stream; the server resets a view that no longer exists.
-fn popstate_handler() -> String {
+fn popstate_handler(base: &Base) -> String {
     format!(
-        "const p = location.pathname; $_trail = (evt.state && Array.isArray(evt.state.trail)) ? evt.state.trail : []; $layers = new URLSearchParams(location.search).getAll('{LAYER_PARAM}'); $focus = p.startsWith('{NODE_ROUTE}') ? decodeURIComponent(p.slice({len})) : ''",
-        len = NODE_ROUTE.len(),
+        "const p = location.pathname; $_trail = (evt.state && Array.isArray(evt.state.trail)) ? evt.state.trail : []; $layers = new URLSearchParams(location.search).getAll('{LAYER_PARAM}'); $focus = p.startsWith('{base}{NODE_ROUTE}') ? decodeURIComponent(p.slice({len})) : ''",
+        base = base.as_str(),
+        len = base.as_str().len() + NODE_ROUTE.len(),
     )
 }
 /// Reconnect attempts Datastar makes before it gives up on `/stream`. Its counter is not reset
@@ -422,9 +435,10 @@ const STREAM_RETRY_MAX_COUNT: u32 = 1000;
 /// selected element or the sidebar's row limit change. Views
 /// the server cannot render are answered with a signal reset rather than an error, so retrying
 /// stays reserved for dropped connections.
-fn stream_effect() -> String {
+fn stream_effect(base: &Base) -> String {
     format!(
-        "$layers; $focus; $rules; $selected; $sidebarLimit; @get('/stream', {{retry: 'always', retryMaxCount: {STREAM_RETRY_MAX_COUNT}}})"
+        "$layers; $focus; $rules; $selected; $sidebarLimit; @get('{stream}', {{retry: 'always', retryMaxCount: {STREAM_RETRY_MAX_COUNT}}})",
+        stream = base.url(STREAM_ROUTE),
     )
 }
 
@@ -666,8 +680,19 @@ pub struct Initial {
     pub trail: Vec<String>,
 }
 
+/// Where the project sits in a multi-project server: a link back to the list and its name.
+fn project_crumb(base: &Base) -> String {
+    base.name().map_or_else(String::new, |name| {
+        format!(
+            r#"<a id="projects-link" href="{PROJECTS_ROUTE}">Projects</a><strong class="project-name">{}</strong>"#,
+            esc(name)
+        )
+    })
+}
+
 /// The whole page, opening on `initial`.
 pub fn page(
+    base: &Base,
     layers: &[LayerInfo],
     marks: &BTreeMap<String, WorktreeMark>,
     store: Option<&StoreBadge>,
@@ -698,7 +723,7 @@ pub fn page(
 <header data-class="{{'legend-open': $_legendOpen}}" data-effect="{url_sync}" data-on:popstate__window="{popstate}">
 {panel}
 {store}
-<a id="plans-link" href="/plans">Plans</a>
+{project}<a id="plans-link" href="{plans}">Plans</a>
 <button id="rules-toggle" data-class="{{active: $rules}}" data-on:click="{rules_toggle}">Rules</button><span id="rule-problems"></span>
 <button id="legend-toggle" type="button" aria-controls="legend" data-attr="{{'aria-expanded': $_legendOpen ? 'true' : 'false'}}" data-on:click="{legend_toggle}">Key</button>
 <nav id="crumbs"><button data-attr="{{disabled: $focus === ''}}" data-on:click="{back}">Back</button>
@@ -721,12 +746,12 @@ pub fn page(
 <script>{pan_zoom}</script>
 </body></html>"##,
         signals = esc(&signals.to_string()),
-        effect = esc(&stream_effect()),
+        effect = esc(&stream_effect(base)),
         panel = layers_panel(layers, marks),
         store = store.map(StoreBadge::html).unwrap_or_default(),
         back = esc(&back_handler()),
-        url_sync = esc(&url_sync_effect()),
-        popstate = esc(&popstate_handler()),
+        url_sync = esc(&url_sync_effect(base)),
+        popstate = esc(&popstate_handler(base)),
         rules_toggle = esc(RULES_HANDLER),
         drill = esc(&drill_handler()),
         legend_toggle = esc(LEGEND_HANDLER),
@@ -735,7 +760,9 @@ pub fn page(
         banner_body = BANNER_BODY_ID,
         sidebar_restore = esc(&sidebar_restore_handler()),
         sidebar_toggle = esc(&sidebar_toggle_handler()),
-        tabs = sidebar_tabs(),
+        tabs = sidebar_tabs(base),
+        plans = base.url(PLANS_ROUTE),
+        project = project_crumb(base),
         style_id = AREA_STYLE_ID,
         defs = DEFS,
         pan_zoom = pan_zoom_script(CANVAS_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID)),
@@ -763,7 +790,7 @@ mod tests {
 
     #[test]
     fn test_page_lists_one_toggle_per_layer() {
-        let html = page(&layers(&["rel/1.0", "exp"]), &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &layers(&["rel/1.0", "exp"]), &BTreeMap::new(), None, &Initial::default());
         assert_eq!(html.matches(r#"class="layer""#).count(), 2);
         assert!(html.contains("$layers.includes(&quot;rel/1.0&quot;)"));
         assert!(html.contains("0 changes"));
@@ -781,7 +808,7 @@ mod tests {
 
     #[test]
     fn test_page_never_subscripts_a_signal() {
-        let html = page(&layers(&["rel/1.0", "exp"]), &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &layers(&["rel/1.0", "exp"]), &BTreeMap::new(), None, &Initial::default());
         assert_eq!(crate::testing::signal_subscripts(&html), Vec::<String>::new());
     }
 
@@ -792,21 +819,21 @@ mod tests {
         let hostile = r#"</header><script>alert(1)</script>"#;
         let home = std::path::Path::new("/home/wolfy");
         let badge = StoreBadge::new(hostile, "/home/wolfy/code/team/models", StoreStanding::default(), Some(home));
-        let html = page(&[], &BTreeMap::new(), Some(&badge), &Initial::default());
+        let html = page(&Base::root(), &[], &BTreeMap::new(), Some(&badge), &Initial::default());
         assert!(!html.contains("<script>alert(1)"), "{html}");
         assert!(html.contains("&lt;/header&gt;&lt;script&gt;"), "{html}");
         assert!(html.contains("team/models") && !html.contains("/home/wolfy"), "last two segments only: {html}");
         let header = &html[html.find("<header").expect("header")..html.find("</header>").expect("end")];
         assert!(header.contains(r#"id="store""#), "{header}");
         assert!(
-            !page(&[], &BTreeMap::new(), None, &Initial::default()).contains(r#"id="store""#),
+            !page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default()).contains(r#"id="store""#),
             "no store, no indicator"
         );
     }
 
     #[test]
     fn test_page_starts_at_the_top_with_no_layers_by_default() {
-        let html = page(&layers(&["b", "a"]), &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &layers(&["b", "a"]), &BTreeMap::new(), None, &Initial::default());
         for signal in ["&quot;layers&quot;:[]", "&quot;focus&quot;:&quot;&quot;", "&quot;_trail&quot;:[]"] {
             assert!(html.contains(signal), "{signal}: {html}");
         }
@@ -816,7 +843,7 @@ mod tests {
     fn test_page_opens_on_the_view_its_url_names() {
         let initial =
             Initial { focus: "b".to_owned(), layers: vec!["b".to_owned(), "a".to_owned()], trail: vec![String::new()] };
-        let html = page(&layers(&["b", "a"]), &BTreeMap::new(), None, &initial);
+        let html = page(&Base::root(), &layers(&["b", "a"]), &BTreeMap::new(), None, &initial);
         for signal in [
             "&quot;layers&quot;:[&quot;b&quot;,&quot;a&quot;]",
             "&quot;focus&quot;:&quot;b&quot;",
@@ -828,13 +855,16 @@ mod tests {
 
     #[test]
     fn test_page_keeps_the_url_naming_the_view_and_follows_the_browser_history() {
-        let html = page(&layers(&["a"]), &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &layers(&["a"]), &BTreeMap::new(), None, &Initial::default());
         let header = &html[html.find("<header").expect("header")..html.find("</header>").expect("end")];
-        assert!(header.contains(&format!(r#"data-effect="{}""#, esc(&url_sync_effect()))), "{header}");
-        assert!(header.contains(&format!(r#"data-on:popstate__window="{}""#, esc(&popstate_handler()))), "{header}");
-        let sync = url_sync_effect();
+        assert!(header.contains(&format!(r#"data-effect="{}""#, esc(&url_sync_effect(&Base::root())))), "{header}");
+        assert!(
+            header.contains(&format!(r#"data-on:popstate__window="{}""#, esc(&popstate_handler(&Base::root())))),
+            "{header}"
+        );
+        let sync = url_sync_effect(&Base::root());
         assert!(sync.contains("history.replaceState({trail: [...$_trail]}") && sync.contains("'/node/'"), "{sync}");
-        assert!(sync.contains("q.append('layer', l)") && popstate_handler().contains(".getAll('layer')"));
+        assert!(sync.contains("q.append('layer', l)") && popstate_handler(&Base::root()).contains(".getAll('layer')"));
         let pushes = html.matches("history.pushState(history.state").count();
         assert_eq!(pushes, 3, "the drill, Back and each layer toggle open a history entry: {html}");
     }
@@ -848,7 +878,7 @@ mod tests {
 
     #[test]
     fn test_page_has_a_rules_toggle_on_by_default_that_reopens_the_stream() {
-        let html = page(&[], &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default());
         assert!(html.contains(r#"id="rules-toggle""#) && html.contains("$rules = !$rules"));
         assert!(html.contains("&quot;rules&quot;:true"), "{html}");
         assert!(html.contains("$layers; $focus; $rules; $selected; $sidebarLimit; @get"), "{html}");
@@ -861,7 +891,7 @@ mod tests {
 
     #[test]
     fn test_page_starts_with_no_selection_and_the_first_page_of_sidebar_rows() {
-        let html = page(&[], &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default());
         for signal in [
             "&quot;selected&quot;:&quot;&quot;",
             "&quot;sidebarLimit&quot;:400",
@@ -874,7 +904,7 @@ mod tests {
 
     #[test]
     fn test_page_has_a_code_change_form_bound_to_two_signals() {
-        let html = page(&[], &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default());
         for needle in [
             r#"data-on:submit__prevent="@post('/impact')""#,
             r#"data-bind="impactBase""#,
@@ -888,12 +918,12 @@ mod tests {
             assert!(html.contains(needle), "{needle}: {html}");
         }
         // Neither revision signal re-opens the stream: typing must not reload the diagram.
-        assert!(!stream_effect().contains("impact"), "{}", stream_effect());
+        assert!(!stream_effect(&Base::root()).contains("impact"), "{}", stream_effect(&Base::root()));
     }
 
     #[test]
     fn test_page_sidebar_has_a_layers_tab_and_a_code_tab() {
-        let html = page(&[], &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default());
         for needle in [
             "&quot;_sidebarTab&quot;:&quot;layers&quot;",
             r#"data-on:click="$_sidebarTab = &quot;layers&quot;">Layers</button>"#,
@@ -906,17 +936,17 @@ mod tests {
         assert!(code.contains(r#"id="impact-form""#) && code.contains(r#"<div id="impact-results"></div>"#), "{code}");
         assert!(!code.contains("sidebar-body"), "the layer changes stay in their own tab: {code}");
         // The tab is the viewer's own and never reaches the server.
-        assert!(!stream_effect().contains("_sidebarTab"), "{}", stream_effect());
+        assert!(!stream_effect(&Base::root()).contains("_sidebarTab"), "{}", stream_effect(&Base::root()));
     }
 
     #[test]
     fn test_page_has_a_collapsible_sidebar_with_one_scroller() {
-        let html = page(&[], &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default());
         let toggle =
             html.split(r#"<button id="sidebar-toggle""#).nth(1).expect("toggle").split("</button>").next().unwrap();
         assert!(toggle.contains(r#"aria-controls="sidebar-scroll""#) && toggle.contains("aria-expanded"), "{toggle}");
         assert!(toggle.contains("$_sidebarCollapsed = !$_sidebarCollapsed"), "{toggle}");
-        assert!(html.contains(&sidebar_tabs()), "{html}");
+        assert!(html.contains(&sidebar_tabs(&Base::root())), "{html}");
         let scroll = format!(
             r#"<div id="sidebar-scroll" data-on:click="{}"><div id="panel-layers""#,
             esc(&sidebar_nav_handler())
@@ -929,7 +959,7 @@ mod tests {
 
     #[test]
     fn test_page_guards_every_local_storage_access_with_try() {
-        let html = page(&[], &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default());
         assert_eq!(html.matches("localStorage").count(), 4, "{html}");
         let handlers =
             [sidebar_restore_handler(), sidebar_toggle_handler(), banner_restore_handler(), banner_toggle_handler()];
@@ -947,7 +977,7 @@ mod tests {
 
     #[test]
     fn test_page_banner_toggle_is_static_and_hides_with_an_empty_banner() {
-        let html = page(&[], &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default());
         let slot = html.split(r#"<div id="banner-slot""#).nth(1).expect("slot").split("</div>").next().unwrap();
         assert!(
             slot.contains(r#"class="banner-toggle""#) && slot.contains("$_bannerHidden = !$_bannerHidden"),
@@ -965,7 +995,7 @@ mod tests {
 
     #[test]
     fn test_page_swallows_the_click_that_ends_a_pan_and_listens_for_reveal_requests() {
-        let html = page(&[], &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default());
         assert!(html.contains("const PAN_CLICK_SLOP"), "{html}");
         assert!(
             html.contains(r#"svg.addEventListener("click""#)
@@ -977,7 +1007,7 @@ mod tests {
 
     #[test]
     fn test_page_has_a_mobile_layout_that_keeps_the_canvas_first() {
-        let html = page(&layers(&["feat/x"]), &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &layers(&["feat/x"]), &BTreeMap::new(), None, &Initial::default());
         assert!(html.contains(r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#), "{html}");
         assert!(
             STYLE.contains(&format!("@media {MOBILE_QUERY} {{")),
@@ -1027,13 +1057,13 @@ mod tests {
 
     #[test]
     fn test_page_emits_the_shared_pan_zoom_script_for_its_own_ids() {
-        let html = page(&[], &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default());
         assert!(html.contains(&pan_zoom_script("canvas", "viewport", "extent", Some("zoom-controls"))));
     }
 
     #[test]
     fn test_page_stream_effect_raises_the_retry_limit() {
-        assert!(page(&[], &BTreeMap::new(), None, &Initial::default()).contains("retryMaxCount: 1000"));
+        assert!(page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default()).contains("retryMaxCount: 1000"));
     }
 
     fn mark(active: bool, uncommitted: bool, invalid: Option<&str>) -> WorktreeMark {
@@ -1072,7 +1102,7 @@ mod tests {
 
     #[test]
     fn test_page_activity_pulse_respects_reduced_motion() {
-        let html = page(&[], &BTreeMap::new(), None, &Initial::default());
+        let html = page(&Base::root(), &[], &BTreeMap::new(), None, &Initial::default());
         assert!(html.contains(".layer.activity { animation: activity"), "{html}");
         assert!(html.contains("@media (prefers-reduced-motion: reduce) { .layer.activity { animation: none;"));
     }

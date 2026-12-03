@@ -315,3 +315,12 @@ fn test_config_store_and_branch_need_a_project_even_without_clap() {
     }
     assert!(parse(&["--repo", d, "--branch", "main"]).is_err(), "clap refuses --branch with --repo");
 }
+
+#[test]
+fn test_registry_flag_takes_no_value_or_a_file() {
+    let env = cel_app::StoreEnv { config_home: Some("/cfg".into()), ..cel_app::StoreEnv::default() };
+    for args in [["--registry"].as_slice(), ["--registry", "/elsewhere/projects.toml"].as_slice()] {
+        let cli = Cli::try_parse_from(std::iter::once("cel-server").chain(args.iter().copied())).expect("parses");
+        ServerConfig::from_cli(cli, env.clone()).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+    }
+}

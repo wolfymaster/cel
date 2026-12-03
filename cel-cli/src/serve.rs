@@ -31,6 +31,17 @@ pub fn server_config(repo: &Repo, cli: &Cli, args: &ServeArgs, env: &StoreEnv) -
             argv.extend([flag.to_string(), value.clone()]);
         }
     }
+    parse_server_args(argv, args, env)
+}
+
+/// The server configuration that serves every project in the user's registry, which the server
+/// reads itself and keeps following while it runs.
+pub fn registry_config(args: &ServeArgs, env: &StoreEnv) -> Result<ServerConfig, Error> {
+    parse_server_args(vec![SERVER_PROGRAM.to_string(), "--registry".to_string()], args, env)
+}
+
+/// Adds the options of `args` to `argv` and hands the lot to the server's own parser.
+fn parse_server_args(mut argv: Vec<String>, args: &ServeArgs, env: &StoreEnv) -> Result<ServerConfig, Error> {
     for (flag, value) in [
         ("--bind", &args.bind),
         ("--poll-interval", &args.poll_interval),

@@ -6,8 +6,10 @@
 //! for callers that nest further services on the same router.
 
 mod badge;
+mod base;
 mod config;
 mod error;
+mod hub;
 mod impact;
 mod layered;
 mod layout;
@@ -16,6 +18,7 @@ mod narration;
 mod page;
 mod plan_layout;
 mod plan_page;
+mod projects_page;
 mod refresh;
 mod release_page;
 mod render;
@@ -27,8 +30,8 @@ mod stream;
 
 pub use badge::StoreBadge;
 pub use config::{
-    Cli, DEFAULT_BIND, DEFAULT_SHUTDOWN_TIMEOUT_SECS, MAX_POLL_INTERVAL_SECS, MAX_SHUTDOWN_TIMEOUT_SECS, ModelSource,
-    ServerConfig, StoreChoice, StreamConfig,
+    Cli, DEFAULT_BIND, DEFAULT_SHUTDOWN_TIMEOUT_SECS, HubConfig, MAX_POLL_INTERVAL_SECS, MAX_SHUTDOWN_TIMEOUT_SECS,
+    ModelSource, ServerConfig, StoreChoice, StreamConfig,
 };
 pub use error::Error;
 pub use impact::{ImpactSignals, ImpactState, Touch};

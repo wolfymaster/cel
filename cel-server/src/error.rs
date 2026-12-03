@@ -19,6 +19,10 @@ pub enum Error {
     Layers(#[source] Box<AppError>),
     #[error("exactly one of --base, --repo and --project is required")]
     ModelSource,
+    #[error("--registry needs a user config directory: set XDG_CONFIG_HOME or HOME, or name the file")]
+    NoRegistryPath,
+    #[error("project registry: {0}")]
+    Registry(#[source] Box<AppError>),
     #[error("{flag} {path:?} is not a directory")]
     RepoPath { flag: &'static str, path: PathBuf },
     #[error("--layer-store {0} needs --repo or --project: only a repository can hold layer state")]

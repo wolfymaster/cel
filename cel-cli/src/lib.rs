@@ -19,6 +19,7 @@ pub mod layer;
 pub mod narrate;
 pub mod plan;
 pub mod plans;
+pub mod projects;
 pub mod prompt;
 pub mod releases;
 pub mod remote;
@@ -56,6 +57,29 @@ fn print_json(out: &mut dyn Write, value: &impl Serialize) -> Result<(), Error> 
     writeln!(out, "{text}").map_err(Error::Output)
 }
 
+/// Registers the repository with the cel server, asking about a name clash when a person is there
+/// to answer.
+fn register_project(
+    repo: &Repo,
+    facts: &facts::RepoFacts,
+    args: &cli::InitArgs,
+    env: &StoreEnv,
+    reporter: &Reporter,
+) -> Result<(), Error> {
+    let toplevel =
+        repo.toplevel().canonicalize().map_err(|source| Error::Io { path: repo.toplevel().to_owned(), source })?;
+    let manifest = init::default_manifest(facts)?;
+    let inferred = cel_app::suggest_project_name(&toplevel, Some(&manifest.project().name));
+    let choice = args.name.as_deref().map_or(projects::NameChoice::Inferred(&inferred), projects::NameChoice::Explicit);
+    let stdin = std::io::stdin();
+    let is_terminal = stdin.is_terminal();
+    let (mut input, mut prompts) = (stdin.lock(), std::io::stderr());
+    let terminal = is_terminal.then_some(projects::Terminal { input: &mut input, output: &mut prompts });
+    let registration = projects::register(env, &toplevel, choice, terminal)?;
+    projects::report(&registration, reporter);
+    Ok(())
+}
+
 fn print_text(out: &mut dyn Write, text: &str) -> Result<(), Error> {
     out.write_all(text.as_bytes()).map_err(Error::Output)
 }
@@ -75,7 +99,34 @@ pub fn run(
     if let Some(command) = cli.command.narration() {
         let stdin = std::io::stdin();
         let is_terminal = stdin.is_terminal();
-        return narrate::run(command, out, &mut stdin.lock(), is_terminal);
+        let start = cli.repo.as_deref().or(cli.project.as_deref()).unwrap_or(Path::new("."));
+        let default_server = projects::default_server_url(env, start).unwrap_or_else(|e| {
+            reporter.warn(&format!("could not read the project registry ({e}); using the single-project server URL"));
+            narrate::DEFAULT_SERVER_URL.to_owned()
+        });
+        return narrate::run(command, out, &mut stdin.lock(), is_terminal, &default_server);
+    }
+    if let Command::Serve(args) = &cli.command
+        && args.all
+    {
+        // The registry names the projects, so no repository is opened.
+        if cli.repo.is_some() || cli.project.is_some() || cli.store.is_some() || cli.branch.is_some() {
+            return Err(Error::Usage(
+                "serve --all serves the registry: drop --repo, --project, --store and --branch".into(),
+            ));
+        }
+        let config = serve::registry_config(args, env)?;
+        serve::serve(&config, reporter)?;
+        return Ok(EXIT_OK);
+    }
+    if let Command::Projects { command } = &cli.command {
+        // The registry lives in the user's config directory; only `add` looks at a repository.
+        let start = cli.repo.as_deref().or(cli.project.as_deref()).unwrap_or(Path::new("."));
+        let stdin = std::io::stdin();
+        let is_terminal = stdin.is_terminal();
+        let (mut input, mut prompts) = (stdin.lock(), std::io::stderr());
+        let terminal = is_terminal.then_some(projects::Terminal { input: &mut input, output: &mut prompts });
+        return projects::run(command, start, env, services, terminal, out, reporter);
     }
     let store: Option<StoreSpec> = cli.store.as_deref().map(str::parse).transpose()?;
     if let Command::Backend { command } = &cli.command {
@@ -113,17 +164,26 @@ pub fn run(
     };
     let owner = lock_owner(env, reporter);
     match &cli.command {
-        Command::Init => {
+        Command::Init(args) => {
             // First, so running init again in a repository that already has a model still ensures
             // the refspecs before it refuses to overwrite the model.
             if repo.store().refs_in_project() {
                 init::add_cel_refspecs(&repo, reporter)?;
             }
             let facts = scan::scan(&repo, reporter)?;
-            for path in init::init(&repo, &facts)? {
-                print_text(out, &format!("{path}\n"))?;
+            let written = init::init(&repo, &facts);
+            // An initialised repository registers too, which is how a project that predates the
+            // registry joins; any other failure leaves the project unregistered.
+            let initialised = matches!(written, Ok(_) | Err(Error::AlreadyExists(_)));
+            if let Ok(paths) = &written {
+                for path in paths {
+                    print_text(out, &format!("{path}\n"))?;
+                }
             }
-            Ok(EXIT_OK)
+            if initialised && !args.no_register {
+                register_project(&repo, &facts, args, env, reporter)?;
+            }
+            written.map(|_| EXIT_OK)
         }
         Command::Scan => {
             print_json(out, &scan::scan(&repo, reporter)?)?;
@@ -251,6 +311,7 @@ pub fn run(
             Ok(EXIT_OK)
         }
         Command::Layer { command } => layer::run(&repo, command, out, reporter),
+        Command::Projects { .. } => Err(Error::InvalidConfig("projects is answered before the store is opened".into())),
         Command::Plans { .. } => Err(Error::InvalidConfig("plans is answered before the store is opened".into())),
         Command::Releases { .. } => Err(Error::InvalidConfig("releases is answered before the store is opened".into())),
         Command::Backend { .. } => Err(Error::InvalidConfig("backend is answered before the store is opened".into())),
