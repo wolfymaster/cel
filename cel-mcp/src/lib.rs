@@ -186,12 +186,18 @@ async fn watch<C, E>(
 /// Sent in the `initialize` reply so every client starts with the plan-then-layer habit.
 pub const INSTRUCTIONS: &str = "\
 For non-trivial work, show your work live. First create_plan, then add task nodes, edges and refs \
-with update_plan. Then create_layer and model what you build with apply_ops, and tie each plan node \
-to its layer node with update_plan link_layer. Mark progress as you go with plan_start and plan_done, \
-keep node notes current, and run check_rules before you finish. When a task has several steps, create a \
-child plan for them with create_plan parent=... and work that plan; the task is done once its child plan is. \
-Plan replies carry a `hints` list \
-of suggested next steps.";
+with update_plan. Keep a diagram layer up to date as you work: create_layer once, and after every task \
+that changes the code or design, model it with apply_ops on that layer and tie the plan node to its \
+layer node with update_plan link_layer, before you plan_done the task. A task done without a layer \
+link is a gap in the diagrams. Mark progress as you go with plan_start and plan_done, keep node notes \
+current, and run check_rules before you finish. When a task has several steps, create a child plan \
+for them with create_plan parent=... and work that plan; the task is done once its child plan is. \
+The person watches the plan in a browser and cannot reach your terminal. When you need a decision or \
+information from them, do not guess and do not stop: put the question on the node with the update_plan \
+op block (node and question), then call plan_chat with wait_seconds in a loop until they answer, and \
+carry on from the answer with set_status proposed and plan_start. Use plan_chat to read and answer \
+their messages at any time. Plan replies carry an `inbox` of unread messages and a `hints` list of \
+suggested next steps.";
 
 fn text_result(text: String, is_error: bool) -> CallToolResponse {
     let content = vec![ContentBlock::text(text)];

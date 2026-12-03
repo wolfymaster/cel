@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use cel_app::{
     Anchor, AnnotationStatus, App, Error as AppError, GitRepo, ImpactRequest, NewAnnotation, PlanParent, impact,
 };
-use cel_core::{Clock, Entropy, Id, LifecycleEvent, Plan, PlanNodeId, PlanOp, PlanStatus, RuleName};
+use cel_core::{Author, Clock, Entropy, Id, LifecycleEvent, Plan, PlanNodeId, PlanOp, PlanStatus, RuleName};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
 use schemars::JsonSchema;
@@ -48,6 +48,11 @@ pub const TOOL_UPDATE_PLAN: &str = "update_plan";
 pub const TOOL_PLAN_START: &str = "plan_start";
 pub const TOOL_PLAN_DONE: &str = "plan_done";
 pub const TOOL_DELETE_PLAN: &str = "delete_plan";
+pub const TOOL_PLAN_CHAT: &str = "plan_chat";
+/// The longest a `plan_chat` call waits for the person, so a tool call never outlives a client timeout.
+const MAX_CHAT_WAIT_SECONDS: u32 = 55;
+/// How often a waiting `plan_chat` looks for a new message.
+const CHAT_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Author recorded for narration when the client's `initialize` carried no usable name and the
 /// call names no author.
@@ -189,6 +194,21 @@ struct PlanNodeArgs {
     name: String,
     /// Id of the plan node.
     node: PlanNodeId,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PlanChatArgs {
+    /// Plan name.
+    name: String,
+    /// A message to the person watching the plan: an answer, a question or a status note. Omit to
+    /// only read.
+    say: Option<String>,
+    /// The plan node the message is about.
+    node: Option<PlanNodeId>,
+    /// When nothing new has been written, wait up to this many seconds (at most 55) for the
+    /// person to write. Use it while a node is blocked on a question.
+    wait_seconds: Option<u32>,
 }
 
 /// What a handler returns on success.
@@ -454,6 +474,13 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             description: "Mark a plan node done (shortcut for `set_status`). A task must be in progress first; `complete` may be marked once every predecessor is done. Refused with `invalid_plan` otherwise. Returns `{plan, ready, progress}`.",
             schema: schema::<PlanNodeArgs>,
             handler: plan_done,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_PLAN_CHAT,
+            description: "The chat of a plan between you and the person watching it in the browser, who cannot reach your terminal. Returns `{messages}`: what the person has written since you last called this (`{id, node, text, at}`), which it then counts as read. Pass `say` to write to them first (an answer, a question, a status note) and `node` to tie it to a plan node. When a node is blocked on a question (op `block` in update_plan), call this with `wait_seconds` (at most 55) in a loop until the person answers, then move the node on with set_status.",
+            schema: schema::<PlanChatArgs>,
+            handler: plan_chat,
             shows: Shows::Always,
         },
         ToolSpec {
@@ -768,6 +795,21 @@ fn plan_done<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject
     set_plan_status(ctx, args, PlanStatus::Done)
 }
 
+fn plan_chat<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let PlanChatArgs { name, say, node, wait_seconds } = parse_args(args)?;
+    if let Some(text) = say {
+        ctx.app.post_plan_message(&name, Author::Agent, node, &text)?;
+    }
+    let polls = wait_seconds.unwrap_or(0).min(MAX_CHAT_WAIT_SECONDS) * 2;
+    let (mut taken, mut waited) = (ctx.app.take_plan_messages(&name)?.1, 0);
+    while taken.is_empty() && waited < polls {
+        std::thread::sleep(CHAT_POLL);
+        waited += 1;
+        taken = ctx.app.take_plan_messages(&name)?.1;
+    }
+    Ok(Reply::Json(json!({ "messages": taken })))
+}
+
 fn delete_plan<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     let PlanNameArgs { name } = parse_args(args)?;
     ctx.app.delete_plan(&name)?;
@@ -812,6 +854,7 @@ mod tests {
             TOOL_PLAN_START,
             TOOL_PLAN_DONE,
             TOOL_DELETE_PLAN,
+            TOOL_PLAN_CHAT,
         ] {
             assert!(fixed.contains(&plan_tool), "{plan_tool} is not a fixed tool");
         }
