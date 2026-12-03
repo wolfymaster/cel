@@ -112,7 +112,16 @@ impl Error {
                 | App::PlanCycle { .. }
                 | App::PlanHasParent { .. }
                 | App::ChildPlanIncomplete { .. }
-                | App::PlanInUse { .. },
+                | App::PlanInUse { .. }
+                | App::PlanNotTopLevel { .. }
+                | App::PlanInRelease { .. }
+                | App::UnknownRelease(_)
+                | App::ReleaseExists(_)
+                | App::InvalidRelease(_)
+                | App::ReleaseShipped(_)
+                | App::ReleaseNotReady { .. }
+                | App::ReleaseInUse { .. }
+                | App::NeedNotInRelease { .. },
             ) => EXIT_FINDINGS,
             Error::App(
                 App::StalePush { .. }

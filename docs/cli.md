@@ -216,6 +216,8 @@ git repository, with or without a model.
   cannot be done, no plan is created.
 - `plans link NAME TASK --plan CHILD` nests an existing plan under a task, and
   `plans unlink NAME TASK` takes it out again (the nested plan itself is kept).
+- `plans create ... --release RELEASE` puts the new plan into a release, and
+  `plans move NAME RELEASE|none` moves a top-level plan into one, or out of any.
 
 The rules: a plan can sit under only one task, a plan cannot end up inside itself, and a task with
 a nested plan can be marked done only once that plan is complete. The command refuses anything
@@ -223,6 +225,30 @@ that breaks them and says why, leaving the plans as they were.
 
 Exit codes: 0 done; 1 refused (no such plan, a name already taken, a link the rules forbid); 2 the
 command could not run (a plan file that cannot be read, or a mistake in the command line).
+
+## Releases
+
+A release (or feature) is what plans ship with: it groups related plans, and every plan in it must
+be complete before it can ship. Releases that are open at the same time are usually unrelated.
+`cel releases` reads and changes them from the terminal, with no server, in any git repository.
+
+- `releases create NAME --title TITLE [--description TEXT]` starts an empty release.
+- `releases list [--format text|json]` shows each release with where it stands (planned,
+  in_progress, ready or shipped) and its plans.
+- `releases show NAME [--format text|json]` shows one release: its plans, the order they must
+  finish in, and its layer.
+- `releases need add|remove RELEASE PLAN NEEDS` makes `PLAN` finish after `NEEDS` (or drops that
+  ordering). Both must be top-level plans of the release, and the order must not loop.
+- `releases layer RELEASE LAYER|none` names the layer that models the whole release.
+- `releases ship NAME` signs a ready release off. A release is ready when it has plans, every plan
+  is complete and nothing is blocked; only a person ships, there is no agent tool for it.
+- `releases delete NAME` removes a release that holds no plans.
+
+A plan nested under a task ships with its parent's release, so only top-level plans move between
+releases. A shipped release keeps its plans and refuses every change.
+
+Exit codes: 0 done; 1 refused (no such release, a name already taken, shipping one that is not
+ready, deleting one that still holds plans); 2 the command could not run.
 
 Plans live in the repository's git directory, not in `.cel/`, so they are never committed.
 

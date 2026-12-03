@@ -13,15 +13,15 @@ use cel_core::{Plan, PlanNode, PlanNodeId, PlanNodeKind, PlanOp};
 use serde_json::{Value, json};
 
 use crate::cli::{
-    CheckFormat, PlanNameArgs, PlansCommand, PlansCreateArgs, PlansFormatArgs, PlansLinkArgs, PlansShowArgs,
-    PlansUnlinkArgs,
+    CheckFormat, PlanNameArgs, PlansCommand, PlansCreateArgs, PlansFormatArgs, PlansLinkArgs, PlansMoveArgs,
+    PlansShowArgs, PlansUnlinkArgs,
 };
 use crate::error::Error;
 use crate::exit::EXIT_OK;
 use crate::repo::Repo;
 use crate::{print_json, print_text};
 
-type PlanApp = App<SystemClock, OsEntropy>;
+pub(crate) type PlanApp = App<SystemClock, OsEntropy>;
 
 /// Spaces added per nesting level in the text views.
 const INDENT: &str = "  ";
@@ -35,11 +35,12 @@ pub fn run(repo: &Repo, command: &PlansCommand, out: &mut dyn Write) -> Result<u
         PlansCommand::Create(args) => create(&app, args, out),
         PlansCommand::Link(args) => link(&app, args, out),
         PlansCommand::Unlink(args) => unlink(&app, args, out),
+        PlansCommand::Move(args) => move_plan(&app, args, out),
     }
 }
 
 /// An app whose only job is the plan store; it has no layers and no model.
-fn open_app(repo: &Repo) -> Result<PlanApp, Error> {
+pub(crate) fn open_app(repo: &Repo) -> Result<PlanApp, Error> {
     let app = App::new(
         Arc::new(InMemoryLayerStore::new()),
         Arc::new(NeverMerged),
@@ -207,10 +208,16 @@ fn create(app: &PlanApp, args: &PlansCreateArgs, out: &mut dyn Write) -> Result<
             app.create_child_plan(&parent, &args.name, &args.title, &args.description)?;
             print_text(out, &format!("created {} under {plan} task {node}\n", args.name))?;
         }
-        _ => {
-            app.create_plan(&args.name, &args.title, &args.description)?;
-            print_text(out, &format!("created {}\n", args.name))?;
-        }
+        _ => match &args.release {
+            Some(release) => {
+                app.create_release_plan(release, &args.name, &args.title, &args.description)?;
+                print_text(out, &format!("created {} in release {release}\n", args.name))?;
+            }
+            None => {
+                app.create_plan(&args.name, &args.title, &args.description)?;
+                print_text(out, &format!("created {}\n", args.name))?;
+            }
+        },
     }
     Ok(EXIT_OK)
 }
@@ -219,6 +226,20 @@ fn link(app: &PlanApp, args: &PlansLinkArgs, out: &mut dyn Write) -> Result<u8, 
     let op = PlanOp::LinkPlan { id: node_id(&args.node)?, plan: Some(args.plan.clone()) };
     app.apply_plan_ops(&args.name, &[op])?;
     print_text(out, &format!("linked {} under {} task {}\n", args.plan, args.name, args.node))?;
+    Ok(EXIT_OK)
+}
+
+/// The word that takes a plan out of its release, or a release off its layer.
+pub(crate) const NO_RELEASE: &str = "none";
+
+fn move_plan(app: &PlanApp, args: &PlansMoveArgs, out: &mut dyn Write) -> Result<u8, Error> {
+    let release = (args.release != NO_RELEASE).then(|| args.release.clone());
+    app.apply_plan_ops(&args.name, &[PlanOp::SetRelease { release: release.clone() }])?;
+    let text = match release {
+        Some(release) => format!("moved {} into release {release}\n", args.name),
+        None => format!("{} is in no release\n", args.name),
+    };
+    print_text(out, &text)?;
     Ok(EXIT_OK)
 }
 

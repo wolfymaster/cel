@@ -765,10 +765,12 @@ Rules the code must keep, and where each one is written down.
 
 ## Working with an agent
 
-For non-trivial work, an agent creates a plan first, then a layer, and keeps both current as it
-goes (plan_start, plan_done, apply_ops), so you can watch the work take shape live. It links each
-plan step to the layer node it builds and runs check_rules before finishing. When it needs an
-answer from you it blocks that step with a question and waits for your reply in the plan's chat.
+For non-trivial work, an agent starts a release for the feature, creates its plans, then a
+layer, and keeps both current as it goes (plan_start, plan_done, apply_ops), so you can watch the
+work take shape live. It links each plan step to the layer node it builds and runs check_rules
+before finishing. When it needs an answer from you it blocks that step with a question and waits
+for your reply in the plan's chat. A release ships only when all of its plans are complete and
+nothing is blocked, and you sign it off.
 
 
 ## Curation unit
