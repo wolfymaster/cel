@@ -51,6 +51,26 @@ pub enum Error {
     PlanInUse { plan: String, parent: String },
     #[error("invalid plan: {0}")]
     InvalidPlan(#[from] cel_core::PlanError),
+    #[error("unknown release {0}")]
+    UnknownRelease(String),
+    #[error("release {0} already exists")]
+    ReleaseExists(String),
+    #[error("invalid release: {0}")]
+    InvalidRelease(#[from] cel_core::ReleaseError),
+    #[error("release {0} has shipped: plans can no longer join or leave it")]
+    ReleaseShipped(String),
+    #[error("release {release} is {status}, not ready: it ships when every plan is complete and nothing is blocked")]
+    ReleaseNotReady { release: String, status: cel_core::ReleaseStatus },
+    #[error("release {release} still holds the plan {plan}: move or delete its plans first")]
+    ReleaseInUse { release: String, plan: String },
+    #[error(
+        "plan {plan} is nested under {parent}: only a top-level plan joins a release, and it brings its child plans along"
+    )]
+    PlanNotTopLevel { plan: String, parent: String },
+    #[error("plan {plan} ships with release {release}: take it out before nesting it under another plan")]
+    PlanInRelease { plan: String, release: String },
+    #[error("release {release} needs {plan}, which is not one of its plans")]
+    NeedNotInRelease { release: String, plan: String },
     #[error("search query must not be empty")]
     EmptyQuery,
     #[error("invalid config: {0}")]

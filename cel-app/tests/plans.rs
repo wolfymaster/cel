@@ -61,6 +61,7 @@ fn test_plan_lifecycle_in_memory_with_events() {
             complete: false,
             blocked: Vec::new(),
             unread: 0,
+            release: None,
         }]
     );
     h.app.delete_plan("p1").expect("delete");

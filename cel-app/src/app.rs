@@ -21,6 +21,9 @@ use crate::narration::{
     Anchor, Annotation, AnnotationSeverity, AnnotationStatus, AnnotationView, Description, DescriptionView, Narration,
     NarrationView, NewAnnotation,
 };
+mod releases;
+pub use releases::ReleaseView;
+
 use crate::plan_tree::{self, MAX_PLAN_TREE_DEPTH, PlanMap, PlanParent, PlanTree};
 use crate::plans::PlanStore;
 use crate::search::{SearchHit, search_nodes};
@@ -69,6 +72,8 @@ pub struct PlanSummary {
     pub blocked: Vec<BlockedNode>,
     /// How many of the person's chat messages the agent has not read yet.
     pub unread: usize,
+    /// The release the plan ships with: its own, or the one of the top-level plan above it.
+    pub release: Option<String>,
 }
 
 /// A node that needs an answer from the person before it can go on.
@@ -260,12 +265,14 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     /// Every plan with its progress and the node it hangs from, ordered by name.
     pub fn list_plans(&self) -> Result<Vec<PlanSummary>, Error> {
         let plans = self.plan_snapshot()?;
-        let mut parents = plan_tree::parents(&plans);
+        let parents = plan_tree::parents(&plans);
+        let releases: Vec<Option<String>> =
+            plans.keys().map(|name| plan_tree::release_of(&plans, &parents, name)).collect();
         Ok(plans
             .into_values()
-            .map(|plan| {
+            .zip(releases)
+            .map(|(plan, release)| {
                 let (done, total) = plan.progress();
-                let parent = parents.remove(&plan.name);
                 let blocked = plan
                     .blocked()
                     .into_iter()
@@ -276,14 +283,15 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
                     })
                     .collect();
                 PlanSummary {
+                    release,
                     complete: plan.is_complete(),
                     blocked,
                     unread: plan.unread_for_agent().len(),
+                    parent: parents.get(&plan.name).cloned(),
                     name: plan.name,
                     title: plan.title,
                     done,
                     total,
-                    parent,
                 }
             })
             .collect())
@@ -354,8 +362,14 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     /// (`ChildPlanIncomplete`). The plans a change reaches (the plan, its ancestors, the children
     /// linked or unlinked) each get an event.
     pub fn apply_plan_ops(&self, name: &str, ops: &[PlanOp]) -> Result<Plan, Error> {
+        let before = self.plans.get(name)?.and_then(|plan| plan.release);
         let (plan, affected) = self.apply_plan_ops_quietly(name, ops)?;
         self.emit_plans(&affected);
+        if before != plan.release {
+            for release in before.iter().chain(plan.release.iter()) {
+                self.emit_release(release);
+            }
+        }
         Ok(plan)
     }
 
@@ -369,6 +383,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         let mut plans = self.plan_snapshot()?;
         let before = plans.get(name).ok_or_else(|| Error::UnknownPlan(name.to_owned()))?.clone();
         let next = before.apply(ops)?;
+        self.check_release_move(&before, &next)?;
         plans.insert(name.to_owned(), next.clone());
         plan_tree::check_links(&plans, &before, &next)?;
         let affected = plan_tree::affected(&plans, &before, &next);
@@ -418,9 +433,13 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             .into_iter()
             .flat_map(|plan| plan.nodes.iter().filter_map(|node| node.child_plan.clone()))
             .collect();
+        let release = plans.get(name).and_then(|plan| plan.release.clone());
         self.plans.delete(name)?;
         self.emit_plan(name);
         self.emit_plans(&orphans);
+        if let Some(release) = release {
+            self.emit_release(&release);
+        }
         Ok(())
     }
 
