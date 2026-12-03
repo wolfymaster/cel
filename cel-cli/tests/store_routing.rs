@@ -81,7 +81,7 @@ fn test_default_path_without_flags_or_config_keeps_the_model_in_the_worktree() {
     let repo = ts_repo();
     let home = tempfile::tempdir().expect("temp dir");
 
-    let init = common::cel_with_home(repo.path(), home.path(), &["init"]);
+    let init = common::cel_with_home(repo.path(), home.path(), &["init", "--no-register"]);
     assert_eq!(init.code, 0, "{}", init.stderr);
     assert_eq!(init.stdout, ".cel/cel.json\n.cel/guide.md\n");
     assert!(repo.path().join(".cel/cel.json").is_file());

@@ -87,8 +87,19 @@ impl Fixture {
     }
 }
 
+/// Runs `cel --repo <repo>` with `HOME` and the XDG directories pointing at an empty directory, so
+/// neither the user's stores.toml nor their project registry (which `cel init` writes) is touched.
 pub fn run_in(repo: &Path, args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_cel")).arg("--repo").arg(repo).args(args).output().expect("run cel");
+    let empty_home = tempfile::tempdir().expect("temp dir");
+    let out = Command::new(env!("CARGO_BIN_EXE_cel"))
+        .env("HOME", empty_home.path())
+        .env("XDG_CONFIG_HOME", empty_home.path())
+        .env("XDG_DATA_HOME", empty_home.path())
+        .arg("--repo")
+        .arg(repo)
+        .args(args)
+        .output()
+        .expect("run cel");
     Run {
         code: out.status.code().expect("cel exited by signal"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
