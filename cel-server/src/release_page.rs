@@ -664,6 +664,21 @@ mod tests {
             PlanOp::RemoveEdge { from: id("start"), to: id("complete") },
             PlanOp::AddEdge { from: id("start"), to: id("a") },
             PlanOp::AddEdge { from: id("a"), to: id("complete") },
+            PlanOp::AddNode { id: id("b"), title: "B".into(), notes: String::new() },
+            PlanOp::AddDecision {
+                id: id("d"),
+                question: "Which?".into(),
+                notes: String::new(),
+                options: ["o1", "o2"]
+                    .map(|o| cel_core::DecisionOption { id: id(o), label: o.into(), description: String::new() })
+                    .to_vec(),
+            },
+            PlanOp::RemoveEdge { from: id("a"), to: id("complete") },
+            PlanOp::AddEdge { from: id("a"), to: id("d") },
+            PlanOp::AddBranch { decision: id("d"), option: id("o1"), to: id("b") },
+            PlanOp::AddBranch { decision: id("d"), option: id("o2"), to: id("complete") },
+            PlanOp::AddEdge { from: id("b"), to: id("complete") },
+            PlanOp::Block { id: id("d"), question: "Which?".into() },
             PlanOp::LinkLayer {
                 id: id("a"),
                 link: Some(LayerLink { layer: "feat".into(), node: cel_core::Id::new("n").expect("node") }),
@@ -700,6 +715,7 @@ mod tests {
         }
         assert!(pages[1].contains("@get(&#39;/p/api/plans/p/stream&#39;"), "{}", pages[1]);
         assert!(pages[7].contains("@post(&#39;/p/api/releases/r/ship&#39;"), "{}", pages[7]);
+        assert!(pages[1].contains("@post(&#39;/p/api/plans/p/nodes/d/decide/o1&#39;"), "{}", pages[1]);
         assert!(diagram.contains("&#39;/p/api/node/&#39;") || diagram.contains("'/p/api/node/'"));
         let root = Base::root();
         let at_root = release_page(&root, &released, &started);
