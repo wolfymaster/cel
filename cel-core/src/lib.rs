@@ -40,9 +40,9 @@ pub use manifest::{
 pub use ops::{Op, apply_op, apply_ops, apply_raw_ops};
 pub use packs::{PACK_FORMAT, PackDef, PackPin, PackVersion};
 pub use plan::{
-    COMPLETE_ID, LayerLink, MAX_PLAN_EDGES, MAX_PLAN_NAME_LEN, MAX_PLAN_NODE_ID_LEN, MAX_PLAN_NODES, MAX_REF_CHARS,
+    Author, COMPLETE_ID, LayerLink, MAX_MESSAGE_CHARS, MAX_MESSAGES, MAX_PLAN_EDGES, MAX_PLAN_NAME_LEN, MAX_PLAN_NODE_ID_LEN, MAX_PLAN_NODES, MAX_REF_CHARS,
     MAX_REFS_PER_NODE, MAX_TEXT_CHARS, MAX_TITLE_CHARS, Plan, PlanEdge, PlanError, PlanNode, PlanNodeId, PlanNodeKind,
-    PlanOp, PlanRef, PlanStatus, START_ID, validate_plan_name,
+    PlanMessage, PlanOp, PlanRef, PlanStatus, START_ID, validate_plan_name,
 };
 pub use rules::{
     CHECK_MANUAL, CHECK_RULE_PREFIX, Check, Clause, EngineId, PackName, RULE_FORMAT, RuleDef, RuleName, RuleSeverity,
