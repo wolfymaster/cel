@@ -534,10 +534,12 @@ fn message_line(message: &PlanMessage, agent_read: u64) -> String {
     format!(r#"<div class="msg {class}"><span class="who">{who}{node}{unread}</span>{}</div>"#, esc(&message.text))
 }
 
-/// Outside `#plan-root` so a live redraw never replaces what the person is typing.
+/// Outside `#plan-root` so a live redraw never replaces what the person is typing. The server
+/// empties the box once the message is stored (`chat_sent`): clearing it here would race the
+/// request, which reads the box when it is sent.
 fn chat_form(plan_name: &str) -> String {
     format!(
-        r#"<form id="chat-form" data-on:submit__prevent="@post('{route}/messages'); ${text} = ''"><span data-show="${node} !== ''" style="display:none">About step <strong data-text="${node}"></strong> <button type="button" data-on:click="${node} = ''">Clear</button></span><textarea id="chat-text" data-bind:{text} maxlength="{max}" placeholder="Answer a question or ask the agent something" aria-label="Message to the agent" data-on:keydown="(evt.key === 'Enter' && !evt.shiftKey) && (evt.preventDefault(), el.form.requestSubmit())"></textarea><button type="submit" data-attr:disabled="${text}.trim() === ''">Send</button></form>"#,
+        r#"<form id="chat-form" data-on:submit__prevent="@post('{route}/messages')"><span data-show="${node} !== ''" style="display:none">About step <strong data-text="${node}"></strong> <button type="button" data-on:click="${node} = ''">Clear</button></span><textarea id="chat-text" data-bind:{text} maxlength="{max}" placeholder="Answer a question or ask the agent something" aria-label="Message to the agent" data-on:keydown="(evt.key === 'Enter' && !evt.shiftKey) && (evt.preventDefault(), el.form.requestSubmit())"></textarea><button type="submit" data-attr:disabled="${text}.trim() === ''">Send</button></form>"#,
         route = esc(&plan_href(plan_name)),
         text = CHAT_TEXT_SIGNAL,
         node = CHAT_NODE_SIGNAL,

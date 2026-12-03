@@ -800,7 +800,14 @@ async fn plan_message(
     tokio::task::spawn_blocking(move || app.post_plan_message(&name, cel_core::Author::User, node, &signals.chat_text))
         .await
         .map_err(Error::RenderTask)??;
-    Ok(no_events())
+    Ok(chat_sent())
+}
+
+/// Tells the page its message is stored: the chat box and the step it was aimed at are emptied.
+fn chat_sent() -> Response {
+    let cleared = json!({ plan_page::CHAT_TEXT_SIGNAL: "", plan_page::CHAT_NODE_SIGNAL: "" });
+    let event = datastar::prelude::PatchSignals::new(cleared.to_string()).write_as_axum_sse_event();
+    Sse::new(tokio_stream::iter([Ok::<_, Infallible>(event)])).into_response()
 }
 
 async fn plan_index(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Html<String>, Error> {
