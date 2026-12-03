@@ -217,7 +217,9 @@ pub fn rule_report_json(report: &RuleReport) -> Value {
     json!(report)
 }
 
-/// `{plans: [{name, title, done, total, parent}]}`, `parent` being `{plan, node}` or `null`.
+/// `{plans: [{name, title, done, total, parent, complete, blocked, unread}]}`, `parent` being
+/// `{plan, node}` or `null`, `blocked` the `{node, title, question}` entries waiting on the person
+/// and `unread` the number of their chat messages the agent has not read.
 pub fn plan_summary_json(plans: &[PlanSummary]) -> Value {
     let plans: Vec<Value> = plans
         .iter()
@@ -228,6 +230,9 @@ pub fn plan_summary_json(plans: &[PlanSummary]) -> Value {
                 "done": plan.done,
                 "total": plan.total,
                 "parent": plan.parent.as_ref().map(parent_json),
+                "complete": plan.complete,
+                "blocked": plan.blocked.iter().map(|b| json!({"node": b.node, "title": b.title, "question": b.question})).collect::<Vec<_>>(),
+                "unread": plan.unread,
             })
         })
         .collect();
@@ -238,7 +243,8 @@ fn parent_json(parent: &PlanParent) -> Value {
     json!({ "plan": parent.plan, "node": parent.node })
 }
 
-/// `{plan, ready: [node id], progress: {done, total}, children, parent, hints: [text]}`: the plan,
+/// `{plan, ready: [node id], progress: {done, total}, children, parent, inbox, hints: [text]}`: the
+/// plan (without its chat; `inbox` holds what the person wrote that the agent has not read),
 /// what an agent may start next, the plans nested under its nodes (`{node, name, title, done, total,
 /// complete}` each, one level), the node it hangs from (`{plan, node}` or `null`), and suggested
 /// next steps.
@@ -258,8 +264,14 @@ pub fn plan_view_json(plan: &Plan, children: &[PlanTreeChild], parent: Option<&P
             })
         })
         .collect();
+    let mut plan_json = json!(plan);
+    if let Some(fields) = plan_json.as_object_mut() {
+        fields.remove("messages");
+        fields.remove("agent_read");
+    }
     json!({
-        "plan": plan,
+        "plan": plan_json,
+        "inbox": plan.unread_for_agent(),
         "ready": ready,
         "progress": { "done": done, "total": total },
         "children": children,

@@ -266,20 +266,27 @@ now allowed.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `list_plans` | none | `{plans: [{name, title, done, total, parent}]}`, ordered by name; `parent` is `{plan, node}` or `null` |
+| `list_plans` | none | `{plans: [{name, title, done, total, parent, complete, blocked, unread}]}`, ordered by name; `parent` is `{plan, node}` or `null`, `blocked` lists `{node, title, question}` for nodes waiting on the person, `unread` counts their chat messages you have not read |
 | `create_plan` | `name`, `title`, `description?`, `parent?` | a new plan holding only `start` and `complete`; with `parent: {plan, node}` it is also linked as that task's child plan in one step, and nothing is created when the link is refused |
 | `get_plan` | `name` | the plan with `ready`, `progress`, `children` and `parent` |
 | `update_plan` | `name`, `ops` | the updated plan; the batch is atomic, all ops apply or none |
 | `plan_start` | `name`, `node` | the plan after setting the node `in_progress` |
 | `plan_done` | `name`, `node` | the plan after setting the node `done` |
+| `plan_chat` | `name`, `say?`, `node?`, `wait_seconds?` | `{messages}`: what the person wrote in the plan's chat since the last call (`{id, node, text, at}`), now counted as read. `say` first posts your own message; `wait_seconds` (at most 55) waits for the person when nothing new has arrived |
 | `delete_plan` | `name` | `{deleted: name}` |
 
 - `update_plan` ops are `add_node` (`id`, `title`, `notes?`; a `task`, `proposed`), `update_node`
   (`id`, `title?`, `notes?`), `remove_node` (`id`; only a `proposed` or `blocked` task),
   `add_edge` / `remove_edge` (`from`, `to`), `set_status` (`id`, `status`), `add_ref` (`id`,
-  `ref`), `link_layer` (`id`, `link`: `{layer, node}` or `null`), `link_plan` (`id`, `plan`: the
+  `ref`), `link_layer` (`id`, `link`: `{layer, node}` or `null`), `block` (`id`, `question`: blocks a `proposed` or `in_progress` node on the person), `link_plan` (`id`, `plan`: the
   name of the task's child plan, or `null` to unlink) and `set_description` (`description`). Adding a task needs `add_node` plus the `add_edge` ops that connect it into a
   path from `start` to `complete`, in the same batch; the result is validated as a whole.
+- `set_status` refuses `blocked`: a node is blocked only with `block`, which records the question
+  the person must answer. The plans page lists blocked nodes at the top and the browser can notify
+  the person. The person answers in the plan's chat; read it with `plan_chat` (looping with
+  `wait_seconds` while blocked), then move the node on with `set_status`, which clears the
+  question. Every plan reply carries `inbox`, the unread messages, and the plan inside it leaves
+  the chat out.
 - `plan_start` and `plan_done` are `set_status` shortcuts for the common case. A task starts only
   when every predecessor is `done` and is `done` only after it was started; `complete` is marked
   `done` once every predecessor is. A violation is refused with `invalid_plan` and changes nothing.

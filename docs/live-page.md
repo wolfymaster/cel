@@ -137,8 +137,13 @@ Plans are the proposed and in-progress efforts of agents; layers hold the real, 
 diagrams. The header of the diagram page has a **Plans** link, and the plan pages link back to
 **Diagram**.
 
-- `/plans` lists every plan with its title and how many of its steps are done. A plan nested
+- `/plans` lists plans with their title and how many of their steps are done. A plan nested
   under a step of another plan is listed beneath that plan, marked with the step it hangs from.
+  By default it shows the plans that are running or not started (`?show=all` lists the finished
+  ones too). Above the list, **Waiting on you** shows every step an agent has blocked on a
+  question, across all plans, and the list redraws live. The tab title counts the questions
+  waiting, and a button offers desktop notifications for new ones; browsers allow those only on
+  https or localhost.
 - `/plans/<name>` draws one plan as a left-to-right flow from **Start** to **Complete**. Each step
   is a box with a status: proposed (muted), in progress (blue, gently pulsing unless the system
   asks for less motion), done (green, with a check) or blocked (red). A dashed outline marks the
@@ -151,6 +156,11 @@ diagrams. The header of the diagram page has a **Plans** link, and the plan page
   There are no scrollbars.
 - A step with a child plan shows `↳ done/total` on the canvas, and its panel links to the child
   plan with its progress. A child plan's page opens with a "Part of" link back to the parent.
+- A blocked step shows its question in a banner above the plan. Under the flow is the plan's chat:
+  write to the agent there (the **Answer** button aims a message at the blocked step). The agent
+  reads it with `plan_chat`, so you can steer it without access to its terminal. A message of
+  yours shows "not read yet" until the agent has read it. Anyone who can open the page can write
+  to the agent, so keep the server off untrusted networks.
 - The page stays live: when an agent edits the plan, the open page redraws, keeping the step you
   picked and the place and zoom you had. A plan that is deleted while open says so. Plans themselves are not part of the model
   and are never saved with it.

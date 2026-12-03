@@ -27,6 +27,26 @@ pub fn plan_hints(plan: &Plan, active_layer: Option<&str>, children: &[PlanTreeC
             )
         });
     }
+    let unread = plan.unread_for_agent().len();
+    if unread > 0 {
+        hints.push(format!(
+            "{unread} unread message(s) from the person watching this plan: read and answer them with plan_chat"
+        ));
+    }
+    for node in plan.blocked() {
+        hints.push(format!(
+            "node {id} is blocked on the person: call plan_chat with wait_seconds until they answer, then set_status it to proposed and plan_start it",
+            id = node.id
+        ));
+    }
+    for node in plan.nodes.iter().filter(|n| n.status == PlanStatus::Done && n.layer_link.is_none()) {
+        if node.kind == PlanNodeKind::Task {
+            hints.push(format!(
+                "node {id} is done but has no layer link: its work is missing from the diagrams; model it with apply_ops and link_layer",
+                id = node.id
+            ));
+        }
+    }
     for node in plan.nodes.iter().filter(|n| n.status == PlanStatus::InProgress && n.layer_link.is_none()) {
         hints.push(match active_layer {
             Some(layer) => format!(
@@ -119,7 +139,28 @@ mod tests {
                     set("b", PlanStatus::Done),
                 ]),
                 None,
-                vec!["every predecessor of complete is done: plan_done complete"],
+                vec![
+                    "node a is done but has no layer link: its work is missing from the diagrams; model it with apply_ops and link_layer",
+                    "node b is done but has no layer link: its work is missing from the diagrams; model it with apply_ops and link_layer",
+                    "every predecessor of complete is done: plan_done complete",
+                ],
+            ),
+            (
+                "blocked on the person",
+                chain(vec![PlanOp::Block { id: id("a"), question: "which?".into() }]),
+                None,
+                vec![
+                    "node a is blocked on the person: call plan_chat with wait_seconds until they answer, then set_status it to proposed and plan_start it",
+                ],
+            ),
+            (
+                "unread chat",
+                chain(vec![]).post(cel_core::Author::User, None, "hi", 1).expect("post"),
+                None,
+                vec![
+                    "1 unread message(s) from the person watching this plan: read and answer them with plan_chat",
+                    "no task started: plan_start one of the ready nodes: a",
+                ],
             ),
         ];
         for (name, plan, layer, want) in cases {

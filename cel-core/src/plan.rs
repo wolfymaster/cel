@@ -31,6 +31,9 @@ pub const MAX_REFS_PER_NODE: usize = 32;
 /// Longest title, in characters (plan and node titles).
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Longest notes or description text, in characters.
+/// A chat holds at most this many messages, so a plan file stays small.
+pub const MAX_MESSAGES: usize = 200;
+pub const MAX_MESSAGE_CHARS: usize = 2000;
 pub const MAX_TEXT_CHARS: usize = 8000;
 /// Longest reference path, symbol or note, in characters.
 pub const MAX_REF_CHARS: usize = 500;
@@ -177,6 +180,32 @@ pub struct PlanNode {
     /// the name and checks only that it is a plan name other than its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_plan: Option<String>,
+    /// What the agent needs from the person before this node can go on. Present exactly while the
+    /// node is `blocked` through a `block` op.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocker: Option<String>,
+}
+
+/// Who wrote a [`PlanMessage`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Author {
+    User,
+    Agent,
+}
+
+/// One line of a plan's chat between the person watching it and the agent working it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanMessage {
+    /// 1, 2, 3, ... in posting order: the key the agent's read mark counts against.
+    pub id: u64,
+    pub author: Author,
+    /// The node the message is about, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<PlanNodeId>,
+    pub text: String,
+    /// Unix milliseconds, taken from the app's clock when the message was posted.
+    pub at: u64,
 }
 
 /// `from` must finish before `to` can start.
@@ -196,6 +225,16 @@ pub struct Plan {
     pub nodes: Vec<PlanNode>,
     /// In insertion order.
     pub edges: Vec<PlanEdge>,
+    /// The chat about this plan, oldest first. Written through [`Plan::post`], never through ops.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<PlanMessage>,
+    /// Id of the last message the agent has read; 0 before it reads any.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub agent_read: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One edit of a plan. A batch of these goes through [`Plan::apply`].
@@ -229,6 +268,13 @@ pub enum PlanOp {
     RemoveEdge {
         from: PlanNodeId,
         to: PlanNodeId,
+    },
+    /// Blocks a `proposed` or `in_progress` node on something only the person can supply. The
+    /// question is shown at the top of the plans page; the node is unblocked by moving it on with
+    /// `set_status` once the person has answered.
+    Block {
+        id: PlanNodeId,
+        question: String,
     },
     /// Moves a node along the status guards documented on [`Plan::apply`].
     SetStatus {
@@ -302,6 +348,14 @@ pub enum PlanError {
     ChildPlanOnFixedNode(PlanNodeId),
     #[error("plan {0} cannot be its own child plan")]
     ChildPlanIsSelf(String),
+    #[error("node {0} cannot be set blocked without a question: use the block op")]
+    BlockerRequired(PlanNodeId),
+    #[error("node {0} holds a blocker but is not blocked")]
+    StrayBlocker(PlanNodeId),
+    #[error("message {0}")]
+    InvalidMessage(&'static str),
+    #[error("message refers to unknown node {0}")]
+    MessageNode(PlanNodeId),
     #[error("start is always done")]
     StartIsDone,
     #[error("node {node} cannot go from {from} to {to}")]
@@ -321,6 +375,7 @@ impl PlanNode {
             refs: Vec::new(),
             layer_link: None,
             child_plan: None,
+            blocker: None,
         }
     }
 }
@@ -377,6 +432,8 @@ impl Plan {
                 PlanNode::fixed(COMPLETE_ID, PlanNodeKind::Complete, "Complete", PlanStatus::Proposed),
             ],
             edges: vec![PlanEdge { from: PlanNodeId::fixed(START_ID), to: PlanNodeId::fixed(COMPLETE_ID) }],
+            messages: Vec::new(),
+            agent_read: 0,
         };
         plan.validate()?;
         Ok(plan)
@@ -450,6 +507,7 @@ impl Plan {
                     refs: Vec::new(),
                     layer_link: None,
                     child_plan: None,
+                    blocker: None,
                 });
             }
             PlanOp::UpdateNode { id, title, notes } => {
@@ -485,7 +543,21 @@ impl Plan {
                     return Err(PlanError::UnknownEdge { from: from.clone(), to: to.clone() });
                 }
             }
-            PlanOp::SetStatus { id, status } => self.set_status(id, *status)?,
+            PlanOp::Block { id, question } => {
+                if question.trim().is_empty() {
+                    return Err(PlanError::InvalidText { field: "blocker question", reason: "must not be empty" });
+                }
+                check_text("blocker question", question, MAX_TEXT_CHARS, true)?;
+                self.set_status(id, PlanStatus::Blocked)?;
+                self.node_mut(id)?.blocker = Some(question.clone());
+            }
+            PlanOp::SetStatus { id, status } => {
+                self.set_status(id, *status)?;
+                if *status == PlanStatus::Blocked {
+                    // `apply` works on a copy, so the refused edit leaves no trace.
+                    return Err(PlanError::BlockerRequired(id.clone()));
+                }
+            }
             PlanOp::AddRef { id, reference } => self.node_mut(id)?.refs.push(reference.clone()),
             PlanOp::LinkLayer { id, link } => self.node_mut(id)?.layer_link = link.clone(),
             PlanOp::SetDescription { description } => self.description = description.clone(),
@@ -517,8 +589,51 @@ impl Plan {
         if needs_done_predecessors && let Some(pending) = self.first_pending_predecessor(id) {
             return Err(PlanError::PredecessorNotDone { node: id.clone(), status: to, pending: pending.id.clone() });
         }
-        self.node_mut(id)?.status = to;
+        let node = self.node_mut(id)?;
+        node.status = to;
+        if to != PlanStatus::Blocked {
+            node.blocker = None;
+        }
         Ok(())
+    }
+
+    /// The nodes waiting on the person, in plan order.
+    pub fn blocked(&self) -> Vec<&PlanNode> {
+        self.nodes.iter().filter(|node| node.status == PlanStatus::Blocked).collect()
+    }
+
+    /// The plan with one more chat line from `author` at `at` (unix milliseconds). Fails when the
+    /// text is empty, too long or has a control character, when `node` is not in the plan, or
+    /// when the chat is full.
+    pub fn post(&self, author: Author, node: Option<PlanNodeId>, text: &str, at: u64) -> Result<Plan, PlanError> {
+        if text.trim().is_empty() {
+            return Err(PlanError::InvalidMessage("must not be empty"));
+        }
+        check_text("message", text, MAX_MESSAGE_CHARS, true)?;
+        if let Some(node) = &node
+            && self.node(node).is_none()
+        {
+            return Err(PlanError::MessageNode(node.clone()));
+        }
+        if self.messages.len() >= MAX_MESSAGES {
+            return Err(PlanError::TooMany { what: "messages", limit: MAX_MESSAGES });
+        }
+        let id = self.messages.last().map_or(1, |last| last.id + 1);
+        let mut next = self.clone();
+        next.messages.push(PlanMessage { id, author, node, text: text.to_owned(), at });
+        Ok(next)
+    }
+
+    /// The user's messages the agent has not read yet, oldest first.
+    pub fn unread_for_agent(&self) -> Vec<&PlanMessage> {
+        self.messages.iter().filter(|m| m.author == Author::User && m.id > self.agent_read).collect()
+    }
+
+    /// The plan with every message up to the newest counted as read by the agent.
+    pub fn read_by_agent(&self) -> Plan {
+        let mut next = self.clone();
+        next.agent_read = self.messages.last().map_or(0, |last| last.id);
+        next
     }
 
     /// Checks every invariant of a plan. `new` and `apply` call it; call it on a plan read from
@@ -535,7 +650,21 @@ impl Plan {
         }
         self.validate_nodes()?;
         self.validate_graph()?;
-        self.validate_statuses()
+        self.validate_statuses()?;
+        self.validate_messages()
+    }
+
+    fn validate_messages(&self) -> Result<(), PlanError> {
+        if self.messages.len() > MAX_MESSAGES {
+            return Err(PlanError::TooMany { what: "messages", limit: MAX_MESSAGES });
+        }
+        for (index, message) in self.messages.iter().enumerate() {
+            if message.id != index as u64 + 1 {
+                return Err(PlanError::InvalidMessage("ids must count up from 1"));
+            }
+            check_text("message", &message.text, MAX_MESSAGE_CHARS, true)?;
+        }
+        Ok(())
     }
 
     /// A node that is in progress or done needs every predecessor done.
@@ -566,6 +695,9 @@ impl Plan {
                 return Err(PlanError::TooMany { what: "references on a node", limit: MAX_REFS_PER_NODE });
             }
             node.refs.iter().try_for_each(check_ref)?;
+            if node.blocker.is_some() && node.status != PlanStatus::Blocked {
+                return Err(PlanError::StrayBlocker(node.id.clone()));
+            }
             if let Some(child) = &node.child_plan {
                 validate_plan_name(child)?;
                 if child == &self.name {
@@ -834,7 +966,8 @@ mod tests {
         assert_eq!(a_done.progress(), (1, 2));
         assert_eq!(a_done.ready().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["b"]);
 
-        let b_blocked = step(&a_done, &[status("b", PlanStatus::Blocked)]);
+        let block = |id: &str| PlanOp::Block { id: nid(id), question: "which database?".to_owned() };
+        let b_blocked = step(&a_done, &[block("b")]);
         assert!(b_blocked.ready().is_empty());
         let b_back = step(&b_blocked, &[status("b", PlanStatus::Proposed)]);
         assert!(matches!(refused(&b_blocked, "b", PlanStatus::Done), PlanError::InvalidTransition { .. }));
@@ -844,6 +977,58 @@ mod tests {
         let finished = step(&b_done, &[status("complete", PlanStatus::Done)]);
         assert!(finished.is_complete());
         assert_eq!(finished.progress(), (2, 2));
+    }
+
+    #[test]
+    fn test_block_needs_a_question_and_unblocking_clears_it() {
+        let plan = chain();
+        let refused = |plan: &Plan, id: &str, to: PlanStatus| plan.apply(&[status(id, to)]).expect_err("refused");
+        let block = |question: &str| PlanOp::Block { id: nid("a"), question: question.to_owned() };
+        assert!(matches!(refused(&plan, "a", PlanStatus::Blocked), PlanError::BlockerRequired(_)));
+        assert!(matches!(plan.apply(&[block("  ")]), Err(PlanError::InvalidText { .. })));
+        let blocked = step(&plan, &[block("which database?")]);
+        assert_eq!(blocked.node(&nid("a")).and_then(|n| n.blocker.as_deref()), Some("which database?"));
+        assert_eq!(blocked.blocked().len(), 1);
+        let back = step(&blocked, &[PlanOp::SetStatus { id: nid("a"), status: PlanStatus::Proposed }]);
+        assert!(back.blocked().is_empty() && back.node(&nid("a")).is_some_and(|n| n.blocker.is_none()));
+        assert!(matches!(blocked.apply(&[block("again?")]), Err(PlanError::InvalidTransition { .. })));
+    }
+
+    #[test]
+    fn test_validate_refuses_a_blocker_on_a_node_that_is_not_blocked() {
+        let mut plan = chain();
+        plan.nodes[1].blocker = Some("q".to_owned());
+        assert!(matches!(plan.validate(), Err(PlanError::StrayBlocker(_))));
+    }
+
+    #[test]
+    fn test_chat_posts_number_up_and_the_agent_reads_only_the_users_unread() {
+        let plan = chain();
+        let said = plan.post(Author::User, Some(nid("a")), "use postgres", 10).expect("post");
+        let said = said.post(Author::Agent, None, "ok", 11).expect("post");
+        let said = said.post(Author::User, None, "and add an index", 12).expect("post");
+        assert_eq!(said.messages.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(said.unread_for_agent().iter().map(|m| m.id).collect::<Vec<_>>(), [1, 3]);
+        let read = said.read_by_agent();
+        assert!(read.unread_for_agent().is_empty());
+        let more = read.post(Author::User, None, "one more", 13).expect("post");
+        assert_eq!(more.unread_for_agent().len(), 1);
+        more.validate().expect("a chatted plan stays valid");
+    }
+
+    #[test]
+    fn test_chat_refuses_bad_messages() {
+        let plan = chain();
+        assert!(matches!(plan.post(Author::User, None, " ", 1), Err(PlanError::InvalidMessage(_))));
+        assert!(matches!(plan.post(Author::User, None, "bell\u{7}", 1), Err(PlanError::InvalidText { .. })));
+        let long = "x".repeat(MAX_MESSAGE_CHARS + 1);
+        assert!(matches!(plan.post(Author::User, None, &long, 1), Err(PlanError::TextTooLong { .. })));
+        assert!(matches!(plan.post(Author::User, Some(nid("nope")), "hi", 1), Err(PlanError::MessageNode(_))));
+        let mut full = plan;
+        for _ in 0..MAX_MESSAGES {
+            full = full.post(Author::User, None, "hi", 1).expect("post");
+        }
+        assert!(matches!(full.post(Author::User, None, "hi", 1), Err(PlanError::TooMany { .. })));
     }
 
     #[test]

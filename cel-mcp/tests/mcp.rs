@@ -12,7 +12,7 @@ use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
-const ALWAYS: [&str; 23] = [
+const ALWAYS: [&str; 24] = [
     "list_layers",
     "create_layer",
     "create_or_select",
@@ -34,6 +34,7 @@ const ALWAYS: [&str; 23] = [
     "update_plan",
     "plan_start",
     "plan_done",
+    "plan_chat",
     "delete_plan",
     "apply_ops",
 ];
@@ -876,7 +877,13 @@ async fn test_plan_flow_from_create_to_complete() {
     assert_eq!(updated["hints"], json!(["no task started: plan_start one of the ready nodes: a"]));
 
     let listed = json_of(&s.ok("list_plans", json!({})).await);
-    assert_eq!(listed["plans"], json!([{"name": "p", "title": "P", "done": 0, "total": 2, "parent": null}]));
+    assert_eq!(
+        listed["plans"],
+        json!([{
+            "name": "p", "title": "P", "done": 0, "total": 2, "parent": null,
+            "complete": false, "blocked": [], "unread": 0
+        }])
+    );
 
     let started = json_of(&s.ok("plan_start", json!({"name": "p", "node": "a"})).await);
     assert_eq!(started["hints"], json!(["node a has no layer: create_layer then update_plan link_layer"]));
@@ -886,7 +893,7 @@ async fn test_plan_flow_from_create_to_complete() {
     s.ok("plan_done", json!({"name": "p", "node": "b"})).await;
     let finished = json_of(&s.ok("plan_done", json!({"name": "p", "node": "complete"})).await);
     assert_eq!(finished["progress"], json!({"done": 2, "total": 2}));
-    assert_eq!(finished["hints"], json!([]));
+    assert_eq!(finished["hints"].as_array().expect("hints").len(), 2, "two done tasks have no layer link");
     assert_eq!(json_of(&s.ok("get_plan", json!({"name": "p"})).await), finished);
 
     s.ok("delete_plan", json!({"name": "p"})).await;
@@ -972,5 +979,35 @@ async fn test_nested_plan_refusals() {
     let failed = json!({"name": "late", "title": "L", "parent": {"plan": "root", "node": "start"}});
     assert_eq!(s.error_code("create_plan", failed).await, "invalid_plan");
     assert_eq!(s.error_code("get_plan", json!({"name": "late"})).await, "unknown_plan", "nothing was created");
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_a_blocked_node_waits_for_the_person_and_plan_chat_carries_their_answer() {
+    let s = session().await;
+    s.ok("create_plan", json!({"name": "p", "title": "P"})).await;
+    s.ok("update_plan", json!({"name": "p", "ops": add_task("a", "start", "complete")})).await;
+    s.ok("plan_start", json!({"name": "p", "node": "a"})).await;
+    assert_eq!(
+        s.error_code(
+            "update_plan",
+            json!({"name": "p", "ops": [{"op": "set_status", "id": "a", "status": "blocked"}]})
+        )
+        .await,
+        "invalid_plan"
+    );
+    let blocked = json_of(
+        &s.ok("update_plan", json!({"name": "p", "ops": [{"op": "block", "id": "a", "question": "which database?"}]}))
+            .await,
+    );
+    assert_eq!(blocked["plan"]["nodes"][2]["blocker"], json!("which database?"));
+    assert!(
+        blocked["hints"].as_array().expect("hints").iter().any(|h| h.as_str().is_some_and(|h| h.contains("plan_chat")))
+    );
+
+    let empty = json_of(&s.ok("plan_chat", json!({"name": "p", "say": "I need a database choice", "node": "a"})).await);
+    assert_eq!(empty["messages"], json!([]));
+    let listed = json_of(&s.ok("list_plans", json!({})).await);
+    assert_eq!(listed["plans"][0]["blocked"][0]["question"], json!("which database?"));
     s.finish().await;
 }

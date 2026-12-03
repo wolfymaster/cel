@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use cel_core::{
-    ApplyError, Cel, Clock, Composed, Conventions, Diff, Entropy, Facts, Id, IdGenerator, Layer, LifecycleEvent,
-    LifecycleState, Merged, Model, Op, Plan, PlanOp, Ref, RuleDef, RuleName, apply_ops, apply_raw_ops, compose, diff,
-    materialize, merge, serialize_cel,
+    ApplyError, Author, Cel, Clock, Composed, Conventions, Diff, Entropy, Facts, Id, IdGenerator, Layer,
+    LifecycleEvent, LifecycleState, Merged, Model, Op, Plan, PlanMessage, PlanNodeId, PlanOp, Ref, RuleDef, RuleName,
+    apply_ops, apply_raw_ops, compose, diff, materialize, merge, serialize_cel,
 };
 use cel_extract::{Decision, IdMap, IdSource, Reconciled, ReviewItem, ReviewQueue, apply_decision};
 use cel_rules::{EngineRegistry, RuleSet, Violation, merge_checked, merge_checked_against};
@@ -63,6 +63,20 @@ pub struct PlanSummary {
     pub done: usize,
     pub total: usize,
     pub parent: Option<PlanParent>,
+    /// Whether the plan's `complete` node is done.
+    pub complete: bool,
+    /// The nodes waiting on the person, in plan order.
+    pub blocked: Vec<BlockedNode>,
+    /// How many of the person's chat messages the agent has not read yet.
+    pub unread: usize,
+}
+
+/// A node that needs an answer from the person before it can go on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockedNode {
+    pub node: PlanNodeId,
+    pub title: String,
+    pub question: String,
 }
 
 /// The base model, its rules and the conventions they read, and the content identity of the
@@ -252,7 +266,25 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             .map(|plan| {
                 let (done, total) = plan.progress();
                 let parent = parents.remove(&plan.name);
-                PlanSummary { name: plan.name, title: plan.title, done, total, parent }
+                let blocked = plan
+                    .blocked()
+                    .into_iter()
+                    .map(|node| BlockedNode {
+                        node: node.id.clone(),
+                        title: node.title.clone(),
+                        question: node.blocker.clone().unwrap_or_default(),
+                    })
+                    .collect();
+                PlanSummary {
+                    complete: plan.is_complete(),
+                    blocked,
+                    unread: plan.unread_for_agent().len(),
+                    name: plan.name,
+                    title: plan.title,
+                    done,
+                    total,
+                    parent,
+                }
             })
             .collect())
     }
@@ -344,6 +376,35 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         // plan changes in between, which one server owning the store does not allow.
         let stored = self.plans.modify(name, |plan| Ok(plan.apply(ops)?))?;
         Ok((stored, affected))
+    }
+
+    /// Adds a chat line to the plan, stamped with the app's clock. Fails with `UnknownPlan` and
+    /// with `InvalidPlan` for text or a node the plan refuses.
+    pub fn post_plan_message(
+        &self,
+        name: &str,
+        author: Author,
+        node: Option<PlanNodeId>,
+        text: &str,
+    ) -> Result<Plan, Error> {
+        let at = self.clock.now_millis();
+        let plan = self.plans.modify(name, |plan| Ok(plan.post(author, node, text, at)?))?;
+        self.emit_plan(name);
+        Ok(plan)
+    }
+
+    /// What the person has written that the agent had not read, and the plan with all of it now
+    /// marked read. Fails with `UnknownPlan`.
+    pub fn take_plan_messages(&self, name: &str) -> Result<(Plan, Vec<PlanMessage>), Error> {
+        let mut unread = Vec::new();
+        let plan = self.plans.modify(name, |plan| {
+            unread = plan.unread_for_agent().into_iter().cloned().collect();
+            Ok(if unread.is_empty() { plan.clone() } else { plan.read_by_agent() })
+        })?;
+        if !unread.is_empty() {
+            self.emit_plan(name);
+        }
+        Ok((plan, unread))
     }
 
     /// Fails with `UnknownPlan`, and with `PlanInUse` while the plan is the child of another.
