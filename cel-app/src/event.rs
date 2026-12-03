@@ -47,6 +47,11 @@ pub enum AppChange {
     PlanChanged {
         name: String,
     },
+    /// The release `name` was created, changed, shipped or deleted, or a plan joined or left it.
+    /// Releases belong to no layer.
+    ReleaseChanged {
+        name: String,
+    },
     /// An agent described what a code change does to some nodes; no model changed.
     ChangeSummariesSet,
 }

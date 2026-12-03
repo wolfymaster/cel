@@ -131,6 +131,28 @@ until one of the two is renamed.
   to open it. The sidebar floats over the drawing and starts folded; it folds away again when you
   tap the drawing or a row that takes you to an element. A drag may start on a box at any width.
 
+## Releases
+
+A release (or feature) is the unit that ships: it groups the plans that must all be complete
+before it goes out, and unrelated releases run side by side. The header has a **Releases** link.
+
+- `/releases` is the board. Each release is a card with its status (planned, in progress, ready
+  to ship or shipped), a progress bar over every task of its plans, and a roadmap strip: its
+  top-level plans in a row, the ones others wait on first, each with its own progress and a
+  marker when it is waiting on you. **Waiting on you**, with the same tab-title count and
+  notification button as the plans list, sits above the cards. Plans that belong to no release
+  are listed under **Unassigned plans**. By default the board shows releases that have not
+  shipped (`?show=shipped` and `?show=all` show the rest), and it redraws live.
+- `/releases/<name>` shows one release: its description, status and progress, a link to its layer's
+  diagram when it has one, and its plans drawn as a flow from **Start** to **Ship**, an arrow
+  running from each plan to the plans that need it. The flow pans and zooms like a plan; picking
+  a plan shows its progress and a link to it. Under the flow the plans are listed, nested plans
+  beneath their parents.
+- A release is ready once every plan in it is complete and nothing is waiting on you. Then, and
+  only then, the page offers **Ship this release**: a person signs it off, after a confirmation,
+  and from then on it no longer changes. Until then the page says what it waits for.
+- A plan's page names its release, and `/plans` marks each plan with its release.
+
 ## Plans
 
 Plans are the proposed and in-progress efforts of agents; layers hold the real, branch-based

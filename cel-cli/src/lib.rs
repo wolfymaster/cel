@@ -20,6 +20,7 @@ pub mod narrate;
 pub mod plan;
 pub mod plans;
 pub mod prompt;
+pub mod releases;
 pub mod remote;
 pub mod repo;
 pub mod report;
@@ -91,6 +92,11 @@ pub fn run(
         // Plans live in the git directory, so they work with no model store and no .cel/.
         let project = Repo::open(cli.repo.as_deref().or(cli.project.as_deref()).unwrap_or(Path::new(".")), services)?;
         return plans::run(&project, command, out);
+    }
+    if let Command::Releases { command } = &cli.command {
+        // Releases live beside plans in the git directory, so they need no model store either.
+        let project = Repo::open(cli.repo.as_deref().or(cli.project.as_deref()).unwrap_or(Path::new(".")), services)?;
+        return releases::run(&project, command, out);
     }
     let repo = match &cli.repo {
         Some(path) => Repo::open(path, services)?,
@@ -246,6 +252,7 @@ pub fn run(
         }
         Command::Layer { command } => layer::run(&repo, command, out, reporter),
         Command::Plans { .. } => Err(Error::InvalidConfig("plans is answered before the store is opened".into())),
+        Command::Releases { .. } => Err(Error::InvalidConfig("releases is answered before the store is opened".into())),
         Command::Backend { .. } => Err(Error::InvalidConfig("backend is answered before the store is opened".into())),
         Command::Pull(args) => remote::pull(&repo, &owner, args.theirs, out),
         Command::Push => remote::push(&repo, &owner, out),

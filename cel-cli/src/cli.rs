@@ -59,6 +59,21 @@ pub enum Command {
         #[command(subcommand)]
         command: PlansCommand,
     },
+    /// Read and edit releases: the unit of shipping that groups related plans.
+    ///
+    /// A release (or feature) holds the plans that must all be complete before it ships; plans of
+    /// different releases are unrelated. Its status is derived from its plans: planned,
+    /// in_progress, ready (every plan complete, nothing blocked) or shipped. `ship` is the person's
+    /// sign-off and only works on a ready release. Releases live in the git directory, next to
+    /// plans.
+    ///
+    /// Exit status: 0 when done; 1 when the command was refused (no such release, a name already
+    /// in use, shipping one that is not ready, deleting one that still holds plans); 2 when it
+    /// could not run.
+    Releases {
+        #[command(subcommand)]
+        command: ReleasesCommand,
+    },
     /// Validate .cel/ and resolve every code ref at HEAD.
     ///
     /// A code ref resolves when its path is a file at HEAD, or a directory holding a file; with a
@@ -237,6 +252,74 @@ pub enum PlansCommand {
     Link(PlansLinkArgs),
     /// Take a task's child plan away (the child plan itself stays).
     Unlink(PlansUnlinkArgs),
+    /// Move a top-level plan into a release, or out of any with `none`.
+    Move(PlansMoveArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ReleasesCommand {
+    /// List the releases with their status and progress, and the plans in each.
+    List(PlansFormatArgs),
+    /// Show a release: its status, plans, the order they must finish in, and its layer.
+    Show(PlansShowArgs),
+    /// Start an empty release.
+    Create(ReleasesCreateArgs),
+    /// Sign a ready release off as shipped.
+    Ship(PlanNameArgs),
+    /// Delete a release that holds no plans.
+    Delete(PlanNameArgs),
+    /// Order the plans of a release.
+    Need {
+        #[command(subcommand)]
+        command: ReleaseNeedCommand,
+    },
+    /// Name the layer that models the whole release, or `none` to clear it.
+    Layer(ReleasesLayerArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ReleaseNeedCommand {
+    /// Make a plan finish after another.
+    Add(ReleaseNeedArgs),
+    /// Drop an ordering.
+    Remove(ReleaseNeedArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ReleasesCreateArgs {
+    /// Name of the new release.
+    pub name: String,
+    #[arg(long)]
+    pub title: String,
+    /// What the release delivers.
+    #[arg(long, default_value = "")]
+    pub description: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ReleaseNeedArgs {
+    /// The release.
+    pub release: String,
+    /// The plan that must wait.
+    pub plan: String,
+    /// The plan it waits for.
+    pub needs: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ReleasesLayerArgs {
+    /// The release.
+    pub release: String,
+    /// A layer name, or `none`.
+    pub layer: String,
+}
+
+#[derive(Debug, Args)]
+pub struct PlansMoveArgs {
+    /// The top-level plan.
+    pub name: String,
+    /// The release to move it into, or `none` to take it out of its release.
+    pub release: String,
 }
 
 #[derive(Debug, Args)]
@@ -275,6 +358,9 @@ pub struct PlansCreateArgs {
     /// The task of --parent that the new plan belongs to.
     #[arg(long, requires = "parent")]
     pub node: Option<String>,
+    /// Create the plan in this release (it ships with the release); not for a child plan.
+    #[arg(long, conflicts_with = "parent")]
+    pub release: Option<String>,
 }
 
 #[derive(Debug, Args)]

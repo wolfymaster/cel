@@ -185,8 +185,11 @@ async fn watch<C, E>(
 
 /// Sent in the `initialize` reply so every client starts with the plan-then-layer habit.
 pub const INSTRUCTIONS: &str = "\
-For non-trivial work, show your work live. First create_plan, then add task nodes, edges and refs \
-with update_plan. Keep a diagram layer up to date as you work: create_layer once, and after every task \
+For non-trivial work, show your work live. Work is organised by release (a feature or release being \
+shipped): start with create_release, then create_plan with release=... for each workstream, then add task \
+nodes, edges and refs with update_plan. Related plans share a release and are ordered with update_release \
+add_need; unrelated work gets its own release. A release ships only when every plan is complete and nothing \
+is blocked, and a person signs it off: when get_release says ready, tell them and stop. Keep a diagram layer up to date as you work: create_layer once, and after every task \
 that changes the code or design, model it with apply_ops on that layer and tie the plan node to its \
 layer node with update_plan link_layer, before you plan_done the task. A task done without a layer \
 link is a gap in the diagrams. Mark progress as you go with plan_start and plan_done, keep node notes \

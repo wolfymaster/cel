@@ -20,21 +20,22 @@ use crate::plan_layout::{PlacedEdge, PlacedNode, PlanLayout, layout};
 use crate::render::esc;
 
 pub(crate) const PLANS_ROUTE: &str = "/plans";
+pub(crate) const RELEASES_ROUTE: &str = "/releases";
 pub(crate) const PLAN_ROOT_ID: &str = "plan-root";
 pub(crate) const PLANS_ROOT_ID: &str = "plans-root";
 /// The picked node's id, or empty for none. Underscore-prefixed signals stay in the browser.
-const SELECTED_SIGNAL: &str = "_sel";
+pub(crate) const SELECTED_SIGNAL: &str = "_sel";
 /// The chat box and the node it is about. Unlike `_sel` these are sent with the post.
 pub(crate) const CHAT_TEXT_SIGNAL: &str = "chatText";
 pub(crate) const CHAT_NODE_SIGNAL: &str = "chatNode";
 /// How many of the newest chat messages a plan page shows.
 const CHAT_SHOWN: usize = 50;
-const SVG_ID: &str = "plan-svg";
-const VIEWPORT_ID: &str = "plan-viewport";
-const EXTENT_ID: &str = "plan-extent";
-const ZOOM_CONTROLS_ID: &str = "zoom-controls";
+pub(crate) const SVG_ID: &str = "plan-svg";
+pub(crate) const VIEWPORT_ID: &str = "plan-viewport";
+pub(crate) const EXTENT_ID: &str = "plan-extent";
+pub(crate) const ZOOM_CONTROLS_ID: &str = "zoom-controls";
 /// Reconnects Datastar makes to a plan's stream before it gives up; see `page::STREAM_RETRY_MAX_COUNT`.
-const STREAM_RETRY_MAX_COUNT: u32 = 1000;
+pub(crate) const STREAM_RETRY_MAX_COUNT: u32 = 1000;
 const TITLE_CLIP_CHARS: usize = 26;
 const CHIP_CLIP_CHARS: usize = 30;
 /// Matches `cel_app::MAX_PLAN_TREE_DEPTH`, so the list shows as many levels as the tree command.
@@ -98,6 +99,20 @@ const STYLE: &str = r#"
   .badge.in-progress { border-color: var(--accent); color: var(--accent); }
   .badge.done { border-color: var(--ok); color: var(--ok); }
   .badge.blocked { border-color: var(--bad); color: var(--bad); }
+  .badge.ready { border-color: var(--ok); color: var(--ok); font-weight: 600; }
+  .release-cards { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 12px; }
+  .release-card { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  .release-head { display: grid; gap: 4px; color: inherit; text-decoration: none; margin-bottom: 8px; }
+  .release-head:hover strong, .release-head:focus-visible strong { text-decoration: underline; }
+  .strip { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+  .strip .seg { flex: 1 1 9rem; max-width: 16rem; position: relative; }
+  .strip .seg + .seg::before { content: "\203A"; position: absolute; left: -7px; top: 8px; color: var(--muted); }
+  .strip .seg a { display: grid; gap: 4px; height: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit; text-decoration: none; }
+  .strip .seg.done a { border-color: var(--ok); }
+  .strip .seg.blocked a { border-color: var(--bad); }
+  .seg-title { overflow-wrap: anywhere; font-weight: 600; }
+  #unassigned { margin-top: 20px; }
+  #unassigned h2, #release-root h2 { font-size: 15px; margin: 16px 0 8px; }
   .edge { fill: none; stroke: var(--muted); stroke-width: 1.5; }
   .pn { cursor: pointer; }
   .pn rect { fill: var(--bg); stroke: var(--line); stroke-width: 1.5; }
@@ -136,7 +151,7 @@ const STYLE: &str = r#"
 /// Tells the person, in the tab title and (where the browser allows it) a desktop notification,
 /// when a blocker they have not seen appears. The blockers present on load are not new. Desktop
 /// notifications need a secure context (https or localhost); the tab title works anywhere.
-const NOTIFY_SCRIPT: &str = r#"(function () {
+pub(crate) const NOTIFY_SCRIPT: &str = r#"(function () {
   var seen = null;
   var base = document.title;
   function blockers() {
@@ -168,7 +183,7 @@ const NOTIFY_SCRIPT: &str = r#"(function () {
 
 const ARROW_DEFS: &str = r#"<defs><marker id="plan-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>"#;
 
-fn status_class(status: PlanStatus) -> &'static str {
+pub(crate) fn status_class(status: PlanStatus) -> &'static str {
     match status {
         PlanStatus::Proposed => "proposed",
         PlanStatus::InProgress => "in-progress",
@@ -177,7 +192,7 @@ fn status_class(status: PlanStatus) -> &'static str {
     }
 }
 
-fn status_label(status: PlanStatus) -> &'static str {
+pub(crate) fn status_label(status: PlanStatus) -> &'static str {
     match status {
         PlanStatus::Proposed => "proposed",
         PlanStatus::InProgress => "in progress",
@@ -202,7 +217,7 @@ fn clip(text: &str, max_chars: usize) -> String {
     format!("{kept}\u{2026}")
 }
 
-fn percent_encode(text: &str) -> String {
+pub(crate) fn percent_encode(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
@@ -219,19 +234,32 @@ fn layer_link_href(link: &LayerLink) -> String {
     format!("{NODE_ROUTE}{}?{LAYER_PARAM}={}", percent_encode(link.node.as_str()), percent_encode(&link.layer))
 }
 
-fn progress_bar(done: usize, total: usize) -> String {
+pub(crate) fn progress_bar(done: usize, total: usize) -> String {
     let percent = (done * 100).checked_div(total).unwrap_or(0);
     format!(
         r#"<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="{total}" aria-valuenow="{done}"><span style="width:{percent}%"></span></div>"#
     )
 }
 
-fn nav(current_is_list: bool) -> String {
-    let current = |here: bool| if here { r#" aria-current="page""# } else { "" };
-    format!(r#"<header><a href="/">Diagram</a><a href="{PLANS_ROUTE}"{}>Plans</a></header>"#, current(current_is_list))
+/// Which header link a page lights up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Section {
+    Releases,
+    Plans,
+    /// A single plan or release: the header lights nothing.
+    Other,
 }
 
-fn shell(title: &str, body_attrs: &str, content: &str, script: &str, current_is_list: bool) -> String {
+fn nav(current: Section) -> String {
+    let here = |section: Section| if current == section { r#" aria-current="page""# } else { "" };
+    format!(
+        r#"<header><a href="/">Diagram</a><a href="{RELEASES_ROUTE}"{}>Releases</a><a href="{PLANS_ROUTE}"{}>Plans</a></header>"#,
+        here(Section::Releases),
+        here(Section::Plans)
+    )
+}
+
+pub(crate) fn shell(title: &str, body_attrs: &str, content: &str, script: &str, current: Section) -> String {
     format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
@@ -242,7 +270,7 @@ fn shell(title: &str, body_attrs: &str, content: &str, script: &str, current_is_
 <main>{content}</main>{script_tag}
 </body></html>"#,
         title = esc(title),
-        nav = nav(current_is_list),
+        nav = nav(current),
         script_tag = if script.is_empty() { String::new() } else { format!("<script>{script}</script>") },
     )
 }
@@ -278,7 +306,7 @@ pub(crate) fn plans_index_page(plans: &[PlanSummary], filter: PlanFilter) -> Str
             filter.param()
         ))
     );
-    shell("cel plans", &attrs, &plans_index_fragment(plans, filter), NOTIFY_SCRIPT, true)
+    shell("cel plans", &attrs, &plans_index_fragment(plans, filter), NOTIFY_SCRIPT, Section::Plans)
 }
 
 /// The part of the index a live update morphs.
@@ -311,7 +339,7 @@ fn filter_links(current: PlanFilter) -> String {
 }
 
 /// Everything waiting on the person, across all plans, above the list; empty when nothing is.
-fn blockers_section(plans: &[PlanSummary]) -> String {
+pub(crate) fn blockers_section(plans: &[PlanSummary]) -> String {
     let items: String = plans
         .iter()
         .flat_map(|plan| plan.blocked.iter().map(move |blocked| (plan, blocked)))
@@ -336,7 +364,7 @@ fn blockers_section(plans: &[PlanSummary]) -> String {
 }
 
 /// One card per plan, each followed by the plans nested under its nodes.
-fn cards(level: &[&PlanSummary], all: &[PlanSummary], filter: PlanFilter, depth: usize) -> String {
+pub(crate) fn cards(level: &[&PlanSummary], all: &[PlanSummary], filter: PlanFilter, depth: usize) -> String {
     level
         .iter()
         .filter(|p| shows(p, all, filter, depth))
@@ -356,9 +384,13 @@ fn cards(level: &[&PlanSummary], all: &[PlanSummary], filter: PlanFilter, depth:
                 format!("<ul>{}</ul>", cards(&children, all, filter, depth + 1))
             };
             format!(
-                r#"<li><a href="{PLANS_ROUTE}/{name}"><strong>{title}</strong><span class="muted">{name_text}</span>{nested_in}{waiting}{bar}<span class="muted">{done} of {total} done</span></a>{nested}</li>"#,
+                r#"<li><a href="{PLANS_ROUTE}/{name}"><strong>{title}</strong><span class="muted">{name_text}</span>{nested_in}{release}{waiting}{bar}<span class="muted">{done} of {total} done</span></a>{nested}</li>"#,
                 name = esc(&percent_encode(&p.name)),
                 name_text = esc(&p.name),
+                release = match (&p.release, &p.parent) {
+                    (Some(release), None) => format!(r#"<span class="muted">release {}</span>"#, esc(release)),
+                    _ => String::new(),
+                },
                 title = esc(&p.title),
                 waiting = if p.blocked.is_empty() { String::new() } else { format!(r#"<span class="badge blocked">{} waiting on you</span>"#, p.blocked.len()) },
                 bar = progress_bar(p.done, p.total),
@@ -383,16 +415,24 @@ fn shows(plan: &PlanSummary, all: &[PlanSummary], filter: PlanFilter, depth: usi
 #[derive(Default)]
 pub(crate) struct Nesting {
     parent: Option<PlanParent>,
+    /// The release the plan ships with, which for a nested plan is its top-level plan's.
+    release: Option<String>,
     /// Keyed by the id of the node the child plan hangs from.
     children: BTreeMap<String, PlanSummary>,
 }
 
 impl Nesting {
+    /// Only child plans, keyed by node id: what a drawing needs of plans that hang from its nodes.
+    pub(crate) fn with_children(children: BTreeMap<String, PlanSummary>) -> Self {
+        Self { children, ..Self::default() }
+    }
+
     pub(crate) fn of(plan: &str, summaries: Vec<PlanSummary>) -> Self {
         let mut nesting = Self::default();
         for summary in summaries {
             if summary.name == plan {
                 nesting.parent.clone_from(&summary.parent);
+                nesting.release.clone_from(&summary.release);
             } else if let Some(parent) = summary.parent.clone().filter(|parent| parent.plan == plan) {
                 nesting.children.insert(parent.node.as_str().to_owned(), summary);
             }
@@ -401,7 +441,7 @@ impl Nesting {
     }
 }
 
-fn plan_href(name: &str) -> String {
+pub(crate) fn plan_href(name: &str) -> String {
     format!("{PLANS_ROUTE}/{}", percent_encode(name))
 }
 
@@ -420,7 +460,7 @@ pub(crate) fn plan_page(plan: &Plan, nesting: &Nesting) -> String {
     let script =
         format!("{}\n{NOTIFY_SCRIPT}", pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID)));
     let content = format!("{}{}", plan_fragment(plan, nesting), chat_form(&plan.name));
-    shell(&format!("{} - cel plan", plan.title), &attrs, &content, &script, false)
+    shell(&format!("{} - cel plan", plan.title), &attrs, &content, &script, Section::Other)
 }
 
 /// What a stream sends when the plan it follows is gone.
@@ -506,29 +546,37 @@ fn chat_form(plan_name: &str) -> String {
 }
 
 fn crumb(nesting: &Nesting) -> String {
-    nesting.parent.as_ref().map_or_else(String::new, |parent| {
+    let release = nesting.release.as_ref().map_or_else(String::new, |release| {
+        format!(
+            r#"<p class="crumb muted">Release: <a href="{RELEASES_ROUTE}/{}">{}</a></p>"#,
+            esc(&percent_encode(release)),
+            esc(release)
+        )
+    });
+    let parent = nesting.parent.as_ref().map_or_else(String::new, |parent| {
         format!(
             r#"<p class="crumb muted">Part of <a href="{}">{}</a> &rsaquo; {}</p>"#,
             esc(&plan_href(&parent.plan)),
             esc(&parent.plan),
             esc(parent.node.as_str())
         )
-    })
+    });
+    format!("{release}{parent}")
 }
 
-fn zoom_controls() -> String {
+pub(crate) fn zoom_controls() -> String {
     format!(
         r#"<div id="{ZOOM_CONTROLS_ID}"><button id="zoom-in" type="button" aria-label="Zoom in">+</button><button id="zoom-out" type="button" aria-label="Zoom out">&minus;</button><button id="zoom-fit" type="button" aria-label="Fit to screen">&#x2922;</button></div>"#
     )
 }
 
-fn close_button() -> String {
+pub(crate) fn close_button() -> String {
     format!(
         r#"<button id="plan-close" type="button" data-show="${SELECTED_SIGNAL} !== ''" style="display:none" data-on:click="${SELECTED_SIGNAL} = ''">Close</button>"#
     )
 }
 
-fn canvas(plan: &Plan, placed: &PlanLayout, nesting: &Nesting) -> String {
+pub(crate) fn canvas(plan: &Plan, placed: &PlanLayout, nesting: &Nesting) -> String {
     let ready: Vec<&str> = plan.ready().iter().map(|n| n.id.as_str()).collect();
     let edges: String = placed.edges.iter().map(edge_path).collect();
     let nodes: String = placed
@@ -625,7 +673,7 @@ fn task_text(node: &PlanNode, at: &PlacedNode, child: Option<&PlanSummary>) -> S
     out
 }
 
-fn inspector(plan: &Plan, nesting: &Nesting) -> String {
+pub(crate) fn inspector(plan: &Plan, nesting: &Nesting) -> String {
     let mut out = format!(
         r#"<p class="empty" data-show="${SELECTED_SIGNAL} === ''">Select a step to see its notes, files and link to the diagram.</p>"#
     );
@@ -717,6 +765,7 @@ mod tests {
             edges: vec![PlanEdge { from: id("start"), to: id("t") }, PlanEdge { from: id("t"), to: id("complete") }],
             messages: Vec::new(),
             agent_read: 0,
+            release: None,
         }
     }
 
@@ -789,6 +838,7 @@ mod tests {
             complete: total > 0 && done == total,
             blocked: Vec::new(),
             unread: 0,
+            release: None,
             parent: parent
                 .map(|(plan, node)| PlanParent { plan: plan.to_owned(), node: PlanNodeId::new(node).expect("id") }),
         }

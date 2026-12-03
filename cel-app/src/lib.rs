@@ -22,6 +22,7 @@ mod namespace;
 mod narration;
 mod plan_tree;
 mod plans;
+mod releases;
 mod repo;
 mod search;
 mod source;
@@ -32,7 +33,7 @@ mod system;
 mod watcher;
 mod worktree;
 
-pub use app::{App, Applied, BlockedNode, LayerInfo, PlanSummary, RuleReport};
+pub use app::{App, Applied, BlockedNode, LayerInfo, PlanSummary, ReleaseView, RuleReport};
 pub use cel_extract::CancelFlag;
 pub use config::{
     AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, ObjectStoreConfig, RepoConfig,

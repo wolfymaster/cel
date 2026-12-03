@@ -4,7 +4,7 @@
 
 use cel_app::{
     Anchor, Annotation, ChangeStatus, DescriptionView, Diagram, DiagramEdge, DiagramNode, ImpactOutcome, LayerInfo,
-    NarrationView, PlanParent, PlanSummary, PlanTreeChild, RuleReport, SearchField, SearchHit,
+    NarrationView, PlanParent, PlanSummary, PlanTreeChild, ReleaseView, RuleReport, SearchField, SearchHit,
 };
 use cel_core::{Change, ChangeKind, Diff, Element, Plan};
 use cel_rules::Violation;
@@ -217,26 +217,59 @@ pub fn rule_report_json(report: &RuleReport) -> Value {
     json!(report)
 }
 
-/// `{plans: [{name, title, done, total, parent, complete, blocked, unread}]}`, `parent` being
-/// `{plan, node}` or `null`, `blocked` the `{node, title, question}` entries waiting on the person
-/// and `unread` the number of their chat messages the agent has not read.
+/// `{plans: [{name, title, done, total, parent, complete, blocked, unread, release}]}`, `parent`
+/// being `{plan, node}` or `null`, `blocked` the `{node, title, question}` entries waiting on the
+/// person, `unread` the number of their chat messages the agent has not read and `release` the
+/// release the plan ships with, or `null`.
 pub fn plan_summary_json(plans: &[PlanSummary]) -> Value {
-    let plans: Vec<Value> = plans
+    json!({ "plans": plans.iter().map(plan_summary_item).collect::<Vec<_>>() })
+}
+
+fn plan_summary_item(plan: &PlanSummary) -> Value {
+    json!({
+        "name": plan.name,
+        "title": plan.title,
+        "done": plan.done,
+        "total": plan.total,
+        "parent": plan.parent.as_ref().map(parent_json),
+        "complete": plan.complete,
+        "blocked": plan.blocked.iter().map(|b| json!({"node": b.node, "title": b.title, "question": b.question})).collect::<Vec<_>>(),
+        "unread": plan.unread,
+        "release": plan.release,
+    })
+}
+
+/// `{releases: [{name, title, status, done, total, plans, shipped_at}]}`: `plans` counts every plan
+/// of the release, nested ones included; `done` and `total` count task nodes across them.
+pub fn release_summary_json(releases: &[ReleaseView]) -> Value {
+    let releases: Vec<Value> = releases
         .iter()
-        .map(|plan| {
+        .map(|view| {
             json!({
-                "name": plan.name,
-                "title": plan.title,
-                "done": plan.done,
-                "total": plan.total,
-                "parent": plan.parent.as_ref().map(parent_json),
-                "complete": plan.complete,
-                "blocked": plan.blocked.iter().map(|b| json!({"node": b.node, "title": b.title, "question": b.question})).collect::<Vec<_>>(),
-                "unread": plan.unread,
+                "name": view.release.name,
+                "title": view.release.title,
+                "status": view.status,
+                "done": view.done,
+                "total": view.total,
+                "plans": view.plans.len(),
+                "shipped_at": view.release.shipped_at,
             })
         })
         .collect();
-    json!({ "plans": plans })
+    json!({ "releases": releases })
+}
+
+/// `{release, status, progress: {done, total}, plans, hints}`: the release record (title, `needs`
+/// ordering its plans, `layer`), where it stands, its plans as `list_plans` shows them, and
+/// suggested next steps.
+pub fn release_view_json(view: &ReleaseView, hints: &[String]) -> Value {
+    json!({
+        "release": view.release,
+        "status": view.status,
+        "progress": { "done": view.done, "total": view.total },
+        "plans": view.plans.iter().map(plan_summary_item).collect::<Vec<_>>(),
+        "hints": hints,
+    })
 }
 
 fn parent_json(parent: &PlanParent) -> Value {

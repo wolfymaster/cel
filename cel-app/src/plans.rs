@@ -23,18 +23,20 @@ const PLANS_DIR: &str = "cel/plans";
 /// One lock serializes every access, so a read-modify-write of a plan never interleaves with
 /// another.
 pub struct PlanStore {
-    dir: Option<PathBuf>,
+    pub(crate) dir: Option<PathBuf>,
     memory: Mutex<BTreeMap<String, Plan>>,
+    /// The releases, in `releases.rs`: they live beside the plans and share the directory's parent.
+    pub(crate) releases: Mutex<BTreeMap<String, cel_core::Release>>,
 }
 
 impl PlanStore {
     pub fn in_memory() -> Self {
-        Self { dir: None, memory: Mutex::new(BTreeMap::new()) }
+        Self { dir: None, memory: Mutex::new(BTreeMap::new()), releases: Mutex::new(BTreeMap::new()) }
     }
 
     /// Files under `dir`, which is created on the first write.
     pub fn in_dir(dir: PathBuf) -> Self {
-        Self { dir: Some(dir), memory: Mutex::new(BTreeMap::new()) }
+        Self { dir: Some(dir), memory: Mutex::new(BTreeMap::new()), releases: Mutex::new(BTreeMap::new()) }
     }
 
     /// The plans of the repository whose git directory is `git_dir`: the store the server uses.

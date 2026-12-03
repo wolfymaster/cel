@@ -15,6 +15,7 @@ mod manifest;
 mod ops;
 mod packs;
 mod plan;
+mod release;
 mod rules;
 mod schema;
 mod schemas;
@@ -45,6 +46,7 @@ pub use plan::{
     PlanEdge, PlanError, PlanMessage, PlanNode, PlanNodeId, PlanNodeKind, PlanOp, PlanRef, PlanStatus, START_ID,
     validate_plan_name,
 };
+pub use release::{MAX_RELEASE_NEEDS, PlanFacts, Release, ReleaseError, ReleaseNeed, ReleaseOp, ReleaseStatus};
 pub use rules::{
     CHECK_MANUAL, CHECK_RULE_PREFIX, Check, Clause, EngineId, PackName, RULE_FORMAT, RuleDef, RuleName, RuleSeverity,
     RuleSpec, UNKNOWN_NODE_VIOLATION, UNKNOWN_RULE_VIOLATION,

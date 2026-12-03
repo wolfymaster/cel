@@ -12,7 +12,7 @@ use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
-const ALWAYS: [&str; 24] = [
+const ALWAYS: [&str; 28] = [
     "list_layers",
     "create_layer",
     "create_or_select",
@@ -35,6 +35,10 @@ const ALWAYS: [&str; 24] = [
     "plan_start",
     "plan_done",
     "plan_chat",
+    "list_releases",
+    "create_release",
+    "get_release",
+    "update_release",
     "delete_plan",
     "apply_ops",
 ];
@@ -863,7 +867,15 @@ async fn test_plan_flow_from_create_to_complete() {
     let created = json_of(&s.ok("create_plan", json!({"name": "p", "title": "P", "description": "why"})).await);
     assert_eq!(created["plan"]["description"], "why");
     assert_eq!(created["progress"], json!({"done": 0, "total": 0}));
-    assert_eq!(created["hints"], json!(["every predecessor of complete is done: plan_done complete"]));
+    assert_eq!(
+        created["hints"],
+        json!([
+            "plan has no release: create_release, then update_plan set_release",
+            "every predecessor of complete is done: plan_done complete"
+        ])
+    );
+    s.ok("create_release", json!({"name": "r", "title": "R"})).await;
+    s.ok("update_plan", json!({"name": "p", "ops": [{"op": "set_release", "release": "r"}]})).await;
 
     let mut ops = add_task("a", "start", "b");
     ops.extend([
@@ -881,7 +893,7 @@ async fn test_plan_flow_from_create_to_complete() {
         listed["plans"],
         json!([{
             "name": "p", "title": "P", "done": 0, "total": 2, "parent": null,
-            "complete": false, "blocked": [], "unread": 0
+            "complete": false, "blocked": [], "unread": 0, "release": "r"
         }])
     );
 
@@ -1009,5 +1021,69 @@ async fn test_a_blocked_node_waits_for_the_person_and_plan_chat_carries_their_an
     assert_eq!(empty["messages"], json!([]));
     let listed = json_of(&s.ok("list_plans", json!({})).await);
     assert_eq!(listed["plans"][0]["blocked"][0]["question"], json!("which database?"));
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_release_flow_groups_plans_orders_them_and_waits_for_the_person_to_ship() {
+    let s = session().await;
+    let created = json_of(&s.ok("create_release", json!({"name": "r", "title": "Launch", "description": "d"})).await);
+    assert_eq!(created["status"], json!("planned"));
+    assert_eq!(created["hints"], json!(["release has no plans: create_plan with release set to this release"]));
+    assert_eq!(s.error_code("create_release", json!({"name": "r", "title": "again"})).await, "release_exists");
+
+    let api = json_of(&s.ok("create_plan", json!({"name": "api", "title": "API", "release": "r"})).await);
+    assert_eq!(api["plan"]["release"], json!("r"));
+    assert!(
+        !api["hints"].as_array().expect("hints").iter().any(|h| h.as_str().is_some_and(|h| h.contains("no release")))
+    );
+    s.ok("create_plan", json!({"name": "ui", "title": "UI", "release": "r"})).await;
+    assert_eq!(
+        s.error_code(
+            "create_plan",
+            json!({"name": "x", "title": "X", "release": "r", "parent": {"plan": "api", "node": "a"}})
+        )
+        .await,
+        "invalid_value"
+    );
+    assert_eq!(
+        s.error_code("create_plan", json!({"name": "x", "title": "X", "release": "ghost"})).await,
+        "unknown_release"
+    );
+
+    let ordered = json_of(
+        &s.ok("update_release", json!({"name": "r", "ops": [{"op": "add_need", "plan": "ui", "needs": "api"}]})).await,
+    );
+    assert_eq!(ordered["release"]["needs"], json!([{"plan": "ui", "needs": "api"}]));
+    assert_eq!(
+        s.error_code("update_release", json!({"name": "r", "ops": [{"op": "add_need", "plan": "api", "needs": "ui"}]}))
+            .await,
+        "invalid_release"
+    );
+    assert_eq!(
+        s.error_code(
+            "update_release",
+            json!({"name": "r", "ops": [{"op": "add_need", "plan": "api", "needs": "ghost"}]})
+        )
+        .await,
+        "need_not_in_release"
+    );
+
+    for plan in ["api", "ui"] {
+        s.ok("update_plan", json!({"name": plan, "ops": add_task("t", "start", "complete")})).await;
+        s.ok("plan_start", json!({"name": plan, "node": "t"})).await;
+        s.ok("plan_done", json!({"name": plan, "node": "t"})).await;
+        s.ok("plan_done", json!({"name": plan, "node": "complete"})).await;
+    }
+    let ready = json_of(&s.ok("get_release", json!({"name": "r"})).await);
+    assert_eq!(ready["status"], json!("ready"));
+    assert_eq!(ready["progress"], json!({"done": 2, "total": 2}));
+    assert_eq!(ready["hints"], json!(["release is ready: tell the person, who signs it off (you cannot ship it)"]));
+
+    let listed = json_of(&s.ok("list_releases", json!({})).await);
+    assert_eq!(listed["releases"][0]["plans"], json!(2));
+    assert_eq!(listed["releases"][0]["status"], json!("ready"));
+    let plans = json_of(&s.ok("list_plans", json!({})).await);
+    assert_eq!(plans["plans"][0]["release"], json!("r"));
     s.finish().await;
 }

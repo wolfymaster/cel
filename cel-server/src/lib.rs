@@ -17,6 +17,7 @@ mod page;
 mod plan_layout;
 mod plan_page;
 mod refresh;
+mod release_page;
 mod render;
 mod runtime;
 mod scene;

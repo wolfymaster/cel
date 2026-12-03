@@ -78,6 +78,19 @@ pub(crate) fn tree(plans: &PlanMap, name: &str, depth: usize) -> Result<PlanTree
     })
 }
 
+/// The release `name` ships with: its own, or the one of the top-level plan above it. The walk is
+/// bounded so a hand-edited loop among the files cannot spin it.
+pub(crate) fn release_of(plans: &PlanMap, parents: &BTreeMap<String, PlanParent>, name: &str) -> Option<String> {
+    let mut at = name;
+    for _ in 0..=MAX_PLAN_TREE_DEPTH {
+        match parents.get(at) {
+            Some(parent) => at = &parent.plan,
+            None => return plans.get(at).and_then(|plan| plan.release.clone()),
+        }
+    }
+    None
+}
+
 /// Whether `target` is `from` or lies below it. A hand-edited loop among the files ends the walk
 /// instead of spinning.
 fn reaches(plans: &PlanMap, from: &str, target: &str) -> bool {
@@ -120,6 +133,9 @@ pub(crate) fn check_links(plans: &PlanMap, before: &Plan, next: &Plan) -> Result
             });
             if let Some(other) = other {
                 return Err(Error::PlanHasParent { plan: child_name.clone(), parent: other.name.clone() });
+            }
+            if let Some(release) = &child.release {
+                return Err(Error::PlanInRelease { plan: child_name.clone(), release: release.clone() });
             }
             if reaches(plans, child_name, &next.name) {
                 return Err(Error::PlanCycle { plan: next.name.clone(), child: child_name.clone() });

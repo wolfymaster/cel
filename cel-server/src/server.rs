@@ -29,7 +29,7 @@
 //! a signal patch that resets it, not an HTTP error: the page retries failed streams, and a
 //! reset changes the signals, which re-opens the stream with a view that works.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -42,8 +42,8 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 
-use cel_app::{CodeChange, Error as AppError, GitRepo, LayerInfo, LiveApp, NarrationView, WorktreeMark};
-use cel_core::{Error as CoreError, Id, Layer, Ref};
+use cel_app::{CodeChange, Error as AppError, GitRepo, LayerInfo, LiveApp, NarrationView, ReleaseView, WorktreeMark};
+use cel_core::{Error as CoreError, Id, Layer, PlanNodeKind, PlanStatus, Ref};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -60,6 +60,7 @@ use crate::layout::{Drawing, Layout, LayoutConfig, LayoutEngine, LayoutTree};
 use crate::narration::{LayerNarration, badge_notes, banner_html};
 use crate::page;
 use crate::plan_page;
+use crate::release_page;
 use crate::render::{Fragments, Overlays, render};
 use crate::scene::{Role, World, scene};
 use crate::sidebar::{
@@ -181,6 +182,12 @@ impl Error {
             Self::NoRepository => (StatusCode::CONFLICT, "no_repository"),
             Self::App(AppError::UnknownPlan(_)) => (StatusCode::NOT_FOUND, "unknown_plan"),
             Self::App(AppError::InvalidPlan(_)) => (StatusCode::BAD_REQUEST, "invalid_plan_name"),
+            Self::App(AppError::UnknownRelease(_)) => (StatusCode::NOT_FOUND, "unknown_release"),
+            Self::App(AppError::InvalidRelease(cel_core::ReleaseError::Shipped) | AppError::ReleaseShipped(_)) => {
+                (StatusCode::CONFLICT, "release_shipped")
+            }
+            Self::App(AppError::InvalidRelease(_)) => (StatusCode::BAD_REQUEST, "invalid_release"),
+            Self::App(AppError::ReleaseNotReady { .. }) => (StatusCode::CONFLICT, "release_not_ready"),
             _ if self.is_bad_revision() => (StatusCode::BAD_REQUEST, "invalid_revision"),
             _ if self.is_bad_view() => (StatusCode::BAD_REQUEST, "invalid_view"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
@@ -559,6 +566,35 @@ impl ServerState {
         Ok(view)
     }
 
+    /// Every release with the plans that are not in one, read on a blocking thread.
+    pub(crate) async fn release_board(&self) -> Result<(Vec<ReleaseView>, Vec<cel_app::PlanSummary>), Error> {
+        let app = self.app.clone();
+        let board = tokio::task::spawn_blocking(move || Ok::<_, AppError>((app.list_releases()?, app.list_plans()?)))
+            .await
+            .map_err(Error::RenderTask)??;
+        Ok(board)
+    }
+
+    /// The release `name` and which of its plans have work under way, read on a blocking thread;
+    /// `UnknownRelease` when there is none.
+    pub(crate) async fn release_view(&self, name: String) -> Result<(ReleaseView, BTreeSet<String>), Error> {
+        let app = self.app.clone();
+        let view = tokio::task::spawn_blocking(move || {
+            let view = app.get_release(&name)?;
+            let mut started = BTreeSet::new();
+            for summary in &view.plans {
+                let plan = app.get_plan(&summary.name)?;
+                if plan.nodes.iter().any(|n| n.kind == PlanNodeKind::Task && n.status != PlanStatus::Proposed) {
+                    started.insert(summary.name.clone());
+                }
+            }
+            Ok::<_, AppError>((view, started))
+        })
+        .await
+        .map_err(Error::RenderTask)??;
+        Ok(view)
+    }
+
     pub(crate) fn stream_queue(&self) -> usize {
         self.stream.queue
     }
@@ -574,6 +610,11 @@ pub fn router(state: ServerState) -> Router {
         .route("/plans/stream", get(plans_index_stream))
         .route("/plans/{name}", get(plan_index))
         .route("/plans/{name}/messages", post(plan_message))
+        .route("/releases", get(releases_board))
+        .route("/releases/stream", get(releases_stream))
+        .route("/releases/{name}", get(release_index))
+        .route("/releases/{name}/stream", get(release_stream))
+        .route("/releases/{name}/ship", post(release_ship))
         .route("/plans/{name}/stream", get(plan_stream))
         .route("/datastar.js", get(datastar_js))
         .route("/stream", get(stream_handler))
@@ -676,6 +717,62 @@ async fn plans_index_stream(
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
     tokio::spawn(stream::run_plans_index(state, query.show, events, first, tx));
     Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).keep_alive(keep_alive).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct BoardQuery {
+    #[serde(default)]
+    show: release_page::ReleaseFilter,
+}
+
+/// The release board: in-flight releases with a roadmap strip of their plans.
+async fn releases_board(
+    State(state): State<ServerState>,
+    query: Result<Query<BoardQuery>, QueryRejection>,
+) -> Result<Html<String>, Error> {
+    let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let (views, plans) = state.release_board().await?;
+    Ok(Html(release_page::board_page(&views, &plans, query.show)))
+}
+
+/// The follow-up of the board: it redraws each time a plan or a release changes.
+async fn releases_stream(
+    State(state): State<ServerState>,
+    query: Result<Query<BoardQuery>, QueryRejection>,
+) -> Result<Response, Error> {
+    let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    // Subscribe before the first render so no event between the two is missed.
+    let events = state.app.subscribe();
+    let (views, plans) = state.release_board().await?;
+    let first = release_page::board_fragment(&views, &plans, query.show);
+    let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
+    let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
+    tokio::spawn(stream::run_board(state, query.show, events, first, tx));
+    Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).keep_alive(keep_alive).into_response())
+}
+
+async fn release_index(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Html<String>, Error> {
+    let (view, started) = state.release_view(name).await?;
+    Ok(Html(release_page::release_page(&view, &started)))
+}
+
+/// The follow-up of a release page: its graph now, then again each time a plan or a release changes.
+async fn release_stream(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Response, Error> {
+    let events = state.app.subscribe();
+    let (view, started) = state.release_view(name.clone()).await?;
+    let first = release_page::release_fragment(&view, &started);
+    let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
+    let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
+    tokio::spawn(stream::run_release(state, name, events, first, tx));
+    Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).keep_alive(keep_alive).into_response())
+}
+
+/// The person's sign-off. Refused unless the release is ready; every open page of it follows the
+/// change through its stream.
+async fn release_ship(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Response, Error> {
+    let app = state.app.clone();
+    tokio::task::spawn_blocking(move || app.ship_release(&name)).await.map_err(Error::RenderTask)??;
+    Ok(no_events())
 }
 
 /// What the plan page's chat box sends.
