@@ -1,8 +1,10 @@
-//! The MCP endpoint of the server itself, at `/projects/mcp`: tools to register, list and remove
-//! the projects it hosts. A project's own tools stay at `/p/<name>/mcp`.
+//! The MCP endpoint of the server itself, at `/mcp`: tools to register, list and remove the projects
+//! it hosts, and `use_project` to work in one of them from the same session. A project's own tools
+//! also stay at `/p/<name>/mcp`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use cel_mcp::LiveMcp;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig as McpServerInfo, Tool,
@@ -16,21 +18,25 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::base::Base;
-use crate::hub::{Hub, ProjectStatus};
+use crate::hub::{Hub, ProjectStatus, SessionRefusal};
 use crate::register::{Refusal, RegisterRequest, Registrar};
 
-pub(crate) const HUB_MCP_PATH: &str = "/projects/mcp";
+pub(crate) const HUB_MCP_PATH: &str = crate::runtime::MCP_PATH;
 
 const TOOL_REGISTER: &str = "register_project";
 const TOOL_UNREGISTER: &str = "unregister_project";
 const TOOL_LIST: &str = "list_projects";
+const TOOL_USE: &str = "use_project";
+const HUB_TOOLS: [&str; 4] = [TOOL_REGISTER, TOOL_UNREGISTER, TOOL_LIST, TOOL_USE];
 
-const INSTRUCTIONS: &str = "This server hosts several cel projects. register_project adds one: give a name, \
-the repo to clone, and where the model is kept (store). A project whose model is committed in its repo needs \
-only name and repo. A project that keeps its model in a bucket sends store `object-store:s3://...`. A project \
-that does not commit its model sends no repo and store `local-dir`: the server keeps the model, and the agent \
-fills it through the project's own MCP endpoint (`mcp` in the reply). Registering again with the same \
-arguments changes nothing.";
+const INSTRUCTIONS: &str = "This server hosts several cel projects, and this one endpoint is enough to work in \
+any of them. Start with list_projects. If the project you are in is listed, call use_project with its name: this \
+session then also offers that project's tools (layers, plans, narration). If it is not listed, register it with \
+register_project, then call use_project. register_project takes a name, the repo to clone, and where the model is \
+kept (store). A project whose model is committed in its repo needs only name and repo. A project that keeps its \
+model in a bucket sends store `object-store:s3://...`. A project that does not commit its model sends no repo and \
+store `local-dir`: the server keeps the model. Registering again with the same arguments changes nothing. \
+use_project can be called again to switch projects.";
 
 pub(crate) type HubMcpService = StreamableHttpService<HubMcp, LocalSessionManager>;
 
@@ -38,6 +44,8 @@ pub(crate) type HubMcpService = StreamableHttpService<HubMcp, LocalSessionManage
 pub(crate) struct HubMcp {
     hub: Arc<Hub>,
     registrar: Arc<Registrar>,
+    /// The project this session works in, once it called `use_project`.
+    selected: Mutex<Option<(String, Arc<LiveMcp>)>>,
 }
 
 /// The service mounted at `HUB_MCP_PATH`. Its sessions end when `shutdown` is cancelled.
@@ -49,7 +57,7 @@ pub(crate) fn hub_mcp_service(
 ) -> HubMcpService {
     let http =
         StreamableHttpServerConfig::default().with_allowed_hosts(hosts).with_cancellation_token(shutdown.child_token());
-    let session = move || Ok(HubMcp { hub: hub.clone(), registrar: registrar.clone() });
+    let session = move || Ok(HubMcp { hub: hub.clone(), registrar: registrar.clone(), selected: Mutex::new(None) });
     StreamableHttpService::new(session, Arc::new(LocalSessionManager::default()), http)
 }
 
@@ -101,6 +109,17 @@ fn tools() -> Vec<Tool> {
             })),
         ),
         Tool::new(
+            TOOL_USE,
+            "Work in a project: this session then also offers the project's tools (layers, plans, narration). \
+             Call it again to switch projects.",
+            object(json!({
+                "type": "object",
+                "properties": {"name": {"type": "string", "description": "A project from list_projects."}},
+                "required": ["name"],
+                "additionalProperties": false
+            })),
+        ),
+        Tool::new(
             TOOL_LIST,
             "List the projects this server hosts, whether each started, and where its pages and MCP endpoint are.",
             object(json!({"type": "object", "properties": {}, "additionalProperties": false})),
@@ -141,16 +160,52 @@ impl ServerHandler for HubMcp {
 
     async fn list_tools(
         &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(tools()))
+        let mut listed = tools();
+        if let Some(project) = self.live_selection() {
+            listed.extend(project.list_tools(request, context).await?.tools);
+        }
+        Ok(ListToolsResult::with_all_items(listed))
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        if HUB_TOOLS.contains(&request.name.as_ref()) {
+            return self.call_hub_tool(request, &context).await;
+        }
+        match self.live_selection() {
+            Some(project) => project.call_tool(request, context).await,
+            None => Err(McpError::invalid_params(
+                format!("unknown tool {:?}: call use_project to work in a project", request.name),
+                None,
+            )),
+        }
+    }
+}
+
+impl HubMcp {
+    /// The project this session works in, unless it has been unregistered or stopped since: then
+    /// the selection is dropped, so the session never keeps driving a project that is gone.
+    fn live_selection(&self) -> Option<Arc<LiveMcp>> {
+        let mut selected = self.selected.lock().unwrap_or_else(PoisonError::into_inner);
+        let (name, project) = selected.as_ref()?;
+        let running = self.hub.listing().iter().any(|status| status.name == *name && status.error.is_none());
+        if running {
+            return Some(Arc::clone(project));
+        }
+        *selected = None;
+        None
+    }
+
+    async fn call_hub_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         match request.name.as_ref() {
             TOOL_REGISTER => {
@@ -179,6 +234,33 @@ impl ServerHandler for HubMcp {
                     Ok(removed) => text_result(&json!({"name": name, "removed": removed}), false),
                     Err(refusal) => refused(&refusal),
                 })
+            }
+            TOOL_USE => {
+                let NameArgs { name } = parse(request.arguments)?;
+                let project = match self.hub.project_session(&name) {
+                    Ok(project) => project,
+                    Err(SessionRefusal::Unknown) => {
+                        return Ok(refused(&Refusal {
+                            code: "unknown_project",
+                            message: format!("no project named {name}: see list_projects, or register_project"),
+                        }));
+                    }
+                    Err(SessionRefusal::Failed(error)) => {
+                        return Ok(refused(&Refusal {
+                            code: "project_unavailable",
+                            message: format!("project {name} could not start: {error}"),
+                        }));
+                    }
+                };
+                *self.selected.lock().unwrap_or_else(PoisonError::into_inner) = Some((name.clone(), Arc::new(project)));
+                // The tool list just grew; a client that cached it needs to ask again.
+                if let Err(error) = context.peer.notify_tool_list_changed().await {
+                    tracing::warn!(%error, "could not send tools/list_changed");
+                }
+                Ok(text_result(
+                    &json!({"project": name, "note": "this session now also offers the project's tools"}),
+                    false,
+                ))
             }
             TOOL_LIST => {
                 parse::<NoArgs>(request.arguments)?;

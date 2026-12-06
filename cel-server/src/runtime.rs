@@ -98,21 +98,30 @@ pub fn mcp_service_in_repo(
     mcp_service_over(app, Some(repo), mcp_allowed_hosts(config), shutdown)
 }
 
+/// Makes one MCP handler, with its own active layer, over a project's app.
+pub(crate) type McpSessions = Arc<dyn Fn() -> LiveMcp + Send + Sync>;
+
+pub(crate) fn mcp_sessions(app: Arc<LiveApp>, repo: Option<GitRepo>) -> McpSessions {
+    Arc::new(move || match &repo {
+        Some(repo) => CelMcp::in_repo(app.clone(), repo.clone()),
+        None => CelMcp::new(app.clone()),
+    })
+}
+
 fn mcp_service_over(
     app: Arc<LiveApp>,
     repo: Option<GitRepo>,
     hosts: Vec<String>,
     shutdown: &CancellationToken,
 ) -> McpService {
+    mcp_service_from(&mcp_sessions(app, repo), hosts, shutdown)
+}
+
+fn mcp_service_from(sessions: &McpSessions, hosts: Vec<String>, shutdown: &CancellationToken) -> McpService {
     let http =
         StreamableHttpServerConfig::default().with_allowed_hosts(hosts).with_cancellation_token(shutdown.child_token());
-    let session = move || {
-        Ok(match &repo {
-            Some(repo) => CelMcp::in_repo(app.clone(), repo.clone()),
-            None => CelMcp::new(app.clone()),
-        })
-    };
-    StreamableHttpService::new(session, Arc::new(LocalSessionManager::default()), http)
+    let sessions = Arc::clone(sessions);
+    StreamableHttpService::new(move || Ok(sessions()), Arc::new(LocalSessionManager::default()), http)
 }
 
 /// Mounts the MCP service at `/mcp` on `router`.
@@ -176,6 +185,9 @@ struct Polling {
 pub(crate) struct ProjectParts {
     pub(crate) state: ServerState,
     pub(crate) mcp: McpService,
+    /// Handlers over the same app, for a session that reaches the project through the server's own
+    /// MCP endpoint.
+    pub(crate) sessions: McpSessions,
     polling: Option<Polling>,
 }
 
@@ -230,8 +242,9 @@ pub(crate) async fn load_project(
         let period = watcher.tick_interval();
         Polling { app: app.clone(), watcher, state: state.clone(), period, home }
     });
-    let mcp = mcp_service_over(app, repo, mcp_hosts.to_vec(), &shutdown);
-    Ok(ProjectParts { state, mcp, polling })
+    let sessions = mcp_sessions(app, repo);
+    let mcp = mcp_service_from(&sessions, mcp_hosts.to_vec(), &shutdown);
+    Ok(ProjectParts { state, mcp, sessions, polling })
 }
 
 /// A server with its models loaded and its port bound, not yet serving. Splitting this from
@@ -285,7 +298,7 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
             let polling = parts.polling.take();
             let layers = parts.state.app().layers().map_err(|e| Error::StartApp(Box::new(e)))?.len();
             tracing::info!(project = %name, layers, "project loaded");
-            hub.add(&name, path, parts.state, &parts.mcp, None);
+            hub.add(&name, path, parts.state, &parts.mcp, parts.sessions, None);
             (polling, None, None)
         }
     };

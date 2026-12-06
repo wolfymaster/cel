@@ -165,28 +165,25 @@ async fn test_each_registered_project_is_served_under_its_own_path() {
 }
 
 #[tokio::test]
-async fn test_mcp_lives_under_each_project_and_the_bare_endpoint_names_them() {
+async fn test_mcp_lives_under_each_project_and_the_bare_endpoint_is_the_servers() {
     let (_root, _api, _web, file) = two_projects();
     let served = serve_registry(&file).await;
-
-    let (status, body) = get(&served, "/mcp").await;
-    let body: Value = serde_json::from_str(&body).expect("envelope");
-    assert_eq!((status, body["error"]["code"].as_str()), (409, Some("ambiguous_project")));
-    assert_eq!(body["error"]["projects"], serde_json::json!(["/p/api/mcp", "/p/web/mcp"]));
 
     let initialize = serde_json::json!({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}},
     });
-    let response = reqwest::Client::new()
-        .post(served.url("/p/api/mcp"))
-        .header("accept", "application/json, text/event-stream")
-        .json(&initialize)
-        .send()
-        .await
-        .expect("initialize");
-    assert_eq!(response.status(), 200);
-    assert!(response.text().await.expect("text").contains("serverInfo"));
+    for (path, marker) in [("/p/api/mcp", "serverInfo"), ("/mcp", "use_project")] {
+        let response = reqwest::Client::new()
+            .post(served.url(path))
+            .header("accept", "application/json, text/event-stream")
+            .json(&initialize)
+            .send()
+            .await
+            .expect("initialize");
+        assert_eq!(response.status(), 200, "{path}");
+        assert!(response.text().await.expect("text").contains(marker), "{path}");
+    }
     stop(served).await;
 }
 
@@ -205,7 +202,6 @@ async fn test_a_server_with_one_project_still_answers_at_the_root() {
     assert_eq!(get(&served, "/plans").await.0, 200);
     assert_eq!(get(&served, "/p/only/plans").await.0, 200);
     assert_eq!(get(&served, "/projects").await.0, 200);
-    assert_ne!(get(&served, "/mcp").await.0, 409, "the one project's MCP endpoint stays at /mcp");
     stop(served).await;
 }
 
