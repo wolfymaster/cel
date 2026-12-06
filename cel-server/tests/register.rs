@@ -72,15 +72,14 @@ async fn stop(served: Served) {
 async fn test_a_project_without_a_committed_model_registers_and_is_filled_over_mcp() {
     let dir = tempfile::tempdir().expect("tempdir");
     let served = serve_registry(dir.path(), true).await;
-    let hub =
-        tokio::time::timeout(WAIT, ().serve(StreamableHttpClientTransport::from_uri(served.url("/projects/mcp"))))
-            .await
-            .expect("handshake in time")
-            .expect("client");
+    let hub = tokio::time::timeout(WAIT, ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))))
+        .await
+        .expect("handshake in time")
+        .expect("client");
 
     let tools = hub.list_all_tools().await.expect("tools");
     let names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
-    assert_eq!(names, ["register_project", "unregister_project", "list_projects"]);
+    assert_eq!(names, ["register_project", "unregister_project", "use_project", "list_projects"]);
 
     let (reply, refused) = call(&hub, "register_project", json!({"name": "notes"})).await;
     assert!(!refused, "{reply}");
@@ -125,7 +124,7 @@ async fn test_a_project_without_a_committed_model_registers_and_is_filled_over_m
 async fn test_registering_is_refused_without_a_data_dir() {
     let dir = tempfile::tempdir().expect("tempdir");
     let served = serve_registry(dir.path(), false).await;
-    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/projects/mcp"))).await.expect("client");
+    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))).await.expect("client");
     let (reply, refused) = call(&hub, "register_project", json!({"name": "notes"})).await;
     assert!(refused && reply["error"]["code"] == "registration_disabled", "{reply}");
     stop(served).await;
@@ -135,7 +134,7 @@ async fn test_registering_is_refused_without_a_data_dir() {
 async fn test_unsafe_registrations_are_refused_before_anything_is_written() {
     let dir = tempfile::tempdir().expect("tempdir");
     let served = serve_registry(dir.path(), true).await;
-    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/projects/mcp"))).await.expect("client");
+    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))).await.expect("client");
     for (args, code) in [
         (json!({"name": "../escape"}), "invalid_name"),
         (json!({"name": "a", "repo": "file:///etc"}), "invalid_repo"),
@@ -146,5 +145,53 @@ async fn test_unsafe_registrations_are_refused_before_anything_is_written() {
         assert!(refused && reply["error"]["code"] == code, "{args}: {reply}");
     }
     assert!(!dir.path().join("data").exists(), "refusals leave the data directory untouched");
+    stop(served).await;
+}
+
+#[tokio::test]
+async fn test_one_session_on_the_server_endpoint_works_in_a_project_after_use_project() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let served = serve_registry(dir.path(), true).await;
+    let hub = tokio::time::timeout(WAIT, ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))))
+        .await
+        .expect("handshake in time")
+        .expect("client");
+
+    let before = hub.list_all_tools().await.expect("tools").len();
+    let (missing, refused) = call(&hub, "use_project", json!({"name": "ghost"})).await;
+    assert!(refused && missing["error"]["code"] == "unknown_project", "{missing}");
+    let unknown =
+        hub.call_tool(CallToolRequestParams::new("create_layer").with_arguments(object(json!({"name": "x"})))).await;
+    assert!(unknown.is_err(), "project tools are not offered before use_project");
+
+    let (reply, refused) = call(&hub, "register_project", json!({"name": "notes"})).await;
+    assert!(!refused, "{reply}");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let (used, refused) = call(&hub, "use_project", json!({"name": "notes"})).await;
+        if !refused {
+            assert_eq!(used["project"], "notes");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "project never started: {used}");
+        tokio::time::sleep(POLL).await;
+    }
+
+    let after = hub.list_all_tools().await.expect("tools");
+    assert!(after.len() > before && after.iter().any(|t| t.name == "create_layer"), "{} tools", after.len());
+    let (created, refused) = call(&hub, "create_layer", json!({"name": "first"})).await;
+    assert!(!refused, "{created}");
+
+    let (removed, _) = call(&hub, "unregister_project", json!({"name": "notes"})).await;
+    assert_eq!(removed["removed"], true);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        if hub.list_all_tools().await.expect("tools").len() == before {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the selection outlived the project");
+        tokio::time::sleep(POLL).await;
+    }
+
     stop(served).await;
 }

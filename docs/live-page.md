@@ -53,8 +53,8 @@ page.
 ### Registering projects over MCP
 
 A server started with `--data-dir DIR` (an absolute path) lets callers add and remove projects over
-MCP, at `/projects/mcp`. A server started with `--registry` always has that endpoint, whatever number of
-projects it hosts, but without `--data-dir` it refuses `register_project`; each project's tools stay at `/p/<name>/mcp`. It has three tools:
+MCP, at the server's own `/mcp`. A server started with `--registry` always has that endpoint, whatever
+number of projects it hosts, but without `--data-dir` it refuses `register_project`. It has four tools:
 
 - `register_project {name, repo?, store?}` adds a project and returns where its pages and MCP
   endpoint are. Registering the same arguments again changes nothing; the same name with another
@@ -62,6 +62,10 @@ projects it hosts, but without `--data-dir` it refuses `register_project`; each 
 - `unregister_project {name}` stops serving the project. Its clone and model stay in the data
   directory, so registering the name again resumes them.
 - `list_projects` shows each project's state and the reason when it failed to start.
+- `use_project {name}` makes this session work in a project: the session then also offers that
+  project's tools (layers, plans, narration), so one global MCP configuration serves every project.
+  Calling it again switches projects, and the selection ends if the project is unregistered. A
+  project's own endpoint, `/p/<name>/mcp`, stays available for a client that wants a fixed one.
 
 `store` says where the project's model is kept, the way the project itself would configure it:
 
@@ -92,10 +96,11 @@ Where things are:
   title work as on the plans page. It redraws live as projects start and stop and as plans and
   releases change. Inside a project the header has a **Projects** link and the project's name.
 - A server that hosts exactly one project (a registry with one entry, or `--repo`, `--project` or
-  `--base`) also answers at the root, with the same pages and no prefix (`/`, `/plans`, `/mcp`), so
+  `--base`) also answers at the root, with the same pages and no prefix (`/`, `/plans`), so
   URLs configured before projects existed keep working. With zero or several projects `/` is the
-  Projects page, the other root pages are `404`, and `/mcp` answers `409 ambiguous_project` listing
-  each project's MCP endpoint.
+  Projects page and the other root pages are `404`. A server started with `--registry` answers `/mcp`
+  with its own tools whatever number of projects it hosts; see
+  [Registering projects over MCP](#registering-projects-over-mcp).
 - `/datastar.js`, `/healthz` and `/ready` belong to the server, not to a project.
 
 ## Repo mode

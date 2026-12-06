@@ -73,9 +73,10 @@ stdio for a private sandbox.
 
 ### The server's own endpoint
 
-A server started with `--registry` also serves `/projects/mcp`, with `register_project`,
-`unregister_project` and `list_projects`. It is separate from the project tools below, which live
-at `/p/<name>/mcp`. See [Registering projects over MCP](live-page.md#registering-projects-over-mcp).
+A server started with `--registry` serves its own tools at `/mcp`: `register_project`,
+`unregister_project`, `list_projects` and `use_project`. After `use_project`, the session also offers
+the project tools below, so one global configuration works in every project; they are also at
+`/p/<name>/mcp` for a fixed endpoint. See [Registering projects over MCP](live-page.md#registering-projects-over-mcp).
 
 ## Sessions and the active layer
 
