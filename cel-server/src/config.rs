@@ -139,6 +139,11 @@ pub struct Cli {
     #[arg(long = "allow-host", value_name = "HOST")]
     pub allowed_hosts: Vec<String>,
 
+    /// Where the server keeps the clones and models of the projects registered over MCP; an
+    /// absolute path. Without it `register_project` is refused. Only with --registry.
+    #[arg(long, value_name = "DIR", requires = "registry")]
+    pub data_dir: Option<PathBuf>,
+
     /// Seconds to wait for open connections after SIGINT or SIGTERM.
     #[arg(
         long,
@@ -186,7 +191,7 @@ pub enum ModelSource {
     Repo { path: PathBuf, config: RepoConfig, store: Box<StoreChoice> },
     /// Every project the registry `file` lists, each served like `Repo` over its own store choice
     /// and followed while the file changes.
-    Registry { file: PathBuf, config: RepoConfig, env: StoreEnv, hub: HubConfig },
+    Registry { file: PathBuf, config: RepoConfig, env: StoreEnv, hub: HubConfig, data_dir: Option<PathBuf> },
 }
 
 /// Tunables of a server hosting several projects.
@@ -197,16 +202,24 @@ pub struct HubConfig {
     /// How long a project that failed to start waits before the next attempt, when the registry has
     /// not changed in the meantime.
     pub retry_interval: Duration,
+    /// How long a clone for a registration may take before it is given up on.
+    pub clone_timeout: Duration,
 }
 
 impl Default for HubConfig {
     fn default() -> Self {
-        Self { registry_poll: DEFAULT_REGISTRY_POLL, retry_interval: DEFAULT_PROJECT_RETRY }
+        Self {
+            registry_poll: DEFAULT_REGISTRY_POLL,
+            retry_interval: DEFAULT_PROJECT_RETRY,
+            clone_timeout: DEFAULT_CLONE_TIMEOUT,
+        }
     }
 }
 
 const DEFAULT_REGISTRY_POLL: Duration = Duration::from_secs(2);
 const DEFAULT_PROJECT_RETRY: Duration = Duration::from_secs(30);
+/// A large repository over a home network; longer than this is more likely stuck than slow.
+const DEFAULT_CLONE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Which model store a repo-mode server reads.
 #[derive(Clone, Debug, PartialEq)]
@@ -292,11 +305,15 @@ impl ServerConfig {
             file.to_path_buf()
         };
         let config = repo_config(cli)?;
+        let data_dir = match &cli.data_dir {
+            Some(dir) if !dir.is_absolute() => return Err(Error::DataDirNotAbsolute(dir.clone())),
+            other => other.clone(),
+        };
         Self::finish(
             cli.allowed_hosts.clone(),
             cli.bind,
             cli.shutdown_timeout,
-            ModelSource::Registry { file, config, env, hub: HubConfig::default() },
+            ModelSource::Registry { file, config, env, hub: HubConfig::default(), data_dir },
         )
     }
 

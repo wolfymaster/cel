@@ -31,7 +31,7 @@ fn test_init_registers_the_project_and_rerunning_changes_nothing() {
     let entries = registry(&home);
     assert_eq!(
         entries.entries(),
-        [ProjectEntry { name: "widgets".into(), path: canonical(repo.path()) }],
+        [ProjectEntry { name: "widgets".into(), path: canonical(repo.path()), repo: None, store: None }],
         "the manifest's project name and the repository's real path"
     );
 

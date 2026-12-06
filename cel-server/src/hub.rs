@@ -17,7 +17,7 @@ use axum::http::{StatusCode, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
-use cel_app::{ProjectRegistry, RepoConfig, StoreEnv};
+use cel_app::{ProjectRegistry, RepoConfig, StoreEnv, StoreSpec};
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -29,6 +29,7 @@ use tower::ServiceExt;
 use crate::base::Base;
 use crate::config::{HubConfig, ModelSource, StoreChoice, StreamConfig};
 use crate::error::Error;
+use crate::hub_mcp::{HUB_MCP_PATH, HubMcpService};
 use crate::layout::LayoutConfig;
 use crate::projects_page::{self, ProjectCard, ProjectState};
 use crate::runtime::{McpService, load_project};
@@ -56,6 +57,13 @@ enum Slot {
         error: String,
         waited_ticks: u32,
     },
+}
+
+/// A hosted project as `list_projects` reports it.
+pub(crate) struct ProjectStatus {
+    pub name: String,
+    /// Why the project is not running; `None` while it runs.
+    pub error: Option<String>,
 }
 
 /// What starting a registered project needs besides its path.
@@ -197,6 +205,19 @@ impl Hub {
         Ok(cards)
     }
 
+    pub(crate) fn listing(&self) -> Vec<ProjectStatus> {
+        self.slots()
+            .iter()
+            .map(|(name, slot)| ProjectStatus {
+                name: name.clone(),
+                error: match slot {
+                    Slot::Running(_) => None,
+                    Slot::Failed { error, .. } => Some(error.clone()),
+                },
+            })
+            .collect()
+    }
+
     fn registry_error(&self) -> Option<String> {
         self.registry_error.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -261,7 +282,7 @@ impl Hub {
                 continue;
             }
             changed = true;
-            match self.start(&entry.name, &entry.path, build).await {
+            match self.start(&entry.name, &entry.path, entry.store.as_deref(), build).await {
                 Ok(()) => tracing::info!(project = %entry.name, path = %entry.path.display(), "project started"),
                 Err(error) => {
                     tracing::error!(project = %entry.name, %error, "project failed to start");
@@ -278,11 +299,20 @@ impl Hub {
     }
 
     /// Loads the project at `path` as `name` and adds it. Nothing is added when it fails.
-    async fn start(self: &Arc<Self>, name: &str, path: &std::path::Path, build: &ProjectBuild) -> Result<(), Error> {
+    async fn start(
+        self: &Arc<Self>,
+        name: &str,
+        path: &std::path::Path,
+        store: Option<&str>,
+        build: &ProjectBuild,
+    ) -> Result<(), Error> {
+        // A registry that parsed has valid store specs; one that was edited since fails here, and the
+        // project shows as failed with the reason.
+        let spec = store.map(str::parse::<StoreSpec>).transpose().map_err(|e| Error::StartApp(Box::new(e)))?;
         let source = ModelSource::Repo {
             path: path.to_path_buf(),
             config: build.config.clone(),
-            store: Box::new(StoreChoice { spec: None, in_repo: false, branch: None, env: build.env.clone() }),
+            store: Box::new(StoreChoice { spec, in_repo: false, branch: None, env: build.env.clone() }),
         };
         let mut parts =
             load_project(source, &build.layout, &build.stream, &build.mcp_hosts, Some(&self.shutdown)).await?;
@@ -362,8 +392,12 @@ impl RegistryWatch {
 /// Every route of a server that hosts projects. `Router::new` over the hub: the server-wide pages
 /// and probes first, then `/p/<name>/...` into the project, then the root, which belongs to the
 /// only project when there is exactly one.
-pub(crate) fn hub_router(hub: Arc<Hub>) -> Router {
-    Router::new()
+pub(crate) fn hub_router(hub: Arc<Hub>, hub_mcp: Option<HubMcpService>) -> Router {
+    let router = match hub_mcp {
+        Some(service) => Router::new().nest_service(HUB_MCP_PATH, service),
+        None => Router::new(),
+    };
+    router
         .route("/projects", get(projects_index))
         .route("/projects/stream", get(projects_stream))
         .route("/datastar.js", get(datastar_js))
@@ -450,7 +484,7 @@ async fn root_dispatch(State(hub): State<Arc<Hub>>, request: Request) -> Respons
             StatusCode::CONFLICT,
             Json(json!({"error": {
                 "code": "ambiguous_project",
-                "message": "this server hosts several projects: use the MCP endpoint of one of them",
+                "message": "this server hosts several projects: use the MCP endpoint of one of them, or /projects/mcp to register projects",
                 "projects": urls,
             }})),
         )
