@@ -182,6 +182,14 @@ impl Error {
             Self::BadSignals(_) => (StatusCode::BAD_REQUEST, "invalid_signals"),
             Self::NoRepository => (StatusCode::CONFLICT, "no_repository"),
             Self::App(AppError::UnknownPlan(_)) => (StatusCode::NOT_FOUND, "unknown_plan"),
+            Self::App(AppError::InvalidPlan(cel_core::PlanError::DecisionTaken(_))) => {
+                (StatusCode::CONFLICT, "decision_taken")
+            }
+            Self::App(AppError::InvalidPlan(
+                cel_core::PlanError::NotADecision(_)
+                | cel_core::PlanError::UnknownOption { .. }
+                | cel_core::PlanError::UnknownNode(_),
+            )) => (StatusCode::BAD_REQUEST, "invalid_decision"),
             Self::App(AppError::InvalidPlan(_)) => (StatusCode::BAD_REQUEST, "invalid_plan_name"),
             Self::App(AppError::UnknownRelease(_)) => (StatusCode::NOT_FOUND, "unknown_release"),
             Self::App(AppError::InvalidRelease(cel_core::ReleaseError::Shipped) | AppError::ReleaseShipped(_)) => {
@@ -628,6 +636,7 @@ pub fn router(state: ServerState) -> Router {
         .route("/plans/stream", get(plans_index_stream))
         .route("/plans/{name}", get(plan_index))
         .route("/plans/{name}/messages", post(plan_message))
+        .route("/plans/{name}/nodes/{node}/decide/{option}", post(plan_decide))
         .route("/releases", get(releases_board))
         .route("/releases/stream", get(releases_stream))
         .route("/releases/{name}", get(release_index))
@@ -818,7 +827,27 @@ async fn plan_message(
     tokio::task::spawn_blocking(move || app.post_plan_message(&name, cel_core::Author::User, node, &signals.chat_text))
         .await
         .map_err(Error::RenderTask)??;
+    Ok(chat_sent())
+}
+
+/// The person picking an option of a decision: it is taken, and the agent finds a chat line saying
+/// so. Every open page of the plan redraws through its stream, so the reply carries no patch.
+async fn plan_decide(
+    State(state): State<ServerState>,
+    Path((name, node, option)): Path<(String, String, String)>,
+) -> Result<Response, Error> {
+    let parse = |raw: &str| cel_core::PlanNodeId::new(raw).map_err(|e| Error::BadSignals(e.to_string()));
+    let (node, option) = (parse(&node)?, parse(&option)?);
+    let app = state.app.clone();
+    tokio::task::spawn_blocking(move || app.decide_plan(&name, &node, &option)).await.map_err(Error::RenderTask)??;
     Ok(no_events())
+}
+
+/// Tells the page its message is stored: the chat box and the step it was aimed at are emptied.
+fn chat_sent() -> Response {
+    let cleared = json!({ plan_page::CHAT_TEXT_SIGNAL: "", plan_page::CHAT_NODE_SIGNAL: "" });
+    let event = datastar::prelude::PatchSignals::new(cleared.to_string()).write_as_axum_sse_event();
+    Sse::new(tokio_stream::iter([Ok::<_, Infallible>(event)])).into_response()
 }
 
 async fn plan_index(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Html<String>, Error> {

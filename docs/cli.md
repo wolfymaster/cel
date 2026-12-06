@@ -248,6 +248,10 @@ git repository, with or without a model.
   `plans unlink NAME TASK` takes it out again (the nested plan itself is kept).
 - `plans create ... --release RELEASE` puts the new plan into a release, and
   `plans move NAME RELEASE|none` moves a top-level plan into one, or out of any.
+- `plans decide NAME NODE OPTION` takes a decision: it becomes done with that option, and the
+  steps only the other options lead to are marked `skipped` (they count as satisfied and are left
+  out of progress). `plans show` lists a decision's options with the one taken marked, and names
+  the option each edge leaving a decision belongs to. Agents add decisions through MCP.
 
 The rules: a plan can sit under only one task, a plan cannot end up inside itself, and a task with
 a nested plan can be marked done only once that plan is complete. The command refuses anything

@@ -273,6 +273,9 @@ pub enum PlansCommand {
     Unlink(PlansUnlinkArgs),
     /// Move a top-level plan into a release, or out of any with `none`.
     Move(PlansMoveArgs),
+    /// Take a decision: mark it done with the option chosen and skip the steps only the other
+    /// options lead to.
+    Decide(PlansDecideArgs),
 }
 
 #[derive(Debug, Args)]
@@ -431,6 +434,16 @@ pub struct PlansLinkArgs {
     /// The plan to nest under the task.
     #[arg(long)]
     pub plan: String,
+}
+
+#[derive(Debug, Args)]
+pub struct PlansDecideArgs {
+    /// The plan holding the decision.
+    pub name: String,
+    /// The decision, by its node id.
+    pub node: String,
+    /// The option taken, by its id.
+    pub option: String,
 }
 
 #[derive(Debug, Args)]

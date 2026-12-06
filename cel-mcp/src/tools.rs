@@ -490,14 +490,14 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
         },
         ToolSpec {
             name: TOOL_GET_PLAN,
-            description: "Read a plan: `{plan, ready, progress, children, parent}`. `ready` lists the ids of the nodes that can be started now (proposed, every predecessor done). `children` summarizes the child plans of its nodes (`{node, name, title, done, total, complete}`) and `parent` is the `{plan, node}` this plan hangs from, or null.",
+            description: "Read a plan: `{plan, ready, progress, children, parent}`. `ready` lists the ids of the nodes that can be started now (proposed, every predecessor done or skipped); a ready decision is one to decide, not to start. A decided decision holds the option taken in `decision`. `children` summarizes the child plans of its nodes (`{node, name, title, done, total, complete}`) and `parent` is the `{plan, node}` this plan hangs from, or null.",
             schema: schema::<PlanNameArgs>,
             handler: get_plan,
             shows: Shows::Always,
         },
         ToolSpec {
             name: TOOL_UPDATE_PLAN,
-            description: "Apply a batch of plan ops atomically, all or nothing; returns `{plan, ready, progress, children, parent}`. Ops: add_node, update_node, remove_node, add_edge, remove_edge, set_status, add_ref, link_layer, set_release (`{release}`: move a top-level plan into a release, or null to take it out), link_plan (`{id, plan}`: a task's child plan, or null to unlink), set_description. A node whose child plan is not complete cannot be marked done. Adding a task needs `add_node` plus the `add_edge` ops that connect it into a path from `start` to `complete`, in the same batch.",
+            description: "Apply a batch of plan ops atomically, all or nothing; returns `{plan, ready, progress, children, parent}`. Ops: add_node, update_node, remove_node, add_edge, remove_edge, set_status, add_ref, link_layer, set_release (`{release}`: move a top-level plan into a release, or null to take it out), link_plan (`{id, plan}`: a task's child plan, or null to unlink), set_description, block (`{id, question}`), add_decision (`{id, question, notes?, options: [{id, label, description?}]}`, two to eight options), add_branch (`{decision, option, to}`: the edge from a decision to what that option leads to; every edge leaving a decision must be one) and decide (`{id, option}`). Deciding marks the decision done and skips (status `skipped`) the steps only the other options lead to; skipped steps count as satisfied and are left out of progress. A decision cannot be marked done with set_status or plan_done, and the person may take it from the browser, which arrives in your inbox. A node whose child plan is not complete cannot be marked done. Adding a task needs `add_node` plus the `add_edge` ops that connect it into a path from `start` to `complete`, in the same batch.",
             schema: schema::<UpdatePlanArgs>,
             handler: update_plan,
             shows: Shows::Always,
