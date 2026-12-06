@@ -1196,7 +1196,10 @@ mod tests {
         assert!(!html.contains("<script>alert") && !html.contains("<img"));
         let page = plan_page(&Base::root(), &plan, &Nesting::default());
         assert!(page.contains(r#"@post('/plans/p/messages')"#) && page.contains("chatText"));
-        assert!(page.contains("data-bind:chat-text"), "attribute names are lowercased by HTML, so the signal chatText must be bound in kebab case");
+        assert!(
+            page.contains("data-bind:chat-text"),
+            "attribute names are lowercased by HTML, so the signal chatText must be bound in kebab case"
+        );
         let (root_end, form) =
             (page.find("</div><form id=\"chat-form\"").expect("form after the root"), page.find("chat-form"));
         assert!(form.is_some() && root_end > 0, "the chat box sits outside the morphed root");
