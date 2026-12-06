@@ -1,0 +1,18 @@
+services:
+  cel:
+    image: ghcr.io/wolfymaster/cel-server:latest
+    container_name: cel
+    restart: unless-stopped
+    command: ["--registry", "--bind", "0.0.0.0:7878", "--allow-host", "cel.local.arcanine.io"]
+    volumes:
+      - config:/config
+    labels:
+      traefik.enable: true
+      traefik.http.routers.cel.rule: Host(`cel.local.arcanine.io`)
+      traefik.http.routers.cel.entrypoints: httpsecure
+      traefik.http.routers.cel.tls: "true"
+      traefik.http.routers.cel.tls.certresolver: dns-resolver
+      traefik.http.services.cel.loadbalancer.server.port: 7878
+
+volumes:
+  config:
