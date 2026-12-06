@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
@@ -438,7 +438,6 @@ pub(crate) fn hub_router(hub: Arc<Hub>, hub_mcp: Option<HubMcpService>) -> Route
         .route("/datastar.js", get(datastar_js))
         .route("/healthz", get(healthz))
         .route("/ready", get(ready))
-        .route("/p/{*tail}", axum::routing::any(project_dispatch))
         .fallback(root_dispatch)
         .with_state(hub)
 }
@@ -478,8 +477,12 @@ async fn projects_stream(State(hub): State<Arc<Hub>>) -> Result<Response, Error>
 }
 
 /// `/p/<name>/<rest>`: the request as the project's own router sees it, with the prefix cut off.
-async fn project_dispatch(State(hub): State<Arc<Hub>>, Path(tail): Path<String>, request: Request) -> Response {
-    let (name, rest) = tail.split_once('/').map_or((tail.as_str(), ""), |(name, rest)| (name, rest));
+///
+/// Reached from the fallback, not from a route with a `{*tail}` capture: axum keeps a matched
+/// route's captures on the request, so the project's own routes with a parameter (`/plans/{name}`)
+/// would see two path arguments and fail.
+async fn project_dispatch(hub: Arc<Hub>, tail: &str, request: Request) -> Response {
+    let (name, rest) = tail.split_once('/').map_or((tail, ""), |(name, rest)| (name, rest));
     let target = {
         let slots = hub.slots();
         match slots.get(name) {
@@ -501,6 +504,10 @@ async fn project_dispatch(State(hub): State<Arc<Hub>>, Path(tail): Path<String>,
 /// Everything outside `/p/` and the server-wide routes: the only project's pages when there is
 /// one and the Projects page at `/` otherwise.
 async fn root_dispatch(State(hub): State<Arc<Hub>>, request: Request) -> Response {
+    let project_tail = request.uri().path().strip_prefix("/p/").filter(|tail| !tail.is_empty()).map(str::to_owned);
+    if let Some(tail) = project_tail {
+        return project_dispatch(hub, &tail, request).await;
+    }
     if let Some(only) = hub.only_running() {
         let path = request.uri().path().to_owned();
         return forward(only.root.clone(), request, &path).await;

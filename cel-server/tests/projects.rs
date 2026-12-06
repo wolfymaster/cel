@@ -273,3 +273,28 @@ async fn test_the_projects_page_lists_what_waits_on_you_in_every_project() {
     assert!(page.contains(r#"href="/p/web/plans/launch#plan-chat""#));
     stop(served).await;
 }
+
+#[tokio::test]
+async fn test_routes_with_path_parameters_work_under_a_project() {
+    let (_root, api, _web, file) = two_projects();
+    write_blocked_plan(&api, "launch", "which region?");
+    let served = serve_registry(&file).await;
+
+    let (status, page) = wait_until_ok(&served, "/p/api/plans/launch").await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("which region?"), "{page}");
+    assert_eq!(get(&served, "/p/api/plans/missing").await.0, 404, "an unknown plan is a 404, not a routing error");
+    stop(served).await;
+}
+
+/// Polls `path` until it answers 200, for at most `WAIT`, so the project has started.
+async fn wait_until_ok(served: &Served, path: &str) -> (u16, String) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let (status, body) = get(served, path).await;
+        if status == 200 || tokio::time::Instant::now() >= deadline {
+            return (status, body);
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
