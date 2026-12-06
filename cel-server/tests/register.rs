@@ -79,7 +79,8 @@ async fn test_a_project_without_a_committed_model_registers_and_is_filled_over_m
 
     let tools = hub.list_all_tools().await.expect("tools");
     let names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
-    assert_eq!(names, ["register_project", "unregister_project", "use_project", "list_projects"]);
+    assert_eq!(names[..4], ["register_project", "unregister_project", "use_project", "list_projects"]);
+    assert!(names.contains(&"create_layer".to_owned()), "project tools follow the server tools");
 
     let (reply, refused) = call(&hub, "register_project", json!({"name": "notes"})).await;
     assert!(!refused, "{reply}");
@@ -148,8 +149,23 @@ async fn test_unsafe_registrations_are_refused_before_anything_is_written() {
     stop(served).await;
 }
 
+async fn wait_until_started(hub: &impl std::ops::Deref<Target = rmcp::Peer<RoleClient>>, name: &str) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let (listing, _) = call(hub, "list_projects", json!({})).await;
+        if listing["projects"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|p| p["name"] == name && p["state"] == "running"))
+        {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{name} never started: {listing}");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
 #[tokio::test]
-async fn test_one_session_on_the_server_endpoint_works_in_a_project_after_use_project() {
+async fn test_project_tools_are_listed_from_the_start_and_act_on_the_named_project() {
     let dir = tempfile::tempdir().expect("tempdir");
     let served = serve_registry(dir.path(), true).await;
     let hub = tokio::time::timeout(WAIT, ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))))
@@ -157,39 +173,44 @@ async fn test_one_session_on_the_server_endpoint_works_in_a_project_after_use_pr
         .expect("handshake in time")
         .expect("client");
 
-    let before = hub.list_all_tools().await.expect("tools").len();
-    let (missing, refused) = call(&hub, "use_project", json!({"name": "ghost"})).await;
-    assert!(refused && missing["error"]["code"] == "unknown_project", "{missing}");
-    let unknown =
-        hub.call_tool(CallToolRequestParams::new("create_layer").with_arguments(object(json!({"name": "x"})))).await;
-    assert!(unknown.is_err(), "project tools are not offered before use_project");
+    // A client that reads the list once, before any project is registered, sees every tool.
+    let listed = hub.list_all_tools().await.expect("tools");
+    let create_layer = listed.iter().find(|t| t.name == "create_layer").expect("create_layer is listed up front");
+    assert!(create_layer.input_schema.get("properties").and_then(|p| p.get("project")).is_some(), "takes `project`");
+    assert!(listed.iter().any(|t| t.name == "propose"), "lifecycle tools are listed too");
 
-    let (reply, refused) = call(&hub, "register_project", json!({"name": "notes"})).await;
-    assert!(!refused, "{reply}");
-    let deadline = tokio::time::Instant::now() + WAIT;
-    loop {
-        let (used, refused) = call(&hub, "use_project", json!({"name": "notes"})).await;
-        if !refused {
-            assert_eq!(used["project"], "notes");
-            break;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "project never started: {used}");
-        tokio::time::sleep(POLL).await;
+    for name in ["notes", "ideas"] {
+        let (reply, refused) = call(&hub, "register_project", json!({"name": name})).await;
+        assert!(!refused, "{reply}");
+        wait_until_started(&hub, name).await;
     }
 
-    let after = hub.list_all_tools().await.expect("tools");
-    assert!(after.len() > before && after.iter().any(|t| t.name == "create_layer"), "{} tools", after.len());
-    let (created, refused) = call(&hub, "create_layer", json!({"name": "first"})).await;
+    let (no_project, refused) = call(&hub, "create_layer", json!({"name": "first"})).await;
+    assert!(refused && no_project["error"]["code"] == "project_required", "{no_project}");
+    let (ghost, refused) = call(&hub, "create_layer", json!({"name": "first", "project": "ghost"})).await;
+    assert!(refused && ghost["error"]["code"] == "unknown_project", "{ghost}");
+
+    let (created, refused) = call(&hub, "create_layer", json!({"name": "first", "project": "notes"})).await;
     assert!(!refused, "{created}");
+    let (layers, _) = call(&hub, "list_layers", json!({"project": "notes"})).await;
+    assert!(layers.to_string().contains("first"), "{layers}");
+    let (other, _) = call(&hub, "list_layers", json!({"project": "ideas"})).await;
+    assert!(!other.to_string().contains("first"), "projects stay separate: {other}");
+
+    let (used, refused) = call(&hub, "use_project", json!({"name": "ideas"})).await;
+    assert!(!refused, "{used}");
+    let (default, _) = call(&hub, "list_layers", json!({})).await;
+    assert!(!default.to_string().contains("first"), "no `project` means the default: {default}");
 
     let (removed, _) = call(&hub, "unregister_project", json!({"name": "notes"})).await;
     assert_eq!(removed["removed"], true);
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
-        if hub.list_all_tools().await.expect("tools").len() == before {
+        let (gone, refused) = call(&hub, "list_layers", json!({"project": "notes"})).await;
+        if refused && gone["error"]["code"] == "unknown_project" {
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "the selection outlived the project");
+        assert!(tokio::time::Instant::now() < deadline, "an unregistered project kept answering: {gone}");
         tokio::time::sleep(POLL).await;
     }
 

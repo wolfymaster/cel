@@ -54,7 +54,7 @@ page.
 
 A server started with `--data-dir DIR` (an absolute path) lets callers add and remove projects over
 MCP, at the server's own `/mcp`. A server started with `--registry` always has that endpoint, whatever
-number of projects it hosts, but without `--data-dir` it refuses `register_project`. It has four tools:
+number of projects it hosts, but without `--data-dir` it refuses `register_project`. Besides the four tools below it lists every project tool.
 
 - `register_project {name, repo?, store?}` adds a project and returns where its pages and MCP
   endpoint are. Registering the same arguments again changes nothing; the same name with another
@@ -62,10 +62,12 @@ number of projects it hosts, but without `--data-dir` it refuses `register_proje
 - `unregister_project {name}` stops serving the project. Its clone and model stay in the data
   directory, so registering the name again resumes them.
 - `list_projects` shows each project's state and the reason when it failed to start.
-- `use_project {name}` makes this session work in a project: the session then also offers that
-  project's tools (layers, plans, narration), so one global MCP configuration serves every project.
-  Calling it again switches projects, and the selection ends if the project is unregistered. A
-  project's own endpoint, `/p/<name>/mcp`, stays available for a client that wants a fixed one.
+- `use_project {name}` makes a project this session's default. It is a convenience: every project
+  tool is listed on this endpoint from the start and takes an optional `project` argument naming the
+  project it acts on, so a client that reads the tool list only once, when it connects, works too.
+  A call that names no project and follows no `use_project` is refused with `project_required`. Each
+  project keeps its own active layer within a session. A project's own endpoint, `/p/<name>/mcp`,
+  stays available for a client that wants a fixed one.
 
 `store` says where the project's model is kept, the way the project itself would configure it:
 

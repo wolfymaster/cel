@@ -593,6 +593,14 @@ impl<C: Clock + Clone, E: Entropy> Toolbox<C, E> {
         names
     }
 
+    /// Every tool the server can run, whatever the active layer's state: a client that reads the tool
+    /// list once, at connect, needs all of them listed up front.
+    pub fn all_names(&self) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = self.specs.iter().map(|spec| spec.name).collect();
+        names.extend(LifecycleEvent::ALL.iter().map(|event| event.as_str()));
+        names
+    }
+
     /// Names of the tools offered right now, in listing order: the fixed tools the active layer's
     /// state allows, then one tool per lifecycle event the app accepts for it. `abandon` is always
     /// offered; called where the app refuses it, the call returns the app's refusal.
