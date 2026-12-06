@@ -21,6 +21,8 @@ pub enum Error {
     ModelSource,
     #[error("--registry needs a user config directory: set XDG_CONFIG_HOME or HOME, or name the file")]
     NoRegistryPath,
+    #[error("--data-dir {0:?} must be an absolute path")]
+    DataDirNotAbsolute(PathBuf),
     #[error("project registry: {0}")]
     Registry(#[source] Box<AppError>),
     #[error("{flag} {path:?} is not a directory")]

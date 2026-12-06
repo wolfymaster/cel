@@ -20,8 +20,10 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{ModelSource, ServerConfig, StoreChoice, StreamConfig};
 use crate::error::Error;
 use crate::hub::{Hub, ProjectBuild, RegistryWatch, hub_router};
+use crate::hub_mcp::hub_mcp_service;
 use crate::layout::LayoutConfig;
 use crate::refresh::{self, apply_manifest};
+use crate::register::Registrar;
 use crate::server::ServerState;
 
 pub const MCP_PATH: &str = "/mcp";
@@ -261,18 +263,20 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
     let hosts = mcp_allowed_hosts(config);
     let shutdown = CancellationToken::new();
     let hub = Hub::new(shutdown.clone(), config.stream.clone());
-    let (polling, registry) = match &config.source {
-        ModelSource::Registry { file, config: repo, env, hub: tunables } => {
+    let (polling, registry, hub_mcp) = match &config.source {
+        ModelSource::Registry { file, config: repo, env, hub: tunables, data_dir } => {
             let build = ProjectBuild {
                 config: repo.clone(),
                 env: env.clone(),
                 layout: config.layout.clone(),
                 stream: config.stream.clone(),
-                mcp_hosts: hosts,
+                mcp_hosts: hosts.clone(),
             };
+            let registrar = Registrar::new(file.clone(), data_dir.clone(), tunables.clone_timeout);
+            let hub_mcp = hub_mcp_service(hub.clone(), registrar, hosts, &shutdown);
             let mut watch = RegistryWatch::new(file.clone(), build, tunables.clone());
             watch.tick(&hub).await?;
-            (None, Some((watch, hub.clone())))
+            (None, Some((watch, hub.clone())), Some(hub_mcp))
         }
         source => {
             let (name, path) = single_project(source);
@@ -282,14 +286,14 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
             let layers = parts.state.app().layers().map_err(|e| Error::StartApp(Box::new(e)))?.len();
             tracing::info!(project = %name, layers, "project loaded");
             hub.add(&name, path, parts.state, &parts.mcp, None);
-            (polling, None)
+            (polling, None, None)
         }
     };
     let listener = bind(config.bind).await?;
     tracing::info!(addr = %listener.local_addr().map_err(Error::Serve)?, "serving");
     Ok(PreparedServer {
         listener,
-        router: hub_router(hub),
+        router: hub_router(hub, hub_mcp),
         shutdown,
         timeout: config.shutdown_timeout,
         polling,
