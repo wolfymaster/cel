@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use axum::Json;
@@ -47,6 +48,9 @@ pub(crate) struct Running {
     root: Router,
     /// Makes an MCP handler over the project, for sessions of the server's own endpoint.
     sessions: McpSessions,
+    /// Tells this start of the project from an earlier one under the same name, so a handler kept
+    /// over the old app is not used after a restart.
+    generation: u64,
     /// Ends the project's refresh task; `None` for a server whose refresh task the caller owns.
     poller: Mutex<Option<JoinHandle<Result<(), Error>>>>,
 }
@@ -92,6 +96,7 @@ pub(crate) struct Hub {
     /// One message per change of the set of projects or of anything the Projects page shows.
     changed: broadcast::Sender<()>,
     registry_error: Mutex<Option<String>>,
+    generations: AtomicU64,
     shutdown: CancellationToken,
     stream: StreamConfig,
 }
@@ -104,6 +109,7 @@ impl Hub {
             slots: RwLock::new(BTreeMap::new()),
             changed: broadcast::channel(CHANGED_CAPACITY).0,
             registry_error: Mutex::new(None),
+            generations: AtomicU64::new(0),
             shutdown,
             stream,
         })
@@ -135,7 +141,15 @@ impl Hub {
     ) {
         let root = crate::runtime::with_mcp(router(state.clone()), mcp.clone());
         let routed = crate::runtime::with_mcp(router(state.with_base(Base::project(name))), mcp.clone());
-        let running = Arc::new(Running { path, state, routed, root, sessions, poller: Mutex::new(poller) });
+        let running = Arc::new(Running {
+            path,
+            state,
+            routed,
+            root,
+            sessions,
+            generation: self.generations.fetch_add(1, Ordering::Relaxed),
+            poller: Mutex::new(poller),
+        });
         self.forward_changes(&running);
         self.slots_mut().insert(name.to_owned(), Slot::Running(running));
         self.notify();
@@ -208,10 +222,19 @@ impl Hub {
         Ok(cards)
     }
 
-    /// A new MCP handler over the running project `name`.
-    pub(crate) fn project_session(&self, name: &str) -> Result<LiveMcp, SessionRefusal> {
+    /// The running project `name`'s current generation.
+    pub(crate) fn project_generation(&self, name: &str) -> Result<u64, SessionRefusal> {
         match self.slots().get(name) {
-            Some(Slot::Running(running)) => Ok((running.sessions)()),
+            Some(Slot::Running(running)) => Ok(running.generation),
+            Some(Slot::Failed { error, .. }) => Err(SessionRefusal::Failed(error.clone())),
+            None => Err(SessionRefusal::Unknown),
+        }
+    }
+
+    /// A new MCP handler over the running project `name`, with the generation it belongs to.
+    pub(crate) fn project_session(&self, name: &str) -> Result<(u64, LiveMcp), SessionRefusal> {
+        match self.slots().get(name) {
+            Some(Slot::Running(running)) => Ok((running.generation, (running.sessions)())),
             Some(Slot::Failed { error, .. }) => Err(SessionRefusal::Failed(error.clone())),
             None => Err(SessionRefusal::Unknown),
         }
