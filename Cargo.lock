@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "cel-app"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "axum",
  "cel-core",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "cel-cli"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "axum",
  "cel-app",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "cel-core"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "proptest",
  "schemars",
@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "cel-e2e"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "cel-app",
  "cel-core",
@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "cel-extract"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "cel-core",
  "globset",
@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "cel-mcp"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "cel-app",
  "cel-core",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "cel-rules"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "cel-core",
  "cel-extract",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "cel-server"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "axum",
  "cel-app",
