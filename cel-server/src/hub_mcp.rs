@@ -1,0 +1,191 @@
+//! The MCP endpoint of the server itself, at `/projects/mcp`: tools to register, list and remove
+//! the projects it hosts. A project's own tools stay at `/p/<name>/mcp`.
+
+use std::sync::Arc;
+
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities, ServerConfig as McpServerInfo, Tool,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::base::Base;
+use crate::hub::{Hub, ProjectStatus};
+use crate::register::{Refusal, RegisterRequest, Registrar};
+
+pub(crate) const HUB_MCP_PATH: &str = "/projects/mcp";
+
+const TOOL_REGISTER: &str = "register_project";
+const TOOL_UNREGISTER: &str = "unregister_project";
+const TOOL_LIST: &str = "list_projects";
+
+const INSTRUCTIONS: &str = "This server hosts several cel projects. register_project adds one: give a name, \
+the repo to clone, and where the model is kept (store). A project whose model is committed in its repo needs \
+only name and repo. A project that keeps its model in a bucket sends store `object-store:s3://...`. A project \
+that does not commit its model sends no repo and store `local-dir`: the server keeps the model, and the agent \
+fills it through the project's own MCP endpoint (`mcp` in the reply). Registering again with the same \
+arguments changes nothing.";
+
+pub(crate) type HubMcpService = StreamableHttpService<HubMcp, LocalSessionManager>;
+
+/// One MCP session over the hub.
+pub(crate) struct HubMcp {
+    hub: Arc<Hub>,
+    registrar: Arc<Registrar>,
+}
+
+/// The service mounted at `HUB_MCP_PATH`. Its sessions end when `shutdown` is cancelled.
+pub(crate) fn hub_mcp_service(
+    hub: Arc<Hub>,
+    registrar: Arc<Registrar>,
+    hosts: Vec<String>,
+    shutdown: &CancellationToken,
+) -> HubMcpService {
+    let http =
+        StreamableHttpServerConfig::default().with_allowed_hosts(hosts).with_cancellation_token(shutdown.child_token());
+    let session = move || Ok(HubMcp { hub: hub.clone(), registrar: registrar.clone() });
+    StreamableHttpService::new(session, Arc::new(LocalSessionManager::default()), http)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NameArgs {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
+
+fn object(value: Value) -> Arc<JsonObject> {
+    match value {
+        Value::Object(map) => Arc::new(map),
+        // Every schema below is an object literal.
+        _ => Arc::new(JsonObject::new()),
+    }
+}
+
+fn tools() -> Vec<Tool> {
+    vec![
+        Tool::new(
+            TOOL_REGISTER,
+            "Add a project to this server. The server clones `repo` (https://, ssh:// or git@host:path) and serves \
+             it at /p/<name>/. `store` says where the model is kept: in-repo (default with a repo), hidden-refs, \
+             sidecar:<git url>, object-store:s3://<bucket>[/<prefix>], or local-dir (default without a repo; the \
+             server keeps the model and you fill it over the project's MCP endpoint).",
+            object(json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Letters, digits, '.', '_' and '-'; the project's URL segment."},
+                    "repo": {"type": "string", "description": "Git remote to clone the code from."},
+                    "store": {"type": "string", "description": "Store spec, as above."}
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            })),
+        ),
+        Tool::new(
+            TOOL_UNREGISTER,
+            "Stop serving a project. Its clone and model stay on the server, so registering the name again resumes them.",
+            object(json!({
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+                "additionalProperties": false
+            })),
+        ),
+        Tool::new(
+            TOOL_LIST,
+            "List the projects this server hosts, whether each started, and where its pages and MCP endpoint are.",
+            object(json!({"type": "object", "properties": {}, "additionalProperties": false})),
+        ),
+    ]
+}
+
+fn text_result(value: &Value, is_error: bool) -> CallToolResponse {
+    let content = vec![ContentBlock::text(value.to_string())];
+    let result = if is_error { CallToolResult::error(content) } else { CallToolResult::success(content) };
+    result.into()
+}
+
+fn refused(refusal: &Refusal) -> CallToolResponse {
+    text_result(&json!({"error": {"code": refusal.code, "message": refusal.message}}), true)
+}
+
+fn parse<T: serde::de::DeserializeOwned>(args: Option<JsonObject>) -> Result<T, McpError> {
+    serde_json::from_value(Value::Object(args.unwrap_or_default()))
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))
+}
+
+fn status_json(status: &ProjectStatus) -> Value {
+    let base = Base::project(&status.name);
+    json!({
+        "name": status.name,
+        "state": if status.error.is_some() { "failed" } else { "running" },
+        "error": status.error,
+        "pages": format!("{}/", base.as_str()),
+        "mcp": format!("{}/mcp", base.as_str()),
+    })
+}
+
+impl ServerHandler for HubMcp {
+    fn get_info(&self) -> McpServerInfo {
+        McpServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(INSTRUCTIONS)
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        Ok(ListToolsResult::with_all_items(tools()))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        match request.name.as_ref() {
+            TOOL_REGISTER => {
+                let register: RegisterRequest = parse(request.arguments)?;
+                Ok(match self.registrar.register(register).await {
+                    Ok(entry) => {
+                        let base = Base::project(&entry.name);
+                        text_result(
+                            &json!({
+                                "name": entry.name,
+                                "repo": entry.repo,
+                                "store": entry.store,
+                                "pages": format!("{}/", base.as_str()),
+                                "mcp": format!("{}/mcp", base.as_str()),
+                                "note": "registered; the server starts the project within a few seconds, see list_projects",
+                            }),
+                            false,
+                        )
+                    }
+                    Err(refusal) => refused(&refusal),
+                })
+            }
+            TOOL_UNREGISTER => {
+                let NameArgs { name } = parse(request.arguments)?;
+                Ok(match self.registrar.unregister(&name).await {
+                    Ok(removed) => text_result(&json!({"name": name, "removed": removed}), false),
+                    Err(refusal) => refused(&refusal),
+                })
+            }
+            TOOL_LIST => {
+                parse::<NoArgs>(request.arguments)?;
+                let projects: Vec<Value> = self.hub.listing().iter().map(status_json).collect();
+                Ok(text_result(&json!({"projects": projects}), false))
+            }
+            other => Err(McpError::invalid_params(format!("unknown tool {other:?}"), None)),
+        }
+    }
+}

@@ -1,7 +1,8 @@
 # The server and the live page
 
 `cel-server` (and `cel serve`, which runs the same server for the CLI's project) serves the model
-as a live diagram at `/`, its SSE stream at `/stream` and MCP at `/mcp` ([mcp.md](mcp.md)). The page
+as a live diagram at `/`, its SSE stream at `/stream` and MCP at `/mcp` ([mcp.md](mcp.md)); a server
+hosting several projects serves each under `/p/<name>/` ([below](#several-projects-on-one-server)). The page
 is server-rendered SVG driven by Datastar: the server lays the diagram out, and every change reaches
 open pages as an SSE patch, without a reload.
 
@@ -17,11 +18,85 @@ cel-server --project /path/to/repo [--store SPEC] [--branch NAME] ...
 
 # fixed sources: a directory holding .cel/, or <repo-dir>@<rev>
 cel-server --base /path/to/repo@master --layer feat/x=/path/to/repo@feat/x
+
+# every project in the registry `cel init` writes, one server for all of them
+cel-server --registry [FILE] [--data-dir DIR] [--poll-interval SECS] ...
 ```
 
 Common flags: `--bind ADDR` (default `127.0.0.1:7878`), `--allow-host HOST` (extra `Host` values
 the MCP endpoint accepts), `--shutdown-timeout SECS` (default 10). SIGINT and SIGTERM stop it
 gracefully. The log level comes from `RUST_LOG`.
+
+## Several projects on one server
+
+`--registry` serves every project listed in a registry file (default: `projects.toml` in the user's
+cel config directory, `~/.config/cel/` unless `XDG_CONFIG_HOME` says otherwise). The registry names
+each project and the repository it lives in:
+
+```toml
+[[project]]
+name = "api"
+path = "/home/me/code/api"
+```
+
+Each project is loaded the way `--project PATH` loads it: its model is kept where its own
+`cel.toml`, else the user's `stores.toml`, else its `.cel/` says. The polling options
+(`--poll-interval`, `--fetch-interval`, `--include-*`, `--layer-store`, `--default-branch`) apply to
+every project. The registry is read again every couple of seconds: a project added to it starts, a
+project removed from it stops (its open streams and MCP sessions end), and a project whose path
+changed is restarted. A project that cannot start does not stop the others: it is listed with the
+reason on the Projects page, answers `503 project_unavailable`, and is tried again when the registry
+changes or, failing that, every thirty seconds. A registry that cannot be read at startup is an
+error; one that breaks while running leaves the projects as they are and says so on the Projects
+page.
+
+### Registering projects over MCP
+
+A server started with `--data-dir DIR` (an absolute path) lets callers add and remove projects over
+MCP, at `/projects/mcp`. A server started with `--registry` always has that endpoint, whatever number of
+projects it hosts, but without `--data-dir` it refuses `register_project`; each project's tools stay at `/p/<name>/mcp`. It has three tools:
+
+- `register_project {name, repo?, store?}` adds a project and returns where its pages and MCP
+  endpoint are. Registering the same arguments again changes nothing; the same name with another
+  repo or store is refused until it is unregistered.
+- `unregister_project {name}` stops serving the project. Its clone and model stay in the data
+  directory, so registering the name again resumes them.
+- `list_projects` shows each project's state and the reason when it failed to start.
+
+`store` says where the project's model is kept, the way the project itself would configure it:
+
+| Project | Send | What the server does |
+| --- | --- | --- |
+| Model committed in the repository | `repo` | clones it to `DIR/repos/<name>` and serves its `.cel/`; with `--fetch-interval` branches show up as layers |
+| Model in a bucket, a sidecar repository or hidden refs | `repo` and `store` (`object-store:s3://...`, `sidecar:<url>`, `hidden-refs`) | clones the code and reads the model from the store |
+| Model not committed anywhere | `store` `local-dir`, no `repo` needed | keeps the model in `DIR/models/<name>`; the agent fills it through the project's own MCP endpoint |
+
+A `repo` must be an `https://` or `git://` URL without credentials, an `ssh://` URL or
+`user@host:path`; local paths and `file:` are refused. A private repository is reached with an SSH
+key or credential helper set up for the user the server runs as. A `local-dir` store takes no
+location: the server picks it from the name. Clones and models are always placed under the data
+directory by project name, never by anything else the caller sends.
+
+The endpoint has no authentication of its own: anyone who can reach it can make the server clone
+repositories and write to its data directory. Run it on a trusted network or put a gateway in
+front of it.
+
+Where things are:
+
+- `/p/<name>/` is a project's whole UI (`/p/<name>/plans`, `/p/<name>/releases`, `/p/<name>/stream`,
+  ...), and `/p/<name>/mcp` is its MCP endpoint. Every link and stream a project's pages use stays
+  under that prefix.
+- `/projects` is the Projects page: a card per project with its repository, plan count and
+  unshipped releases and their status, and above them **Waiting on you**, every blocked step in
+  every project with its question, linking to that plan's chat. Its notification button and tab
+  title work as on the plans page. It redraws live as projects start and stop and as plans and
+  releases change. Inside a project the header has a **Projects** link and the project's name.
+- A server that hosts exactly one project (a registry with one entry, or `--repo`, `--project` or
+  `--base`) also answers at the root, with the same pages and no prefix (`/`, `/plans`, `/mcp`), so
+  URLs configured before projects existed keep working. With zero or several projects `/` is the
+  Projects page, the other root pages are `404`, and `/mcp` answers `409 ambiguous_project` listing
+  each project's MCP endpoint.
+- `/datastar.js`, `/healthz` and `/ready` belong to the server, not to a project.
 
 ## Repo mode
 
@@ -183,6 +258,15 @@ diagrams. The header of the diagram page has a **Plans** link, and the plan page
   reads it with `plan_chat`, so you can steer it without access to its terminal. A message of
   yours shows "not read yet" until the agent has read it. Anyone who can open the page can write
   to the agent, so keep the server off untrusted networks.
+- A decision is a diamond holding the question, with one labelled arrow per option leading to the
+  steps of that option. While it is open its panel lists the options (with what each says and how
+  many steps follow it) as buttons, and a blocked decision shows the same buttons in the banner
+  above the plan. Picking one takes the decision at once and leaves a line in the plan's chat for
+  the agent; picking again is refused. Once it is taken the diamond names the option, the arrows
+  of the option taken are emphasised, the others dashed and dim, and the steps only the other
+  options led to are shown dimmed as skipped (skipped steps do not count in the progress bar).
+  The choice is picked up by `POST /plans/<name>/nodes/<node>/decide/<option>`; a decision that is
+  already taken answers 409 `decision_taken` and an unknown node or option 400 `invalid_decision`.
 - The page stays live: when an agent edits the plan, the open page redraws, keeping the step you
   picked and the place and zoom you had. A plan that is deleted while open says so. Plans themselves are not part of the model
   and are never saved with it.

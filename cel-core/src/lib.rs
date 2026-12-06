@@ -41,10 +41,10 @@ pub use manifest::{
 pub use ops::{Op, apply_op, apply_ops, apply_raw_ops};
 pub use packs::{PACK_FORMAT, PackDef, PackPin, PackVersion};
 pub use plan::{
-    Author, COMPLETE_ID, LayerLink, MAX_MESSAGE_CHARS, MAX_MESSAGES, MAX_PLAN_EDGES, MAX_PLAN_NAME_LEN,
-    MAX_PLAN_NODE_ID_LEN, MAX_PLAN_NODES, MAX_REF_CHARS, MAX_REFS_PER_NODE, MAX_TEXT_CHARS, MAX_TITLE_CHARS, Plan,
-    PlanEdge, PlanError, PlanMessage, PlanNode, PlanNodeId, PlanNodeKind, PlanOp, PlanRef, PlanStatus, START_ID,
-    validate_plan_name,
+    Author, COMPLETE_ID, DecisionOption, LayerLink, MAX_MESSAGE_CHARS, MAX_MESSAGES, MAX_OPTIONS, MAX_PLAN_EDGES,
+    MAX_PLAN_NAME_LEN, MAX_PLAN_NODE_ID_LEN, MAX_PLAN_NODES, MAX_REF_CHARS, MAX_REFS_PER_NODE, MAX_TEXT_CHARS,
+    MAX_TITLE_CHARS, MIN_OPTIONS, Plan, PlanEdge, PlanError, PlanMessage, PlanNode, PlanNodeId, PlanNodeKind, PlanOp,
+    PlanRef, PlanStatus, START_ID, validate_plan_name,
 };
 pub use release::{MAX_RELEASE_NEEDS, PlanFacts, Release, ReleaseError, ReleaseNeed, ReleaseOp, ReleaseStatus};
 pub use rules::{

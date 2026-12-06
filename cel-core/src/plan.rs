@@ -27,6 +27,9 @@ pub const MAX_PLAN_NODES: usize = 200;
 /// Most edges a plan holds.
 pub const MAX_PLAN_EDGES: usize = 1000;
 /// Most file references on one node.
+/// A decision offers between these many options.
+pub const MIN_OPTIONS: usize = 2;
+pub const MAX_OPTIONS: usize = 8;
 pub const MAX_REFS_PER_NODE: usize = 32;
 /// Longest title, in characters (plan and node titles).
 pub const MAX_TITLE_CHARS: usize = 200;
@@ -121,6 +124,9 @@ impl JsonSchema for PlanNodeId {
 pub enum PlanNodeKind {
     Start,
     Task,
+    /// A question with options. Each option leads on through its own branch; taking the decision
+    /// (`decide`) keeps one branch and skips the steps only the others lead to.
+    Decision,
     Complete,
 }
 
@@ -131,6 +137,9 @@ pub enum PlanStatus {
     InProgress,
     Done,
     Blocked,
+    /// Left out by a decision that went another way. Counts as satisfied for the steps after it
+    /// and is not counted in progress. Only `decide` sets it.
+    Skipped,
 }
 
 impl fmt::Display for PlanStatus {
@@ -140,6 +149,7 @@ impl fmt::Display for PlanStatus {
             Self::InProgress => "in_progress",
             Self::Done => "done",
             Self::Blocked => "blocked",
+            Self::Skipped => "skipped",
         })
     }
 }
@@ -184,6 +194,12 @@ pub struct PlanNode {
     /// node is `blocked` through a `block` op.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocker: Option<String>,
+    /// The ways a `decision` can go, as offered by whoever raised it; empty for other kinds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<DecisionOption>,
+    /// The option taken, once the decision is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<PlanNodeId>,
 }
 
 /// Who wrote a [`PlanMessage`].
@@ -208,11 +224,25 @@ pub struct PlanMessage {
     pub at: u64,
 }
 
+/// One way a decision can go. The id names the branch: the edges that leave the decision for this
+/// option carry it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DecisionOption {
+    pub id: PlanNodeId,
+    pub label: String,
+    /// What choosing it means, when the label does not say.
+    #[serde(default)]
+    pub description: String,
+}
+
 /// `from` must finish before `to` can start.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlanEdge {
     pub from: PlanNodeId,
     pub to: PlanNodeId,
+    /// For an edge that leaves a decision: the option whose branch it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<PlanNodeId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -252,6 +282,28 @@ pub enum PlanOp {
         title: String,
         #[serde(default)]
         notes: String,
+    },
+    /// Adds a `decision` node in status `proposed`: `question` is its title and `options` (two to
+    /// eight) are the ways it can go. Connect it into the plan with `add_edge` for what comes
+    /// before it and `add_branch` for what each option leads to.
+    AddDecision {
+        id: PlanNodeId,
+        question: String,
+        #[serde(default)]
+        notes: String,
+        options: Vec<DecisionOption>,
+    },
+    /// Connects the decision to `to` as part of the branch of `option`.
+    AddBranch {
+        decision: PlanNodeId,
+        option: PlanNodeId,
+        to: PlanNodeId,
+    },
+    /// Takes the decision: marks it done with `option` as the way it went, and skips the steps that
+    /// only the other options lead to. Needs every predecessor done.
+    Decide {
+        id: PlanNodeId,
+        option: PlanNodeId,
     },
     /// Changes the title and/or notes of any node; omitted fields stay.
     UpdateNode {
@@ -365,6 +417,18 @@ pub enum PlanError {
     InvalidMessage(&'static str),
     #[error("message refers to unknown node {0}")]
     MessageNode(PlanNodeId),
+    #[error("node {0} is a decision: take it with the decide op")]
+    DecideRequired(PlanNodeId),
+    #[error("node {0} is not a decision")]
+    NotADecision(PlanNodeId),
+    #[error("decision {node} has no option {option}")]
+    UnknownOption { node: PlanNodeId, option: PlanNodeId },
+    #[error("decision {0} has been taken")]
+    DecisionTaken(PlanNodeId),
+    #[error("decision {node} is invalid: {reason}")]
+    InvalidDecision { node: PlanNodeId, reason: &'static str },
+    #[error("edge {from} -> {to} is invalid: {reason}")]
+    InvalidBranch { from: PlanNodeId, to: PlanNodeId, reason: &'static str },
     #[error("start is always done")]
     StartIsDone,
     #[error("node {node} cannot go from {from} to {to}")]
@@ -385,6 +449,8 @@ impl PlanNode {
             layer_link: None,
             child_plan: None,
             blocker: None,
+            options: Vec::new(),
+            decision: None,
         }
     }
 }
@@ -440,7 +506,11 @@ impl Plan {
                 PlanNode::fixed(START_ID, PlanNodeKind::Start, "Start", PlanStatus::Done),
                 PlanNode::fixed(COMPLETE_ID, PlanNodeKind::Complete, "Complete", PlanStatus::Proposed),
             ],
-            edges: vec![PlanEdge { from: PlanNodeId::fixed(START_ID), to: PlanNodeId::fixed(COMPLETE_ID) }],
+            edges: vec![PlanEdge {
+                from: PlanNodeId::fixed(START_ID),
+                to: PlanNodeId::fixed(COMPLETE_ID),
+                option: None,
+            }],
             release: None,
             messages: Vec::new(),
             agent_read: 0,
@@ -462,7 +532,7 @@ impl Plan {
     }
 
     fn first_pending_predecessor<'a>(&'a self, id: &'a PlanNodeId) -> Option<&'a PlanNode> {
-        self.predecessors(id).find(|pred| pred.status != PlanStatus::Done)
+        self.predecessors(id).find(|pred| !matches!(pred.status, PlanStatus::Done | PlanStatus::Skipped))
     }
 
     /// The frontier: nodes that are `proposed` with every predecessor `done`, so work on them may
@@ -476,7 +546,8 @@ impl Plan {
 
     /// `(done, total)` over the task nodes; `start` and `complete` are not counted.
     pub fn progress(&self) -> (usize, usize) {
-        let tasks = || self.nodes.iter().filter(|node| node.kind == PlanNodeKind::Task);
+        let tasks =
+            || self.nodes.iter().filter(|node| node.kind == PlanNodeKind::Task && node.status != PlanStatus::Skipped);
         (tasks().filter(|node| node.status == PlanStatus::Done).count(), tasks().count())
     }
 
@@ -518,6 +589,8 @@ impl Plan {
                     layer_link: None,
                     child_plan: None,
                     blocker: None,
+                    options: Vec::new(),
+                    decision: None,
                 });
             }
             PlanOp::UpdateNode { id, title, notes } => {
@@ -531,7 +604,7 @@ impl Plan {
             }
             PlanOp::RemoveNode { id } => {
                 let node = self.node(id).ok_or_else(|| PlanError::UnknownNode(id.clone()))?;
-                if node.kind != PlanNodeKind::Task {
+                if matches!(node.kind, PlanNodeKind::Start | PlanNodeKind::Complete) {
                     return Err(PlanError::FixedNode(id.clone()));
                 }
                 if matches!(node.status, PlanStatus::InProgress | PlanStatus::Done) {
@@ -540,11 +613,36 @@ impl Plan {
                 self.nodes.retain(|node| &node.id != id);
                 self.edges.retain(|edge| &edge.from != id && &edge.to != id);
             }
+            PlanOp::AddDecision { id, question, notes, options } => {
+                if self.node(id).is_some() {
+                    return Err(PlanError::DuplicateNode(id.clone()));
+                }
+                self.nodes.push(PlanNode {
+                    id: id.clone(),
+                    kind: PlanNodeKind::Decision,
+                    title: question.clone(),
+                    status: PlanStatus::Proposed,
+                    notes: notes.clone(),
+                    refs: Vec::new(),
+                    layer_link: None,
+                    child_plan: None,
+                    blocker: None,
+                    options: options.clone(),
+                    decision: None,
+                });
+            }
+            PlanOp::AddBranch { decision, option, to } => {
+                if self.edges.iter().any(|edge| &edge.from == decision && &edge.to == to) {
+                    return Err(PlanError::DuplicateEdge { from: decision.clone(), to: to.clone() });
+                }
+                self.edges.push(PlanEdge { from: decision.clone(), to: to.clone(), option: Some(option.clone()) });
+            }
+            PlanOp::Decide { id, option } => self.decide(id, option)?,
             PlanOp::AddEdge { from, to } => {
                 if self.edges.iter().any(|edge| &edge.from == from && &edge.to == to) {
                     return Err(PlanError::DuplicateEdge { from: from.clone(), to: to.clone() });
                 }
-                self.edges.push(PlanEdge { from: from.clone(), to: to.clone() });
+                self.edges.push(PlanEdge { from: from.clone(), to: to.clone(), option: None });
             }
             PlanOp::RemoveEdge { from, to } => {
                 let before = self.edges.len();
@@ -587,15 +685,77 @@ impl Plan {
         Ok(())
     }
 
+    /// Marks the decision `id` taken as `option`, then skips every proposed step that has no live
+    /// way in left: a way in is live unless it comes from a skipped step or from the decision by
+    /// an option not taken. Steps that already started stay where they are.
+    fn decide(&mut self, id: &PlanNodeId, option: &PlanNodeId) -> Result<(), PlanError> {
+        let node = self.node(id).ok_or_else(|| PlanError::UnknownNode(id.clone()))?;
+        if node.kind != PlanNodeKind::Decision {
+            return Err(PlanError::NotADecision(id.clone()));
+        }
+        if node.status == PlanStatus::Done {
+            return Err(PlanError::DecisionTaken(id.clone()));
+        }
+        if !node.options.iter().any(|o| &o.id == option) {
+            return Err(PlanError::UnknownOption { node: id.clone(), option: option.clone() });
+        }
+        if let Some(pending) = self.first_pending_predecessor(id) {
+            return Err(PlanError::PredecessorNotDone {
+                node: id.clone(),
+                status: PlanStatus::Done,
+                pending: pending.id.clone(),
+            });
+        }
+        let node = self.node_mut(id)?;
+        node.status = PlanStatus::Done;
+        node.blocker = None;
+        node.decision = Some(option.clone());
+        loop {
+            let skip: Vec<PlanNodeId> = self
+                .nodes
+                .iter()
+                .filter(|n| n.status == PlanStatus::Proposed && n.kind != PlanNodeKind::Complete)
+                .filter(|n| {
+                    let mut ways_in = self.edges.iter().filter(|e| e.to == n.id).peekable();
+                    ways_in.peek().is_some() && ways_in.all(|e| self.way_in_is_dead(e))
+                })
+                .map(|n| n.id.clone())
+                .collect();
+            if skip.is_empty() {
+                return Ok(());
+            }
+            for id in skip {
+                self.node_mut(&id)?.status = PlanStatus::Skipped;
+            }
+        }
+    }
+
+    fn way_in_is_dead(&self, edge: &PlanEdge) -> bool {
+        match self.node(&edge.from) {
+            Some(from) if from.status == PlanStatus::Skipped => true,
+            Some(from) if from.kind == PlanNodeKind::Decision && from.status == PlanStatus::Done => {
+                edge.option != from.decision
+            }
+            _ => false,
+        }
+    }
+
     fn set_status(&mut self, id: &PlanNodeId, to: PlanStatus) -> Result<(), PlanError> {
         let node = self.node(id).ok_or_else(|| PlanError::UnknownNode(id.clone()))?;
         let (kind, from) = (node.kind, node.status);
         if kind == PlanNodeKind::Start {
             return Err(PlanError::StartIsDone);
         }
+        if kind == PlanNodeKind::Decision && to == PlanStatus::Done {
+            return Err(PlanError::DecideRequired(id.clone()));
+        }
         let invalid = || Err(PlanError::InvalidTransition { node: id.clone(), from, to });
         let needs_done_predecessors = match (kind, from, to) {
-            (PlanNodeKind::Task, PlanStatus::Proposed | PlanStatus::Blocked, PlanStatus::InProgress)
+            (
+                PlanNodeKind::Task | PlanNodeKind::Decision,
+                PlanStatus::Proposed | PlanStatus::Blocked,
+                PlanStatus::InProgress,
+            )
             | (PlanNodeKind::Complete, PlanStatus::Proposed, PlanStatus::Done) => true,
             (PlanNodeKind::Task, PlanStatus::InProgress, PlanStatus::Done)
             | (_, PlanStatus::Proposed | PlanStatus::InProgress, PlanStatus::Blocked)
@@ -702,6 +862,37 @@ impl Plan {
         Ok(())
     }
 
+    fn check_decision_fields(&self, node: &PlanNode) -> Result<(), PlanError> {
+        let invalid = |reason| Err(PlanError::InvalidDecision { node: node.id.clone(), reason });
+        if node.kind != PlanNodeKind::Decision {
+            return if node.options.is_empty() && node.decision.is_none() {
+                Ok(())
+            } else {
+                invalid("only a decision has options")
+            };
+        }
+        if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&node.options.len()) {
+            return invalid("needs two to eight options");
+        }
+        let mut seen = BTreeSet::new();
+        for option in &node.options {
+            if !seen.insert(&option.id) {
+                return invalid("two options share an id");
+            }
+            if option.label.trim().is_empty() {
+                return invalid("an option needs a label");
+            }
+            check_text("option label", &option.label, MAX_TITLE_CHARS, false)?;
+            check_text("option description", &option.description, MAX_TEXT_CHARS, true)?;
+        }
+        match (&node.decision, node.status) {
+            (Some(taken), PlanStatus::Done) if seen.contains(taken) => Ok(()),
+            (None, PlanStatus::Done) => invalid("is done without an option taken"),
+            (None, _) => Ok(()),
+            (Some(_), _) => invalid("holds an option that is not one of its options, or is not done"),
+        }
+    }
+
     fn validate_nodes(&self) -> Result<(), PlanError> {
         let mut seen = BTreeSet::new();
         for node in &self.nodes {
@@ -714,6 +905,7 @@ impl Plan {
                 return Err(PlanError::TooMany { what: "references on a node", limit: MAX_REFS_PER_NODE });
             }
             node.refs.iter().try_for_each(check_ref)?;
+            self.check_decision_fields(node)?;
             if node.blocker.is_some() && node.status != PlanStatus::Blocked {
                 return Err(PlanError::StrayBlocker(node.id.clone()));
             }
@@ -741,12 +933,26 @@ impl Plan {
         Ok(())
     }
 
+    /// An edge leaving a decision names one of its options, and no other edge names an option.
+    fn check_branch(&self, edge: &PlanEdge) -> Result<(), PlanError> {
+        let invalid = |reason| Err(PlanError::InvalidBranch { from: edge.from.clone(), to: edge.to.clone(), reason });
+        let from = self.node(&edge.from).expect("the caller checked that the edge's ends exist");
+        match (&edge.option, from.kind) {
+            (Some(option), PlanNodeKind::Decision) if from.options.iter().any(|o| &o.id == option) => Ok(()),
+            (Some(_), PlanNodeKind::Decision) => invalid("names an option the decision does not have"),
+            (Some(_), _) => invalid("only an edge that leaves a decision can name an option"),
+            (None, PlanNodeKind::Decision) => invalid("an edge that leaves a decision must name an option"),
+            (None, _) => Ok(()),
+        }
+    }
+
     fn validate_graph(&self) -> Result<(), PlanError> {
         let ids: BTreeSet<&PlanNodeId> = self.nodes.iter().map(|node| &node.id).collect();
         let mut seen = BTreeSet::new();
         let mut forward: BTreeMap<&PlanNodeId, Vec<&PlanNodeId>> = BTreeMap::new();
         let mut backward: BTreeMap<&PlanNodeId, Vec<&PlanNodeId>> = BTreeMap::new();
-        for PlanEdge { from, to } in &self.edges {
+        for edge in &self.edges {
+            let PlanEdge { from, to, .. } = edge;
             if !ids.contains(from) || !ids.contains(to) {
                 return Err(PlanError::DanglingEdge { from: from.clone(), to: to.clone() });
             }
@@ -759,6 +965,7 @@ impl Plan {
             if to.as_str() == START_ID {
                 return Err(PlanError::EdgeIntoStart);
             }
+            self.check_branch(edge)?;
             if from.as_str() == COMPLETE_ID {
                 return Err(PlanError::EdgeOutOfComplete);
             }
@@ -865,7 +1072,7 @@ mod tests {
         assert_eq!(plan.nodes.len(), 2);
         assert_eq!(plan.node(&nid("start")).unwrap().status, PlanStatus::Done);
         assert_eq!(plan.node(&nid("complete")).unwrap().status, PlanStatus::Proposed);
-        assert_eq!(plan.edges, [PlanEdge { from: nid("start"), to: nid("complete") }]);
+        assert_eq!(plan.edges, [PlanEdge { from: nid("start"), to: nid("complete"), option: None }]);
         assert_eq!(plan.ready().len(), 1);
         assert_eq!(plan.progress(), (0, 0));
     }
@@ -1048,6 +1255,142 @@ mod tests {
             full = full.post(Author::User, None, "hi", 1).expect("post");
         }
         assert!(matches!(full.post(Author::User, None, "hi", 1), Err(PlanError::TooMany { .. })));
+    }
+
+    fn opt(id: &str) -> DecisionOption {
+        DecisionOption { id: nid(id), label: id.to_uppercase(), description: String::new() }
+    }
+
+    fn branch(decision: &str, option: &str, to: &str) -> PlanOp {
+        PlanOp::AddBranch { decision: nid(decision), option: nid(option), to: nid(to) }
+    }
+
+    /// start -> d; d -a-> x; d -b-> y; x -> complete; y -> complete.
+    fn forked() -> Plan {
+        Plan::new("p", "Plan")
+            .unwrap()
+            .apply(&[
+                add("x"),
+                add("y"),
+                PlanOp::AddDecision {
+                    id: nid("d"),
+                    question: "Which way?".into(),
+                    notes: String::new(),
+                    options: vec![opt("a"), opt("b")],
+                },
+                unedge("start", "complete"),
+                edge("start", "d"),
+                branch("d", "a", "x"),
+                branch("d", "b", "y"),
+                edge("x", "complete"),
+                edge("y", "complete"),
+            ])
+            .unwrap()
+    }
+
+    fn status_of(plan: &Plan, id: &str) -> PlanStatus {
+        plan.node(&nid(id)).expect("node").status
+    }
+
+    #[test]
+    fn test_deciding_keeps_one_branch_and_skips_the_other() {
+        let plan = forked();
+        let decide = |option: &str| PlanOp::Decide { id: nid("d"), option: nid(option) };
+        assert_eq!(plan.ready().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["d"]);
+        let decided = step(&plan, &[decide("a")]);
+        assert_eq!(status_of(&decided, "d"), PlanStatus::Done);
+        assert_eq!(decided.node(&nid("d")).and_then(|n| n.decision.clone()), Some(nid("a")));
+        assert_eq!((status_of(&decided, "x"), status_of(&decided, "y")), (PlanStatus::Proposed, PlanStatus::Skipped));
+        assert_eq!(decided.progress(), (0, 1), "a skipped step is not counted");
+        let finished = step(
+            &decided,
+            &[status("x", PlanStatus::InProgress), status("x", PlanStatus::Done), status("complete", PlanStatus::Done)],
+        );
+        assert!(finished.is_complete(), "complete waits for the chosen branch only");
+        let other = step(&plan, &[decide("b")]);
+        assert_eq!((status_of(&other, "x"), status_of(&other, "y")), (PlanStatus::Skipped, PlanStatus::Proposed));
+    }
+
+    #[test]
+    fn test_skipping_follows_a_dead_branch_but_not_past_a_live_join() {
+        // d -a-> x -> z; d -b-> y -> z; x -> w. Choosing a skips y and w? w hangs only from x: it stays.
+        let plan = Plan::new("p", "Plan")
+            .unwrap()
+            .apply(&[
+                add("x"),
+                add("y"),
+                add("z"),
+                add("w"),
+                PlanOp::AddDecision {
+                    id: nid("d"),
+                    question: "Q".into(),
+                    notes: String::new(),
+                    options: vec![opt("a"), opt("b")],
+                },
+                unedge("start", "complete"),
+                edge("start", "d"),
+                branch("d", "a", "x"),
+                branch("d", "b", "y"),
+                edge("x", "z"),
+                edge("y", "z"),
+                edge("y", "w"),
+                edge("z", "complete"),
+                edge("w", "complete"),
+            ])
+            .unwrap();
+        let decided = step(&plan, &[PlanOp::Decide { id: nid("d"), option: nid("a") }]);
+        assert_eq!(status_of(&decided, "y"), PlanStatus::Skipped);
+        assert_eq!(status_of(&decided, "w"), PlanStatus::Skipped, "its only way in is the skipped y");
+        assert_eq!(status_of(&decided, "z"), PlanStatus::Proposed, "x still leads to z");
+    }
+
+    #[test]
+    fn test_a_step_that_already_started_is_not_skipped() {
+        let early = step(&forked(), &[PlanOp::SetStatus { id: nid("d"), status: PlanStatus::InProgress }]);
+        let decided = step(&early, &[PlanOp::Decide { id: nid("d"), option: nid("a") }]);
+        assert_eq!(status_of(&decided, "y"), PlanStatus::Skipped);
+        assert_eq!(status_of(&decided, "x"), PlanStatus::Proposed);
+    }
+
+    #[test]
+    fn test_decision_refusals() {
+        let plan = forked();
+        let refused = |ops: &[PlanOp]| plan.apply(ops).expect_err("refused");
+        let decide = |id: &str, option: &str| PlanOp::Decide { id: nid(id), option: nid(option) };
+        assert!(matches!(refused(&[status("d", PlanStatus::Done)]), PlanError::DecideRequired(_)));
+        assert!(matches!(refused(&[decide("d", "zzz")]), PlanError::UnknownOption { .. }));
+        assert!(matches!(refused(&[decide("x", "a")]), PlanError::NotADecision(_)));
+        let decided = step(&plan, &[decide("d", "a")]);
+        assert!(matches!(decided.apply(&[decide("d", "b")]), Err(PlanError::DecisionTaken(_))));
+        // A plain edge out of a decision, an option on a plain edge and an unknown option are refused.
+        assert!(matches!(refused(&[edge("d", "complete")]), PlanError::InvalidBranch { .. }));
+        assert!(matches!(refused(&[branch("x", "a", "y")]), PlanError::InvalidBranch { .. }));
+        assert!(matches!(refused(&[branch("d", "zzz", "complete")]), PlanError::InvalidBranch { .. }));
+        for options in [vec![opt("a")], vec![opt("a"), opt("a")], (0..9).map(|i| opt(&format!("o{i}"))).collect()] {
+            let add_decision =
+                PlanOp::AddDecision { id: nid("q"), question: "Q".into(), notes: String::new(), options };
+            assert!(matches!(
+                chain().apply(&[add_decision]),
+                Err(PlanError::InvalidDecision { .. } | PlanError::OffPath(_))
+            ));
+        }
+        let mut nameless = opt("a");
+        nameless.label = " ".into();
+        let ops = [PlanOp::AddDecision {
+            id: nid("q"),
+            question: "Q".into(),
+            notes: String::new(),
+            options: vec![nameless, opt("b")],
+        }];
+        assert!(matches!(chain().apply(&ops), Err(PlanError::InvalidDecision { .. } | PlanError::OffPath(_))));
+    }
+
+    #[test]
+    fn test_a_blocked_decision_is_decided_and_its_question_clears() {
+        let asked = step(&forked(), &[PlanOp::Block { id: nid("d"), question: "Which way?".into() }]);
+        assert_eq!(asked.blocked().len(), 1);
+        let decided = step(&asked, &[PlanOp::Decide { id: nid("d"), option: nid("b") }]);
+        assert!(decided.blocked().is_empty() && decided.node(&nid("d")).is_some_and(|n| n.blocker.is_none()));
     }
 
     #[test]

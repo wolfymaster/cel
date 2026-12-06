@@ -140,3 +140,62 @@ fn test_plans_unusable_input_exits_two() {
     let run = repo.cel(&["plans", "create", "x", "--title", "T", "--parent", "root"]);
     assert_eq!(run.code, 2, "--parent needs --node: {}", run.stderr);
 }
+
+/// Gives `plan` a decision `d` with options `a` and `b`, each leading to its own task, by editing
+/// the plan file the way the app would write it.
+fn add_fork(repo: &Fixture, plan: &str) {
+    let path = repo.path().join(format!(".git/cel/plans/{plan}.json"));
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let task = |id: &str| json!({"id": id, "kind": "task", "title": format!("Task {id}"), "status": "proposed", "notes": "", "refs": []});
+    let nodes = doc["nodes"].as_array_mut().unwrap();
+    nodes.insert(
+        1,
+        json!({"id": "d", "kind": "decision", "title": "Which way?", "status": "proposed", "notes": "", "refs": [],
+               "options": [{"id": "a", "label": "Way A"}, {"id": "b", "label": "Way B"}]}),
+    );
+    nodes.insert(2, task("x"));
+    nodes.insert(3, task("y"));
+    doc["edges"] = json!([
+        {"from": "start", "to": "d"},
+        {"from": "d", "to": "x", "option": "a"},
+        {"from": "d", "to": "y", "option": "b"},
+        {"from": "x", "to": "complete"},
+        {"from": "y", "to": "complete"},
+    ]);
+    std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+}
+
+#[test]
+fn test_plans_decide_skips_the_other_branch_and_show_marks_the_option_taken() {
+    let repo = repo();
+    create(&repo, "p");
+    add_fork(&repo, "p");
+    let show = repo.cel(&["plans", "show", "p"]);
+    for want in ["d (decision)  proposed  Which way?", "option a: Way A", "d -> x  [a]", "ready: d"] {
+        assert!(show.stdout.contains(want), "{want:?} in {}", show.stdout);
+    }
+
+    let run = repo.cel(&["plans", "decide", "p", "d", "b"]);
+    assert_eq!((run.code, run.stdout.as_str()), (0, "decided d in p: b\n"), "{}", run.stderr);
+    let show = repo.cel(&["plans", "show", "p"]);
+    for want in ["progress: 0/1", "x  skipped  Task x", "option b: Way B  <- taken", "ready: y"] {
+        assert!(show.stdout.contains(want), "{want:?} in {}", show.stdout);
+    }
+    let json = repo.cel(&["plans", "show", "p", "--format", "json"]).json();
+    assert_eq!(json["plan"]["nodes"][1]["decision"], "b");
+    assert_eq!(json["progress"], json!({"done": 0, "total": 1}));
+}
+
+#[test]
+fn test_plans_decide_refusals_exit_one_and_change_nothing() {
+    let repo = repo();
+    create(&repo, "p");
+    add_fork(&repo, "p");
+    for args in [["plans", "decide", "p", "d", "nope"], ["plans", "decide", "p", "x", "a"]] {
+        let run = repo.cel(&args);
+        assert_eq!(run.code, 1, "{args:?}: {}", run.stderr);
+    }
+    assert_eq!(repo.cel(&["plans", "decide", "p", "d", "a"]).code, 0);
+    assert_eq!(repo.cel(&["plans", "decide", "p", "d", "b"]).code, 1, "a decision is taken once");
+    assert!(repo.cel(&["plans", "show", "p"]).stdout.contains("option a: Way A  <- taken"));
+}

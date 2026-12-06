@@ -138,3 +138,25 @@ fn test_serve_over_a_chosen_store_shows_it_in_the_header() {
     signal(&child, "TERM");
     assert_eq!(wait_for_exit(&mut child).code(), Some(0));
 }
+
+#[test]
+fn test_serve_all_serves_the_registry_and_exits_zero_on_sigterm() {
+    let repo = served_repo();
+    let home = tempfile::tempdir().unwrap();
+    let port = free_port();
+    // The model exists already, so init reports that (exit 1) and still registers the project.
+    assert_eq!(common::cel_with_home(repo.path(), home.path(), &["init", "--name", "served"]).code, 1);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cel"))
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .args(["serve", "--all", "--bind", &format!("127.0.0.1:{port}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn cel serve --all");
+    let response = wait_until_serving(&mut child, port);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(get(port, "/p/served/").is_some_and(|r| r.starts_with("HTTP/1.1 200")));
+    signal(&child, "TERM");
+    assert_eq!(wait_for_exit(&mut child).code(), Some(0));
+}

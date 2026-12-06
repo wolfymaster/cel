@@ -772,6 +772,9 @@ before finishing. When it needs an answer from you it blocks that step with a qu
 for your reply in the plan's chat. A release ships only when all of its plans are complete and
 nothing is blocked, and you sign it off.
 
+The project is registered with the cel server: agents connect to the project's own MCP URL,
+which `cel projects show` prints.
+
 
 ## Curation unit
 

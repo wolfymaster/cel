@@ -97,7 +97,7 @@ impl StoreSpec {
 }
 
 /// True when the location is a URL whose userinfo carries a password (`scheme://user:pass@host`).
-fn has_url_password(location: &str) -> bool {
+pub(crate) fn has_url_password(location: &str) -> bool {
     let Some((_, rest)) = location.split_once("://") else {
         return false;
     };

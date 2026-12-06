@@ -408,6 +408,24 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         Ok(plan)
     }
 
+    /// The person's pick on a decision: takes the decision as `option` and leaves a chat line for
+    /// the agent saying what was chosen, in one write. Fails with `UnknownPlan` and with
+    /// `InvalidPlan` when the node is not an open decision or has no such option.
+    pub fn decide_plan(&self, name: &str, node: &PlanNodeId, option: &PlanNodeId) -> Result<Plan, Error> {
+        let at = self.clock.now_millis();
+        let plan = self.plans.modify(name, |plan| {
+            let decided = plan.apply(&[PlanOp::Decide { id: node.clone(), option: option.clone() }])?;
+            let taken = decided.node(node).filter(|n| n.options.iter().any(|o| &o.id == option));
+            let text = taken.map_or_else(String::new, |n| {
+                let label = n.options.iter().find(|o| &o.id == option).map_or("", |o| o.label.as_str());
+                format!("I chose \"{label}\" for: {}", n.title)
+            });
+            Ok(decided.post(Author::User, Some(node.clone()), &text, at)?)
+        })?;
+        self.emit_plan(name);
+        Ok(plan)
+    }
+
     /// What the person has written that the agent had not read, and the plan with all of it now
     /// marked read. Fails with `UnknownPlan`.
     pub fn take_plan_messages(&self, name: &str) -> Result<(Plan, Vec<PlanMessage>), Error> {

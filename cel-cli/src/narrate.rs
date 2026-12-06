@@ -25,7 +25,10 @@ use crate::error::Error;
 use crate::exit::EXIT_OK;
 use crate::{print_json, print_text};
 
-/// Where `cel serve` listens by default, MCP endpoint included.
+/// Where `cel serve` listens by default.
+pub const DEFAULT_SERVER_ORIGIN: &str = "http://127.0.0.1:7878";
+/// The MCP endpoint of a server that hosts one project, at the default address: what a project
+/// that is not registered talks to.
 pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:7878/mcp";
 /// Name the client announces in `initialize`; the server records it as the author of narration
 /// that names none.
@@ -226,16 +229,17 @@ pub fn run(
     out: &mut dyn Write,
     stdin: &mut dyn Read,
     stdin_is_terminal: bool,
+    default_server: &str,
 ) -> Result<u8, Error> {
     let config = NarrateConfig::default();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(Error::Runtime)?;
     let text = TextInput { stdin, is_terminal: stdin_is_terminal, max_bytes: config.max_text_bytes };
     runtime.block_on(async {
         match command {
-            NarrationCommand::Describe(args) => describe(args, out, text, config).await,
-            NarrationCommand::Annotate(args) => annotate(args, out, text, config).await,
-            NarrationCommand::Annotations(args) => annotations(args, out, config).await,
-            NarrationCommand::Annotation(command) => set_status(command, out, config).await,
+            NarrationCommand::Describe(args) => describe(args, out, text, config, default_server).await,
+            NarrationCommand::Annotate(args) => annotate(args, out, text, config, default_server).await,
+            NarrationCommand::Annotations(args) => annotations(args, out, config, default_server).await,
+            NarrationCommand::Annotation(command) => set_status(command, out, config, default_server).await,
         }
     })
 }
@@ -258,10 +262,11 @@ async fn describe(
     out: &mut dyn Write,
     text: TextInput<'_>,
     config: NarrateConfig,
+    default_server: &str,
 ) -> Result<u8, Error> {
     let text = text.read(&args.text.source())?;
     let call = SetLayerDescriptionArgs { layer: Some(args.layer.clone()), text, author: args.author.clone() };
-    let connection = Connection::open(&args.server.server, config).await?;
+    let connection = Connection::open(args.server.server.as_deref().unwrap_or(default_server), config).await?;
     let outcome = connection.set_layer_description(&call).await;
     connection.close().await;
     outcome?;
@@ -274,6 +279,7 @@ async fn annotate(
     out: &mut dyn Write,
     text: TextInput<'_>,
     config: NarrateConfig,
+    default_server: &str,
 ) -> Result<u8, Error> {
     let text = text.read(&args.text.source())?;
     let call = AnnotateArgs {
@@ -284,16 +290,21 @@ async fn annotate(
         text,
         author: args.author.clone(),
     };
-    let connection = Connection::open(&args.server.server, config).await?;
+    let connection = Connection::open(args.server.server.as_deref().unwrap_or(default_server), config).await?;
     let outcome = connection.annotate(&call).await;
     connection.close().await;
     print_text(out, &format!("{}\n", sanitize(outcome?.id.as_str())))?;
     Ok(EXIT_OK)
 }
 
-async fn annotations(args: &AnnotationsArgs, out: &mut dyn Write, config: NarrateConfig) -> Result<u8, Error> {
+async fn annotations(
+    args: &AnnotationsArgs,
+    out: &mut dyn Write,
+    config: NarrateConfig,
+    default_server: &str,
+) -> Result<u8, Error> {
     let call = ListAnnotationsArgs { layer: Some(args.layer.clone()), status: args.status.filter().map(Into::into) };
-    let connection = Connection::open(&args.server.server, config).await?;
+    let connection = Connection::open(args.server.server.as_deref().unwrap_or(default_server), config).await?;
     let outcome = connection.list_annotations(&call).await;
     connection.close().await;
     let reply = outcome?;
@@ -309,6 +320,7 @@ async fn set_status(
     command: &crate::cli::AnnotationCommand,
     out: &mut dyn Write,
     config: NarrateConfig,
+    default_server: &str,
 ) -> Result<u8, Error> {
     let (target, status) = command.target();
     let call = ResolveAnnotationArgs {
@@ -317,7 +329,7 @@ async fn set_status(
         status: status.into(),
         author: target.author.clone(),
     };
-    let connection = Connection::open(&target.server.server, config).await?;
+    let connection = Connection::open(target.server.server.as_deref().unwrap_or(default_server), config).await?;
     let outcome = connection.set_annotation_status(&call).await;
     connection.close().await;
     let annotation = outcome?;

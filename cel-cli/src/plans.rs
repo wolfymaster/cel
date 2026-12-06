@@ -13,8 +13,8 @@ use cel_core::{Plan, PlanNode, PlanNodeId, PlanNodeKind, PlanOp};
 use serde_json::{Value, json};
 
 use crate::cli::{
-    CheckFormat, PlanNameArgs, PlansCommand, PlansCreateArgs, PlansFormatArgs, PlansLinkArgs, PlansMoveArgs,
-    PlansShowArgs, PlansUnlinkArgs,
+    CheckFormat, PlanNameArgs, PlansCommand, PlansCreateArgs, PlansDecideArgs, PlansFormatArgs, PlansLinkArgs,
+    PlansMoveArgs, PlansShowArgs, PlansUnlinkArgs,
 };
 use crate::error::Error;
 use crate::exit::EXIT_OK;
@@ -36,6 +36,7 @@ pub fn run(repo: &Repo, command: &PlansCommand, out: &mut dyn Write) -> Result<u
         PlansCommand::Link(args) => link(&app, args, out),
         PlansCommand::Unlink(args) => unlink(&app, args, out),
         PlansCommand::Move(args) => move_plan(&app, args, out),
+        PlansCommand::Decide(args) => decide(&app, args, out),
     }
 }
 
@@ -172,16 +173,25 @@ fn render_plan(plan: &Plan, tree: &PlanTree, parent: Option<&PlanParent>) -> Str
     }
     text.push_str("edges:\n");
     for edge in &plan.edges {
-        let _ = writeln!(text, "{INDENT}{} -> {}", edge.from, edge.to);
+        let option = edge.option.as_ref().map(|option| format!("  [{option}]")).unwrap_or_default();
+        let _ = writeln!(text, "{INDENT}{} -> {}{option}", edge.from, edge.to);
     }
     text
 }
 
 fn render_node(text: &mut String, node: &PlanNode, tree: &PlanTree) {
-    let kind = if node.kind == PlanNodeKind::Task { "" } else { " (fixed)" };
+    let kind = match node.kind {
+        PlanNodeKind::Task => "",
+        PlanNodeKind::Decision => " (decision)",
+        PlanNodeKind::Start | PlanNodeKind::Complete => " (fixed)",
+    };
     // Writing to a String cannot fail.
     let _ = writeln!(text, "{INDENT}{}{kind}  {}  {}", node.id, node.status, node.title);
     let deeper = INDENT.repeat(2);
+    for option in &node.options {
+        let taken = if node.decision.as_ref() == Some(&option.id) { "  <- taken" } else { "" };
+        let _ = writeln!(text, "{deeper}option {}: {}{taken}", option.id, option.label);
+    }
     for reference in &node.refs {
         let symbol = reference.symbol.as_ref().map(|symbol| format!(" {symbol}")).unwrap_or_default();
         let _ = writeln!(text, "{deeper}ref: {}{symbol}", reference.path);
@@ -240,6 +250,13 @@ fn move_plan(app: &PlanApp, args: &PlansMoveArgs, out: &mut dyn Write) -> Result
         None => format!("{} is in no release\n", args.name),
     };
     print_text(out, &text)?;
+    Ok(EXIT_OK)
+}
+
+fn decide(app: &PlanApp, args: &PlansDecideArgs, out: &mut dyn Write) -> Result<u8, Error> {
+    let op = PlanOp::Decide { id: node_id(&args.node)?, option: node_id(&args.option)? };
+    app.apply_plan_ops(&args.name, &[op])?;
+    print_text(out, &format!("decided {} in {}: {}\n", args.node, args.name, args.option))?;
     Ok(EXIT_OK)
 }
 

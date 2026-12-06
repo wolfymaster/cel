@@ -52,6 +52,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::badge::StoreBadge;
+use crate::base::Base;
 use crate::config::StreamConfig;
 use crate::error::Error;
 use crate::impact::{ImpactSignals, ImpactState, files_by_node, results_html, touches};
@@ -181,6 +182,14 @@ impl Error {
             Self::BadSignals(_) => (StatusCode::BAD_REQUEST, "invalid_signals"),
             Self::NoRepository => (StatusCode::CONFLICT, "no_repository"),
             Self::App(AppError::UnknownPlan(_)) => (StatusCode::NOT_FOUND, "unknown_plan"),
+            Self::App(AppError::InvalidPlan(cel_core::PlanError::DecisionTaken(_))) => {
+                (StatusCode::CONFLICT, "decision_taken")
+            }
+            Self::App(AppError::InvalidPlan(
+                cel_core::PlanError::NotADecision(_)
+                | cel_core::PlanError::UnknownOption { .. }
+                | cel_core::PlanError::UnknownNode(_),
+            )) => (StatusCode::BAD_REQUEST, "invalid_decision"),
             Self::App(AppError::InvalidPlan(_)) => (StatusCode::BAD_REQUEST, "invalid_plan_name"),
             Self::App(AppError::UnknownRelease(_)) => (StatusCode::NOT_FOUND, "unknown_release"),
             Self::App(AppError::InvalidRelease(cel_core::ReleaseError::Shipped) | AppError::ReleaseShipped(_)) => {
@@ -196,7 +205,7 @@ impl Error {
 }
 
 /// The one error shape every route answers with.
-fn envelope(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn envelope(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({"error": {"code": code, "message": message}}))).into_response()
 }
 
@@ -232,6 +241,7 @@ pub struct ServerState {
     impact: Arc<watch::Sender<ImpactState>>,
     /// The repository the app's code lives in; `None` for a server over fixed sources.
     repo: Option<GitRepo>,
+    base: Base,
     shutdown: CancellationToken,
 }
 
@@ -260,6 +270,7 @@ impl ServerState {
             worktree_marks: Arc::new(watch::Sender::new(WorktreeMarks::default())),
             impact: Arc::new(watch::Sender::new(ImpactState::default())),
             repo: None,
+            base: Base::root(),
             shutdown: CancellationToken::new(),
         })
     }
@@ -269,6 +280,21 @@ impl ServerState {
     pub fn with_repo(mut self, repo: GitRepo) -> Self {
         self.repo = Some(repo);
         self
+    }
+
+    /// The same project's pages served under `base`: its views, streams and shutdown are shared.
+    pub(crate) fn with_base(&self, base: Base) -> Self {
+        Self { base, ..self.clone() }
+    }
+
+    /// This server's shutdown token is `parent`'s child, so cancelling the parent ends its streams.
+    pub(crate) fn under(mut self, parent: &CancellationToken) -> Self {
+        self.shutdown = parent.child_token();
+        self
+    }
+
+    pub(crate) fn base(&self) -> &Base {
+        &self.base
     }
 
     /// What the viewers currently see of the last code-change request.
@@ -610,6 +636,7 @@ pub fn router(state: ServerState) -> Router {
         .route("/plans/stream", get(plans_index_stream))
         .route("/plans/{name}", get(plan_index))
         .route("/plans/{name}/messages", post(plan_message))
+        .route("/plans/{name}/nodes/{node}/decide/{option}", post(plan_decide))
         .route("/releases", get(releases_board))
         .route("/releases/stream", get(releases_stream))
         .route("/releases/{name}", get(release_index))
@@ -627,7 +654,7 @@ pub fn router(state: ServerState) -> Router {
 }
 
 /// Liveness: the process answers requests.
-async fn healthz() -> Json<Value> {
+pub(crate) async fn healthz() -> Json<Value> {
     Json(json!({"status": "ok"}))
 }
 
@@ -679,7 +706,7 @@ async fn page_response(
         .await
         .map_err(Error::RenderTask)??;
     let marks = state.worktree_marks.borrow().clone();
-    Ok(Html(page::page(&state.app.layers()?, &marks, state.store_badge().as_ref(), &initial)))
+    Ok(Html(page::page(state.base(), &state.app.layers()?, &marks, state.store_badge().as_ref(), &initial)))
 }
 
 #[derive(Deserialize, Default)]
@@ -701,7 +728,7 @@ async fn plans_index(
     query: Result<Query<IndexQuery>, QueryRejection>,
 ) -> Result<Html<String>, Error> {
     let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
-    Ok(Html(plan_page::plans_index_page(&state.plan_summaries().await?, query.show)))
+    Ok(Html(plan_page::plans_index_page(state.base(), &state.plan_summaries().await?, query.show)))
 }
 
 /// The follow-up of the plans list: it redraws each time any plan changes.
@@ -712,7 +739,7 @@ async fn plans_index_stream(
     let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
     // Subscribe before the first render so no event between the two is missed.
     let events = state.app.subscribe();
-    let first = plan_page::plans_index_fragment(&state.plan_summaries().await?, query.show);
+    let first = plan_page::plans_index_fragment(state.base(), &state.plan_summaries().await?, query.show);
     let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
     tokio::spawn(stream::run_plans_index(state, query.show, events, first, tx));
@@ -732,7 +759,7 @@ async fn releases_board(
 ) -> Result<Html<String>, Error> {
     let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
     let (views, plans) = state.release_board().await?;
-    Ok(Html(release_page::board_page(&views, &plans, query.show)))
+    Ok(Html(release_page::board_page(state.base(), &views, &plans, query.show)))
 }
 
 /// The follow-up of the board: it redraws each time a plan or a release changes.
@@ -744,7 +771,7 @@ async fn releases_stream(
     // Subscribe before the first render so no event between the two is missed.
     let events = state.app.subscribe();
     let (views, plans) = state.release_board().await?;
-    let first = release_page::board_fragment(&views, &plans, query.show);
+    let first = release_page::board_fragment(state.base(), &views, &plans, query.show);
     let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
     tokio::spawn(stream::run_board(state, query.show, events, first, tx));
@@ -753,14 +780,14 @@ async fn releases_stream(
 
 async fn release_index(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Html<String>, Error> {
     let (view, started) = state.release_view(name).await?;
-    Ok(Html(release_page::release_page(&view, &started)))
+    Ok(Html(release_page::release_page(state.base(), &view, &started)))
 }
 
 /// The follow-up of a release page: its graph now, then again each time a plan or a release changes.
 async fn release_stream(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Response, Error> {
     let events = state.app.subscribe();
     let (view, started) = state.release_view(name.clone()).await?;
-    let first = release_page::release_fragment(&view, &started);
+    let first = release_page::release_fragment(state.base(), &view, &started);
     let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
     tokio::spawn(stream::run_release(state, name, events, first, tx));
@@ -800,12 +827,32 @@ async fn plan_message(
     tokio::task::spawn_blocking(move || app.post_plan_message(&name, cel_core::Author::User, node, &signals.chat_text))
         .await
         .map_err(Error::RenderTask)??;
+    Ok(chat_sent())
+}
+
+/// The person picking an option of a decision: it is taken, and the agent finds a chat line saying
+/// so. Every open page of the plan redraws through its stream, so the reply carries no patch.
+async fn plan_decide(
+    State(state): State<ServerState>,
+    Path((name, node, option)): Path<(String, String, String)>,
+) -> Result<Response, Error> {
+    let parse = |raw: &str| cel_core::PlanNodeId::new(raw).map_err(|e| Error::BadSignals(e.to_string()));
+    let (node, option) = (parse(&node)?, parse(&option)?);
+    let app = state.app.clone();
+    tokio::task::spawn_blocking(move || app.decide_plan(&name, &node, &option)).await.map_err(Error::RenderTask)??;
     Ok(no_events())
+}
+
+/// Tells the page its message is stored: the chat box and the step it was aimed at are emptied.
+fn chat_sent() -> Response {
+    let cleared = json!({ plan_page::CHAT_TEXT_SIGNAL: "", plan_page::CHAT_NODE_SIGNAL: "" });
+    let event = datastar::prelude::PatchSignals::new(cleared.to_string()).write_as_axum_sse_event();
+    Sse::new(tokio_stream::iter([Ok::<_, Infallible>(event)])).into_response()
 }
 
 async fn plan_index(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Html<String>, Error> {
     let (plan, nesting) = state.plan_view(name).await?;
-    Ok(Html(plan_page::plan_page(&plan, &nesting)))
+    Ok(Html(plan_page::plan_page(state.base(), &plan, &nesting)))
 }
 
 /// The follow-up of a plan page: its canvas now, then again each time the plan changes.
@@ -815,7 +862,8 @@ async fn plan_stream(State(state): State<ServerState>, Path(name): Path<String>)
     let (first, nesting) = state.plan_view(name.clone()).await?;
     let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
-    tokio::spawn(stream::run_plan(state, name, events, plan_page::plan_fragment(&first, &nesting), tx));
+    let html = plan_page::plan_fragment(state.base(), &first, &nesting);
+    tokio::spawn(stream::run_plan(state, name, events, html, tx));
     Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).keep_alive(keep_alive).into_response())
 }
 
@@ -882,7 +930,7 @@ async fn impact_clear(State(state): State<ServerState>) -> Response {
     no_events()
 }
 
-async fn datastar_js() -> impl IntoResponse {
+pub(crate) async fn datastar_js() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, DATASTAR_CACHE_CONTROL)],
         DATASTAR_JS,

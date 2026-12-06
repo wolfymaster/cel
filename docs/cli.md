@@ -13,7 +13,10 @@ usage or environment error.
   repository has a remote called `origin`, it also teaches git to fetch the hidden cel refs (layers
   and drafts that teammates pushed) on a normal `git fetch`. They arrive in their own place, so a
   layer you have not pushed yet is never overwritten. Running it again changes nothing; without an
-  `origin` it says so and skips this. It never pushes or contacts the remote.
+  `origin` it says so and skips this. It never pushes or contacts the remote. It also registers the
+  project with the cel server (see [Projects](#projects)): `--name NAME` picks the name,
+  `--no-register` skips it. In a repository that already has a model it registers and then reports
+  that the model exists (exit 1), which is how a project that predates the registry joins.
 - `scan`: repository facts as JSON (directories, languages, build manifests, entrypoints, schema
   files, and the module graph of every language the extractor reads).
 - `plan`: splits the repository into curation units, stored in `<git-dir>/cel/plan.json`.
@@ -106,12 +109,38 @@ itself is rejected. Without a config file, `curate` exits 2 naming the file it l
   rewrites the refs that moved to exactly one place.
 - `schema [--kind manifest|node|edge|machine|ops|rule]`: the JSON Schemas of the format.
 
+## Projects
+
+One cel server and one UI can host many projects. The user's registry (`projects.toml` in the config
+directory, `$XDG_CONFIG_HOME/cel` or `~/.config/cel`) lists them: a name and the repository's path.
+Where each project keeps its model is still decided by the project's own `cel.toml`, the user's
+`stores.toml` or its `.cel/`. On the server a project's pages live at `/p/<name>/` and its MCP
+endpoint at `/p/<name>/mcp`; a server with a single project also answers the old `/` and `/mcp`.
+
+`cel init` registers the project under a name taken from the manifest, else the directory. A name
+that another repository holds is asked about on a terminal (Enter takes the next free name, a typed
+name is used, `-` skips). With no terminal, or with `--name`, it exits 1 and says to pass `--name`
+or `--no-register`. Without a config directory (neither `XDG_CONFIG_HOME` nor `HOME`) init says the
+project was not registered and carries on. Registering again with the same path is harmless.
+
+- `projects list [--format json]`: the registered projects, with their paths and URLs.
+- `projects add [PATH] [--name NAME]`: registers a repository without initialising it. An explicit
+  name for a path that is registered under another name renames it.
+- `projects remove NAME`: forgets a project; its files are left alone.
+- `projects show [NAME] [--format json]`: name, path and URLs; without a name, the project that
+  holds the current directory.
+
+Exit codes: 0 done; 1 refused (a name taken, no such project); 2 could not run.
+
 ## Serving
 
 - `serve [--bind ADDR] [--include-worktrees] [--include-working-tree] [--include-remote]
   [--default-branch NAME] [--poll-interval SECS] [--fetch-interval SECS] [--layer-store
   memory|store]`: the live page and MCP for this project, over the store in use. Default bind
   `127.0.0.1:7878`. See [live-page.md](live-page.md).
+- `serve --all [--bind ADDR] [--poll-interval SECS]`: serves every project in the registry from one
+  server, following the registry while it runs. It takes no repository options (`--repo`,
+  `--project`, `--store`, `--branch`) because each project resolves its own store.
 
 The server also answers `GET /healthz` (200 `{"status":"ok"}` while the process runs) and
 `GET /ready` (200 `{"status":"ready"}` while it takes traffic). The port opens only after the
@@ -125,8 +154,9 @@ wait for the server in CI.
 [--node ID | --edge ID] [--text T | --file PATH] [--author NAME]`, `annotations LAYER [--status
 open|resolved|dismissed|all] [--json]` and `annotation resolve|dismiss|reopen LAYER ID [--author
 NAME]` write and read layer narration. They are clients of a **running** server's MCP tools, so
-open pages follow every change. `--server URL` names the endpoint (default
-`http://127.0.0.1:7878/mcp`). The text comes from `--text`, from `--file` (`-` is standard input) or
+open pages follow every change. `--server URL` names the endpoint; without it the commands use the
+MCP endpoint of the registered project that holds the current directory (`/p/<name>/mcp`), else
+`http://127.0.0.1:7878/mcp`. The text comes from `--text`, from `--file` (`-` is standard input) or
 from piped standard input; it must not be blank. `annotate` prints the new annotation's id.
 Exit codes: 0 done; 1 the server refused (its error code and message are printed); 2 the server
 could not be reached or the arguments are wrong. A call that gets no answer in time exits 2 saying
@@ -218,6 +248,10 @@ git repository, with or without a model.
   `plans unlink NAME TASK` takes it out again (the nested plan itself is kept).
 - `plans create ... --release RELEASE` puts the new plan into a release, and
   `plans move NAME RELEASE|none` moves a top-level plan into one, or out of any.
+- `plans decide NAME NODE OPTION` takes a decision: it becomes done with that option, and the
+  steps only the other options lead to are marked `skipped` (they count as satisfied and are left
+  out of progress). `plans show` lists a decision's options with the one taken marked, and names
+  the option each edge leaving a decision belongs to. Agents add decisions through MCP.
 
 The rules: a plan can sit under only one task, a plan cannot end up inside itself, and a task with
 a nested plan can be marked done only once that plan is complete. The command refuses anything

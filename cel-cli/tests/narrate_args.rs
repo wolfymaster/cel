@@ -1,7 +1,7 @@
 use cel_app::{AnnotationKind, AnnotationSeverity, AnnotationStatus};
 use cel_cli::Cli;
 use cel_cli::cli::{AnnotationCommand, Command, StatusFilter};
-use cel_cli::narrate::{DEFAULT_SERVER_URL, TextSource};
+use cel_cli::narrate::TextSource;
 use cel_mcp::AnchorWire as Anchor;
 use clap::Parser;
 
@@ -105,10 +105,11 @@ fn test_annotation_status_subcommands() {
 
 #[test]
 fn test_server_option() {
-    let cases: [(&[&str], Option<&str>); 5] = [
-        (&["annotations", "l"], Some(DEFAULT_SERVER_URL)),
-        (&["annotations", "l", "--server", "http://h:1/mcp"], Some("http://h:1/mcp")),
-        (&["annotations", "l", "--server", "https://h/mcp"], Some("https://h/mcp")),
+    // `Some(None)` is a command that parses and leaves the server to the registry's default.
+    let cases: [(&[&str], Option<Option<&str>>); 5] = [
+        (&["annotations", "l"], Some(None)),
+        (&["annotations", "l", "--server", "http://h:1/mcp"], Some(Some("http://h:1/mcp"))),
+        (&["annotations", "l", "--server", "https://h/mcp"], Some(Some("https://h/mcp"))),
         (&["annotations", "l", "--server", "h:1"], None),
         (&["annotations", "l", "--server", "ftp://h"], None),
     ];
@@ -117,7 +118,7 @@ fn test_server_option() {
             Command::Annotations(annotations) => Some(annotations.server.server),
             _ => None,
         });
-        assert_eq!(got.as_deref(), want, "{args:?}");
+        assert_eq!(got.as_ref().map(Option::as_deref), want, "{args:?}");
     }
 }
 
