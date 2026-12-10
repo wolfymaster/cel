@@ -173,6 +173,12 @@ async fn test_project_tools_are_listed_from_the_start_and_act_on_the_named_proje
         .expect("handshake in time")
         .expect("client");
 
+    let instructions = hub.peer_info().and_then(|info| info.instructions.clone()).unwrap_or_default();
+    assert!(
+        instructions.contains("list_projects") && instructions.contains(cel_mcp::INSTRUCTIONS),
+        "plan guidance too"
+    );
+
     // A client that reads the list once, before any project is registered, sees every tool.
     let listed = hub.list_all_tools().await.expect("tools");
     let create_layer = listed.iter().find(|t| t.name == "create_layer").expect("create_layer is listed up front");
