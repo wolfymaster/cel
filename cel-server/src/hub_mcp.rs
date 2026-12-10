@@ -203,7 +203,8 @@ fn status_json(status: &ProjectStatus) -> Value {
 
 impl ServerHandler for HubMcp {
     fn get_info(&self) -> McpServerInfo {
-        McpServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(INSTRUCTIONS)
+        McpServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions(format!("{INSTRUCTIONS} {}", cel_mcp::INSTRUCTIONS))
     }
 
     async fn list_tools(

@@ -1019,6 +1019,11 @@ async fn test_a_blocked_node_waits_for_the_person_and_plan_chat_carries_their_an
 
     let empty = json_of(&s.ok("plan_chat", json!({"name": "p", "say": "I need a database choice", "node": "a"})).await);
     assert_eq!(empty["messages"], json!([]));
+    let waiting = json_of(&s.ok("plan_chat", json!({"name": "p", "wait_seconds": 1})).await);
+    assert!(
+        waiting["hint"].as_str().is_some_and(|h| h.contains("call plan_chat again with wait_seconds")),
+        "{waiting}"
+    );
     let listed = json_of(&s.ok("list_plans", json!({})).await);
     assert_eq!(listed["plans"][0]["blocked"][0]["question"], json!("which database?"));
     s.finish().await;
