@@ -263,7 +263,7 @@ diagrams. The header of the diagram page has a **Plans** link, and the plan page
 - A blocked step shows its question in a banner above the plan. Under the flow is the plan's chat:
   write to the agent there (the **Answer** button aims a message at the blocked step). The agent
   reads it with `plan_chat`, so you can steer it without access to its terminal. A message of
-  yours shows "not read yet" until the agent has read it. Anyone who can open the page can write
+  yours says "sent, not read by the agent yet" until the agent has read it, then "read by the agent". Anyone who can open the page can write
   to the agent, so keep the server off untrusted networks.
 - A decision is a diamond holding the question, with one labelled arrow per option leading to the
   steps of that option. While it is open its panel lists the options (with what each says and how

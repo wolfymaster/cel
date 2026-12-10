@@ -605,7 +605,11 @@ fn message_line(message: &PlanMessage, agent_read: u64) -> String {
         Author::Agent => ("agent", "Agent"),
     };
     let node = message.node.as_ref().map_or_else(String::new, |node| format!(" &middot; about {}", esc(node.as_str())));
-    let unread = if message.author == Author::User && message.id > agent_read { " &middot; not read yet" } else { "" };
+    let unread = match (message.author, message.id > agent_read) {
+        (Author::User, true) => " &middot; sent, not read by the agent yet",
+        (Author::User, false) => " &middot; read by the agent",
+        (Author::Agent, _) => "",
+    };
     format!(r#"<div class="msg {class}"><span class="who">{who}{node}{unread}</span>{}</div>"#, esc(&message.text))
 }
 
@@ -1192,7 +1196,9 @@ mod tests {
         plan.nodes[1].blocker = Some(HOSTILE.to_owned());
         let html = plan_fragment(&Base::root(), &plan, &Nesting::default());
         assert!(html.contains("blocker-banner") && html.contains(r#"data-blocker="p/t""#));
-        assert!(html.contains("not read yet") && html.contains("about t"));
+        assert!(html.contains("sent, not read by the agent yet") && html.contains("about t"));
+        let read = plan.read_by_agent();
+        assert!(plan_fragment(&Base::root(), &read, &Nesting::default()).contains("read by the agent<"));
         assert!(!html.contains("<script>alert") && !html.contains("<img"));
         let page = plan_page(&Base::root(), &plan, &Nesting::default());
         assert!(page.contains(r#"@post('/plans/p/messages')"#) && page.contains("chatText"));
