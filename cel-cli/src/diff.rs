@@ -145,10 +145,15 @@ impl DiffReport {
         if !self.new_violations.is_empty() {
             let mut violations: Vec<&Violation> = self.new_violations.iter().collect();
             violations.sort_by_key(|v| v.severity != RuleSeverity::Must);
-            text.push_str("### New rule violations\n\n| Severity | Rule | Elements | Invariant | Message |\n| --- | --- | --- | --- | --- |\n");
+            text.push_str("### New rule violations\n\n| Severity | Rule | Elements | Invariant or decision | Message |\n| --- | --- | --- | --- | --- |\n");
             for v in violations {
                 let refs: Vec<String> = v.element_refs.iter().map(|r| escape_markdown(&r.to_string())).collect();
-                let invariant = v.invariant_id.as_ref().map(|id| escape_markdown(&id.to_string())).unwrap_or_default();
+                let invariant = v
+                    .invariant_id
+                    .as_ref()
+                    .or(v.adr_id.as_ref())
+                    .map(|id| escape_markdown(&id.to_string()))
+                    .unwrap_or_default();
                 let _ = writeln!(
                     text,
                     "| {} | {} | {} | {} | {} |",

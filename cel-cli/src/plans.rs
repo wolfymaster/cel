@@ -199,6 +199,9 @@ fn render_node(text: &mut String, node: &PlanNode, tree: &PlanTree) {
     if let Some(link) = &node.layer_link {
         let _ = writeln!(text, "{deeper}layer: {} / {}", link.layer, link.node);
     }
+    for adr in &node.adrs {
+        let _ = writeln!(text, "{deeper}adr: {adr}");
+    }
     if let Some(child) = tree.children.iter().find(|child| child.node_id == node.id) {
         let _ = writeln!(
             text,

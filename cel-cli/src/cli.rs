@@ -7,6 +7,7 @@ use crate::diff::DiffFormat;
 use crate::narrate::{TextSource, parse_server_url};
 use crate::rules::RuleSelection;
 use cel_app::{AnnotationKind, AnnotationSeverity, AnnotationStatus};
+use cel_core::{Id, RecordedStatus, RuleName, RuleSeverity};
 use cel_mcp::AnchorWire;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
@@ -161,6 +162,19 @@ pub enum Command {
     Invariants {
         #[command(subcommand)]
         command: InvariantsCommand,
+    },
+    /// List, show and add architecture decision records (ADRs).
+    ///
+    /// A record states a long-term decision about how the system works, with the reasoning,
+    /// assumptions and constraints behind it and the day it was made. Records live in the model.
+    /// A decision that changes gets a new record that supersedes the old one, which stays as
+    /// history. A record can name a rule of .cel/rules/ that checks it.
+    ///
+    /// Exit status: 0 when done; 2 when it could not run (no such record or node, a title already
+    /// in use).
+    Adr {
+        #[command(subcommand)]
+        command: AdrCommand,
     },
     /// Serve the repository's model and branch layers as a live diagram, with MCP at /mcp.
     ///
@@ -620,6 +634,76 @@ pub struct ImportModelArgs {
     /// Overwrite branches whose model differs, and settle their conflicts.
     #[arg(long)]
     pub replace: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AdrCommand {
+    /// List the records to follow: accepted ones, and proposals still under discussion.
+    List(AdrListArgs),
+    /// Print a record in full, with what replaced it and what it replaced.
+    Show(AdrShowArgs),
+    /// Record a decision in the working branch's model.
+    Add(Box<AdrAddArgs>),
+}
+
+#[derive(Debug, Args)]
+pub struct AdrListArgs {
+    /// Only the records that apply to this node: they govern it, something around it, or the
+    /// whole system.
+    #[arg(long)]
+    pub node: Option<Id>,
+    /// Include superseded and rejected records.
+    #[arg(long)]
+    pub all: bool,
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: CheckFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct AdrShowArgs {
+    /// The record's id.
+    pub id: Id,
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: CheckFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct AdrAddArgs {
+    /// Short name of the decision; the id is derived from it.
+    pub title: String,
+    /// What was decided.
+    #[arg(long)]
+    pub decision: String,
+    /// Why: the problem, and what made this option win.
+    #[arg(long)]
+    pub reasoning: String,
+    /// The alternatives that were weighed, and why each lost.
+    #[arg(long, default_value = "")]
+    pub considerations: String,
+    /// What was taken to be true.
+    #[arg(long, default_value = "")]
+    pub assumptions: String,
+    /// Limits the decision had to respect.
+    #[arg(long, default_value = "")]
+    pub constraints: String,
+    /// proposed, accepted or rejected.
+    #[arg(long, default_value_t)]
+    pub status: RecordedStatus,
+    /// must or should: how strictly the decision binds.
+    #[arg(long, default_value_t = RuleSeverity::Must)]
+    pub severity: RuleSeverity,
+    /// The rule of .cel/rules/ that checks the decision.
+    #[arg(long)]
+    pub rule: Option<RuleName>,
+    /// Nodes the decision governs, comma-separated; leave out for the whole system.
+    #[arg(long, value_delimiter = ',', value_name = "NODES")]
+    pub governs: Vec<Id>,
+    /// Older records this one replaces, comma-separated.
+    #[arg(long, value_delimiter = ',', value_name = "ADRS")]
+    pub supersedes: Vec<Id>,
+    /// Records to read together with this one, comma-separated.
+    #[arg(long, value_delimiter = ',', value_name = "ADRS")]
+    pub relates: Vec<Id>,
 }
 
 #[derive(Debug, Subcommand)]

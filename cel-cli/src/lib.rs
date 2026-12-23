@@ -2,6 +2,7 @@
 //! a result, and `run` maps a parsed command line onto them. The binary only parses arguments,
 //! picks the output streams and turns the outcome into an exit code.
 
+pub mod adr;
 pub mod agent;
 pub mod check;
 pub mod cli;
@@ -305,6 +306,7 @@ pub fn run(
             let report = invariants::import(&repo, &args.file, args.dry_run, &config, &runner, reporter)?;
             print_curation(out, &report, args.json)
         }
+        Command::Adr { command } => adr::run(&repo, command, out),
         Command::Serve(args) => {
             let config = serve::server_config(&repo, cli, args, env)?;
             serve::serve(&config, reporter)?;

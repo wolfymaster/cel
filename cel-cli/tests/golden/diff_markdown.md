@@ -4,7 +4,7 @@
 
 ### New rule violations
 
-| Severity | Rule | Elements | Invariant | Message |
+| Severity | Rule | Elements | Invariant or decision | Message |
 | --- | --- | --- | --- | --- |
 | must | z-must | edge:e1 |  | no \*direct\* calls\_\[x\](y) |
 | should | a-should | node:s3 |  | area \`missing\` \| &lt;b&gt;bold&lt;/b&gt; &amp; more second line \@octocat \#12 see https&#58;//example.com/a and WWW&#46;example.com |
