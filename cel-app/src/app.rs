@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use cel_core::{
     ApplyError, Author, Cel, Clock, Composed, Conventions, Diff, Entropy, Facts, Id, IdGenerator, Layer,
-    LifecycleEvent, LifecycleState, Merged, Model, Op, Plan, PlanMessage, PlanNodeId, PlanOp, Ref, RuleDef, RuleName,
-    apply_ops, apply_raw_ops, compose, diff, materialize, merge, serialize_cel,
+    LifecycleEvent, LifecycleState, Merged, Model, Op, Plan, PlanNodeId, PlanOp, Ref, RuleDef, RuleName, apply_ops,
+    apply_raw_ops, compose, diff, materialize, merge, serialize_cel,
 };
 use cel_extract::{Decision, IdMap, IdSource, Reconciled, ReviewItem, ReviewQueue, apply_decision};
 use cel_rules::{EngineRegistry, RuleSet, Violation, merge_checked, merge_checked_against};
@@ -22,8 +22,10 @@ use crate::narration::{
     NarrationView, NewAnnotation,
 };
 mod adrs;
+mod chat;
 mod releases;
 pub use adrs::AdrView;
+pub use chat::{ChatInbox, ChatScope, InboxMessage};
 pub use releases::ReleaseView;
 
 use crate::plan_tree::{self, MAX_PLAN_TREE_DEPTH, PlanMap, PlanParent, PlanTree};
@@ -395,7 +397,8 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         Ok((stored, affected))
     }
 
-    /// Adds a chat line to the plan, stamped with the app's clock. Fails with `UnknownPlan` and
+    /// Adds a chat line to the plan, stamped with the app's clock. A line from the person also
+    /// answers the question it is about (see `Plan::reply`). Fails with `UnknownPlan` and
     /// with `InvalidPlan` for text or a node the plan refuses.
     pub fn post_plan_message(
         &self,
@@ -405,7 +408,12 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         text: &str,
     ) -> Result<Plan, Error> {
         let at = self.clock.now_millis();
-        let plan = self.plans.modify(name, |plan| Ok(plan.post(author, node, text, at)?))?;
+        let plan = self.plans.modify(name, |plan| {
+            Ok(match author {
+                Author::User => plan.reply(node, text, at)?,
+                Author::Agent => plan.post(author, node, text, at)?,
+            })
+        })?;
         self.emit_plan(name);
         Ok(plan)
     }
@@ -426,20 +434,6 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         })?;
         self.emit_plan(name);
         Ok(plan)
-    }
-
-    /// What the person has written that the agent had not read, and the plan with all of it now
-    /// marked read. Fails with `UnknownPlan`.
-    pub fn take_plan_messages(&self, name: &str) -> Result<(Plan, Vec<PlanMessage>), Error> {
-        let mut unread = Vec::new();
-        let plan = self.plans.modify(name, |plan| {
-            unread = plan.unread_for_agent().into_iter().cloned().collect();
-            Ok(if unread.is_empty() { plan.clone() } else { plan.read_by_agent() })
-        })?;
-        if !unread.is_empty() {
-            self.emit_plan(name);
-        }
-        Ok((plan, unread))
     }
 
     /// Fails with `UnknownPlan`, and with `PlanInUse` while the plan is the child of another.

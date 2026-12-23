@@ -274,9 +274,11 @@ diagrams. The header of the diagram page has a **Plans** link, and the plan page
 - A step with a child plan shows `↳ done/total` on the canvas, and its panel links to the child
   plan with its progress. A child plan's page opens with a "Part of" link back to the parent.
 - A blocked step shows its question in a banner above the plan. Under the flow is the plan's chat:
-  write to the agent there (the **Answer** button aims a message at the blocked step). The agent
-  reads it with `plan_chat`, so you can steer it without access to its terminal. A message of
-  yours says "sent, not read by the agent yet" until the agent has read it, then "read by the agent". Anyone who can open the page can write
+  write to the agent there. When one step is waiting, your message answers it and the step can go on;
+  when several are, the **Answer** button says which one you mean. A decision still needs you to
+  pick an option. The agent reads the chat with `plan_chat`, so you can steer it without access to
+  its terminal. A message of yours says "sent, not read by the agent yet" until the agent confirms
+  it has read it, then "read by the agent". Anyone who can open the page can write
   to the agent, so keep the server off untrusted networks.
 - A decision is a diamond holding the question, with one labelled arrow per option leading to the
   steps of that option. While it is open its panel lists the options (with what each says and how

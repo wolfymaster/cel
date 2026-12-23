@@ -5,19 +5,22 @@
 use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::Arc;
+use std::time::Duration;
 
 use cel_app::{
-    App, AppConfig, InMemoryLayerStore, NeverMerged, OsEntropy, PlanParent, PlanStore, PlanTree, SystemClock,
+    App, AppConfig, ChatInbox, ChatScope, InMemoryLayerStore, NeverMerged, OsEntropy, PlanParent, PlanStore, PlanTree,
+    SystemClock,
 };
 use cel_core::{Plan, PlanNode, PlanNodeId, PlanNodeKind, PlanOp};
 use serde_json::{Value, json};
 
 use crate::cli::{
     CheckFormat, PlanNameArgs, PlansCommand, PlansCreateArgs, PlansDecideArgs, PlansFormatArgs, PlansLinkArgs,
-    PlansMoveArgs, PlansShowArgs, PlansUnlinkArgs,
+    PlansMoveArgs, PlansShowArgs, PlansUnlinkArgs, PlansWaitArgs,
 };
 use crate::error::Error;
 use crate::exit::EXIT_OK;
+use crate::narrate;
 use crate::repo::Repo;
 use crate::{print_json, print_text};
 
@@ -25,6 +28,8 @@ pub(crate) type PlanApp = App<SystemClock, OsEntropy>;
 
 /// Spaces added per nesting level in the text views.
 const INDENT: &str = "  ";
+/// How often `plans wait` looks for a reply.
+const WAIT_POLL: Duration = Duration::from_secs(1);
 
 pub fn run(repo: &Repo, command: &PlansCommand, out: &mut dyn Write) -> Result<u8, Error> {
     let app = open_app(repo)?;
@@ -37,6 +42,7 @@ pub fn run(repo: &Repo, command: &PlansCommand, out: &mut dyn Write) -> Result<u
         PlansCommand::Unlink(args) => unlink(&app, args, out),
         PlansCommand::Move(args) => move_plan(&app, args, out),
         PlansCommand::Decide(args) => decide(&app, args, out),
+        PlansCommand::Wait(args) => wait(&app, args, out),
     }
 }
 
@@ -49,7 +55,7 @@ pub(crate) fn open_app(repo: &Repo) -> Result<PlanApp, Error> {
         OsEntropy::new()?,
         AppConfig::default(),
     )?;
-    Ok(app.with_plans(PlanStore::in_git_dir(repo.git_dir())))
+    Ok(app.with_plans(PlanStore::in_git_dir(&repo.cel_repo().common_git_dir()?)))
 }
 
 fn node_id(raw: &str) -> Result<PlanNodeId, Error> {
@@ -261,6 +267,47 @@ fn decide(app: &PlanApp, args: &PlansDecideArgs, out: &mut dyn Write) -> Result<
     app.apply_plan_ops(&args.name, &[op])?;
     print_text(out, &format!("decided {} in {}: {}\n", args.node, args.name, args.option))?;
     Ok(EXIT_OK)
+}
+
+fn wait(app: &PlanApp, args: &PlansWaitArgs, out: &mut dyn Write) -> Result<u8, Error> {
+    let scope = match (&args.name, &args.release) {
+        (Some(name), _) => ChatScope::Plan(name.clone()),
+        (None, Some(release)) => ChatScope::Release(release.clone()),
+        (None, None) => ChatScope::All,
+    };
+    let inbox = match &args.server {
+        Some(server) => narrate::wait_for_reply(server, &scope)?,
+        None => {
+            let mut inbox = app.plan_inbox(&scope)?;
+            while inbox.messages.is_empty() && !inbox.complete {
+                std::thread::sleep(WAIT_POLL);
+                inbox = app.plan_inbox(&scope)?;
+            }
+            inbox
+        }
+    };
+    match args.format {
+        CheckFormat::Json => {
+            print_json(out, &json!({ "messages": inbox.messages, "confirm": inbox.confirmation() }))?;
+        }
+        CheckFormat::Text => print_text(out, &narrate::sanitize(&render_inbox(&inbox)))?,
+    }
+    Ok(EXIT_OK)
+}
+
+fn render_inbox(inbox: &ChatInbox) -> String {
+    if inbox.messages.is_empty() {
+        return "nothing to wait for: every plan is complete\n".to_owned();
+    }
+    let mut text = String::new();
+    for line in &inbox.messages {
+        let node = line.message.node.as_ref().map(|node| format!(" {node}")).unwrap_or_default();
+        let question = line.message.question.as_ref().map(|asked| format!(" (asked: {asked})")).unwrap_or_default();
+        // Writing to a String cannot fail.
+        let _ = writeln!(text, "{}{node}{question}: {}", line.plan, line.message.text);
+    }
+    let _ = writeln!(text, "mark as read: plan_chat with confirm {}", json!(inbox.confirmation()));
+    text
 }
 
 fn unlink(app: &PlanApp, args: &PlansUnlinkArgs, out: &mut dyn Write) -> Result<u8, Error> {

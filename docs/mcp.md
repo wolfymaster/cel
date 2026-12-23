@@ -306,7 +306,7 @@ now allowed.
 | `update_plan` | `name`, `ops` | the updated plan; the batch is atomic, all ops apply or none |
 | `plan_start` | `name`, `node` | the plan after setting the node `in_progress` |
 | `plan_done` | `name`, `node` | the plan after setting the node `done` |
-| `plan_chat` | `name`, `say?`, `node?`, `wait_seconds?` | `{messages}`: what the person wrote in the plan's chat since the last call (`{id, node, text, at}`), now counted as read. `say` first posts your own message; `wait_seconds` (at most 55) waits for the person when nothing new has arrived |
+| `plan_chat` | `name?` or `release?` (default: every plan), `confirm?`, `say?`, `node?`, `wait_seconds?` | `{messages, confirm, complete, hint?}`: what the person wrote that you have not confirmed reading (`{plan, id, node, text, question, at}`; `question` is the one it answers). `name` covers the plans nested under it too. Pass `confirm` back on the next call to mark those messages read; until then they are sent again. `say` first posts your own message in `name`; `wait_seconds` (at most 55) waits for the person when nothing is unread. `complete` says every plan it covers is complete |
 | `delete_plan` | `name` | `{deleted: name}` |
 
 - `update_plan` ops are `add_node` (`id`, `title`, `notes?`; a `task`, `proposed`), `update_node`
@@ -319,8 +319,11 @@ now allowed.
 - `set_status` refuses `blocked`: a node is blocked only with `block`, which records the question
   the person must answer. The plans page lists blocked nodes at the top and the browser can notify
   the person. The person answers in the plan's chat; read it with `plan_chat` (looping with
-  `wait_seconds` while blocked), then move the node on with `set_status`, which clears the
-  question. Every plan reply carries `inbox`, the unread messages, and the plan inside it leaves
+  `wait_seconds` while blocked). Their answer moves the node back to `proposed` and clears the
+  question, which stays with the message. A message that names no node answers the one blocked node when
+  there is exactly one. A decision is not taken by an answer in words: use `decide` when it names an
+  option. An agent that can run commands in the background can run `cel plans wait` instead of
+  looping, and is told when it exits. Every plan reply carries `inbox`, the unread messages, and the plan inside it leaves
   the chat out.
 - A decision is a node of kind `decision` that holds a question (its title) and two to eight
   `options` (`{id, label, description?}`). `add_decision` (`id`, `question`, `notes?`, `options`)

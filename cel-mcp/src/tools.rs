@@ -2,12 +2,13 @@
 //! plain synchronous functions over the app so they can run on a blocking thread; they hold no
 //! business logic, only argument parsing and result mapping.
 
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cel_app::{
-    Anchor, AnnotationStatus, App, Error as AppError, GitRepo, ImpactRequest, NewAnnotation, PlanParent, ReleaseView,
-    impact,
+    Anchor, AnnotationStatus, App, ChatScope, Error as AppError, GitRepo, ImpactRequest, NewAnnotation, PlanParent,
+    ReleaseView, impact,
 };
 use cel_core::{
     Author, Clock, Entropy, Id, LifecycleEvent, NewAdr, Plan, PlanNodeId, PlanOp, PlanStatus, ReleaseOp, RuleName,
@@ -261,15 +262,21 @@ struct PlanNodeArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PlanChatArgs {
-    /// Plan name.
-    name: String,
-    /// A message to the person watching the plan: an answer, a question or a status note. Omit to
-    /// only read.
+    /// Plan name: its chat, and those of the plans nested under it. Omit for every plan.
+    name: Option<String>,
+    /// Instead of `name`: the chats of every plan in this release.
+    release: Option<String>,
+    /// The `confirm` of your previous call, passed back once you have read those messages. Until
+    /// then they count as unread and come back.
+    #[serde(default)]
+    confirm: BTreeMap<String, u64>,
+    /// A message to the person watching the plan: an answer, a question or a status note. Needs
+    /// `name`. Omit to only read.
     say: Option<String>,
-    /// The plan node the message is about.
+    /// The plan node `say` is about.
     node: Option<PlanNodeId>,
-    /// When nothing new has been written, wait up to this many seconds (at most 55) for the
-    /// person to write. Use it while a node is blocked on a question.
+    /// When there is nothing unread, wait up to this many seconds (at most 55) for the person to
+    /// write. Use it while a node is blocked on a question.
     wait_seconds: Option<u32>,
 }
 
@@ -314,6 +321,8 @@ pub struct Ctx<'a, C: Clock + Clone, E: Entropy> {
     pub active: &'a Mutex<Option<String>>,
     /// Name the MCP client gave in `initialize`; the author of narration that names none.
     pub client_name: Option<&'a str>,
+    /// Whether the client has given up on this call, so a handler that waits can stop.
+    pub cancelled: &'a dyn Fn() -> bool,
 }
 
 impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
@@ -570,7 +579,7 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
         },
         ToolSpec {
             name: TOOL_PLAN_CHAT,
-            description: "The chat of a plan between you and the person watching it in the browser, who cannot reach your terminal. Returns `{messages}`: what the person has written since you last called this (`{id, node, text, at}`), which it then counts as read. Pass `say` to write to them first (an answer, a question, a status note) and `node` to tie it to a plan node. When a node is blocked on a question (op `block` in update_plan), call this with `wait_seconds` (at most 55) in a loop until the person answers, then move the node on with set_status. If you ask them anything with `say`, call it again with `wait_seconds` until they reply, then acknowledge and continue.",
+            description: "The chat between you and the person watching your plans in the browser, who cannot reach your terminal. Returns `{messages, confirm, complete, hint?}`: what they wrote that you have not confirmed (`{plan, id, node, text, question, at}`, `question` being the one it answers). Pass `confirm` back on your next call to mark those read; until then they are sent again, so none is lost. Pass `say` to write to them first and `node` to tie it to a plan node. When a node is blocked on a question (op `block` in update_plan), call this with `wait_seconds` (at most 55) in a loop until the person answers. Their answer moves the node back to `proposed`, ready for plan_start; if it is not an answer, reply with `say` and block the node again. A decision needs an option: when their text names one, take it with the decide op. If you ask them anything with `say`, call it again with `wait_seconds` until they reply, then acknowledge and continue.",
             schema: schema::<PlanChatArgs>,
             handler: plan_chat,
             shows: Shows::Always,
@@ -953,22 +962,35 @@ fn plan_done<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject
 }
 
 fn plan_chat<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
-    let PlanChatArgs { name, say, node, wait_seconds } = parse_args(args)?;
+    let PlanChatArgs { name, release, confirm, say, node, wait_seconds } = parse_args(args)?;
+    let scope = match (&name, release) {
+        (Some(_), Some(_)) => return Err(Failure::BadArgs("give name or release, not both".to_owned())),
+        (Some(name), None) => ChatScope::Plan(name.clone()),
+        (None, Some(release)) => ChatScope::Release(release),
+        (None, None) => ChatScope::All,
+    };
+    ctx.app.confirm_plan_messages(&confirm)?;
     if let Some(text) = say {
+        let name = name.ok_or_else(|| Failure::BadArgs("say needs the name of the plan to write in".to_owned()))?;
         ctx.app.post_plan_message(&name, Author::Agent, node, &text)?;
     }
     let polls = wait_seconds.unwrap_or(0).min(MAX_CHAT_WAIT_SECONDS) * 2;
-    let (mut taken, mut waited) = (ctx.app.take_plan_messages(&name)?.1, 0);
-    while taken.is_empty() && waited < polls {
+    let (mut inbox, mut waited) = (ctx.app.plan_inbox(&scope)?, 0);
+    while inbox.messages.is_empty() && waited < polls && !(ctx.cancelled)() {
         std::thread::sleep(CHAT_POLL);
         waited += 1;
-        taken = ctx.app.take_plan_messages(&name)?.1;
+        inbox = ctx.app.plan_inbox(&scope)?;
     }
-    let mut reply = json!({ "messages": taken });
-    if taken.is_empty() && polls > 0 {
+    let mut reply = json!({
+        "messages": inbox.messages,
+        "confirm": inbox.confirmation(),
+        "complete": inbox.complete,
+    });
+    if !inbox.messages.is_empty() {
+        reply["hint"] =
+            json!("acknowledge with plan_chat say, passing confirm back, then carry on from what they wrote");
+    } else if polls > 0 && !inbox.complete {
         reply["hint"] = json!("no answer yet: call plan_chat again with wait_seconds until the person replies");
-    } else if !taken.is_empty() {
-        reply["hint"] = json!("acknowledge with plan_chat say, then carry on from what they wrote");
     }
     Ok(Reply::Json(reply))
 }
@@ -1020,6 +1042,24 @@ mod tests {
     use cel_app::{OsEntropy, SystemClock};
 
     use super::*;
+
+    #[test]
+    fn test_plan_chat_stops_waiting_when_the_client_cancels() {
+        let app = cel_app::App::new(
+            Arc::new(cel_app::InMemoryLayerStore::new()),
+            Arc::new(cel_app::NeverMerged),
+            SystemClock::new().expect("clock"),
+            OsEntropy::new().expect("entropy"),
+            cel_app::AppConfig::default(),
+        )
+        .expect("app");
+        let active = Mutex::new(None);
+        let ctx = Ctx { app: &app, repo: None, active: &active, client_name: None, cancelled: &|| true };
+        let args = json!({"wait_seconds": MAX_CHAT_WAIT_SECONDS}).as_object().expect("object").clone();
+        let started = std::time::Instant::now();
+        assert!(matches!(plan_chat(&ctx, args), Ok(Reply::Json(_))));
+        assert!(started.elapsed() < CHAT_POLL * 2, "a cancelled wait returns at once");
+    }
 
     #[test]
     fn test_fixed_tool_names_are_unique_and_disjoint_from_events() {

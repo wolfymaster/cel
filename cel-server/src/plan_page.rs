@@ -1212,7 +1212,7 @@ mod tests {
         let html = plan_fragment(&Base::root(), &plan, &Nesting::default());
         assert!(html.contains("blocker-banner") && html.contains(r#"data-blocker="p/t""#));
         assert!(html.contains("sent, not read by the agent yet") && html.contains("about t"));
-        let read = plan.read_by_agent();
+        let read = plan.read_by_agent(99);
         assert!(plan_fragment(&Base::root(), &read, &Nesting::default()).contains("read by the agent<"));
         assert!(!html.contains("<script>alert") && !html.contains("<img"));
         let page = plan_page(&Base::root(), &plan, &Nesting::default());

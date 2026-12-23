@@ -460,6 +460,14 @@ impl GitRepo {
         Ok(PathBuf::from(self.git_text(&["rev-parse", "--absolute-git-dir"])?.trim_end_matches('\n')))
     }
 
+    /// The git directory every worktree of the repository shares, where state that belongs to the
+    /// project rather than to one checkout lives.
+    pub fn common_git_dir(&self) -> Result<PathBuf, Error> {
+        // git answers relative to where it runs, the top level, when that is the main checkout.
+        let dir = self.git_text(&["rev-parse", "--git-common-dir"])?;
+        Ok(self.toplevel().join(dir.trim_end_matches('\n')))
+    }
+
     /// The repository's top level directory.
     pub fn toplevel(&self) -> &Path {
         &self.inner.toplevel

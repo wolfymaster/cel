@@ -43,18 +43,18 @@ pub fn plan_hints(
     let unread = plan.unread_for_agent().len();
     if unread > 0 {
         hints.push(format!(
-            "{unread} unread message(s) from the person watching this plan: read and answer them with plan_chat"
+            "{unread} unread message(s) from the person watching this plan: read them with plan_chat, answer, and pass its confirm back"
         ));
     }
     for node in plan.blocked() {
         hints.push(if node.kind == PlanNodeKind::Decision {
             format!(
-                "decision {id} is waiting on the person: call plan_chat with wait_seconds and do not decide for them; their pick takes the decision and arrives in your inbox",
+                "decision {id} is waiting on the person: call plan_chat with wait_seconds and do not decide for them; their pick takes the decision and arrives in your inbox, and an answer in words that names an option is yours to take with the decide op",
                 id = node.id
             )
         } else {
             format!(
-                "node {id} is blocked on the person: call plan_chat with wait_seconds until they answer, then set_status it to proposed and plan_start it",
+                "node {id} is blocked on the person: call plan_chat with wait_seconds until they answer, then plan_start it",
                 id = node.id
             )
         });
@@ -260,7 +260,7 @@ mod tests {
                 chain(vec![PlanOp::Block { id: id("a"), question: "which?".into() }]),
                 None,
                 vec![
-                    "node a is blocked on the person: call plan_chat with wait_seconds until they answer, then set_status it to proposed and plan_start it",
+                    "node a is blocked on the person: call plan_chat with wait_seconds until they answer, then plan_start it",
                 ],
             ),
             (
@@ -276,7 +276,7 @@ mod tests {
                 forked(vec![PlanOp::Block { id: id("d"), question: "which?".into() }]),
                 None,
                 vec![
-                    "decision d is waiting on the person: call plan_chat with wait_seconds and do not decide for them; their pick takes the decision and arrives in your inbox",
+                    "decision d is waiting on the person: call plan_chat with wait_seconds and do not decide for them; their pick takes the decision and arrives in your inbox, and an answer in words that names an option is yours to take with the decide op",
                 ],
             ),
             (
@@ -293,7 +293,7 @@ mod tests {
                 chain(vec![]).post(cel_core::Author::User, None, "hi", 1).expect("post"),
                 None,
                 vec![
-                    "1 unread message(s) from the person watching this plan: read and answer them with plan_chat",
+                    "1 unread message(s) from the person watching this plan: read them with plan_chat, answer, and pass its confirm back",
                     "no task started: plan_start one of the ready nodes: a",
                 ],
             ),

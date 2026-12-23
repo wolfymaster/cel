@@ -6,9 +6,10 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use cel_app::{ChatInbox, ChatScope};
 use cel_mcp::{
     AnnotateArgs, AnnotationReply, DescribeReply, DescriptionReply, ListAnnotationsArgs, ListReply,
-    ResolveAnnotationArgs, SetLayerDescriptionArgs, StatusWord, TOOL_ANNOTATE, TOOL_LIST_ANNOTATIONS,
+    ResolveAnnotationArgs, SetLayerDescriptionArgs, StatusWord, TOOL_ANNOTATE, TOOL_LIST_ANNOTATIONS, TOOL_PLAN_CHAT,
     TOOL_RESOLVE_ANNOTATION, TOOL_SET_LAYER_DESCRIPTION,
 };
 use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
@@ -221,6 +222,33 @@ impl Connection {
     pub async fn set_annotation_status(&self, args: &ResolveAnnotationArgs) -> Result<AnnotationReply, Error> {
         self.call(TOOL_RESOLVE_ANNOTATION, args).await
     }
+}
+
+/// How long one `plan_chat` call waits. Kept under `NarrateConfig::request_timeout`, so a quiet
+/// wait is not taken for a server that stopped answering.
+const REPLY_WAIT_SECONDS: u32 = 20;
+
+/// Waits on a server until the person writes in a chat of `scope`, or every plan in it is
+/// complete. Confirms nothing. Fails like any call: `ServerUnreachable`, `ServerRefused`, ...
+pub fn wait_for_reply(url: &str, scope: &ChatScope) -> Result<ChatInbox, Error> {
+    let mut args = serde_json::json!({ "wait_seconds": REPLY_WAIT_SECONDS });
+    match scope {
+        ChatScope::All => {}
+        ChatScope::Plan(name) => args["name"] = name.as_str().into(),
+        ChatScope::Release(name) => args["release"] = name.as_str().into(),
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(Error::Runtime)?;
+    runtime.block_on(async {
+        let connection = Connection::open(url, NarrateConfig::default()).await?;
+        let outcome = loop {
+            match connection.call::<_, ChatInbox>(TOOL_PLAN_CHAT, &args).await {
+                Ok(inbox) if inbox.messages.is_empty() && !inbox.complete => {}
+                outcome => break outcome,
+            }
+        };
+        connection.close().await;
+        outcome
+    })
 }
 
 /// Runs a narration command against the server it names. Returns the exit code: 0 on success.
