@@ -185,6 +185,10 @@ pub struct PlanNode {
     pub refs: Vec<PlanRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_link: Option<LayerLink>,
+    /// Ids of the architecture decision records this step follows or produced. Like a layer link,
+    /// the plan only stores them; the records live in the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adrs: Vec<Id>,
     /// Name of a plan holding this task's inner stages. The app owns the checks that need other
     /// plans (it exists, no cycle, one parent, done only once it is complete); the plan stores
     /// the name and checks only that it is a plan name other than its own.
@@ -348,6 +352,15 @@ pub enum PlanOp {
         id: PlanNodeId,
         link: Option<LayerLink>,
     },
+    /// Notes that the node follows, or led to, the architecture decision record `adr`.
+    LinkAdr {
+        id: PlanNodeId,
+        adr: Id,
+    },
+    UnlinkAdr {
+        id: PlanNodeId,
+        adr: Id,
+    },
     SetDescription {
         description: String,
     },
@@ -447,6 +460,7 @@ impl PlanNode {
             notes: String::new(),
             refs: Vec::new(),
             layer_link: None,
+            adrs: Vec::new(),
             child_plan: None,
             blocker: None,
             options: Vec::new(),
@@ -587,6 +601,7 @@ impl Plan {
                     notes: notes.clone(),
                     refs: Vec::new(),
                     layer_link: None,
+                    adrs: Vec::new(),
                     child_plan: None,
                     blocker: None,
                     options: Vec::new(),
@@ -625,6 +640,7 @@ impl Plan {
                     notes: notes.clone(),
                     refs: Vec::new(),
                     layer_link: None,
+                    adrs: Vec::new(),
                     child_plan: None,
                     blocker: None,
                     options: options.clone(),
@@ -668,6 +684,13 @@ impl Plan {
             }
             PlanOp::AddRef { id, reference } => self.node_mut(id)?.refs.push(reference.clone()),
             PlanOp::LinkLayer { id, link } => self.node_mut(id)?.layer_link = link.clone(),
+            PlanOp::LinkAdr { id, adr } => {
+                let adrs = &mut self.node_mut(id)?.adrs;
+                if !adrs.contains(adr) {
+                    adrs.push(adr.clone());
+                }
+            }
+            PlanOp::UnlinkAdr { id, adr } => self.node_mut(id)?.adrs.retain(|linked| linked != adr),
             PlanOp::SetDescription { description } => self.description = description.clone(),
             PlanOp::SetRelease { release } => {
                 if let Some(release) = release {
@@ -901,6 +924,9 @@ impl Plan {
             }
             check_text("node title", &node.title, MAX_TITLE_CHARS, false)?;
             check_text("node notes", &node.notes, MAX_TEXT_CHARS, true)?;
+            if node.adrs.len() > MAX_REFS_PER_NODE {
+                return Err(PlanError::TooMany { what: "decision records on a node", limit: MAX_REFS_PER_NODE });
+            }
             if node.refs.len() > MAX_REFS_PER_NODE {
                 return Err(PlanError::TooMany { what: "references on a node", limit: MAX_REFS_PER_NODE });
             }

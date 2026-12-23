@@ -156,6 +156,7 @@ mod tests {
             notes: String::new(),
             refs: Vec::new(),
             layer_link: None,
+            adrs: Vec::new(),
             child_plan: None,
             blocker: None,
             options: Vec::new(),

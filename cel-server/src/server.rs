@@ -51,6 +51,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
+use crate::adr_page::{self, ADRS_ROUTE, Listed};
 use crate::badge::StoreBadge;
 use crate::base::Base;
 use crate::config::StreamConfig;
@@ -637,6 +638,7 @@ pub fn router(state: ServerState) -> Router {
         .route("/plans/{name}", get(plan_index))
         .route("/plans/{name}/messages", post(plan_message))
         .route("/plans/{name}/nodes/{node}/decide/{option}", post(plan_decide))
+        .route(ADRS_ROUTE, get(adrs_index))
         .route("/releases", get(releases_board))
         .route("/releases/stream", get(releases_stream))
         .route("/releases/{name}", get(release_index))
@@ -720,6 +722,25 @@ impl ServerState {
         let app = self.app.clone();
         Ok(tokio::task::spawn_blocking(move || app.list_plans()).await.map_err(Error::RenderTask)??)
     }
+}
+
+/// The decision records of the base, then those a live layer adds, each marked with its layer.
+async fn adrs_index(State(state): State<ServerState>) -> Result<Html<String>, Error> {
+    let app = state.app.clone();
+    let records = tokio::task::spawn_blocking(move || {
+        let base = app.adrs(&[], None)?;
+        let mut added = Vec::new();
+        for layer in app.layers()?.into_iter().filter(|layer| !layer.terminal) {
+            let on_layer = app.adrs(std::slice::from_ref(&layer.name), None)?;
+            let new = on_layer.into_values().filter(|adr| !base.contains_key(&adr.id));
+            added.extend(new.map(|adr| Listed { adr, layer: Some(layer.name.clone()) }));
+        }
+        let held = base.into_values().map(|adr| Listed { adr, layer: None });
+        Ok::<_, AppError>(held.chain(added).collect::<Vec<_>>())
+    })
+    .await
+    .map_err(Error::RenderTask)??;
+    Ok(Html(adr_page::page(state.base(), &records)))
 }
 
 /// The list of plans with their progress, the questions waiting on the person first.

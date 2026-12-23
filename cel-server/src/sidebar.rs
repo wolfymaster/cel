@@ -354,6 +354,7 @@ fn violation_entry(
     let invariant = v
         .invariant_id
         .as_ref()
+        .or(v.adr_id.as_ref())
         .map(|id| InvariantRef { id: id.to_string(), name: view_world.nodes.get(id).map(|n| n.name.clone()) });
     let elements = v.element_refs.iter().take(limit).map(|r| link(resolver, &input.world, r.clone())).collect();
     ViolationEntry {
@@ -955,6 +956,7 @@ mod tests {
     ) -> Violation {
         Violation {
             invariant_id: invariant.map(id),
+            adr_id: None,
             rule: RuleName::new(rule).expect("rule name"),
             severity,
             element_refs: refs,

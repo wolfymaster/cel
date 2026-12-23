@@ -12,13 +12,16 @@ use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
-const ALWAYS: [&str; 28] = [
+const ALWAYS: [&str; 31] = [
     "list_layers",
     "create_layer",
     "create_or_select",
     "select_layer",
     "diagram",
     "check_rules",
+    "list_adrs",
+    "get_adr",
+    "record_adr",
     "search",
     "diff",
     "impact",
@@ -1146,7 +1149,12 @@ async fn test_a_decision_forks_the_plan_and_deciding_skips_the_other_branch() {
     assert_eq!(node("d")["decision"], json!("lite"));
     assert_eq!(decided["ready"], json!(["y"]));
     assert_eq!(decided["progress"], json!({"done": 0, "total": 1}), "the skipped step is not counted");
-    assert!(!hint_with(&decided, "decision d"), "{decided}");
+    assert!(!hint_with(&decided, "decision d is"), "{decided}");
+    assert!(hint_with(&decided, "record it with record_adr"), "{decided}");
+    let linked = s
+        .ok("update_plan", json!({"name": "p", "ops": [{"op": "link_adr", "id": "d", "adr": "adr-use-sqlite"}]}))
+        .await;
+    assert!(!hint_with(&json_of(&linked), "record_adr"), "{linked}");
     s.finish().await;
 }
 
@@ -1161,5 +1169,47 @@ async fn test_a_blocked_decision_tells_the_agent_to_wait_for_the_person() {
     );
     assert!(hint_with(&asked, "decision d is waiting on the person"), "{asked}");
     assert!(!hint_with(&asked, "decision d is ready"), "{asked}");
+    s.finish().await;
+}
+
+#[tokio::test]
+async fn test_a_recorded_decision_is_looked_up_by_node_and_superseded_with_its_history() {
+    let s = session().await;
+    let first = json!({"title": "Use the bus", "decision": "Publish events.", "reasoning": "Loose coupling.",
+        "constraints": "One broker.", "governs": ["api"]});
+    assert_eq!(s.error_code("record_adr", first.clone()).await, "no_active_layer");
+    s.ok("create_layer", json!({ "name": LAYER })).await;
+    s.ok(
+        "apply_ops",
+        json!({"ops": [add_node_op("api", None, &[]), add_node_op("handler", Some("api"), &[]),
+        add_node_op("ui", None, &[])]}),
+    )
+    .await;
+    let recorded = json_of(&s.ok("record_adr", first.clone()).await);
+    assert_eq!(recorded["adr"]["id"], "adr-use-the-bus");
+    assert_eq!(recorded["adr"]["decided"], "1970-01-01", "dated by the app's clock");
+
+    let ids = |text: String| -> Vec<String> {
+        let adrs = json_of(&text)["adrs"].clone();
+        adrs.as_array().expect("adrs").iter().map(|a| a["id"].as_str().expect("id").to_owned()).collect()
+    };
+    assert_eq!(ids(s.ok("list_adrs", json!({"node": "handler"})).await), ["adr-use-the-bus"], "a child inherits it");
+    assert!(ids(s.ok("list_adrs", json!({"node": "ui"})).await).is_empty());
+
+    s.ok(
+        "record_adr",
+        json!({"title": "Call directly", "decision": "d", "reasoning": "r",
+        "supersedes": ["adr-use-the-bus"]}),
+    )
+    .await;
+    assert_eq!(ids(s.ok("list_adrs", json!({})).await), ["adr-call-directly"]);
+    assert_eq!(ids(s.ok("list_adrs", json!({"include_retired": true})).await).len(), 2);
+    let old = json_of(&s.ok("get_adr", json!({"id": "adr-use-the-bus"})).await);
+    assert_eq!((&old["adr"]["status"], &old["current"][0]["id"]), (&json!("superseded"), &json!("adr-call-directly")));
+    assert_eq!(old["adr"]["constraints"], "One broker.", "history keeps the whole record");
+
+    assert_eq!(s.error_code("record_adr", first).await, "invalid_adr");
+    assert_eq!(s.error_code("get_adr", json!({"id": "adr-ghost"})).await, "unknown_adr");
+    assert_eq!(s.error_code("list_adrs", json!({"node": "ghost"})).await, "unknown_node");
     s.finish().await;
 }

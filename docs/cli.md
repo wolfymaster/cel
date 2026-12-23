@@ -57,6 +57,22 @@ read-only tools. An agent that cannot read files still answers, but only from th
 prompt, which gives a thin model. The answer is a JSON array of ops; a run that changes `.cel/`
 itself is rejected. Without a config file, `curate` exits 2 naming the file it looked for.
 
+## Decisions
+
+- `adr list [--node ID] [--all] [--format text|json]`: the architecture decision records to follow.
+  `--node` keeps those that apply to one part of the system; `--all` adds superseded and rejected ones.
+- `adr show ID [--format text|json]`: one record in full, with what replaced it and what it replaced.
+- `adr add TITLE --decision TEXT --reasoning TEXT`: records a decision in the working branch's model,
+  dated today. `--considerations`, `--assumptions` and `--constraints` add the background,
+  `--governs` names the nodes it is about, `--rule` the rule that checks it, `--supersedes` the older
+  records it replaces and `--relates` ones to read with it. `--status proposed` records one that is
+  still being discussed; `--severity should` makes it advice rather than a requirement.
+
+To change a decision, add a new record that supersedes the old one. The old one stays as history and
+its rule stops being checked, unless something else still links to it.
+
+Exit codes: 0 done; 2 could not run (no such record or node, a title already in use).
+
 ## Checking
 
 - `check [--format text|json]`: format, vocabulary, container bounds, invariant rules and code references at

@@ -158,6 +158,34 @@ A node of kind `invariant` records a rule the code must keep:
 
 An invariant has a `constrains` edge from the invariant to each thing it governs.
 
+## Decision records
+
+A node of kind `adr` is an architecture decision record: a long-term decision about how the system
+works, when it was made and why. It is a guideline to follow, not a description of the current
+state. The kind and its edge kinds are built in, so the vocabulary need not declare them. The
+node's `name` is the title, `contract` the decision and `notes` the reasoning.
+
+| Prop | Meaning |
+| --- | --- |
+| `status` | `proposed`, `accepted` or `rejected` |
+| `decided` | the UTC day the record was made, `YYYY-MM-DD` |
+| `severity`, `check` | as for an invariant |
+| `considerations` | the alternatives that were weighed, and why each lost |
+| `assumptions` | what was taken to be true |
+| `constraints` | the limits the decision had to respect |
+
+| Edge | Meaning |
+| --- | --- |
+| `constrains` | from the record to a node it governs, and everything inside that node; a record with none governs the whole system |
+| `supersedes` | from the newer record to the one it replaces |
+| `relates` | to a record worth reading together with this one |
+
+A record is **superseded** once an accepted record supersedes it. That is derived from the edge and
+never written down, and the older record is not edited: it stays as history, and only the latest
+accepted record in the chain binds. A proposed record supersedes nothing until it is accepted. A
+missing or misspelled `status` counts as `accepted`, so a typo does not switch a decision off;
+`cel check` reports it.
+
 ## Rules
 
 A rule is an architecture check that a program can run: "only the database service touches a
@@ -223,6 +251,11 @@ that is not a valid rule name, is reported as an `invariant-unknown-rule` violat
 `must`) on the invariant. Both kinds of unresolved reference are reported on every run, even when
 only some rules are selected.
 
+An accepted decision record links to a rule in the same way, and the violation names it in `adr_id`
+instead of `invariant_id`. A proposed or rejected record links to nothing, so its rule runs as if
+unlinked. A rule that only superseded records link to does not run at all: the decision it checked
+no longer holds.
+
 ### Rule packs
 
 A rule pack is a named, versioned set of rule files that several projects share. A pack is a
@@ -267,7 +300,11 @@ never rejects a model.
 | `invariant-bad-severity` | error | `severity` is present and not `must` or `should` |
 | `invariant-bad-severity` | warning | `severity` is missing; only a warning because severity can be filled in later, while a source cannot be inferred |
 | `invariant-unconstrained` | error | an invariant has no outgoing `constrains` edge |
-| `constrains-from-non-invariant` | error | a `constrains` edge starts at a node that is not an invariant |
+| `constrains-from-non-invariant` | error | a `constrains` edge starts at a node that is neither an invariant nor a decision record |
+| `adr-incomplete` | error | a decision record has no decision, reasoning, `severity` or valid `decided` day |
+| `adr-bad-status` | error | a decision record's `status` is missing or not `proposed`, `accepted` or `rejected` |
+| `adr-bad-link` | error | a `supersedes` or `relates` edge does not join two decision records (a project that declares the kind may use it between its other nodes) |
+| `adr-supersedes-cycle` | error | a decision record supersedes itself through others |
 
 Rule and severity names are kebab-case on every surface: `Rule` and `Severity` implement `Display` and serialize as the same text, `Rule` also implements `FromStr`, and a finding's subject serializes as `node:<id>` or `edge:<id>`.
 

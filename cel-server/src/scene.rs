@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use cel_core::{Composed, Edge, Element, Id, Layer, Model, Node, Ref, compose, materialize};
+use cel_core::{Composed, Edge, Element, Id, Layer, Model, Node, Ref, adrs, compose, materialize};
 
 use crate::layout::{LabelSize, LayoutConfig, LayoutTree, NodeKey, kind_label, measure_label};
 use crate::render::{EDGE_ID_PREFIX, NODE_ID_PREFIX};
@@ -101,6 +101,8 @@ pub struct Member {
     pub kind: String,
     pub child_count: usize,
     pub area: Option<String>,
+    /// A superseded or rejected decision record: history, drawn faded.
+    pub retired: bool,
     /// The level it is drawn on.
     pub level: Option<NodeKey>,
 }
@@ -195,6 +197,7 @@ struct Builder<'w, 'i> {
     world: &'w World,
     children: &'i ChildIndex<'w>,
     max_depth: usize,
+    retired: BTreeSet<Id>,
     scene: Scene,
 }
 
@@ -209,6 +212,7 @@ impl<'w> Builder<'w, '_> {
                 kind: node.kind.as_str().to_owned(),
                 child_count,
                 area: cel_app::area_of(node),
+                retired: self.retired.contains(id),
                 level,
             };
             self.scene.members.insert(key.clone(), member);
@@ -278,7 +282,12 @@ pub fn scene(world: &World, focus: Option<&Id>, max_depth: usize) -> Scene {
 
 /// `scene` with the world's child index already built, for drawing many foci of one world.
 fn scene_with(world: &World, children: &ChildIndex<'_>, focus: Option<&Id>, max_depth: usize) -> Scene {
-    let mut builder = Builder { world, children, max_depth, scene: Scene::default() };
+    let retired = adrs(&world.nodes, &world.edges)
+        .into_values()
+        .filter(|adr| adr.status.is_retired())
+        .map(|adr| adr.id)
+        .collect();
+    let mut builder = Builder { world, children, max_depth, retired, scene: Scene::default() };
     let frame = match focus {
         Some(focus) => {
             let Some(node) = world.nodes.get(focus) else {

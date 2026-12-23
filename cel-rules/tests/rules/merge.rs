@@ -11,6 +11,7 @@ fn layer(name: &str, base: &Model, branch: &Model) -> Layer {
 fn db_only_violation(edge_id: &str) -> Violation {
     Violation {
         invariant_id: None,
+        adr_id: None,
         rule: name("db-only"),
         severity: cel_core::RuleSeverity::Must,
         element_refs: vec![Ref::Edge(id(edge_id))],

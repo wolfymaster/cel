@@ -132,13 +132,13 @@ pub fn rule_set<'a>(
     }
 }
 
-/// One line per violation: `must[rule] node:a, edge:b (invariant inv): message`; the element
-/// list and the invariant are left out when the violation has none.
+/// One line per violation: `must[rule] node:a, edge:b (invariant inv): message`, or `(adr adr-x)`
+/// for a decision record; the element list and the source are left out when the violation has none.
 pub fn render_violation(violation: &Violation) -> String {
     let refs: Vec<String> = violation.element_refs.iter().map(ToString::to_string).collect();
     let refs = if refs.is_empty() { String::new() } else { format!(" {}", refs.join(", ")) };
-    let invariant = violation.invariant_id.as_ref().map(|id| format!(" (invariant {id})")).unwrap_or_default();
-    format!("{}[{}]{}{}: {}\n", violation.severity, violation.rule, refs, invariant, violation.message)
+    let source = violation.source().map(|source| format!(" ({source})")).unwrap_or_default();
+    format!("{}[{}]{}{}: {}\n", violation.severity, violation.rule, refs, source, violation.message)
 }
 
 /// True when any violation is a `must`.

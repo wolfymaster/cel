@@ -148,6 +148,8 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 | `need_not_in_release` | `add_need` names a plan that is not one of the release's plans |
 | `plan_not_top_level` | `set_release` on a plan nested under a step of another plan: it ships with its parent's release |
 | `plan_in_release` | `link_plan` of a plan that belongs to a release: take it out of the release first |
+| `unknown_adr` | no decision record has that id, or `supersedes` or `relates` names something else |
+| `invalid_adr` | `record_adr` with a blank title, decision or reasoning, or a title already in use |
 | `invalid_plan` | a plan name, text or id is invalid, or an edit was refused (a status guard such as starting a node whose predecessor is not done, a cycle, a task not on a path from `start` to `complete`, a size limit) |
 | `stale_version` | another write to the layer won a race; retry |
 | `model_conflict` | the model store refused the write (it moved, is locked or has unresolved conflicts) |
@@ -227,7 +229,22 @@ conflicted, violations}`, `status` being `unchanged`, `added`, `modified` or `re
 layers are merged into (the base's own included), and `new_violations` only those the layers add:
 a violation the base already has is never in it. `diff` reports `new_violations` for its one layer
 in the same sense. A violation is `{rule, severity, invariant_id, element_refs,
-message}`. Rules always come from the base.
+message}`, with `adr_id` as well when a decision record links to the rule. Rules always come from the base.
+
+### Decision records
+
+Architecture decision records hold the long-term decisions about how the system works
+([cel-format.md](cel-format.md#decision-records)). When it connects, the server tells every client
+to look them up before a design choice, to follow them, and to offer to record a new one when such
+a decision is made.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `list_adrs` | `node?`, `include_retired?`, `layers?` (default: the active layer) | `{adrs: [{id, title, status, decided, severity, decision, check, governs, superseded_by}]}`. With `node`, the records that govern it, something around it or the whole system. Superseded and rejected ones only with `include_retired` |
+| `get_adr` | `id`, `layers?` | `{adr, current, history}`: the full record; the records to follow instead when it is superseded; the older ones it replaced |
+| `record_adr` | `title`, `decision`, `reasoning`, `considerations?`, `assumptions?`, `constraints?`, `status?` (default `accepted`), `severity?` (default `must`), `rule?`, `governs?`, `supersedes?`, `relates?` | what `get_adr` returns. Adds the record to the active layer, dated today |
+
+A branch layer takes no edits, so record a decision there with `cel adr add` in the checkout.
 
 ### Narration
 
@@ -296,7 +313,8 @@ now allowed.
   (`id`, `title?`, `notes?`), `remove_node` (`id`; only a `proposed` or `blocked` task),
   `add_edge` / `remove_edge` (`from`, `to`), `set_status` (`id`, `status`), `add_ref` (`id`,
   `ref`), `link_layer` (`id`, `link`: `{layer, node}` or `null`), `block` (`id`, `question`: blocks a `proposed` or `in_progress` node on the person), `link_plan` (`id`, `plan`: the
-  name of the task's child plan, or `null` to unlink) and `set_description` (`description`). Adding a task needs `add_node` plus the `add_edge` ops that connect it into a
+  name of the task's child plan, or `null` to unlink), `link_adr` / `unlink_adr` (`id`, `adr`: a
+  decision record the step follows or led to, listed in the node's `adrs`) and `set_description` (`description`). Adding a task needs `add_node` plus the `add_edge` ops that connect it into a
   path from `start` to `complete`, in the same batch; the result is validated as a whole.
 - `set_status` refuses `blocked`: a node is blocked only with `block`, which records the question
   the person must answer. The plans page lists blocked nodes at the top and the browser can notify
@@ -316,7 +334,8 @@ now allowed.
   is taken once. Block a decision with a question to let the person choose: their pick in the
   browser takes the decision itself and arrives in the `inbox`, so do not decide for them. Hints:
   a ready decision says to decide it or ask the person; a blocked one says to wait with
-  `plan_chat`.
+  `plan_chat`; one that was taken and has no decision record suggests making one. A step linked to a
+  superseded record gets a hint naming the current one.
 - `plan_start` and `plan_done` are `set_status` shortcuts for the common case. A task starts only
   when every predecessor is `done` and is `done` only after it was started; `complete` is marked
   `done` once every predecessor is. A violation is refused with `invalid_plan` and changes nothing.

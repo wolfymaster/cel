@@ -1,11 +1,20 @@
+use std::collections::BTreeMap;
+
 use cel_app::{PlanTreeChild, ReleaseView};
-use cel_core::{Plan, PlanNodeKind, PlanStatus, ReleaseStatus};
+use cel_core::{Adr, Id, Plan, PlanNodeKind, PlanStatus, ReleaseStatus, current_adrs};
 
 /// Next-step nudges for a plan reply: pure, so every rule is a table row in the tests.
 /// `active_layer` is the session's active layer, if any; `children` are the plans linked to the
 /// plan's nodes; `top_level` is false for a plan nested under a step of another plan, which ships
 /// with its parent's release.
-pub fn plan_hints(plan: &Plan, active_layer: Option<&str>, children: &[PlanTreeChild], top_level: bool) -> Vec<String> {
+/// `adrs` are the base's architecture decision records.
+pub fn plan_hints(
+    plan: &Plan,
+    active_layer: Option<&str>,
+    children: &[PlanTreeChild],
+    top_level: bool,
+    adrs: &BTreeMap<Id, Adr>,
+) -> Vec<String> {
     let mut hints = Vec::new();
     if top_level && plan.release.is_none() {
         hints.push("plan has no release: create_release, then update_plan set_release".to_owned());
@@ -55,6 +64,24 @@ pub fn plan_hints(plan: &Plan, active_layer: Option<&str>, children: &[PlanTreeC
             "decision {id} is ready: take it yourself with the decide op (pick an option and say why in the node notes), or ask the person: block {id} with a question and call plan_chat with wait_seconds; their pick decides it and arrives in your inbox",
             id = node.id
         ));
+    }
+    if !plan.is_complete() {
+        for node in plan.nodes.iter().filter(|n| n.decision.is_some() && n.adrs.is_empty()) {
+            hints.push(format!(
+                "decision {id} was taken: if it settles how the system works from now on, record it with record_adr and link it with update_plan link_adr",
+                id = node.id
+            ));
+        }
+    }
+    for node in plan.nodes.iter().filter(|n| !matches!(n.status, PlanStatus::Done | PlanStatus::Skipped)) {
+        for adr in node.adrs.iter().filter(|id| adrs.get(*id).is_some_and(|adr| !adr.superseded_by.is_empty())) {
+            let current: Vec<String> = current_adrs(adrs, adr).iter().map(ToString::to_string).collect();
+            hints.push(format!(
+                "node {id} follows {adr}, which is superseded: follow {current} instead and link_adr it",
+                id = node.id,
+                current = current.join(", ")
+            ));
+        }
     }
     for node in plan.nodes.iter().filter(|n| n.status == PlanStatus::Done && n.layer_link.is_none()) {
         if node.kind == PlanNodeKind::Task {
@@ -256,7 +283,10 @@ mod tests {
                 "decided: the skipped branch needs no hint",
                 forked(vec![PlanOp::Decide { id: id("d"), option: id("a") }]),
                 None,
-                vec!["no task started: plan_start one of the ready nodes: x"],
+                vec![
+                    "decision d was taken: if it settles how the system works from now on, record it with record_adr and link it with update_plan link_adr",
+                    "no task started: plan_start one of the ready nodes: x",
+                ],
             ),
             (
                 "unread chat",
@@ -269,14 +299,36 @@ mod tests {
             ),
         ];
         for (name, plan, layer, want) in cases {
-            assert_eq!(plan_hints(&plan, layer, &[], true), want, "{name}");
+            assert_eq!(plan_hints(&plan, layer, &[], true, &BTreeMap::new()), want, "{name}");
         }
+    }
+
+    #[test]
+    fn test_a_step_that_follows_a_superseded_record_is_sent_to_the_current_one() {
+        let new = |title: &str, supersedes: Vec<Id>| -> cel_core::NewAdr {
+            serde_json::from_value(serde_json::json!({
+                "title": title, "decision": "d", "reasoning": "r", "supersedes": supersedes
+            }))
+            .expect("record")
+        };
+        let add = |model: &cel_core::Model, adr: cel_core::NewAdr| {
+            let (_, ops) = adr.to_ops(model, 0, &cel_core::IdRules::default()).expect("ops");
+            cel_core::apply_ops(model, &ops).expect("apply")
+        };
+        let old = Id::new("adr-old").expect("id");
+        let model = add(&add(&cel_core::Model::new(), new("Old", vec![])), new("New", vec![old.clone()]));
+        let plan = chain(vec![PlanOp::LinkAdr { id: id("b"), adr: old }]);
+        let hints = plan_hints(&plan, None, &[], true, &cel_core::adrs(&model.nodes, &model.edges));
+        assert_eq!(hints[0], "node b follows adr-old, which is superseded: follow adr-new instead and link_adr it");
     }
 
     #[test]
     fn test_a_nested_plan_needs_no_release_of_its_own() {
         let plan = Plan::new("p", "P").expect("plan");
-        assert_eq!(plan_hints(&plan, None, &[], false), ["every predecessor of complete is done: plan_done complete"]);
+        assert_eq!(
+            plan_hints(&plan, None, &[], false, &BTreeMap::new()),
+            ["every predecessor of complete is done: plan_done complete"]
+        );
     }
 
     fn view(status: ReleaseStatus, plans: Vec<PlanSummary>) -> ReleaseView {
@@ -344,15 +396,15 @@ mod tests {
             assert_eq!(hints, [extra, "node a has no layer: create_layer then update_plan link_layer"]);
         };
         layered(
-            plan_hints(&started(), None, &[child(false, 1)], true),
+            plan_hints(&started(), None, &[child(false, 1)], true, &BTreeMap::new()),
             "node a has a child plan, kid (1/3 done): work it with get_plan kid",
         );
         layered(
-            plan_hints(&started(), None, &[child(true, 3)], true),
+            plan_hints(&started(), None, &[child(true, 3)], true, &BTreeMap::new()),
             "child plan kid is complete: plan_done a is now allowed",
         );
         assert_eq!(
-            plan_hints(&chain(vec![]), None, &[child(false, 0)], true),
+            plan_hints(&chain(vec![]), None, &[child(false, 0)], true, &BTreeMap::new()),
             ["no task started: plan_start one of the ready nodes: a"],
             "a child plan says nothing until its node is started"
         );

@@ -18,6 +18,7 @@ use cel_core::{
 };
 use serde::Deserialize;
 
+use crate::adr_page::{ADRS_ROUTE, adr_href};
 use crate::base::Base;
 use crate::page::{LAYER_PARAM, NODE_ROUTE, pan_zoom_script};
 use crate::plan_layout::{PlacedEdge, PlacedNode, PlanLayout, layout};
@@ -287,6 +288,7 @@ pub(crate) enum Section {
     Projects,
     Releases,
     Plans,
+    Adrs,
     /// A single plan or release: the header lights nothing.
     Other,
 }
@@ -300,12 +302,14 @@ fn nav(base: &Base, current: Section) -> String {
         format!(r#"<a href="{PROJECTS_ROUTE}">Projects</a><strong class="project-name">{}</strong>"#, esc(name))
     });
     format!(
-        r#"<header>{project}<a href="{diagram}">Diagram</a><a href="{releases}"{}>Releases</a><a href="{plans}"{}>Plans</a></header>"#,
+        r#"<header>{project}<a href="{diagram}">Diagram</a><a href="{releases}"{}>Releases</a><a href="{plans}"{}>Plans</a><a href="{adrs}"{}>Decisions</a></header>"#,
         here(Section::Releases),
         here(Section::Plans),
+        here(Section::Adrs),
         diagram = base.url("/"),
         releases = base.url(RELEASES_ROUTE),
         plans = base.url(PLANS_ROUTE),
+        adrs = base.url(ADRS_ROUTE),
     )
 }
 
@@ -859,6 +863,16 @@ fn panel(base: &Base, plan: &Plan, node: &PlanNode, child: Option<&PlanSummary>)
             esc(link.node.as_str())
         )
     });
+    let adrs = if node.adrs.is_empty() {
+        String::new()
+    } else {
+        let items: String = node
+            .adrs
+            .iter()
+            .map(|id| format!(r#"<li><a href="{}">{}</a></li>"#, esc(&adr_href(base, id)), esc(id.as_str())))
+            .collect();
+        format!("<h3>Decisions</h3><ul>{items}</ul>")
+    };
     let child = child.map_or_else(String::new, |child| {
         format!(
             r#"<h3>Child plan</h3><a href="{}">{}</a>{}<span class="muted">{} of {} done</span>"#,
@@ -870,7 +884,7 @@ fn panel(base: &Base, plan: &Plan, node: &PlanNode, child: Option<&PlanSummary>)
         )
     });
     format!(
-        r#"<section data-show="${SELECTED_SIGNAL} === '{id}'" style="display:none"><h2>{title}</h2><span class="badge {status}">{label}</span>{notes}{options}{refs}{link}{child}</section>"#,
+        r#"<section data-show="${SELECTED_SIGNAL} === '{id}'" style="display:none"><h2>{title}</h2><span class="badge {status}">{label}</span>{notes}{options}{refs}{link}{adrs}{child}</section>"#,
         options = decision_panel(base, plan, node),
         id = esc(node.id.as_str()),
         title = esc(&node.title),
@@ -1005,6 +1019,7 @@ mod tests {
                 note: Some(HOSTILE.to_owned()),
             }],
             layer_link: Some(LayerLink { layer: HOSTILE.to_owned(), node: Id::new("api").expect("id") }),
+            adrs: vec![Id::new("adr-one").expect("id")],
             child_plan: None,
             blocker: None,
             options: Vec::new(),

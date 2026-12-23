@@ -7,19 +7,22 @@ use std::str::FromStr;
 
 use serde::{Serialize, Serializer};
 
+use crate::adr::{
+    ADR_KIND, PROP_DECIDED, PROP_STATUS, RELATES_EDGE, RecordedStatus, SUPERSEDES_EDGE, adr_history, adrs, is_day,
+};
 use crate::error::Error;
 use crate::manifest::Manifest;
 use crate::schema::{Id, Model, Node, Ref};
 
 /// Node kind that records a rule the code must keep.
 pub const INVARIANT_KIND: &str = "invariant";
-/// Edge kind from an invariant to what it governs.
+/// Edge kind from an invariant or a decision record to what it governs.
 pub const CONSTRAINS_EDGE: &str = "constrains";
 /// Invariant prop naming where the rule is written down, as `file#heading`.
 pub const PROP_SOURCE: &str = "source";
-/// Invariant prop saying how strictly the rule binds: `must` or `should`.
+/// Invariant and decision record prop saying how strictly the rule binds: `must` or `should`.
 pub const PROP_SEVERITY: &str = "severity";
-/// Invariant prop saying how the rule is verified: `manual` or a short description. Free text;
+/// Invariant and decision record prop saying how the rule is verified: `manual` or a short description. Free text;
 /// `check` does not read it.
 pub const PROP_CHECK: &str = "check";
 pub const SEVERITY_MUST: &str = "must";
@@ -79,6 +82,10 @@ rules! {
     InvariantBadSeverity => "invariant-bad-severity",
     InvariantUnconstrained => "invariant-unconstrained",
     ConstrainsFromNonInvariant => "constrains-from-non-invariant",
+    AdrIncomplete => "adr-incomplete",
+    AdrBadStatus => "adr-bad-status",
+    AdrBadLink => "adr-bad-link",
+    AdrSupersedesCycle => "adr-supersedes-cycle",
 }
 
 impl Serialize for Rule {
@@ -122,8 +129,14 @@ fn subject_as_text<S: Serializer>(subject: &Option<Ref>, serializer: S) -> Resul
 /// so the same model always yields the same list.
 pub fn check(manifest: &Manifest, model: &Model) -> Vec<Finding> {
     let vocabulary = manifest.vocabulary();
-    let node_kinds: BTreeSet<&str> = vocabulary.node_kinds.iter().map(|k| k.name.as_str()).collect();
-    let edge_kinds: BTreeSet<&str> = vocabulary.edge_kinds.iter().map(|k| k.name.as_str()).collect();
+    // Decision records belong to the format, so a model may hold them whatever its manifest declares.
+    let node_kinds: BTreeSet<&str> = vocabulary.node_kinds.iter().map(|k| k.name.as_str()).chain([ADR_KIND]).collect();
+    let edge_kinds: BTreeSet<&str> = vocabulary
+        .edge_kinds
+        .iter()
+        .map(|k| k.name.as_str())
+        .chain([CONSTRAINS_EDGE, SUPERSEDES_EDGE, RELATES_EDGE])
+        .collect();
     let areas: BTreeSet<&str> = vocabulary.areas.iter().map(|a| a.name.as_str()).collect();
     let depths: BTreeSet<u32> = vocabulary.levels.iter().map(|l| l.depth).collect();
 
@@ -185,22 +198,39 @@ pub fn check(manifest: &Manifest, model: &Model) -> Vec<Finding> {
                 format!("{child_count} children, at most {max} expected"),
             );
         }
-        if node.parent_id.is_none() && child_count == 0 && !touched_by_edge.contains(&node.id) {
+        let is_adr = node.kind.as_str() == ADR_KIND;
+        // A record that governs the whole system stands alone on purpose.
+        if !is_adr && node.parent_id.is_none() && child_count == 0 && !touched_by_edge.contains(&node.id) {
             report(Rule::Orphan, Severity::Warning, subject(), "no parent, children or edges".to_owned());
         }
         if node.kind.as_str() == INVARIANT_KIND {
             check_invariant(node, constrainers.contains(&node.id), &mut report);
         }
+        if is_adr {
+            check_adr(node, &mut report);
+        }
     }
 
     for edge in model.edges.values() {
-        let starts_at_other_kind = model.nodes.get(&edge.from).is_some_and(|from| from.kind.as_str() != INVARIANT_KIND);
+        let kind_of = |id: &Id| model.nodes.get(id).map(|node| node.kind.as_str());
+        let starts_at_other_kind = kind_of(&edge.from).is_some_and(|kind| ![INVARIANT_KIND, ADR_KIND].contains(&kind));
         if edge.kind.as_str() == CONSTRAINS_EDGE && starts_at_other_kind {
             report(
                 Rule::ConstrainsFromNonInvariant,
                 Severity::Error,
                 Ref::Edge(edge.id.clone()),
-                format!("{CONSTRAINS_EDGE} must start at a {INVARIANT_KIND}, not at {}", edge.from),
+                format!("{CONSTRAINS_EDGE} must start at an {INVARIANT_KIND} or {ADR_KIND}, not at {}", edge.from),
+            );
+        }
+        let record_ends = [&edge.from, &edge.to].into_iter().filter(|end| kind_of(end) == Some(ADR_KIND)).count();
+        // A project may declare an edge kind of the same name for its own nodes.
+        let own_kind = record_ends == 0 && vocabulary.edge_kinds.iter().any(|k| k.name.as_str() == edge.kind.as_str());
+        if [SUPERSEDES_EDGE, RELATES_EDGE].contains(&edge.kind.as_str()) && record_ends < 2 && !own_kind {
+            report(
+                Rule::AdrBadLink,
+                Severity::Error,
+                Ref::Edge(edge.id.clone()),
+                format!("{} must join two {ADR_KIND} nodes", edge.kind.as_str()),
             );
         }
         if !edge_kinds.contains(edge.kind.as_str()) {
@@ -209,6 +239,20 @@ pub fn check(manifest: &Manifest, model: &Model) -> Vec<Finding> {
                 Severity::Error,
                 Ref::Edge(edge.id.clone()),
                 format!("kind {:?} is not declared", edge.kind.as_str()),
+            );
+        }
+    }
+
+    let records = adrs(&model.nodes, &model.edges);
+    for (id, adr) in &records {
+        let replaces_itself = adr.supersedes.contains(id)
+            || adr_history(&records, id).iter().any(|older| records[older].supersedes.contains(id));
+        if replaces_itself {
+            report(
+                Rule::AdrSupersedesCycle,
+                Severity::Error,
+                Ref::Node(id.clone()),
+                "supersedes itself through other records, so no decision is current".to_owned(),
             );
         }
     }
@@ -249,6 +293,35 @@ fn check_invariant(node: &Node, constrains_something: bool, report: &mut impl Fn
     }
     if !constrains_something {
         report(Rule::InvariantUnconstrained, Severity::Error, subject(), format!("no outgoing {CONSTRAINS_EDGE} edge"));
+    }
+}
+
+fn check_adr(node: &Node, report: &mut impl FnMut(Rule, Severity, Ref, String)) {
+    let prop = |key: &str| node.props.get(key).map(String::as_str);
+    let mut missing = Vec::new();
+    if node.contract.trim().is_empty() {
+        missing.push("a decision (contract)".to_owned());
+    }
+    if node.notes.trim().is_empty() {
+        missing.push("its reasoning (notes)".to_owned());
+    }
+    if !prop(PROP_DECIDED).is_some_and(is_day) {
+        missing.push(format!("prop {PROP_DECIDED:?} as YYYY-MM-DD"));
+    }
+    if !matches!(prop(PROP_SEVERITY), Some(SEVERITY_MUST | SEVERITY_SHOULD)) {
+        missing.push(format!("prop {PROP_SEVERITY:?} as {SEVERITY_MUST:?} or {SEVERITY_SHOULD:?}"));
+    }
+    if !missing.is_empty() {
+        let message = format!("a decision record needs {}", missing.join(", "));
+        report(Rule::AdrIncomplete, Severity::Error, Ref::Node(node.id.clone()), message);
+    }
+    if prop(PROP_STATUS).is_none_or(|raw| raw.parse::<RecordedStatus>().is_err()) {
+        report(
+            Rule::AdrBadStatus,
+            Severity::Error,
+            Ref::Node(node.id.clone()),
+            format!("prop {PROP_STATUS:?} must be \"proposed\", \"accepted\" or \"rejected\"; read as accepted"),
+        );
     }
 }
 
@@ -436,6 +509,82 @@ mod tests {
                 .collect();
             assert_eq!(found, expected, "{name}");
         }
+    }
+
+    #[test]
+    fn test_check_adr_table() {
+        use Rule::*;
+        let adr = |raw: &str| {
+            let mut record = node(raw, ADR_KIND, None);
+            record.contract = "decision".to_owned();
+            record.notes = "reasoning".to_owned();
+            for (key, value) in
+                [(PROP_STATUS, "accepted"), (PROP_DECIDED, "2024-02-29"), (PROP_SEVERITY, SEVERITY_MUST)]
+            {
+                record.props.insert(key.to_owned(), value.to_owned());
+            }
+            record
+        };
+        type Mutate = fn(&mut Model);
+        type Case<'a> = (&'a str, Mutate, Vec<(Rule, Ref)>);
+        let cases: Vec<Case> = vec![
+            ("complete records, kinds undeclared", |_| {}, vec![]),
+            (
+                "no decision",
+                |m| m.nodes.get_mut(&id("new")).expect("new").contract.clear(),
+                vec![(AdrIncomplete, node_ref("new"))],
+            ),
+            (
+                "bad day",
+                |m| set_prop(m, "new", PROP_DECIDED, Some("yesterday")),
+                vec![(AdrIncomplete, node_ref("new"))],
+            ),
+            ("no severity", |m| set_prop(m, "new", PROP_SEVERITY, None), vec![(AdrIncomplete, node_ref("new"))]),
+            (
+                "superseded is derived, not recorded",
+                |m| set_prop(m, "old", PROP_STATUS, Some("superseded")),
+                vec![(AdrBadStatus, node_ref("old"))],
+            ),
+            (
+                "supersedes something else",
+                |m| m.edges.get_mut(&id("s")).expect("s").to = id("a"),
+                vec![(AdrBadLink, Ref::Edge(id("s")))],
+            ),
+            (
+                "cycle",
+                |m| {
+                    m.edges.insert(id("back"), edge("back", "old", "new", SUPERSEDES_EDGE));
+                },
+                vec![(AdrSupersedesCycle, node_ref("new")), (AdrSupersedesCycle, node_ref("old"))],
+            ),
+        ];
+        for (name, mutate, expected) in cases {
+            let mut model = clean_model();
+            for record in [adr("old"), adr("new"), adr("alone")] {
+                model.nodes.insert(record.id.clone(), record);
+            }
+            for e in [edge("s", "new", "old", SUPERSEDES_EDGE), edge("c", "new", "a", CONSTRAINS_EDGE)] {
+                model.edges.insert(e.id.clone(), e);
+            }
+            mutate(&mut model);
+            let found: Vec<(Rule, Ref)> = check(&manifest(), &model)
+                .into_iter()
+                .map(|f| (f.rule, f.subject.expect("every finding has a subject")))
+                .collect();
+            assert_eq!(found, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn test_check_leaves_a_declared_edge_kind_named_relates_to_the_project() {
+        let mut model = clean_model();
+        model.edges.get_mut(&id("e1")).expect("e1").kind = Kind::new(RELATES_EDGE).expect("kind");
+        let rules = |manifest: &Manifest| check(manifest, &model).into_iter().map(|f| f.rule).collect::<Vec<_>>();
+        assert_eq!(rules(&manifest()), [Rule::AdrBadLink]);
+        let mut wire = serde_json::to_value(manifest()).expect("json");
+        let kinds = wire["vocabulary"]["edge_kinds"].as_array_mut().expect("kinds");
+        kinds.push(serde_json::json!({"name": RELATES_EDGE, "description": "ours"}));
+        assert_eq!(rules(&serde_json::from_value(wire).expect("manifest")), []);
     }
 
     #[test]

@@ -9,7 +9,9 @@ use cel_app::{
     Anchor, AnnotationStatus, App, Error as AppError, GitRepo, ImpactRequest, NewAnnotation, PlanParent, ReleaseView,
     impact,
 };
-use cel_core::{Author, Clock, Entropy, Id, LifecycleEvent, Plan, PlanNodeId, PlanOp, PlanStatus, ReleaseOp, RuleName};
+use cel_core::{
+    Author, Clock, Entropy, Id, LifecycleEvent, NewAdr, Plan, PlanNodeId, PlanOp, PlanStatus, ReleaseOp, RuleName,
+};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
 use schemars::JsonSchema;
@@ -20,8 +22,8 @@ use serde_json::{Value, json};
 use crate::error::ToolError;
 use crate::hints::{plan_hints, release_hints};
 use crate::render::{
-    annotation_json, describe_json, diagram_json, diff_json, hits_json, impact_json, layer_json, narration_json,
-    plan_summary_json, plan_view_json, release_summary_json, release_view_json, rule_report_json,
+    adr_summary_json, annotation_json, describe_json, diagram_json, diff_json, hits_json, impact_json, layer_json,
+    narration_json, plan_summary_json, plan_view_json, release_summary_json, release_view_json, rule_report_json,
 };
 use crate::wire::{AnchorWire, AnnotateArgs, ListAnnotationsArgs, ResolveAnnotationArgs, SetLayerDescriptionArgs};
 
@@ -54,6 +56,9 @@ pub const TOOL_LIST_RELEASES: &str = "list_releases";
 pub const TOOL_CREATE_RELEASE: &str = "create_release";
 pub const TOOL_GET_RELEASE: &str = "get_release";
 pub const TOOL_UPDATE_RELEASE: &str = "update_release";
+pub const TOOL_LIST_ADRS: &str = "list_adrs";
+pub const TOOL_GET_ADR: &str = "get_adr";
+pub const TOOL_RECORD_ADR: &str = "record_adr";
 /// The longest a `plan_chat` call waits for the person, so a tool call never outlives a client timeout.
 const MAX_CHAT_WAIT_SECONDS: u32 = 55;
 /// How often a waiting `plan_chat` looks for a new message.
@@ -151,6 +156,27 @@ struct DiffArgs {
 struct ApplyOpsArgs {
     /// Ops applied atomically to the active layer, e.g. `{"op": "add_node", "node": {...}}`.
     ops: Vec<Value>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListAdrsArgs {
+    /// Id of a node you are about to design or change: only the records that apply to it. Omit for all.
+    node: Option<String>,
+    /// Include superseded and rejected records.
+    #[serde(default)]
+    include_retired: bool,
+    /// Layers composed over the base, in order; omit for the active layer, if any.
+    layers: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GetAdrArgs {
+    /// Id of the record.
+    id: String,
+    /// Layers composed over the base, in order; omit for the active layer, if any.
+    layers: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -300,6 +326,10 @@ impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
         self.active_name().ok_or_else(ToolError::no_active_layer)
     }
 
+    fn layers_or_active(&self, layers: Option<Vec<String>>) -> Vec<String> {
+        layers.unwrap_or_else(|| self.active_name().into_iter().collect())
+    }
+
     fn layer_or_active(&self, layer: Option<String>) -> Result<String, ToolError> {
         match layer {
             Some(layer) => Ok(layer),
@@ -321,7 +351,8 @@ impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
     fn plan_reply(&self, plan: &Plan) -> Result<Value, Failure> {
         let tree = self.app.plan_tree(&plan.name)?;
         let parent = self.app.plan_parent(&plan.name)?;
-        let hints = plan_hints(plan, self.active_name().as_deref(), &tree.children, parent.is_none());
+        let adrs = self.app.adrs(&[], None)?;
+        let hints = plan_hints(plan, self.active_name().as_deref(), &tree.children, parent.is_none(), &adrs);
         Ok(plan_view_json(plan, &tree.children, parent.as_ref(), &hints))
     }
 
@@ -401,6 +432,27 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             description: "Run the base's architecture rules over the base, or over the base with the given layers merged onto it. Returns every violation; with layers, also `new_violations`, the ones the base does not have.",
             schema: schema::<CheckRulesArgs>,
             handler: check_rules,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_LIST_ADRS,
+            description: "Look up the architecture decision records (ADRs): long-term decisions about how the system works, which your design must follow. Call it before any design or architecture choice, with `node` for the part you are changing. Returns `{adrs: [{id, title, status, decided, severity, decision, check, governs, superseded_by}]}`: accepted records, and proposed ones that do not bind yet. They are guidelines and decisions, not a description of the current system.",
+            schema: schema::<ListAdrsArgs>,
+            handler: list_adrs,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_GET_ADR,
+            description: "One architecture decision record in full (decision, reasoning, considerations, assumptions, constraints): `{adr, current, history}`. When the record is superseded, `current` holds the records to follow instead; `history` holds the older records it replaced.",
+            schema: schema::<GetAdrArgs>,
+            handler: get_adr,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_RECORD_ADR,
+            description: "Record an architecture decision on the active layer, when one is made: how services communicate, who owns data, which technology or process is used. Do not record routine implementation choices. To change an earlier decision, name it in `supersedes`: the old record stays as history, so never edit or remove it. Name a `rule` when one checks the decision, and its violations are reported against the record. Use status `proposed` while the person has yet to agree. Returns what get_adr returns.",
+            schema: schema::<NewAdr>,
+            handler: record_adr,
             shows: Shows::Always,
         },
         ToolSpec {
@@ -497,7 +549,7 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
         },
         ToolSpec {
             name: TOOL_UPDATE_PLAN,
-            description: "Apply a batch of plan ops atomically, all or nothing; returns `{plan, ready, progress, children, parent}`. Ops: add_node, update_node, remove_node, add_edge, remove_edge, set_status, add_ref, link_layer, set_release (`{release}`: move a top-level plan into a release, or null to take it out), link_plan (`{id, plan}`: a task's child plan, or null to unlink), set_description, block (`{id, question}`), add_decision (`{id, question, notes?, options: [{id, label, description?}]}`, two to eight options), add_branch (`{decision, option, to}`: the edge from a decision to what that option leads to; every edge leaving a decision must be one) and decide (`{id, option}`). Deciding marks the decision done and skips (status `skipped`) the steps only the other options lead to; skipped steps count as satisfied and are left out of progress. A decision cannot be marked done with set_status or plan_done, and the person may take it from the browser, which arrives in your inbox. A node whose child plan is not complete cannot be marked done. Adding a task needs `add_node` plus the `add_edge` ops that connect it into a path from `start` to `complete`, in the same batch.",
+            description: "Apply a batch of plan ops atomically, all or nothing; returns `{plan, ready, progress, children, parent}`. Ops: add_node, update_node, remove_node, add_edge, remove_edge, set_status, add_ref, link_layer, link_adr and unlink_adr (`{id, adr}`: the architecture decision record the step follows or led to), set_release (`{release}`: move a top-level plan into a release, or null to take it out), link_plan (`{id, plan}`: a task's child plan, or null to unlink), set_description, block (`{id, question}`), add_decision (`{id, question, notes?, options: [{id, label, description?}]}`, two to eight options), add_branch (`{decision, option, to}`: the edge from a decision to what that option leads to; every edge leaving a decision must be one) and decide (`{id, option}`). Deciding marks the decision done and skips (status `skipped`) the steps only the other options lead to; skipped steps count as satisfied and are left out of progress. A decision cannot be marked done with set_status or plan_done, and the person may take it from the browser, which arrives in your inbox. A node whose child plan is not complete cannot be marked done. Adding a task needs `add_node` plus the `add_edge` ops that connect it into a path from `start` to `complete`, in the same batch.",
             schema: schema::<UpdatePlanArgs>,
             handler: update_plan,
             shows: Shows::Always,
@@ -698,6 +750,27 @@ fn check_rules<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObje
 fn search<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
     let SearchArgs { query, layers } = parse_args(args)?;
     Ok(Reply::Json(hits_json(&ctx.app.search(&query, &layers)?)))
+}
+
+fn list_adrs<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let ListAdrsArgs { node, include_retired, layers } = parse_args(args)?;
+    let node = node.map(|raw| parse_id("node", &raw)).transpose()?;
+    let records = ctx.app.adrs(&ctx.layers_or_active(layers), node.as_ref())?;
+    let listed: Vec<Value> =
+        records.values().filter(|adr| include_retired || !adr.status.is_retired()).map(adr_summary_json).collect();
+    Ok(Reply::Json(json!({ "adrs": listed })))
+}
+
+fn get_adr<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let GetAdrArgs { id, layers } = parse_args(args)?;
+    let view = ctx.app.adr(&ctx.layers_or_active(layers), &parse_id("id", &id)?)?;
+    Ok(Reply::Json(json!(view)))
+}
+
+fn record_adr<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let new: NewAdr = parse_args(args)?;
+    let view = ctx.app.record_adr(&ctx.require_active()?, &new)?;
+    Ok(Reply::Json(json!(view)))
 }
 
 /// Revision `impact` compares to when the call names none.

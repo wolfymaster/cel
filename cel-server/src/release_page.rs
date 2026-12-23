@@ -386,6 +386,7 @@ fn graph(view: &ReleaseView, started: &BTreeSet<String>) -> (Plan, Nesting) {
         notes: String::new(),
         refs: Vec::new(),
         layer_link: None,
+        adrs: Vec::new(),
         child_plan,
         blocker: None,
         options: Vec::new(),

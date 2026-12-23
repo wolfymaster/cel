@@ -210,7 +210,14 @@ you are waiting for an answer: keep calling plan_chat with wait_seconds until on
 plan_chat say, and carry on without being told to. Never end your turn on an unanswered question. Use plan_chat to read and answer \
 their messages at any time. When the work forks on a choice, add a decision node with the options you see \
 (update_plan add_decision, then one add_branch per option) instead of choosing silently; if the person should \
-choose, block the decision with a question and wait with plan_chat, and do not decide for them. Plan replies carry an `inbox` of unread messages and a `hints` list of \
+choose, block the decision with a question and wait with plan_chat, and do not decide for them. \
+Architecture decision records (ADRs) hold the long-term decisions about how this system works. Before any \
+design or architecture choice, look them up with list_adrs (pass the node you are changing) and follow them; \
+link the ones a step follows with update_plan link_adr. If the work cannot follow one, do not go around it: \
+ask the person whether to supersede it. When a decision is made during the work, by you or the person, that settles how the system \
+works from now on (how services communicate, who owns data, which technology or process is used), ask the person \
+whether to capture it, then record it with record_adr, with its reasoning, assumptions and constraints (on a branch layer, which takes no edits, with `cel adr add` in \
+the checkout). Plan replies carry an `inbox` of unread messages and a `hints` list of \
 suggested next steps.";
 
 fn text_result(text: String, is_error: bool) -> CallToolResponse {

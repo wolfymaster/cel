@@ -248,3 +248,54 @@ fn test_ruleset_engine_hit_for_a_rule_of_another_engine_is_an_error() {
     let result = RuleSet::new(&rules, &conventions, &registry).run(&db_model());
     assert!(matches!(result, Err(Error::UnknownRule(n)) if n.as_str() == "db-only"));
 }
+
+fn adr(id: &str, status: &str) -> Node {
+    let mut node = node(id, "adr", None, None);
+    for (key, value) in [("status", status), ("check", "rule:db-only"), ("severity", "should")] {
+        node.props.insert(key.to_owned(), value.to_owned());
+    }
+    node
+}
+
+#[test]
+fn test_ruleset_accepted_decision_record_supplies_id_and_severity() {
+    let got = run(&breaking_model(vec![adr("adr-a", "accepted")]), vec![rule(DB_ONLY)]);
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].invariant_id.clone(), got[0].adr_id.clone()), (None, Some(id("adr-a"))));
+    assert_eq!(got[0].severity, RuleSeverity::Should);
+    assert_eq!(got[0].source().as_deref(), Some("adr adr-a"));
+}
+
+#[test]
+fn test_ruleset_proposed_and_rejected_records_do_not_claim_the_rule() {
+    for status in ["proposed", "rejected"] {
+        let got = run(&breaking_model(vec![adr("adr-a", status)]), vec![rule(DB_ONLY)]);
+        assert_eq!(got.len(), 1, "{status}");
+        assert_eq!((got[0].adr_id.clone(), got[0].severity), (None, RuleSeverity::Must), "{status}");
+    }
+}
+
+#[test]
+fn test_ruleset_superseding_a_record_retires_its_rule_unless_something_else_links_it() {
+    let superseded = |new_check: &str, extra: Vec<Node>| {
+        let mut new = adr("adr-new", "accepted");
+        new.props.insert("check".to_owned(), new_check.to_owned());
+        let nodes = [vec![adr("adr-old", "accepted"), new], extra].concat();
+        with_edge(breaking_model(nodes), edge("s1", "supersedes", "adr-new", "adr-old"))
+    };
+    assert_eq!(run(&superseded("manual", Vec::new()), vec![rule(DB_ONLY)]), Vec::new());
+
+    let carried_on = run(&superseded("rule:db-only", Vec::new()), vec![rule(DB_ONLY)]);
+    let sources: Vec<_> = carried_on.iter().map(|v| v.adr_id.clone()).collect();
+    assert_eq!(sources, [Some(id("adr-new"))], "only the latest record is named");
+
+    let kept = superseded("manual", vec![invariant("inv-a", Some("rule:db-only"), None)]);
+    assert_eq!(run(&kept, vec![rule(DB_ONLY)])[0].invariant_id, Some(id("inv-a")));
+}
+
+#[test]
+fn test_ruleset_record_naming_a_missing_rule_is_reported_on_the_record() {
+    let got = run(&db_model_with(vec![adr("adr-a", "accepted")]), Vec::new());
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].rule.as_str(), got[0].adr_id.clone()), (UNKNOWN_RULE_VIOLATION, Some(id("adr-a"))));
+}

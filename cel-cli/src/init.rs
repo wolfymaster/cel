@@ -40,6 +40,14 @@ How nodes are named, and what their ids look like.
 
 Rules the code must keep, and where each one is written down.
 
+## Decisions
+
+Which decisions deserve a record. Architecture decision records say how the system works and why:
+how services communicate, what owns which data, which process a change follows. Before designing,
+look up the records that apply (list_adrs, or `cel adr list`) and follow them. Record a decision
+when it is made (record_adr, or `cel adr add`) with its reasoning, assumptions and constraints. To
+change one, record a new decision that supersedes it; never edit or delete the old one.
+
 ## Working with an agent
 
 For non-trivial work, an agent starts a release for the feature, creates its plans, then a

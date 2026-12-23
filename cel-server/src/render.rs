@@ -368,16 +368,17 @@ fn violation_class<'a>(marks: impl IntoIterator<Item = &'a RuleMark>) -> Option<
     )
 }
 
-/// One tooltip line per mark, naming the severity, the message and the invariant it comes from,
+/// One tooltip line per mark, naming the severity, the message and the invariant or decision it comes from,
 /// each starting with `prefix`.
 fn violation_lines(marks: &[RuleMark], prefix: &str) -> String {
     marks
         .iter()
-        .map(|m| match &m.invariant_id {
-            Some(invariant) => {
+        .map(|m| match (&m.invariant_id, &m.adr_id) {
+            (Some(invariant), _) => {
                 format!("\n{prefix}[{}] {} ({}, invariant {invariant})", m.severity, m.message, m.rule)
             }
-            None => format!("\n{prefix}[{}] {} ({})", m.severity, m.message, m.rule),
+            (None, Some(adr)) => format!("\n{prefix}[{}] {} ({}, decision {adr})", m.severity, m.message, m.rule),
+            (None, None) => format!("\n{prefix}[{}] {} ({})", m.severity, m.message, m.rule),
         })
         .collect()
 }
@@ -420,6 +421,9 @@ fn node_fragment(
         format!("node {} {} kind-{}", role_class(member.role), status_class(status.status), area_slug(kind));
     if let Some(area) = &member.area {
         class.push_str(&format!(" area-{}", area_slug(area)));
+    }
+    if member.retired {
+        class.push_str(" retired");
     }
     if status.conflicted {
         class.push_str(" conflict");

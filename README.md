@@ -45,7 +45,9 @@ optional architecture rules (`rules/<name>.json`). Ids are path-safe slugs. Node
 `parent_id`, which makes the drill-down hierarchy; each node has a contract and `code_refs`
 (`{path, symbol}`) that `cel check` resolves against `HEAD`. A node of kind `invariant` records a
 rule the code must keep, with `constrains` edges to what it governs and an optional link to a rule
-file that a program checks. Files are canonical JSON, so diffs and merges stay small. The full
+file that a program checks. A node of kind `adr` is an architecture decision record: a long-term
+decision with its date, reasoning, assumptions and constraints. It can link to a rule file too, and
+a newer record can supersede it while it stays as history. Files are canonical JSON, so diffs and merges stay small. The full
 format is in [docs/cel-format.md](docs/cel-format.md).
 
 **Layers.** A layer is the structural diff between a branch's model and the default branch's:
@@ -304,6 +306,9 @@ that layer's lifecycle state, and the server sends `tools/list_changed` when it 
 | `search` | `query`, `layers?` | `{hits}` |
 | `diff` | `layer?` | `{layer, changes, new_violations}` |
 | `check_rules` | `layers?`, `rules?` | `{violations, new_violations?}` |
+| `list_adrs` | `node?`, `include_retired?`, `layers?` | `{adrs}`: the decision records to follow |
+| `get_adr` | `id`, `layers?` | `{adr, current, history}` |
+| `record_adr` | `title`, `decision`, `reasoning`, ... | the new decision record, on the active layer |
 | `new_id` | | `{id}` |
 | `apply_ops` | `ops` | `{layer, touched}`; refused when the layer is not editable |
 | `generate_spec` | | Markdown spec of the active layer |
@@ -339,7 +344,10 @@ reports 0 errors, and commit `.cel/`.
 2. Change the model with the code, one step at a time: `cel sync --apply` when code moved,
    `cel curate <unit> --update` when structure changed, or a hand edit of the element's file.
 3. Run `cel check --ci --rules` before every commit and fix what it reports.
-4. Narrate the layer: `set_layer_description` with what the branch is doing (update it when that
+4. Look up the decision records before a design choice (`list_adrs` or `cel adr list`) and follow
+   them. When a new long-term decision is made, offer to record it (`record_adr` or `cel adr add`);
+   to change one, supersede it.
+5. Narrate the layer: `set_layer_description` with what the branch is doing (update it when that
    changes), `annotate` for gaps, risks, open questions and decisions, `resolve_annotation` when
    one is dealt with.
 
@@ -360,6 +368,10 @@ a layer of that model. While you work on a task:
 - Work in a branch (a worktree is best). Keep `.cel/` in step with the code as you go:
   `cel sync --apply` after moving code, `cel curate <unit> --update` after changing structure.
 - Run `cel check --ci --rules` before committing; it must report 0 errors and 0 rule violations.
+- Before a design or architecture choice, look up the decision records that apply
+  (`cel adr list --node <id>`, or `list_adrs` over MCP) and follow them. When a decision is made that
+  settles how the system works from now on, offer to record it (`cel adr add`, or `record_adr`). To
+  change a decision, record one that supersedes it; never edit or delete the old one.
 - If a cel server is running, connect to its MCP endpoint (`http://127.0.0.1:7878/mcp` unless told
   otherwise). Describe your layer with `set_layer_description` and record gaps, risks, questions
   and decisions with `annotate`.

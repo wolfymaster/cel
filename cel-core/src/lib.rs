@@ -5,6 +5,7 @@
 //! element values. Which elements conflict does not depend on that order; what the merged model
 //! holds does. The caller owns the order.
 
+mod adr;
 mod check;
 mod diff_ops;
 mod error;
@@ -22,6 +23,10 @@ mod schemas;
 mod serialize;
 mod statechart;
 
+pub use adr::{
+    ADR_KIND, Adr, AdrStatus, NewAdr, PROP_DECIDED, PROP_STATUS, RELATES_EDGE, RecordedStatus, SUPERSEDES_EDGE,
+    adr_history, adrs, current_adrs,
+};
 pub use check::{
     CONSTRAINS_EDGE, Finding, INVARIANT_KIND, PROP_CHECK, PROP_SEVERITY, PROP_SOURCE, Rule, SEVERITY_MUST,
     SEVERITY_SHOULD, Severity, check,
