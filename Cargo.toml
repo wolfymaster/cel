@@ -4,3 +4,4 @@ members = ["cel-*"]
 
 [workspace.package]
 version = "0.17.0"
+license = "MIT"

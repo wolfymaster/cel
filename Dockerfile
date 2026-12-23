@@ -11,6 +11,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home cel
 COPY --from=build /src/target/release/cel-server /usr/local/bin/cel-server
+COPY LICENSE cel-server/assets/datastar.LICENSE /usr/share/doc/cel/
 
 # An empty registry is a valid start: the server comes up with no projects. The directory exists in
 # the image so a fresh named volume mounted here inherits its ownership.
