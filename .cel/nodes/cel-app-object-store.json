@@ -25,9 +25,9 @@
   "id": "cel-app-object-store",
   "kind": "store",
   "name": "Object store",
-  "parent_id": "cel-app-application",
+  "parent_id": "cel-app-model-stores",
   "tags": [
     "area:app",
-    "level:2"
+    "level:3"
   ]
 }

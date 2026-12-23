@@ -1,0 +1,7 @@
+{
+  "from": "cel-server-plan-and-release-pages",
+  "id": "cel-server-plan-pages-depends-page-and-sidebar",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-server-page-and-sidebar"
+}
