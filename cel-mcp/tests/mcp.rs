@@ -1033,6 +1033,39 @@ async fn test_a_blocked_node_waits_for_the_person_and_plan_chat_carries_their_an
 }
 
 #[tokio::test]
+async fn test_a_reply_survives_an_abandoned_wait_and_repeats_until_confirmed() {
+    let app = new_app(Arc::new(NeverMerged));
+    let s = connect(&app).await;
+    s.ok("create_plan", json!({"name": "p", "title": "P"})).await;
+    s.ok("update_plan", json!({"name": "p", "ops": add_task("a", "start", "complete")})).await;
+    s.ok("update_plan", json!({"name": "p", "ops": [{"op": "block", "id": "a", "question": "which database?"}]})).await;
+    let abandoned =
+        tokio::time::timeout(Duration::from_millis(100), s.call("plan_chat", json!({"name": "p", "wait_seconds": 1})));
+    assert!(abandoned.await.is_err(), "the client gave up while the server waits");
+    app.post_plan_message("p", cel_core::Author::User, None, "postgres").expect("reply");
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    let heard = json_of(&s.ok("plan_chat", json!({})).await);
+    let line = &heard["messages"][0];
+    assert_eq!((&line["plan"], &line["node"], &line["text"]), (&json!("p"), &json!("a"), &json!("postgres")));
+    assert_eq!(line["question"], "which database?");
+    assert_eq!(heard["confirm"], json!({"p": 1}));
+    assert_eq!(json_of(&s.ok("plan_chat", json!({"name": "p"})).await), heard, "unconfirmed, so sent again");
+    let after = json_of(&s.ok("plan_chat", json!({"name": "p", "confirm": heard["confirm"]})).await);
+    assert_eq!(after, json!({"messages": [], "confirm": {}, "complete": false}));
+    s.ok("plan_start", json!({"name": "p", "node": "a"})).await;
+
+    assert!(
+        s.client
+            .call_tool(CallToolRequestParams::new("plan_chat").with_arguments(object(json!({"say": "hi"}))))
+            .await
+            .is_err()
+    );
+    assert_eq!(s.error_code("plan_chat", json!({"release": "ghost"})).await, "unknown_release");
+    s.finish().await;
+}
+
+#[tokio::test]
 async fn test_release_flow_groups_plans_orders_them_and_waits_for_the_person_to_ship() {
     let s = session().await;
     let created = json_of(&s.ok("create_release", json!({"name": "r", "title": "Launch", "description": "d"})).await);

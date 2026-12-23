@@ -27,8 +27,8 @@ use tokio::task::JoinHandle;
 
 pub use tools::{
     DEFAULT_AUTHOR, TOOL_ANNOTATE, TOOL_APPLY_OPS, TOOL_CREATE_LAYER, TOOL_DESCRIBE_CODE_CHANGE, TOOL_DIAGRAM,
-    TOOL_DIFF, TOOL_GENERATE_SPEC, TOOL_LIST_ANNOTATIONS, TOOL_LIST_LAYERS, TOOL_NEW_ID, TOOL_RESOLVE_ANNOTATION,
-    TOOL_SEARCH, TOOL_SELECT_LAYER, TOOL_SET_LAYER_DESCRIPTION,
+    TOOL_DIFF, TOOL_GENERATE_SPEC, TOOL_LIST_ANNOTATIONS, TOOL_LIST_LAYERS, TOOL_NEW_ID, TOOL_PLAN_CHAT,
+    TOOL_RESOLVE_ANNOTATION, TOOL_SEARCH, TOOL_SELECT_LAYER, TOOL_SET_LAYER_DESCRIPTION,
 };
 
 pub use wire::{
@@ -113,7 +113,7 @@ where
     E: Entropy + Send + 'static,
 {
     fn ctx(&self) -> Ctx<'_, C, E> {
-        Ctx { app: &self.app, repo: self.repo.as_ref(), active: &self.active, client_name: None }
+        Ctx { app: &self.app, repo: self.repo.as_ref(), active: &self.active, client_name: None, cancelled: &|| false }
     }
 
     /// Recomputes the offered tools and reports whether they differ from what the client last
@@ -134,8 +134,14 @@ where
         }
     }
 
-    fn run(&self, name: &str, args: JsonObject, client_name: Option<&str>) -> (Result<Reply, Failure>, bool) {
-        let ctx = Ctx { client_name, ..self.ctx() };
+    fn run(
+        &self,
+        name: &str,
+        args: JsonObject,
+        client_name: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> (Result<Reply, Failure>, bool) {
+        let ctx = Ctx { client_name, cancelled, ..self.ctx() };
         let outcome = self.toolbox.dispatch(&ctx, name, args);
         (outcome, self.refresh_offered())
     }
@@ -204,13 +210,17 @@ current, and run check_rules before you finish. When a task has several steps, c
 for them with create_plan parent=... and work that plan; the task is done once its child plan is. \
 The person watches the plan in a browser and cannot reach your terminal. When you need a decision or \
 information from them, do not guess and do not stop: put the question on the node with the update_plan \
-op block (node and question), then call plan_chat with wait_seconds in a loop until they answer, and \
-carry on from the answer with set_status proposed and plan_start. Whenever you ask the person a question, in plan_chat or in a block, \
+op block (node and question), then call plan_chat with wait_seconds in a loop until they answer, passing \
+back the `confirm` of the previous call each time. Their answer moves the node back to proposed: plan_start \
+it and carry on. Whenever you ask the person a question, in plan_chat or in a block, \
 you are waiting for an answer: keep calling plan_chat with wait_seconds until one arrives, say you got it with \
-plan_chat say, and carry on without being told to. Never end your turn on an unanswered question. Use plan_chat to read and answer \
+plan_chat say, and carry on without being told to. The one other way to wait, when you can run shell commands in the \
+background and are woken when they exit, is `cel plans wait <plan>` in the repository (with --server and the URL of this \
+MCP endpoint when the server runs on another machine). Never end your turn on an unanswered question without one of the two. Use plan_chat to read and answer \
 their messages at any time. When the work forks on a choice, add a decision node with the options you see \
 (update_plan add_decision, then one add_branch per option) instead of choosing silently; if the person should \
-choose, block the decision with a question and wait with plan_chat, and do not decide for them. \
+choose, block the decision with a question and wait with plan_chat, and do not decide for them; if they answer in words \
+that name an option, take that option with the decide op. \
 Architecture decision records (ADRs) hold the long-term decisions about how this system works. Before any \
 design or architecture choice, look them up with list_adrs (pass the node you are changing) and follow them; \
 link the ones a step follows with update_plan link_adr. If the work cannot follow one, do not go around it: \
@@ -275,14 +285,17 @@ where
         self.inner.ensure_watcher(&context.peer);
         let inner = Arc::clone(&self.inner);
         let peer = context.peer.clone();
+        let cancel = context.ct.clone();
         let name = request.name.into_owned();
         let args = request.arguments.unwrap_or_default();
         let client_name = context.peer.peer_info().map(|info| info.client_info.name.clone());
         // The mutation and its notification run in a detached task: if the client abandons the
         // request and this future is dropped, the change still commits and the peer is still told.
         let call = tokio::spawn(async move {
-            let (outcome, changed) =
-                tokio::task::spawn_blocking(move || inner.run(&name, args, client_name.as_deref())).await?;
+            let (outcome, changed) = tokio::task::spawn_blocking(move || {
+                inner.run(&name, args, client_name.as_deref(), &|| cancel.is_cancelled())
+            })
+            .await?;
             if changed {
                 notify(&peer).await;
             }

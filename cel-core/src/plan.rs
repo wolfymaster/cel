@@ -224,6 +224,10 @@ pub struct PlanMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<PlanNodeId>,
     pub text: String,
+    /// The question that was open on `node` when the person replied. Answering clears it from the
+    /// node, so the reply keeps it for an agent that reads the answer later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
     /// Unix milliseconds, taken from the app's clock when the message was posted.
     pub at: u64,
 }
@@ -331,8 +335,8 @@ pub enum PlanOp {
         to: PlanNodeId,
     },
     /// Blocks a `proposed` or `in_progress` node on something only the person can supply. The
-    /// question is shown at the top of the plans page; the node is unblocked by moving it on with
-    /// `set_status` once the person has answered.
+    /// question is shown at the top of the plans page; the person's reply in the chat moves the node
+    /// back to `proposed`.
     Block {
         id: PlanNodeId,
         question: String,
@@ -819,7 +823,30 @@ impl Plan {
         }
         let id = self.messages.last().map_or(1, |last| last.id + 1);
         let mut next = self.clone();
-        next.messages.push(PlanMessage { id, author, node, text: text.to_owned(), at });
+        next.messages.push(PlanMessage { id, author, node, text: text.to_owned(), question: None, at });
+        Ok(next)
+    }
+
+    /// The plan with a chat line from the person. A line about a blocked node answers its
+    /// question: the node goes back to `proposed`. A blocked decision stays blocked, because only
+    /// an option takes it. A line that names no node is about the one blocked node when there is
+    /// exactly one. Fails like `post`.
+    pub fn reply(&self, node: Option<PlanNodeId>, text: &str, at: u64) -> Result<Plan, PlanError> {
+        let blocked = self.blocked();
+        let node = node.or_else(|| match blocked.as_slice() {
+            [only] => Some(only.id.clone()),
+            _ => None,
+        });
+        let asked = blocked.into_iter().find(|open| Some(&open.id) == node.as_ref());
+        let mut next = self.post(Author::User, node.clone(), text, at)?;
+        if let Some(asked) = asked {
+            if let Some(line) = next.messages.last_mut() {
+                line.question = asked.blocker.clone();
+            }
+            if asked.kind != PlanNodeKind::Decision {
+                next.set_status(&asked.id, PlanStatus::Proposed)?;
+            }
+        }
         Ok(next)
     }
 
@@ -828,10 +855,12 @@ impl Plan {
         self.messages.iter().filter(|m| m.author == Author::User && m.id > self.agent_read).collect()
     }
 
-    /// The plan with every message up to the newest counted as read by the agent.
-    pub fn read_by_agent(&self) -> Plan {
+    /// The plan with every message up to id `up_to` counted as read by the agent. The mark never
+    /// moves back, nor past the newest message, so a message still to come cannot be marked.
+    pub fn read_by_agent(&self, up_to: u64) -> Plan {
+        let newest = self.messages.last().map_or(0, |last| last.id);
         let mut next = self.clone();
-        next.agent_read = self.messages.last().map_or(0, |last| last.id);
+        next.agent_read = self.agent_read.max(up_to.min(newest));
         next
     }
 
@@ -1254,6 +1283,27 @@ mod tests {
     }
 
     #[test]
+    fn test_a_reply_answers_the_open_question_it_is_about() {
+        let block = |id: &str| PlanOp::Block { id: nid(id), question: format!("{id}?") };
+        let one = step(&chain(), &[block("a")]);
+        for node in [Some(nid("a")), None] {
+            let answered = one.reply(node, "postgres", 1).expect("reply");
+            assert_eq!(status_of(&answered, "a"), PlanStatus::Proposed);
+            let line = &answered.messages[0];
+            assert_eq!((line.node.clone(), line.question.as_deref()), (Some(nid("a")), Some("a?")));
+            answered.validate().expect("valid");
+        }
+
+        let two = step(&chain(), &[block("a"), block("b")]);
+        let vague = two.reply(None, "yes", 1).expect("reply");
+        assert_eq!((vague.blocked().len(), vague.messages[0].node.clone()), (2, None), "which one is not guessed");
+
+        let decision = step(&forked(), &[block("d")]).reply(None, "the first, I think", 1).expect("reply");
+        assert_eq!(status_of(&decision, "d"), PlanStatus::Blocked, "only an option takes a decision");
+        assert_eq!(decision.messages[0].question.as_deref(), Some("d?"));
+    }
+
+    #[test]
     fn test_chat_posts_number_up_and_the_agent_reads_only_the_users_unread() {
         let plan = chain();
         let said = plan.post(Author::User, Some(nid("a")), "use postgres", 10).expect("post");
@@ -1261,7 +1311,10 @@ mod tests {
         let said = said.post(Author::User, None, "and add an index", 12).expect("post");
         assert_eq!(said.messages.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 2, 3]);
         assert_eq!(said.unread_for_agent().iter().map(|m| m.id).collect::<Vec<_>>(), [1, 3]);
-        let read = said.read_by_agent();
+        assert_eq!(said.read_by_agent(1).unread_for_agent().len(), 1, "only what the agent names is read");
+        assert_eq!(said.read_by_agent(99).agent_read, 3, "a message still to come stays unread");
+        let read = said.read_by_agent(3);
+        assert_eq!(read.read_by_agent(1).agent_read, 3, "the mark never moves back");
         assert!(read.unread_for_agent().is_empty());
         let more = read.post(Author::User, None, "one more", 13).expect("post");
         assert_eq!(more.unread_for_agent().len(), 1);

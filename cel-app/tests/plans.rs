@@ -6,8 +6,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use cel_app::{
-    App, AppChange, AppConfig, BlockedNode, Error, InMemoryLayerStore, MAX_PLAN_TREE_DEPTH, NeverMerged, PlanParent,
-    PlanStore, PlanSummary, RepoConfig,
+    App, AppChange, AppConfig, BlockedNode, ChatScope, Error, InMemoryLayerStore, MAX_PLAN_TREE_DEPTH, NeverMerged,
+    PlanParent, PlanStore, PlanSummary, RepoConfig,
 };
 use cel_core::{Author, Id, LayerLink, PlanNodeId, PlanOp, PlanStatus};
 use common::*;
@@ -320,29 +320,59 @@ fn test_create_child_plan_is_all_or_nothing() {
 }
 
 #[test]
-fn test_a_blocked_node_and_unread_chat_show_in_the_summary_until_answered() {
+fn test_a_reply_answers_the_blocked_node_and_stays_unread_until_confirmed() {
     let h = harness();
     h.app.create_plan("p", "P", "").expect("create");
     h.app.apply_plan_ops("p", &task("a")).expect("add");
     h.app.apply_plan_ops("p", &[PlanOp::Block { id: nid("a"), question: "which database?".into() }]).expect("block");
-    h.app.post_plan_message("p", Author::User, Some(nid("a")), "postgres").expect("post");
     let summary = h.app.list_plans().expect("list").remove(0);
     assert_eq!(
         summary.blocked,
         [BlockedNode { node: nid("a"), title: "a".into(), question: "which database?".into() }]
     );
-    assert_eq!(summary.unread, 1);
-
-    let (plan, unread) = h.app.take_plan_messages("p").expect("take");
-    assert_eq!(unread.len(), 1);
-    assert_eq!(unread[0].text, "postgres");
-    assert_eq!(unread[0].at, h.app.get_plan("p").expect("get").messages[0].at);
-    assert!(plan.unread_for_agent().is_empty());
-    assert!(h.app.take_plan_messages("p").expect("again").1.is_empty(), "a message is handed over once");
-
-    h.app.apply_plan_ops("p", &[PlanOp::SetStatus { id: nid("a"), status: PlanStatus::Proposed }]).expect("answered");
+    h.app.post_plan_message("p", Author::User, Some(nid("a")), "postgres").expect("post");
     let summary = h.app.list_plans().expect("list").remove(0);
-    assert!(summary.blocked.is_empty() && summary.unread == 0);
+    assert!(summary.blocked.is_empty() && summary.unread == 1);
+
+    let scope = ChatScope::Plan("p".into());
+    let inbox = h.app.plan_inbox(&scope).expect("inbox");
+    assert_eq!(inbox.messages[0].message.text, "postgres");
+    assert_eq!(inbox.messages[0].message.question.as_deref(), Some("which database?"));
+    assert_eq!(h.app.plan_inbox(&scope).expect("again"), inbox, "reading alone loses nothing");
+
+    let mut events = h.app.subscribe();
+    h.app.confirm_plan_messages(&inbox.confirmation()).expect("confirm");
+    assert!(events.try_recv().is_ok(), "the page learns it was read");
+    h.app.confirm_plan_messages(&inbox.confirmation()).expect("again");
+    assert!(events.try_recv().is_err(), "a repeat changes nothing");
+    assert!(h.app.plan_inbox(&scope).expect("inbox").messages.is_empty());
+    assert_eq!(h.app.list_plans().expect("list").remove(0).unread, 0);
+}
+
+#[test]
+fn test_an_inbox_covers_nested_plans_a_release_or_everything() {
+    let h = harness();
+    h.app.create_release("r", "R", "").expect("release");
+    h.app.create_plan("root", "Root", "").expect("create");
+    h.app.apply_plan_ops("root", &task("a")).expect("add");
+    h.app.apply_plan_ops("root", &[PlanOp::SetRelease { release: Some("r".into()) }]).expect("join");
+    h.app.create_child_plan(&PlanParent { plan: "root".into(), node: nid("a") }, "kid", "Kid", "").expect("kid");
+    h.app.create_plan("other", "Other", "").expect("create");
+    for name in ["kid", "other"] {
+        h.app.post_plan_message(name, Author::User, None, "hi").expect("post");
+    }
+    let cases = [
+        (ChatScope::Plan("root".into()), vec!["kid"]),
+        (ChatScope::Release("r".into()), vec!["kid"]),
+        (ChatScope::All, vec!["kid", "other"]),
+    ];
+    for (scope, want) in cases {
+        let inbox = h.app.plan_inbox(&scope).expect("inbox");
+        assert_eq!(inbox.messages.iter().map(|m| m.plan.as_str()).collect::<Vec<_>>(), want, "{scope:?}");
+        assert!(!inbox.complete);
+    }
+    assert!(matches!(h.app.plan_inbox(&ChatScope::Plan("nope".into())), Err(Error::UnknownPlan(_))));
+    assert!(matches!(h.app.plan_inbox(&ChatScope::Release("nope".into())), Err(Error::UnknownRelease(_))));
 }
 
 #[test]
