@@ -160,7 +160,7 @@ until one of the two is renamed.
   It needs a server over a git repository (`--repo` or `--project`); without one, the tab says so.
 - **Rule marks.** When the base has rules, a magenta ring marks what a `must` rule flags, a dashed
   amber ring a `should` rule, and a glow a box with a flagged element inside. Hover to read the
-  rule and its invariant. **Rules** turns the marks on and off. Marks follow the toggled layers, so
+  rule and the invariant or decision it comes from. **Rules** turns the marks on and off. Marks follow the toggled layers, so
   a breakage that only appears when two layers combine is visible. Rules always come from the base.
 - **Description banner.** A toggled layer's description and open layer-level annotations show in a
   banner above the drawing, with a marker when the description is stale. The toggle hides it.
@@ -174,6 +174,17 @@ until one of the two is renamed.
   finger to pan, pinch to zoom, and use the **+**, **−** and fit buttons in the corner; tap a box
   to open it. The sidebar floats over the drawing and starts folded; it folds away again when you
   tap the drawing or a row that takes you to an element. A drag may start on a box at any width.
+
+## Decisions
+
+The header's **Decisions** link opens `/adrs`: every architecture decision record, with what was
+decided, why, when, and what it governs. Those to follow come first; superseded and rejected ones
+are kept under **History**, linked to what replaced them. A record that only exists on a layer so
+far is marked with the layer. Reload the page to see new records.
+
+On the diagram a decision is a box with a dotted outline, joined by lines to what it governs. Click
+it to read the record. Superseded and rejected decisions are drawn faded. A plan step that follows a
+decision links to it in its panel.
 
 ## Releases
 
