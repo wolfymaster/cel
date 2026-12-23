@@ -134,6 +134,7 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 | `no_default_branch` | `impact` was given no `base` and the repository has no default branch to use |
 | `no_repository` | `impact` or `describe_code_change` on a server that has no git repository |
 | `unknown_plan` | no plan has that name |
+| `unknown_reference` | a link in chat text or a block question, such as `[[step:build]]`, leads nowhere |
 | `plan_exists` | `create_plan` with a name already in use |
 | `plan_cycle` | a plan link would make a plan its own descendant |
 | `plan_has_parent` | a plan link names a plan that is already the child of another node |
@@ -306,7 +307,7 @@ now allowed.
 | `update_plan` | `name`, `ops` | the updated plan; the batch is atomic, all ops apply or none |
 | `plan_start` | `name`, `node` | the plan after setting the node `in_progress` |
 | `plan_done` | `name`, `node` | the plan after setting the node `done` |
-| `plan_chat` | `name?` or `release?` (default: every plan), `confirm?`, `say?`, `node?`, `wait_seconds?` | `{messages, confirm, complete, hint?}`: what the person wrote that you have not confirmed reading (`{plan, id, node, text, question, at}`; `question` is the one it answers). `name` covers the plans nested under it too. Pass `confirm` back on the next call to mark those messages read; until then they are sent again. `say` first posts your own message in `name`; `wait_seconds` (at most 55) waits for the person when nothing is unread. `complete` says every plan it covers is complete |
+| `plan_chat` | `name?` or `release?` (default: every plan), `confirm?`, `say?`, `reply_to?`, `node?`, `wait_seconds?` | `{messages, confirm, complete, said?, hint?}`: what the person wrote that you have not confirmed reading (`{plan, id, node, reply_to, text, question, picked, at, context}`; `question` is the one it answers, `picked` the option chosen on a decision, `context` what it is about, see below). `name` covers the plans nested under it too. Pass `confirm` back on the next call to mark those messages read; until then they are sent again. `say` first posts your own message in `name`, as an answer to the message `reply_to` or about `node`, and returns its id as `said`; `wait_seconds` (at most 55) waits for the person when nothing is unread. `complete` says every plan it covers is complete |
 | `delete_plan` | `name` | `{deleted: name}` |
 
 - `update_plan` ops are `add_node` (`id`, `title`, `notes?`; a `task`, `proposed`), `update_node`
@@ -325,6 +326,19 @@ now allowed.
   option. An agent that can run commands in the background can run `cel plans wait` instead of
   looping, and is told when it exits. Every plan reply carries `inbox`, the unread messages, and the plan inside it leaves
   the chat out.
+- Several conversations can run in one chat. Each message from the person carries a `context`:
+  `plan_title`, `release`, `step` (the plan node it is about, whole), `thread` (the conversation it
+  continues, oldest first), or `recent` when it starts a new one (the three lines before it, which
+  may be about other things), and `references` (what the links in them lead to). Answer each message
+  with its own `say` and `reply_to`. A `block` question is a chat message too, so the answer to it
+  replies to that message, and a late answer to an older question does not answer a newer one.
+- The read mark is one per plan: two agents working on the same plan share it. Give each its own
+  plan, and pass `name` or `release` so that an agent reads and confirms only its own messages.
+- `say` and `block` questions may link to things, which the person can click: `[[step:build]]`,
+  `[[step:other-plan/build]]`, `[[plan:name]]`, `[[release:name]]` and `[[node:svc-api]]` (a diagram
+  element or decision record). A link that leads nowhere is refused with `unknown_reference`. Text
+  between backticks is left as it is, but becomes a link when it is exactly the id of a step of the
+  plan or of a diagram element.
 - A decision is a node of kind `decision` that holds a question (its title) and two to eight
   `options` (`{id, label, description?}`). `add_decision` (`id`, `question`, `notes?`, `options`)
   adds it as `proposed`; `add_edge` connects what comes before it, and `add_branch` (`decision`,

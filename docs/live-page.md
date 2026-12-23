@@ -273,22 +273,37 @@ diagrams. The header of the diagram page has a **Plans** link, and the plan page
   There are no scrollbars.
 - A step with a child plan shows `↳ done/total` on the canvas, and its panel links to the child
   plan with its progress. A child plan's page opens with a "Part of" link back to the parent.
-- A blocked step shows its question in a banner above the plan. Under the flow is the plan's chat:
-  write to the agent there. When one step is waiting, your message answers it and the step can go on;
-  when several are, the **Answer** button says which one you mean. A decision still needs you to
-  pick an option. The agent reads the chat with `plan_chat`, so you can steer it without access to
-  its terminal. A message of yours says "sent, not read by the agent yet" until the agent confirms
-  it has read it, then "read by the agent". Anyone who can open the page can write
-  to the agent, so keep the server off untrusted networks.
+- The plan's chat is the column on the right; **Hide chat** makes room for the plan. On a phone the
+  plan and the chat are two tabs. Your messages are on the right, the agent's on the left, and the
+  line under the title says whether the agent is listening, working or away. A message of yours
+  says "sent, not read yet" until the agent confirms it has read it, then "seen".
+- A question from the agent is a highlighted card in the chat, naming the step it holds up. When it
+  is the only one open, the box is already aimed at it ("Replying to: ..."); the × beside that lets
+  you write about something else. With several open, a line at the top counts them, and **Reply** on
+  a card says which one you mean. Answering a question lets its step go on. A question that is
+  settled says how: the option you chose, or a link to your answer.
+- **Reply** works on every message, so several conversations can run at once: the agent gets your
+  reply together with the conversation it belongs to, the step it is about and what it links to.
+  **Write about this step**, in a step's panel, starts a conversation about that step.
+- Names in the agent's messages are links: a step opens in the plan, another plan or a release opens
+  its page, and a box opens the diagram with the box picked out. You can write links too:
+  `[[step:build]]`, `[[step:other-plan/build]]`, `[[plan:name]]`, `[[release:name]]` and
+  `[[node:api]]`. A link to something that was removed is shown struck through.
+- The chat keeps the newest 200 messages. Anyone who can open the page can write to the agent, so
+  keep the server off untrusted networks.
 - A decision is a diamond holding the question, with one labelled arrow per option leading to the
   steps of that option. While it is open its panel lists the options (with what each says and how
-  many steps follow it) as buttons, and a blocked decision shows the same buttons in the banner
-  above the plan. Picking one takes the decision at once and leaves a line in the plan's chat for
+  many steps follow it) as buttons, and a blocked decision shows the same buttons in its
+  card in the chat. Picking one takes the decision at once and leaves a line in the plan's chat for
   the agent; picking again is refused. Once it is taken the diamond names the option, the arrows
   of the option taken are emphasised, the others dashed and dim, and the steps only the other
   options led to are shown dimmed as skipped (skipped steps do not count in the progress bar).
   The choice is picked up by `POST /plans/<name>/nodes/<node>/decide/<option>`; a decision that is
   already taken answers 409 `decision_taken` and an unknown node or option 400 `invalid_decision`.
+- `/plans/<name>?step=<id>` opens a plan on a step, and `/plans/<name>#m-<number>` on a message of
+  its chat. `/open/<id>` (optionally with `?layer=<layer>`) leads to an element of the diagram
+  wherever it is now: its box, with the layer that has it turned on, or its entry under Decisions.
+  Such a link keeps working after the layer is merged.
 - The page stays live: when an agent edits the plan, the open page redraws, keeping the step you
   picked and the place and zoom you had. A plan that is deleted while open says so. Plans themselves are not part of the model
   and are never saved with it.

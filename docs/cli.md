@@ -269,7 +269,8 @@ git repository, with or without a model.
   out of progress). `plans show` lists a decision's options with the one taken marked, and names
   the option each edge leaving a decision belongs to. Agents add decisions through MCP.
 - `plans wait [NAME] [--release RELEASE] [--server URL] [--format text|json]` waits until you write to the agent in a
-  plan's chat, then prints your message and exits. An agent runs it in the background so that your
+  plan's chat, then prints your message, with the question it answers and
+  the conversation before it, and exits. An agent runs it in the background so that your
   reply reaches it even when it has stopped to wait. It also exits when every plan it watches is
   complete. Add `--server` with the project's MCP address when the plans are kept by a cel server on
   another machine.
