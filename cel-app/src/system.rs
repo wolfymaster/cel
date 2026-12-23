@@ -74,7 +74,7 @@ pub fn live_repo_app(
     repo_config: RepoConfig,
     config: AppConfig,
 ) -> Result<(LiveApp, RepoWatcher<SystemClock>), Error> {
-    let plans = PlanStore::in_git_dir(&project.git_dir()?);
+    let plans = PlanStore::in_git_dir(&project.common_git_dir()?);
     let StoreWiring { resolved, env, config: store_config, services, branch } = wiring;
     let models = StoreRegistry::builtin().open(
         &resolved.spec,
