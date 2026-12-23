@@ -121,6 +121,10 @@
       {
         "depth": 2,
         "name": "module"
+      },
+      {
+        "depth": 3,
+        "name": "part"
       }
     ],
     "node_kinds": [

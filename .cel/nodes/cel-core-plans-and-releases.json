@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-core/src/plan.rs",
+      "symbol": "Plan"
+    },
+    {
+      "path": "cel-core/src/release.rs",
+      "symbol": "Release"
+    }
+  ],
+  "contract": "Plans as workflow graphs of tasks and decisions with their chat, the releases that group them, and the ops and status guards that change them.",
+  "id": "cel-core-plans-and-releases",
+  "kind": "module",
+  "name": "Plans and releases",
+  "parent_id": "cel-core-core-model",
+  "tags": [
+    "area:core",
+    "level:2"
+  ]
+}

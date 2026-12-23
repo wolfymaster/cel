@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-cli/src/plans.rs",
+      "symbol": "run"
+    },
+    {
+      "path": "cel-cli/src/releases.rs",
+      "symbol": "run"
+    },
+    {
+      "path": "cel-cli/src/layer.rs",
+      "symbol": "promote"
+    }
+  ],
+  "contract": "plans, releases and layer: the same edits the server offers, made straight in the stores with no server running. layer promote is the only way to fold a drafted layer into the model.",
+  "id": "cel-cli-plan-release-and-layer-commands",
+  "kind": "module",
+  "name": "Plan, release and layer commands",
+  "parent_id": "cel-cli-cli",
+  "tags": [
+    "area:cli",
+    "level:2"
+  ]
+}

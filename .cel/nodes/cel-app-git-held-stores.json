@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/store/git_models.rs",
+      "symbol": "GitModelStore"
+    },
+    {
+      "path": "cel-app/src/store/hidden_refs.rs",
+      "symbol": ""
+    },
+    {
+      "path": "cel-app/src/store/sidecar.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Models kept as commits: on hidden refs of the project's repository, or in a separate sidecar repository.",
+  "id": "cel-app-git-held-stores",
+  "kind": "store",
+  "name": "Git-held stores",
+  "parent_id": "cel-app-model-stores",
+  "tags": [
+    "area:app",
+    "level:3"
+  ]
+}

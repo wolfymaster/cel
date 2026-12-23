@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-server/src/plan_page.rs",
+      "symbol": ""
+    },
+    {
+      "path": "cel-server/src/plan_layout.rs",
+      "symbol": ""
+    },
+    {
+      "path": "cel-server/src/release_page.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "The pages of plans and releases: lists, the canvas of one plan with its decisions and chat, and the release board.",
+  "id": "cel-server-plan-and-release-pages",
+  "kind": "module",
+  "name": "Plan and release pages",
+  "parent_id": "cel-server-server-and-page",
+  "tags": [
+    "area:server",
+    "level:2"
+  ]
+}

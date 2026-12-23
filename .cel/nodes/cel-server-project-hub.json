@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-server/src/hub.rs",
+      "symbol": ""
+    },
+    {
+      "path": "cel-server/src/hub_mcp.rs",
+      "symbol": ""
+    },
+    {
+      "path": "cel-server/src/register.rs",
+      "symbol": ""
+    },
+    {
+      "path": "cel-server/src/projects_page.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Hosts every registered project behind one address: starts and stops them as the registry changes, lists them on the Projects page, and registers or removes them over the server's own MCP endpoint.",
+  "id": "cel-server-project-hub",
+  "kind": "module",
+  "name": "Project hub",
+  "parent_id": "cel-server-server-and-page",
+  "tags": [
+    "area:server",
+    "level:2"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "from": "cel-app-repository-watcher",
+  "id": "cel-app-repository-watcher-calls-cel-app-pull-and-push",
+  "kind": "calls",
+  "label": "fast-forward on fetch",
+  "to": "cel-app-pull-and-push"
+}

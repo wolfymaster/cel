@@ -1,0 +1,7 @@
+{
+  "from": "cel-app-pull-and-push",
+  "id": "cel-app-pull-and-push-calls-cel-app-object-store",
+  "kind": "calls",
+  "label": "",
+  "to": "cel-app-object-store"
+}

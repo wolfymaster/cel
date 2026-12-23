@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-cli/src/projects.rs",
+      "symbol": "register"
+    }
+  ],
+  "contract": "projects, and the registration init does, so one server can host the project.",
+  "id": "cel-cli-project-commands",
+  "kind": "module",
+  "name": "Project commands",
+  "parent_id": "cel-cli-cli",
+  "tags": [
+    "area:cli",
+    "level:2"
+  ]
+}
