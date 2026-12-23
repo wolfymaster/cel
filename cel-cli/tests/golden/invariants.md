@@ -35,7 +35,15 @@ character of your reply is `[` and the last is `]`. Every element is an `add_nod
       "additionalProperties": false,
       "description": "An anchor from a node into the codebase.",
       "properties": {
+        "codebase": {
+          "description": "Which of the manifest's codebases the path is in. Needed once there are several.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "path": {
+          "description": "Relative to the codebase's folder, or to the repository when it has none.",
           "type": "string"
         },
         "symbol": {
