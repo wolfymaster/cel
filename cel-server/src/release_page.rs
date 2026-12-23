@@ -698,11 +698,17 @@ mod tests {
         let nesting = Nesting::of("p", all.to_vec());
         let mut released = view(ReleaseStatus::Ready, all.to_vec(), &[]);
         released.release.layer = Some("feat".into());
+        let shown = crate::plan_page::PlanView {
+            plan: plan_value.clone(),
+            nesting: Nesting::of("p", all.to_vec()),
+            chat: crate::chat_panel::ChatView::default(),
+        };
         let started = BTreeSet::new();
         let diagram = crate::page::page(&base, &[], &BTreeMap::new(), None, &crate::page::Initial::default());
         let pages = [
             diagram.clone(),
-            crate::plan_page::plan_page(&base, &plan_value, &nesting),
+            crate::plan_page::plan_page(&base, &shown, None),
+            crate::plan_page::plan_live(&base, &shown),
             crate::plan_page::plan_fragment(&base, &plan_value, &nesting),
             crate::plan_page::deleted_fragment(&base),
             deleted_fragment(&base),
@@ -715,7 +721,7 @@ mod tests {
             assert_urls_carry_base(html, &base);
         }
         assert!(pages[1].contains("@get(&#39;/p/api/plans/p/stream&#39;"), "{}", pages[1]);
-        assert!(pages[7].contains("@post(&#39;/p/api/releases/r/ship&#39;"), "{}", pages[7]);
+        assert!(pages[8].contains("@post(&#39;/p/api/releases/r/ship&#39;"), "{}", pages[8]);
         assert!(pages[1].contains("@post(&#39;/p/api/plans/p/nodes/d/decide/o1&#39;"), "{}", pages[1]);
         assert!(diagram.contains("&#39;/p/api/node/&#39;") || diagram.contains("'/p/api/node/'"));
         let root = Base::root();

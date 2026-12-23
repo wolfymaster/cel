@@ -93,8 +93,8 @@ pub fn patches(prev: &Fragments, next: &Fragments) -> Vec<PatchElements> {
     out
 }
 
-/// Follows the plan `name`: sends its canvas, then the canvas again whenever the plan changes.
-/// The page morphs `#plan-root` by id, so a repeat is harmless and a lagged receiver just resends.
+/// Follows the plan `name`: sends its canvas and chat, then both again whenever the plan changes.
+/// The page morphs each part by id, so a repeat is harmless and a lagged receiver just resends.
 /// Ends when the client leaves, the server shuts down, or the plan is deleted (after saying so).
 pub(crate) async fn run_plan(
     state: ServerState,
@@ -123,13 +123,17 @@ pub(crate) async fn run_plan(
             }
         }
         html = match state.plan_view(name.clone()).await {
-            Ok((plan, nesting)) => plan_page::plan_fragment(state.base(), &plan, &nesting),
+            Ok(view) => plan_page::plan_live(state.base(), &view),
             Err(Error::App(AppError::UnknownPlan(_))) => {
                 // The stream ends either way, so a client that left needs no further handling.
                 let _ = send_all(
                     &state,
                     &tx,
-                    to_events(vec![PatchElements::new(plan_page::deleted_fragment(state.base()))]),
+                    to_events(vec![
+                        PatchElements::new(plan_page::deleted_fragment(state.base())),
+                        PatchElements::new_remove("#plan-tabs"),
+                        PatchElements::new_remove("#plan-chat"),
+                    ]),
                 )
                 .await;
                 return;

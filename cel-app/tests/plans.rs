@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use cel_app::{
     App, AppChange, AppConfig, BlockedNode, ChatScope, Error, InMemoryLayerStore, MAX_PLAN_TREE_DEPTH, NeverMerged,
-    PlanParent, PlanStore, PlanSummary, RepoConfig,
+    PlanParent, PlanStore, PlanSummary, RepoConfig, Target,
 };
-use cel_core::{Author, Id, LayerLink, PlanNodeId, PlanOp, PlanStatus};
+use cel_core::{Author, Id, LayerLink, NewMessage, PlanNodeId, PlanOp, PlanStatus, Topic};
 use common::*;
 
 fn nid(raw: &str) -> PlanNodeId {
@@ -330,7 +330,7 @@ fn test_a_reply_answers_the_blocked_node_and_stays_unread_until_confirmed() {
         summary.blocked,
         [BlockedNode { node: nid("a"), title: "a".into(), question: "which database?".into() }]
     );
-    h.app.post_plan_message("p", Author::User, Some(nid("a")), "postgres").expect("post");
+    h.app.post_plan_message("p", &NewMessage::new(Author::User, Topic::Step(nid("a")), "postgres")).expect("post");
     let summary = h.app.list_plans().expect("list").remove(0);
     assert!(summary.blocked.is_empty() && summary.unread == 1);
 
@@ -359,7 +359,7 @@ fn test_an_inbox_covers_nested_plans_a_release_or_everything() {
     h.app.create_child_plan(&PlanParent { plan: "root".into(), node: nid("a") }, "kid", "Kid", "").expect("kid");
     h.app.create_plan("other", "Other", "").expect("create");
     for name in ["kid", "other"] {
-        h.app.post_plan_message(name, Author::User, None, "hi").expect("post");
+        h.app.post_plan_message(name, &NewMessage::new(Author::User, Topic::Unstated, "hi")).expect("post");
     }
     let cases = [
         (ChatScope::Plan("root".into()), vec!["kid"]),
@@ -380,8 +380,14 @@ fn test_chat_refusals_change_nothing_and_publish_nothing() {
     let h = harness();
     h.app.create_plan("p", "P", "").expect("create");
     let mut events = h.app.subscribe();
-    assert!(matches!(h.app.post_plan_message("p", Author::User, None, " "), Err(Error::InvalidPlan(_))));
-    assert!(matches!(h.app.post_plan_message("nope", Author::User, None, "hi"), Err(Error::UnknownPlan(_))));
+    assert!(matches!(
+        h.app.post_plan_message("p", &NewMessage::new(Author::User, Topic::Unstated, " ")),
+        Err(Error::InvalidPlan(_))
+    ));
+    assert!(matches!(
+        h.app.post_plan_message("nope", &NewMessage::new(Author::User, Topic::Unstated, "hi")),
+        Err(Error::UnknownPlan(_))
+    ));
     assert!(h.app.get_plan("p").expect("get").messages.is_empty());
     assert!(events.try_recv().is_err());
 }
@@ -424,4 +430,71 @@ fn test_the_persons_pick_takes_the_decision_and_tells_the_agent() {
     assert_eq!(plan.messages[0].text, "I chose \"SQLITE\" for: Which store?");
     assert_eq!(events.try_recv().expect("event").change, AppChange::PlanChanged { name: "p".into() });
     assert!(matches!(h.app.decide_plan("p", &nid("d"), &nid("pg")), Err(Error::InvalidPlan(_))), "taken once");
+}
+
+fn say(h: &Harness, plan: &str, author: Author, topic: Topic, text: &str) -> u64 {
+    let plan = h.app.post_plan_message(plan, &NewMessage::new(author, topic, text)).expect("post");
+    plan.messages.last().expect("the message").id
+}
+
+#[test]
+fn test_each_message_reaches_the_agent_with_the_conversation_it_belongs_to() {
+    let h = harness();
+    h.app.create_release("r", "R", "").expect("release");
+    h.app.create_plan("p", "Payments", "").expect("create");
+    h.app.apply_plan_ops("p", &task("a")).expect("a");
+    let beside: Vec<PlanOp> = task("b").into_iter().filter(|op| !matches!(op, PlanOp::RemoveEdge { .. })).collect();
+    h.app.apply_plan_ops("p", &beside).expect("b");
+    h.app.apply_plan_ops("p", &[PlanOp::SetRelease { release: Some("r".into()) }]).expect("join");
+    h.app.apply_plan_ops("p", &[PlanOp::Block { id: nid("a"), question: "which database?".into() }]).expect("ask");
+    let other = say(&h, "p", Author::Agent, Topic::Step(nid("b")), "should [[step:b]] retry?");
+    let answer = say(&h, "p", Author::User, Topic::Message(1), "postgres");
+    let retry = say(&h, "p", Author::User, Topic::Message(other), "twice");
+    let new = say(&h, "p", Author::User, Topic::General, "how far are you with `a`?");
+
+    let inbox = h.app.unread_plan_messages("p").expect("inbox");
+    assert_eq!(inbox.iter().map(|m| m.message.id).collect::<Vec<_>>(), [answer, retry, new]);
+    let ids = |lines: &[cel_core::PlanMessage]| lines.iter().map(|m| m.id).collect::<Vec<_>>();
+    let step = |at: usize| inbox[at].context.step.as_ref().map(|node| node.id.as_str().to_owned());
+    assert_eq!((ids(&inbox[0].context.thread), step(0)), (vec![1], Some("a".into())));
+    assert_eq!((ids(&inbox[1].context.thread), step(1)), (vec![other], Some("b".into())));
+    assert!(matches!(&inbox[1].context.references[..], [Target::Step { step, .. }] if step == &nid("b")));
+    assert_eq!((ids(&inbox[2].context.recent), step(2)), (vec![other, answer, retry], None), "a new conversation");
+    assert!(matches!(&inbox[2].context.references[..], [Target::Step { step, .. }] if step == &nid("a")));
+    assert!(inbox.iter().all(|m| m.context.plan_title == "Payments" && m.context.release.as_deref() == Some("r")));
+}
+
+#[test]
+fn test_an_agent_cannot_refer_to_what_is_not_there() {
+    let h = harness();
+    h.app.create_plan("p", "P", "").expect("create");
+    h.app.apply_plan_ops("p", &task("a")).expect("add");
+    let post =
+        |author: Author, text: &str| h.app.post_plan_message("p", &NewMessage::new(author, Topic::General, text));
+    for text in ["[[step:ghost]]", "[[step:ghost/a]]", "[[plan:ghost]]", "[[release:ghost]]", "[[node:ghost]]"] {
+        assert!(matches!(post(Author::Agent, text), Err(Error::UnknownReference(_))), "{text}");
+        assert!(post(Author::User, text).is_ok(), "a person's text is never refused: {text}");
+    }
+    let block = |question: &str| PlanOp::Block { id: nid("a"), question: question.into() };
+    assert!(matches!(h.app.apply_plan_ops("p", &[block("see [[plan:ghost]]")]), Err(Error::UnknownReference(_))));
+    assert!(h.app.get_plan("p").expect("plan").blocked().is_empty(), "refused as a whole");
+    h.app.apply_plan_ops("p", &[block("see [[plan:p]] and [[step:p/a]]")]).expect("ask");
+    let line = h.app.get_plan("p").expect("plan").messages.last().expect("line").clone();
+    assert!(line.asks && line.node == Some(nid("a")), "the question is part of the chat");
+}
+
+#[test]
+fn test_the_page_learns_when_an_agent_starts_and_stops_listening() {
+    let h = harness();
+    h.app.create_plan("p", "P", "").expect("create");
+    assert_eq!(h.app.agent_presence("p"), None);
+    let mut events = h.app.subscribe();
+    let scope = ChatScope::Plan("p".into());
+    for waiting in [true, false] {
+        h.app.agent_looked(&scope, waiting).expect("look");
+        assert_eq!(h.app.agent_presence("p").map(|p| p.waiting), Some(waiting));
+        assert!(events.try_recv().is_ok());
+    }
+    h.app.agent_looked(&scope, false).expect("look");
+    assert!(events.try_recv().is_err(), "looking again at once is no news");
 }

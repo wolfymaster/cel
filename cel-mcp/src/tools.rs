@@ -11,7 +11,8 @@ use cel_app::{
     ReleaseView, impact,
 };
 use cel_core::{
-    Author, Clock, Entropy, Id, LifecycleEvent, NewAdr, Plan, PlanNodeId, PlanOp, PlanStatus, ReleaseOp, RuleName,
+    Author, Clock, Entropy, Id, LifecycleEvent, NewAdr, NewMessage, Plan, PlanNodeId, PlanOp, PlanStatus, ReleaseOp,
+    RuleName, Topic,
 };
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
@@ -273,7 +274,10 @@ struct PlanChatArgs {
     /// A message to the person watching the plan: an answer, a question or a status note. Needs
     /// `name`. Omit to only read.
     say: Option<String>,
-    /// The plan node `say` is about.
+    /// The id of the message `say` answers. Always give it when you answer one: it keeps the
+    /// conversations in this chat apart.
+    reply_to: Option<u64>,
+    /// The plan node `say` is about, when it answers no message.
     node: Option<PlanNodeId>,
     /// When there is nothing unread, wait up to this many seconds (at most 55) for the person to
     /// write. Use it while a node is blocked on a question.
@@ -362,7 +366,9 @@ impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
         let parent = self.app.plan_parent(&plan.name)?;
         let adrs = self.app.adrs(&[], None)?;
         let hints = plan_hints(plan, self.active_name().as_deref(), &tree.children, parent.is_none(), &adrs);
-        Ok(plan_view_json(plan, &tree.children, parent.as_ref(), &hints))
+        self.app.agent_looked(&ChatScope::Plan(plan.name.clone()), false)?;
+        let inbox = self.app.unread_plan_messages(&plan.name)?;
+        Ok(plan_view_json(plan, &inbox, &tree.children, parent.as_ref(), &hints))
     }
 
     fn set_active(&self, name: &str) {
@@ -579,7 +585,7 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
         },
         ToolSpec {
             name: TOOL_PLAN_CHAT,
-            description: "The chat between you and the person watching your plans in the browser, who cannot reach your terminal. Returns `{messages, confirm, complete, hint?}`: what they wrote that you have not confirmed (`{plan, id, node, text, question, at}`, `question` being the one it answers). Pass `confirm` back on your next call to mark those read; until then they are sent again, so none is lost. Pass `say` to write to them first and `node` to tie it to a plan node. When a node is blocked on a question (op `block` in update_plan), call this with `wait_seconds` (at most 55) in a loop until the person answers. Their answer moves the node back to `proposed`, ready for plan_start; if it is not an answer, reply with `say` and block the node again. A decision needs an option: when their text names one, take it with the decide op. If you ask them anything with `say`, call it again with `wait_seconds` until they reply, then acknowledge and continue.",
+            description: "The chat between you and the person watching your plans in the browser, who cannot reach your terminal. Returns `{messages, confirm, complete, hint?}`: what they wrote that you have not confirmed (`{plan, id, node, reply_to, text, question, picked, at, context}`, `question` being the one it answers and `picked` the option chosen on a decision). Several conversations can run in one chat, so read each message with its `context`: `plan_title` and `release`, `step` (the plan node it is about, with its notes, files and layer), `thread` (the conversation it continues, oldest first) or `recent` (when it starts a new one: the lines just before it, perhaps about other things), and `references` (what it links to). Handle only messages of plans you are working on, and confirm only those. Pass `confirm` back on your next call to mark those read; until then they are sent again, so none is lost. Pass `say` to write to them first: with `reply_to`, the id of the message you answer (one call per message when you answer several), or `node` to start on a plan node. In `say` and in block questions, refer to things with links, which the person can click: `[[step:build]]` (a node of this plan), `[[step:other-plan/build]]`, `[[plan:name]]`, `[[release:name]]` and `[[node:svc-api]]` (a diagram element or decision record). One that leads nowhere is refused with `unknown_reference`. When a node is blocked on a question (op `block` in update_plan), call this with `wait_seconds` (at most 55) in a loop until the person answers. Their answer moves the node back to `proposed`, ready for plan_start; if it is not an answer, reply with `say` and block the node again. A decision needs an option: when their text names one, take it with the decide op. If you ask them anything with `say`, call it again with `wait_seconds` until they reply, then acknowledge and continue.",
             schema: schema::<PlanChatArgs>,
             handler: plan_chat,
             shows: Shows::Always,
@@ -962,7 +968,7 @@ fn plan_done<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject
 }
 
 fn plan_chat<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
-    let PlanChatArgs { name, release, confirm, say, node, wait_seconds } = parse_args(args)?;
+    let PlanChatArgs { name, release, confirm, say, reply_to, node, wait_seconds } = parse_args(args)?;
     let scope = match (&name, release) {
         (Some(_), Some(_)) => return Err(Failure::BadArgs("give name or release, not both".to_owned())),
         (Some(name), None) => ChatScope::Plan(name.clone()),
@@ -970,25 +976,40 @@ fn plan_chat<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject
         (None, None) => ChatScope::All,
     };
     ctx.app.confirm_plan_messages(&confirm)?;
+    let mut said = None;
     if let Some(text) = say {
         let name = name.ok_or_else(|| Failure::BadArgs("say needs the name of the plan to write in".to_owned()))?;
-        ctx.app.post_plan_message(&name, Author::Agent, node, &text)?;
+        let topic = match (reply_to, node) {
+            (Some(id), _) => Topic::Message(id),
+            (None, Some(node)) => Topic::Step(node),
+            (None, None) => Topic::General,
+        };
+        let plan = ctx.app.post_plan_message(&name, &NewMessage::new(Author::Agent, topic, text))?;
+        said = plan.messages.last().map(|message| message.id);
     }
     let polls = wait_seconds.unwrap_or(0).min(MAX_CHAT_WAIT_SECONDS) * 2;
+    ctx.app.agent_looked(&scope, polls > 0)?;
     let (mut inbox, mut waited) = (ctx.app.plan_inbox(&scope)?, 0);
     while inbox.messages.is_empty() && waited < polls && !(ctx.cancelled)() {
         std::thread::sleep(CHAT_POLL);
         waited += 1;
         inbox = ctx.app.plan_inbox(&scope)?;
     }
+    if polls > 0 {
+        ctx.app.agent_looked(&scope, false)?;
+    }
     let mut reply = json!({
         "messages": inbox.messages,
         "confirm": inbox.confirmation(),
         "complete": inbox.complete,
     });
+    if let Some(id) = said {
+        reply["said"] = json!(id);
+    }
     if !inbox.messages.is_empty() {
-        reply["hint"] =
-            json!("acknowledge with plan_chat say, passing confirm back, then carry on from what they wrote");
+        reply["hint"] = json!(
+            "read each message with its context: context.step is what it is about and context.thread the conversation it continues. Answer each one separately with plan_chat say and reply_to its id, passing confirm back, then carry on from what they wrote"
+        );
     } else if polls > 0 && !inbox.complete {
         reply["hint"] = json!("no answer yet: call plan_chat again with wait_seconds until the person replies");
     }

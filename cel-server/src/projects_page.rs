@@ -10,6 +10,7 @@ use cel_app::{AppChange, PlanSummary, ReleaseView};
 use cel_core::ReleaseStatus;
 
 use crate::base::Base;
+use crate::chat_panel::plain;
 use crate::plan_page::{
     NOTIFY_SCRIPT, PLANS_ROUTE, PROJECTS_ROUTE, RELEASES_ROUTE, STREAM_RETRY_MAX_COUNT, Section, plan_href,
     progress_bar, shell,
@@ -73,7 +74,7 @@ impl ProjectCard {
                     plan_name: plan.name.clone(),
                     plan_title: plan.title.clone(),
                     node_title: blocked.title.clone(),
-                    question: blocked.question.clone(),
+                    question: plain(&blocked.question),
                 })
             })
             .collect();

@@ -11,7 +11,7 @@ use cel_app::{
     App, AppConfig, ChatInbox, ChatScope, InMemoryLayerStore, NeverMerged, OsEntropy, PlanParent, PlanStore, PlanTree,
     SystemClock,
 };
-use cel_core::{Plan, PlanNode, PlanNodeId, PlanNodeKind, PlanOp};
+use cel_core::{Author, Plan, PlanNode, PlanNodeId, PlanNodeKind, PlanOp};
 use serde_json::{Value, json};
 
 use crate::cli::{
@@ -301,12 +301,26 @@ fn render_inbox(inbox: &ChatInbox) -> String {
     }
     let mut text = String::new();
     for line in &inbox.messages {
-        let node = line.message.node.as_ref().map(|node| format!(" {node}")).unwrap_or_default();
-        let question = line.message.question.as_ref().map(|asked| format!(" (asked: {asked})")).unwrap_or_default();
+        let (message, context) = (&line.message, &line.context);
+        let node = message.node.as_ref().map(|node| format!(" {node}")).unwrap_or_default();
         // Writing to a String cannot fail.
-        let _ = writeln!(text, "{}{node}{question}: {}", line.plan, line.message.text);
+        let _ = writeln!(text, "{}{node} #{}: {}", line.plan, message.id, message.text);
+        if let Some(asked) = &message.question {
+            let _ = writeln!(text, "  answers: {asked}");
+        }
+        for earlier in context.thread.iter().filter(|earlier| Some(&earlier.text) != message.question.as_ref()) {
+            let who = match earlier.author {
+                Author::User => "person",
+                Author::Agent => "agent",
+            };
+            let _ = writeln!(text, "  earlier, {who} #{}: {}", earlier.id, earlier.text);
+        }
     }
-    let _ = writeln!(text, "mark as read: plan_chat with confirm {}", json!(inbox.confirmation()));
+    let _ = writeln!(
+        text,
+        "answer each with plan_chat say and reply_to its number; mark as read with confirm {}",
+        json!(inbox.confirmation())
+    );
     text
 }
 

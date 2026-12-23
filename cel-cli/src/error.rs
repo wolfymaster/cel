@@ -109,6 +109,7 @@ impl Error {
             Error::AlreadyExists(_) | Error::Refused(_) | Error::ServerRefused { .. } => EXIT_FINDINGS,
             Error::App(
                 App::UnknownPlan(_)
+                | App::UnknownReference(_)
                 | App::PlanExists(_)
                 | App::InvalidPlan(_)
                 | App::PlanCycle { .. }

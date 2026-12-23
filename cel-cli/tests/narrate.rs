@@ -236,7 +236,7 @@ fn test_plans_wait_hears_a_reply_from_a_server() {
         assert!(runtime.block_on(post.send()).expect("post").status().is_success());
         let run = waiting.join().expect("wait");
         assert_eq!(run.code, 0, "{}", run.stderr);
-        assert!(run.stdout.starts_with("p: postgres\n"), "{}", run.stdout);
+        assert!(run.stdout.starts_with("p #1: postgres\n"), "{}", run.stdout);
     });
     let unknown = cel(&["plans", "wait", "nope", "--server", &url], None);
     assert_ne!(unknown.code, 0);

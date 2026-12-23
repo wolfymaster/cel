@@ -124,7 +124,7 @@ async fn test_posting_a_message_stores_it_and_tells_the_page_to_empty_the_chat_b
     assert_eq!(response.status(), 200);
     let body = response.text().await.expect("body");
     assert!(body.contains("datastar-patch-signals"), "{body}");
-    assert!(body.contains(r#""chatText":"""#) && body.contains(r#""chatNode":"""#), "{body}");
+    assert!(body.contains(r#""chatText":"""#) && body.contains(r#""chatReply":0"#), "{body}");
     let messages = app.get_plan("ship").expect("plan").messages;
     assert_eq!((messages.len(), messages[0].text.as_str()), (1, "use postgres"));
     assert_eq!(messages[0].node.as_ref().map(PlanNodeId::as_str), Some("build"));
@@ -237,4 +237,57 @@ async fn test_plan_stream_redraws_when_a_decision_is_taken() {
     assert_eq!(decide(&served, "/plans/fork/nodes/d/decide/pg").await.status(), 200);
     let patched = sse.until("pn task skipped").await;
     assert!(patched.contains("event: datastar-patch-elements") && patched.contains("Decided"), "{patched}");
+}
+
+#[tokio::test]
+async fn test_a_reply_goes_to_its_own_conversation_and_aims_the_box_at_the_question_left() {
+    let app = app_with_plan();
+    let served = serve(app.clone()).await;
+    let ask = |node: &str| PlanOp::Block { id: pid(node), question: format!("what about {node}?") };
+    app.apply_plan_ops("ship", &[ask("build"), ask("complete")]).expect("ask");
+    let send = |reply: u64| {
+        reqwest::Client::new()
+            .post(served.url("/plans/ship/messages"))
+            .json(&serde_json::json!({"chatText": "yes", "chatNode": "", "chatReply": reply}))
+            .send()
+    };
+    let general = send(0).await.expect("post").text().await.expect("body");
+    assert!(general.contains(r#""chatReply":0"#), "two questions are open, so neither is assumed: {general}");
+    assert_eq!(app.get_plan("ship").expect("plan").blocked().len(), 2, "said to nobody in particular");
+
+    let body = send(1).await.expect("post").text().await.expect("body");
+    assert!(body.contains(r#""chatReply":2"#) && body.contains("what about complete?"), "{body}");
+    let plan = app.get_plan("ship").expect("plan");
+    assert_eq!(plan.messages.last().and_then(|m| m.reply_to), Some(1));
+    assert_eq!(plan.blocked().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["complete"]);
+    assert_eq!(send(99).await.expect("post").status(), 404, "a message that is not there");
+}
+
+#[tokio::test]
+async fn test_a_diagram_link_finds_the_element_wherever_it_is_now() {
+    let app = app_with_base();
+    let served = serve(app.clone()).await;
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("client");
+    let goes_to = async |path: &str| {
+        let response = client.get(served.url(path)).send().await.expect("get");
+        assert!(response.status().is_redirection(), "{path}: {}", response.status());
+        response.headers()["location"].to_str().expect("text").to_owned()
+    };
+    let base = app.base();
+    let inner = base.nodes.values().find(|n| n.parent_id.is_some()).expect("a nested node");
+    let parent = inner.parent_id.as_ref().expect("parent");
+    let link = goes_to(&format!("/open/{}?layer=merged-long-ago", inner.id)).await;
+    assert_eq!(link, format!("/node/{parent}?select={}", inner.id));
+    let page = get(&served, &link).await.text().await.expect("page");
+    assert!(page.contains(&format!("&quot;selected&quot;:&quot;node:{}&quot;", inner.id)), "the box is picked out");
+    assert_eq!(goes_to("/open/ghost").await, "/");
+
+    app.create_layer("feat/new").expect("layer");
+    let mut added = inner.clone();
+    added.id = cel_core::Id::new("fresh").expect("id");
+    app.apply_ops("feat/new", &[cel_core::Op::AddNode { node: added }]).expect("add");
+    let on_layer = format!("/node/{parent}?layer=feat%2Fnew&select=fresh");
+    assert_eq!(goes_to("/open/fresh").await, on_layer, "found on the layer that adds it");
+    let page = get(&served, &on_layer).await.text().await.expect("page");
+    assert!(page.contains("&quot;layers&quot;:[&quot;feat/new&quot;]"), "with that layer on");
 }
