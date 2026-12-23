@@ -1,0 +1,7 @@
+{
+  "from": "cel-server-project-hub",
+  "id": "cel-server-project-hub-calls-cel-app-project-registry",
+  "kind": "calls",
+  "label": "",
+  "to": "cel-app-project-registry"
+}

@@ -6,23 +6,19 @@
 //! directory are derived from the validated name.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cel_app::{BackendId, ProjectEntry, ProjectRegistry, RegistryConflict, StoreSpec, validate_repo_url};
+use cel_app::{
+    BackendId, CancelFlag, ProjectEntry, ProjectRegistry, RegistryConflict, StoreSpec, clone_project, init_project,
+    validate_repo_url,
+};
 use cel_core::validate_plan_name;
 use serde::Deserialize;
-use tokio::process::Command;
 use tokio::sync::Mutex;
 
 const REPOS_DIR: &str = "repos";
 const MODELS_DIR: &str = "models";
-/// Protocols a clone may use. `file` and `ext` stay out so a registration cannot read the server's
-/// own filesystem or run a helper.
-const ALLOWED_GIT_PROTOCOLS: &str = "https:ssh:git";
-/// Author of the empty commit that gives a project without code a branch to hang its model on.
-const BOOTSTRAP_IDENTITY: [&str; 4] = ["-c", "user.name=cel", "-c", "user.email=cel@localhost"];
 
 /// A registration as the caller sends it.
 #[derive(Clone, Debug, Deserialize)]
@@ -185,47 +181,52 @@ impl Registrar {
         remove_dir_if_present(&partial).await?;
         match remote {
             Some(url) => {
-                self.git(parent, ["clone", "--quiet", "--", url, &partial.to_string_lossy()], Some(url)).await?;
+                let (parent, into, from) = (parent.to_path_buf(), partial.clone(), url.to_owned());
+                self.git(Some(url), move |timeout, cancel| {
+                    clone_project(&parent, &into.to_string_lossy(), &from, timeout, cancel)
+                })
+                .await?;
             }
             None => {
                 tokio::fs::create_dir_all(&partial)
                     .await
                     .map_err(|e| Refusal::new("data_dir_unwritable", e.to_string()))?;
-                self.git(&partial, ["init", "--quiet"], None).await?;
-                let commit =
-                    [BOOTSTRAP_IDENTITY.as_slice(), &["commit", "--quiet", "--allow-empty", "-m", "cel: new project"]]
-                        .concat();
-                self.git(&partial, commit, None).await?;
+                let dir = partial.clone();
+                self.git(None, move |timeout, cancel| init_project(&dir, timeout, cancel)).await?;
             }
         }
         tokio::fs::rename(&partial, path).await.map_err(|e| Refusal::new("data_dir_unwritable", e.to_string()))
     }
 
-    async fn git<I, S>(&self, dir: &Path, args: I, redact: Option<&str>) -> Result<(), Refusal>
+    /// Runs `work`, which runs git, off the async threads. Git is stopped when the caller goes away.
+    async fn git<F>(&self, url: Option<&str>, work: F) -> Result<(), Refusal>
     where
-        I: IntoIterator<Item = S>,
-        S: AsRef<std::ffi::OsStr>,
+        F: FnOnce(Duration, &CancelFlag) -> Result<(), cel_app::Error> + Send + 'static,
     {
-        let run = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_ALLOW_PROTOCOL", ALLOWED_GIT_PROTOCOLS)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output();
-        let output = tokio::time::timeout(self.git_timeout, run)
+        let timeout = self.git_timeout;
+        let stop = CancelOnDrop(CancelFlag::default());
+        let cancel = stop.0.clone();
+        let done = tokio::task::spawn_blocking(move || work(timeout, &cancel))
             .await
-            .map_err(|_| Refusal::new("git_timeout", format!("git took longer than {:?}", self.git_timeout)))?
-            .map_err(|e| Refusal::new("git_unavailable", format!("could not run git: {e}")))?;
-        if output.status.success() {
-            return Ok(());
-        }
-        let mut stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        if let Some(url) = redact {
-            stderr = stderr.replace(url, "<repo>");
-        }
-        Err(Refusal::new("git_failed", stderr))
+            .map_err(|e| Refusal::new("internal", format!("git task failed: {e}")))?;
+        done.map_err(|error| match error {
+            cel_app::Error::GitFailed { stderr, .. } => {
+                Refusal::new("git_failed", url.map_or_else(|| stderr.clone(), |url| stderr.replace(url, "<repo>")))
+            }
+            cel_app::Error::GitTimeout { .. } => {
+                Refusal::new("git_timeout", format!("git took longer than {timeout:?}"))
+            }
+            other => Refusal::new("git_unavailable", other.to_string()),
+        })
+    }
+}
+
+/// Stops the git run of a request that was dropped, which would otherwise go on until its deadline.
+struct CancelOnDrop(CancelFlag);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
     }
 }
 
