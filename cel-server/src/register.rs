@@ -38,6 +38,11 @@ pub(crate) struct RegisterRequest {
     pub store: Option<String>,
 }
 
+/// Where a server with `data_dir` keeps the clones it makes.
+pub(crate) fn clones_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(REPOS_DIR)
+}
+
 /// Why a registration or removal was refused. `code` is the stable word callers match on.
 #[derive(Debug)]
 pub(crate) struct Refusal {
@@ -93,7 +98,7 @@ fn plan(request: &RegisterRequest, data_dir: &Path) -> Result<Plan, Refusal> {
     } else {
         Some(spec.written())
     };
-    let path = data_dir.join(REPOS_DIR).join(&request.name);
+    let path = clones_dir(data_dir).join(&request.name);
     Ok(Plan {
         entry: ProjectEntry { name: request.name.clone(), path, repo: request.repo.clone(), store },
         clone_from: request.repo.clone(),

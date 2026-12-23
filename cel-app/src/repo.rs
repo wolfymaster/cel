@@ -569,6 +569,23 @@ impl GitRepo {
         Ok(())
     }
 
+    /// Moves the checked-out branch and its files forward to the copy of it fetched from `origin`.
+    /// Does nothing when `origin` has no such branch or nothing newer. Fails with `GitFailed`, and
+    /// changes nothing, when the branch has commits `origin` lacks and the other way round, or when
+    /// a file edited here is in the way. Not cancellable: a checkout killed halfway leaves git's
+    /// index lock behind, which would stop every later one.
+    pub(crate) fn fast_forward_to_origin(&self) -> Result<(), Error> {
+        let branch = self.current_branch()?;
+        let upstream = format!("{ORIGIN_BRANCH_PREFIX}{branch}");
+        if self.git_probe(&["rev-parse", "--verify", "--quiet", "--end-of-options", &upstream])?.is_none() {
+            return Ok(());
+        }
+        let config = GitConfig { timeout: self.inner.fetch_git.timeout, cancel: None, ..self.inner.git.clone() };
+        let args = ["-c", "advice.diverging=false", "merge", "--quiet", "--ff-only", "--no-autostash", &upstream];
+        run_git(&self.inner.toplevel, &args, &config).map_err(|e| git_error(&args, config.timeout, e))?;
+        Ok(())
+    }
+
     /// Fetches exactly `refspecs` (`+<src>:<dst>`) from the remote `remote`, pruning the
     /// destinations whose source vanished, without reading or changing the repository's own
     /// fetch configuration. Same deadline, credentials and errors as `fetch`.

@@ -124,7 +124,9 @@ deleted.
 - `--include-remote` adds remote-tracking branches (`origin/x`). A remote branch whose local branch
   has the same commit, or is ahead of it, is shown once, as the local one.
 - `--fetch-interval SECS` fetches `origin` that often (0 to 86400; 0, the default, never fetches).
-  A fetch only downloads. It uses your own git setup but can never prompt, so `origin` must work
+  A fetch only downloads: your own branches and files stay as they are. A repository the server
+  cloned itself (see [Registering projects over MCP](#registering-projects-over-mcp)) also moves
+  forward to what was fetched, so work merged upstream shows up. It uses your own git setup but can never prompt, so `origin` must work
   non-interactively. With a store that has a remote, each fetch also brings in teammates' models
   where you have no changes of your own, and the header shows how the model stands.
 - `--layer-store store` (`git` is an alias) keeps layer state (lifecycle, specs, narration, drafted

@@ -224,6 +224,8 @@ pub struct RepoWatcher<C: Clock> {
     diverged_warned: Vec<(String, DivergedReason)>,
     /// The message of the last fetch failure, so a repeating failure is reported once.
     fetch_failure: Option<String>,
+    /// Why the checkout could not follow `origin` last time, so it is warned about once.
+    follow_failure: Option<String>,
     /// Names of the persisted branch layer records (the working-tree layer's among them) found at
     /// the start of this refresh, so a layer left over from an earlier run can be dropped when its
     /// branch stops being a layer. Drafts are never in here. Names leave the set as they are
@@ -352,6 +354,7 @@ impl<C: Clock> RepoWatcher<C> {
             pull_warned: None,
             diverged_warned: Vec::new(),
             fetch_failure: None,
+            follow_failure: None,
             persisted: BTreeSet::new(),
             unreadable_seen: BTreeSet::new(),
             resurfaced_seen: BTreeSet::new(),
@@ -499,6 +502,8 @@ impl<C: Clock> RepoWatcher<C> {
     ///
     /// When `RepoConfig::fetch_interval` has passed, `origin` is fetched first (with `--prune`, so
     /// branches deleted upstream disappear). A failed fetch is a warning, never a failed refresh.
+    /// With `RepoConfig::follow_origin` the checkout is then fast-forwarded, so what was merged
+    /// upstream becomes the base.
     /// A remote-tracking branch `origin/x` is not a layer when local `x` holds the same commit or
     /// is ahead of it (the remote commit is an ancestor of the local one: it adds no work); when
     /// it holds commits local `x` lacks both are layers, and a local branch literally named
@@ -1250,6 +1255,7 @@ impl<C: Clock> RepoWatcher<C> {
             Some(Ok(())) => {
                 report.fetched = true;
                 self.fetch_failure = None;
+                self.follow_origin(report);
             }
             Some(Err(e)) => {
                 let reason = redact(&e.to_string());
@@ -1260,6 +1266,22 @@ impl<C: Clock> RepoWatcher<C> {
             }
         }
         self.fast_forward_store(report);
+    }
+
+    /// Fast-forwards the checkout to what was just fetched, when `RepoConfig::follow_origin` says so.
+    /// A checkout that cannot follow keeps its place and is a warning, repeated only when its
+    /// message changes.
+    fn follow_origin(&mut self, report: &mut RefreshReport) {
+        if !self.config.follow_origin {
+            return;
+        }
+        let problem = self.repo.fast_forward_to_origin().err().map(|e| redact(&e.to_string()));
+        if let Some(reason) = &problem
+            && self.follow_failure.as_ref() != Some(reason)
+        {
+            report.warnings.push(format!("cannot follow origin: {reason}"));
+        }
+        self.follow_failure = problem;
     }
 
     /// Brings in what the store's remote changed where that needs no model merge: never merges a
