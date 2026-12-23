@@ -23,7 +23,7 @@ use crate::hub::{Hub, ProjectBuild, RegistryWatch, hub_router};
 use crate::hub_mcp::hub_mcp_service;
 use crate::layout::LayoutConfig;
 use crate::refresh::{self, apply_manifest};
-use crate::register::Registrar;
+use crate::register::{Registrar, clones_dir};
 use crate::server::ServerState;
 
 pub const MCP_PATH: &str = "/mcp";
@@ -284,6 +284,7 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
                 layout: config.layout.clone(),
                 stream: config.stream.clone(),
                 mcp_hosts: hosts.clone(),
+                clones_dir: data_dir.as_deref().map(clones_dir),
             };
             let registrar = Registrar::new(file.clone(), data_dir.clone(), tunables.clone_timeout);
             let hub_mcp = hub_mcp_service(hub.clone(), registrar, hosts, &shutdown);

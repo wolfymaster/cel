@@ -18,7 +18,7 @@ use axum::http::{StatusCode, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
-use cel_app::{ProjectRegistry, RepoConfig, StoreEnv, StoreSpec};
+use cel_app::{ProjectEntry, ProjectRegistry, RepoConfig, StoreEnv, StoreSpec};
 use cel_mcp::LiveMcp;
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc};
@@ -89,6 +89,16 @@ pub(crate) struct ProjectBuild {
     pub stream: StreamConfig,
     /// Hosts the MCP endpoints answer to.
     pub mcp_hosts: Vec<String>,
+    /// Where the server keeps the clones it made; `None` when it makes none.
+    pub clones_dir: Option<PathBuf>,
+}
+
+impl ProjectBuild {
+    /// Whether the server cloned this project itself, so nobody works in the checkout. Both signs
+    /// must hold: a hand-written entry may name a `repo` for someone's own working copy.
+    fn made_the_clone(&self, entry: &ProjectEntry) -> bool {
+        entry.repo.is_some() && self.clones_dir.as_ref().is_some_and(|dir| entry.path.starts_with(dir))
+    }
 }
 
 pub(crate) struct Hub {
@@ -317,7 +327,7 @@ impl Hub {
                 continue;
             }
             changed = true;
-            match self.start(&entry.name, &entry.path, entry.store.as_deref(), build).await {
+            match self.start(entry, build).await {
                 Ok(()) => tracing::info!(project = %entry.name, path = %entry.path.display(), "project started"),
                 Err(error) => {
                     tracing::error!(project = %entry.name, %error, "project failed to start");
@@ -333,26 +343,26 @@ impl Hub {
         }
     }
 
-    /// Loads the project at `path` as `name` and adds it. Nothing is added when it fails.
-    async fn start(
-        self: &Arc<Self>,
-        name: &str,
-        path: &std::path::Path,
-        store: Option<&str>,
-        build: &ProjectBuild,
-    ) -> Result<(), Error> {
+    /// Loads the project of `entry` and adds it. Nothing is added when it fails.
+    async fn start(self: &Arc<Self>, entry: &ProjectEntry, build: &ProjectBuild) -> Result<(), Error> {
+        let path = &entry.path;
         // A registry that parsed has valid store specs; one that was edited since fails here, and the
         // project shows as failed with the reason.
-        let spec = store.map(str::parse::<StoreSpec>).transpose().map_err(|e| Error::StartApp(Box::new(e)))?;
+        let spec = entry
+            .store
+            .as_deref()
+            .map(str::parse::<StoreSpec>)
+            .transpose()
+            .map_err(|e| Error::StartApp(Box::new(e)))?;
         let source = ModelSource::Repo {
-            path: path.to_path_buf(),
-            config: build.config.clone(),
+            path: path.clone(),
+            config: RepoConfig { follow_origin: build.made_the_clone(entry), ..build.config.clone() },
             store: Box::new(StoreChoice { spec, in_repo: false, branch: None, env: build.env.clone() }),
         };
         let mut parts =
             load_project(source, &build.layout, &build.stream, &build.mcp_hosts, Some(&self.shutdown)).await?;
         let poller = parts.spawn_poller();
-        self.add(name, path.to_path_buf(), parts.state, &parts.mcp, parts.sessions, poller);
+        self.add(&entry.name, path.clone(), parts.state, &parts.mcp, parts.sessions, poller);
         Ok(())
     }
 }
@@ -536,5 +546,33 @@ async fn forward(router: Router, request: Request, path: &str) -> Response {
     match router.oneshot(Request::from_parts(parts, Body::new(body))).await {
         Ok(response) => response,
         Err(never) => match never {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_only_a_clone_the_server_made_follows_its_origin() {
+        let build = |clones_dir: Option<&str>| ProjectBuild {
+            config: RepoConfig::default(),
+            env: StoreEnv::default(),
+            layout: LayoutConfig::default(),
+            stream: StreamConfig::default(),
+            mcp_hosts: Vec::new(),
+            clones_dir: clones_dir.map(PathBuf::from),
+        };
+        let entry = |path: &str, repo: Option<&str>| ProjectEntry {
+            name: "api".to_owned(),
+            path: path.into(),
+            repo: repo.map(str::to_owned),
+            store: None,
+        };
+        let cloned = entry("/data/repos/api", Some("https://h/api"));
+        assert!(build(Some("/data/repos")).made_the_clone(&cloned));
+        assert!(!build(None).made_the_clone(&cloned));
+        assert!(!build(Some("/data/repos")).made_the_clone(&entry("/home/me/api", Some("https://h/api"))));
+        assert!(!build(Some("/data/repos")).made_the_clone(&entry("/data/repos/notes", None)));
     }
 }
