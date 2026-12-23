@@ -199,3 +199,49 @@ fn test_plans_decide_refusals_exit_one_and_change_nothing() {
     assert_eq!(repo.cel(&["plans", "decide", "p", "d", "b"]).code, 1, "a decision is taken once");
     assert!(repo.cel(&["plans", "show", "p"]).stdout.contains("option a: Way A  <- taken"));
 }
+
+/// Leaves a message from the person in the plan's chat, the way the page's server writes it.
+fn write_reply(repo: &Fixture, plan: &str, text: &str) {
+    let path = repo.path().join(format!(".git/cel/plans/{plan}.json"));
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    doc["messages"] = json!([{"id": 1, "author": "user", "text": text, "at": 1, "question": "which database?"}]);
+    std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+}
+
+#[test]
+fn test_plans_wait_ends_with_the_reply_and_leaves_it_unread() {
+    let repo = repo();
+    create(&repo, "p");
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| repo.cel(&["plans", "wait", "p"]));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!waiting.is_finished(), "nothing was written yet");
+        write_reply(&repo, "p", "postgres");
+        let run = waiting.join().expect("wait");
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stdout.contains("p (asked: which database?): postgres"), "{}", run.stdout);
+        assert!(run.stdout.contains(r#"confirm {"p":1}"#), "{}", run.stdout);
+    });
+    let again = repo.cel(&["plans", "wait", "--format", "json"]).json();
+    assert_eq!(again["messages"][0]["text"], "postgres", "still unread, so a second wait ends at once");
+}
+
+#[test]
+fn test_plans_are_the_same_from_every_worktree() {
+    let repo = repo();
+    repo.write("a.txt", "x");
+    repo.commit("code");
+    create(&repo, "p");
+    let elsewhere = tempfile::tempdir().expect("dir");
+    let linked = elsewhere.path().join("linked");
+    repo.git(&["worktree", "add", "-q", linked.to_str().expect("utf-8"), "-b", "feat"]);
+    assert_eq!(common::run_in(&linked, &["plans", "list"]).stdout, "p  0/0  Plan p\n");
+}
+
+#[test]
+fn test_plans_wait_ends_without_open_plans_and_refuses_an_unknown_one() {
+    let repo = repo();
+    let run = repo.cel(&["plans", "wait"]);
+    assert_eq!((run.code, run.stdout.as_str()), (0, "nothing to wait for: every plan is complete\n"));
+    assert_eq!(repo.cel(&["plans", "wait", "nope"]).code, 1);
+}

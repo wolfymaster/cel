@@ -290,6 +290,27 @@ pub enum PlansCommand {
     /// Take a decision: mark it done with the option chosen and skip the steps only the other
     /// options lead to.
     Decide(PlansDecideArgs),
+    /// Wait until the person writes to the agent in a plan's chat, then print what they wrote.
+    ///
+    /// Run it in the background to be told of a reply without checking for one. It prints messages
+    /// the agent has not confirmed reading, so one that is already there ends the wait at once. It
+    /// also ends when every plan it watches is complete. It marks nothing as read.
+    Wait(PlansWaitArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PlansWaitArgs {
+    /// The plan to watch, with the plans nested under it (default: every plan).
+    pub name: Option<String>,
+    /// Watch every plan of this release instead.
+    #[arg(long, conflicts_with = "name")]
+    pub release: Option<String>,
+    /// MCP endpoint of the cel server that keeps the plans, when it runs on another machine
+    /// (https://host/p/<project>/mcp). Without it, the plans of this repository are read.
+    #[arg(long, value_name = "URL", value_parser = parse_server_url)]
+    pub server: Option<String>,
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: CheckFormat,
 }
 
 #[derive(Debug, Args)]

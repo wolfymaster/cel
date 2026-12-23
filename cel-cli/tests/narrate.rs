@@ -55,6 +55,7 @@ impl Server {
                 );
                 app.set_base(base).expect("base");
                 app.create_layer(LAYER).expect("layer");
+                app.create_plan("p", "P", "").expect("plan");
                 let app = Arc::new(app);
                 let state =
                     ServerState::new(app.clone(), LayoutConfig::default(), StreamConfig::default()).expect("state");
@@ -218,4 +219,26 @@ fn test_narrate_connection_refused_exits_two() {
     let run = cel(&["annotations", LAYER, "--server", &url], None);
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("cannot reach the cel server"), "{}", run.stderr);
+}
+
+#[test]
+fn test_plans_wait_hears_a_reply_from_a_server() {
+    let server = Server::start();
+    let url = server.url();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| cel(&["plans", "wait", "p", "--server", &url], None));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!waiting.is_finished(), "nothing was written yet");
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let page = format!("http://{}/plans/p/messages", server.addr);
+        let body = r#"{"chatText": "postgres", "chatNode": ""}"#;
+        let post = reqwest::Client::new().post(page).header("content-type", "application/json").body(body);
+        assert!(runtime.block_on(post.send()).expect("post").status().is_success());
+        let run = waiting.join().expect("wait");
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stdout.starts_with("p: postgres\n"), "{}", run.stdout);
+    });
+    let unknown = cel(&["plans", "wait", "nope", "--server", &url], None);
+    assert_ne!(unknown.code, 0);
+    assert!(unknown.stderr.contains("unknown_plan"), "{}", unknown.stderr);
 }
