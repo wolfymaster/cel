@@ -38,6 +38,13 @@ pub use wire::{
 
 use tools::{Ctx, Failure, Reply, Toolbox};
 
+/// Descriptors of every tool a session can call, whatever its active layer's state. For a server
+/// that lists tools once for sessions it has not opened yet.
+pub fn all_tools() -> Vec<rmcp::model::Tool> {
+    let toolbox = Toolbox::<cel_app::SystemClock, cel_app::OsEntropy>::new();
+    toolbox.all_names().into_iter().filter_map(|name| toolbox.descriptor(name)).collect()
+}
+
 /// The handler as the binary runs it.
 pub type LiveMcp = CelMcp<cel_app::SystemClock, cel_app::OsEntropy>;
 
@@ -198,7 +205,9 @@ for them with create_plan parent=... and work that plan; the task is done once i
 The person watches the plan in a browser and cannot reach your terminal. When you need a decision or \
 information from them, do not guess and do not stop: put the question on the node with the update_plan \
 op block (node and question), then call plan_chat with wait_seconds in a loop until they answer, and \
-carry on from the answer with set_status proposed and plan_start. Use plan_chat to read and answer \
+carry on from the answer with set_status proposed and plan_start. Whenever you ask the person a question, in plan_chat or in a block, \
+you are waiting for an answer: keep calling plan_chat with wait_seconds until one arrives, say you got it with \
+plan_chat say, and carry on without being told to. Never end your turn on an unanswered question. Use plan_chat to read and answer \
 their messages at any time. When the work forks on a choice, add a decision node with the options you see \
 (update_plan add_decision, then one add_branch per option) instead of choosing silently; if the person should \
 choose, block the decision with a question and wait with plan_chat, and do not decide for them. \

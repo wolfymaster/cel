@@ -570,7 +570,7 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
         },
         ToolSpec {
             name: TOOL_PLAN_CHAT,
-            description: "The chat of a plan between you and the person watching it in the browser, who cannot reach your terminal. Returns `{messages}`: what the person has written since you last called this (`{id, node, text, at}`), which it then counts as read. Pass `say` to write to them first (an answer, a question, a status note) and `node` to tie it to a plan node. When a node is blocked on a question (op `block` in update_plan), call this with `wait_seconds` (at most 55) in a loop until the person answers, then move the node on with set_status.",
+            description: "The chat of a plan between you and the person watching it in the browser, who cannot reach your terminal. Returns `{messages}`: what the person has written since you last called this (`{id, node, text, at}`), which it then counts as read. Pass `say` to write to them first (an answer, a question, a status note) and `node` to tie it to a plan node. When a node is blocked on a question (op `block` in update_plan), call this with `wait_seconds` (at most 55) in a loop until the person answers, then move the node on with set_status. If you ask them anything with `say`, call it again with `wait_seconds` until they reply, then acknowledge and continue.",
             schema: schema::<PlanChatArgs>,
             handler: plan_chat,
             shows: Shows::Always,
@@ -642,6 +642,14 @@ impl<C: Clock + Clone, E: Entropy> Toolbox<C, E> {
         let mut names: Vec<&'static str> =
             self.specs.iter().filter(|spec| matches!(spec.shows, Shows::Always)).map(|spec| spec.name).collect();
         names.push(LifecycleEvent::Abandon.as_str());
+        names
+    }
+
+    /// Every tool the server can run, whatever the active layer's state: a client that reads the tool
+    /// list once, at connect, needs all of them listed up front.
+    pub fn all_names(&self) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = self.specs.iter().map(|spec| spec.name).collect();
+        names.extend(LifecycleEvent::ALL.iter().map(|event| event.as_str()));
         names
     }
 
@@ -956,7 +964,13 @@ fn plan_chat<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject
         waited += 1;
         taken = ctx.app.take_plan_messages(&name)?.1;
     }
-    Ok(Reply::Json(json!({ "messages": taken })))
+    let mut reply = json!({ "messages": taken });
+    if taken.is_empty() && polls > 0 {
+        reply["hint"] = json!("no answer yet: call plan_chat again with wait_seconds until the person replies");
+    } else if !taken.is_empty() {
+        reply["hint"] = json!("acknowledge with plan_chat say, then carry on from what they wrote");
+    }
+    Ok(Reply::Json(reply))
 }
 
 fn list_releases<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {

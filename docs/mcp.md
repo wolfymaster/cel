@@ -71,6 +71,14 @@ file it reads):
 Use HTTP when a person is watching the page: the agent and the page then share one model. Use
 stdio for a private sandbox.
 
+### The server's own endpoint
+
+A server started with `--registry` serves its own tools at `/mcp`: `register_project`,
+`unregister_project`, `list_projects` and `use_project`. It also lists every project tool below, each
+with an optional `project` argument, so one global configuration works in every project and a client
+that reads the tool list once is enough. The tools are also at `/p/<name>/mcp` for a fixed endpoint.
+See [Registering projects over MCP](live-page.md#registering-projects-over-mcp).
+
 ## Sessions and the active layer
 
 Each session has an **active layer**, set by `create_layer`, `create_or_select` or `select_layer`. Tools that act on

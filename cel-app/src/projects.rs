@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::fsutil::{read_capped, write_atomic};
-use crate::store::StoreEnv;
+use crate::store::{StoreEnv, StoreSpec, has_url_password};
 
 const REGISTRY_FILE: &str = "projects.toml";
 const USER_CONFIG_DIR: &str = "cel";
@@ -20,11 +20,20 @@ const MAX_REGISTRY_BYTES: u64 = 256 * 1024;
 const MAX_PROJECTS: usize = 256;
 
 /// One project: its name in URLs (`/p/<name>/`) and the repository it serves.
+///
+/// `cel init` writes entries with a name and a path only. A server that registers projects on
+/// behalf of remote callers also records where it cloned the code from (`repo`) and which model
+/// store the project uses (`store`, a store spec); both stay absent for an entry whose model
+/// lives where the project's own configuration says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectEntry {
     pub name: String,
     pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<String>,
 }
 
 /// Why a project could not be added.
@@ -34,6 +43,8 @@ pub enum RegistryConflict {
     NameTaken { name: String, path: PathBuf },
     /// The path is already registered under this other name.
     PathRegistered { name: String },
+    /// The name and path are registered, with a different repository or store.
+    SettingsDiffer { name: String },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +81,12 @@ impl ProjectRegistry {
         }
         for (index, entry) in self.projects.iter().enumerate() {
             validate_plan_name(&entry.name).map_err(|e| e.to_string())?;
+            if let Some(repo) = &entry.repo {
+                validate_repo_url(repo).map_err(|reason| format!("project {}: {reason}", entry.name))?;
+            }
+            if let Some(store) = &entry.store {
+                store.parse::<StoreSpec>().map_err(|e| format!("project {}: {e}", entry.name))?;
+            }
             if !entry.path.is_absolute() {
                 return Err(format!("project {}: the path must be absolute", entry.name));
             }
@@ -98,14 +115,16 @@ impl ProjectRegistry {
         self.projects.iter().find(|entry| entry.path == path)
     }
 
-    /// Adds `entry`. Registering the same name and path again changes nothing. A name or path that
-    /// belongs to another entry is a conflict the caller resolves (rename, or ask the person).
+    /// Adds `entry`. Registering the same entry again changes nothing. A name or path that belongs
+    /// to another entry is a conflict the caller resolves (rename, or ask the person).
     pub fn add(&mut self, entry: ProjectEntry) -> Result<(), RegistryConflict> {
         if let Some(existing) = self.by_path(&entry.path) {
-            return if existing.name == entry.name {
+            return if existing.name != entry.name {
+                Err(RegistryConflict::PathRegistered { name: existing.name.clone() })
+            } else if *existing == entry {
                 Ok(())
             } else {
-                Err(RegistryConflict::PathRegistered { name: existing.name.clone() })
+                Err(RegistryConflict::SettingsDiffer { name: entry.name })
             };
         }
         if let Some(existing) = self.get(&entry.name) {
@@ -121,6 +140,41 @@ impl ProjectRegistry {
         let before = self.projects.len();
         self.projects.retain(|entry| entry.name != name);
         self.projects.len() != before
+    }
+}
+
+/// Longest repository URL a registration may carry.
+const MAX_REPO_URL_LEN: usize = 2048;
+
+/// Whether `url` is a remote a server may clone: `https://` and `git://` URLs without credentials,
+/// `ssh://` URLs and scp-style `user@host:path`. Local paths, `file:` and helper-backed schemes
+/// (`ext::`) are refused, so a caller cannot make the server read its own filesystem. Credentials
+/// in an https or git URL are refused: the URL is written to the registry in clear text, so a
+/// private repository is reached with a key or credential helper configured on the server.
+pub fn validate_repo_url(url: &str) -> Result<(), &'static str> {
+    if url.is_empty() || url.len() > MAX_REPO_URL_LEN {
+        return Err("the repository URL must be 1 to 2048 characters");
+    }
+    if url.starts_with('-') || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("the repository URL must not start with '-' or contain whitespace");
+    }
+    if has_url_password(url) {
+        return Err("the repository URL must not carry a password");
+    }
+    let carries_userinfo =
+        |rest: &str| rest.split(['/', '?', '#']).next().is_some_and(|authority| authority.contains('@'));
+    let has_remote_scheme = url.strip_prefix("ssh://").is_some()
+        || ["https://", "git://"]
+            .iter()
+            .any(|scheme| url.strip_prefix(scheme).is_some_and(|rest| !carries_userinfo(rest)));
+    let is_scp_style = !url.contains("://")
+        && url
+            .split_once(':')
+            .is_some_and(|(host, path)| host.contains('@') && !host.contains('/') && !path.is_empty());
+    if has_remote_scheme || is_scp_style {
+        Ok(())
+    } else {
+        Err("the repository URL must be https:// or git:// without credentials, ssh://, or user@host:path")
     }
 }
 
@@ -147,7 +201,7 @@ mod tests {
     use super::*;
 
     fn entry(name: &str, path: &str) -> ProjectEntry {
-        ProjectEntry { name: name.to_owned(), path: PathBuf::from(path) }
+        ProjectEntry { name: name.to_owned(), path: PathBuf::from(path), repo: None, store: None }
     }
 
     #[test]
@@ -183,6 +237,58 @@ mod tests {
             ("[[project]]\nname = \"a\"\npath = \"/a\"\nextra = 1\n", "extra"),
         ] {
             assert!(ProjectRegistry::parse(bad).is_err(), "{why}");
+        }
+    }
+
+    #[test]
+    fn test_add_refuses_the_same_project_with_other_settings() {
+        let mut registry = ProjectRegistry::default();
+        let mut cloned = entry("api", "/data/repos/api");
+        cloned.repo = Some("https://github.com/acme/api".into());
+        registry.add(cloned.clone()).expect("add");
+        registry.add(cloned).expect("same again");
+        let mut other = entry("api", "/data/repos/api");
+        other.repo = Some("https://github.com/acme/other".into());
+        assert_eq!(registry.add(other), Err(RegistryConflict::SettingsDiffer { name: "api".into() }));
+    }
+
+    #[test]
+    fn test_registry_keeps_repo_and_store_and_refuses_bad_ones() {
+        let text = "[[project]]\nname = \"a\"\npath = \"/a\"\nrepo = \"https://h/x\"\nstore = \"local-dir:/m\"\n";
+        let registry = ProjectRegistry::parse(text).expect("parse");
+        assert_eq!(registry.entries()[0].repo.as_deref(), Some("https://h/x"));
+        assert_eq!(registry.entries()[0].store.as_deref(), Some("local-dir:/m"));
+        for bad in [
+            "[[project]]\nname = \"a\"\npath = \"/a\"\nrepo = \"/etc\"\n",
+            "[[project]]\nname = \"a\"\npath = \"/a\"\nstore = \"Not A Store\"\n",
+        ] {
+            assert!(ProjectRegistry::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn test_repo_urls_name_only_remotes_without_passwords() {
+        for good in [
+            "https://github.com/acme/api.git",
+            "ssh://git@host/acme/api",
+            "git://host/acme/api",
+            "git@github.com:acme/api.git",
+        ] {
+            assert!(validate_repo_url(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "/srv/repos/api",
+            "file:///srv/repos/api",
+            "ext::sh -c id",
+            "-oProxyCommand=id",
+            "https://u:secret@host/x",
+            "https://token@github.com/acme/api",
+            "host:path",
+            "https://host/a b",
+            "http://host/x",
+        ] {
+            assert!(validate_repo_url(bad).is_err(), "{bad}");
         }
     }
 

@@ -148,7 +148,7 @@ pub fn register(
         return Ok(Registration::Unchanged(existing.clone()));
     }
     loop {
-        let entry = ProjectEntry { name: name.clone(), path: path.to_path_buf() };
+        let entry = ProjectEntry { name: name.clone(), path: path.to_path_buf(), repo: None, store: None };
         match registry.add(entry.clone()) {
             Ok(()) => {
                 registry.save(&file)?;
@@ -157,7 +157,8 @@ pub fn register(
             Err(RegistryConflict::PathRegistered { name: old }) if explicit => {
                 registry.remove(&old);
             }
-            Err(RegistryConflict::PathRegistered { name: old }) => {
+            Err(RegistryConflict::SettingsDiffer { name: old })
+            | Err(RegistryConflict::PathRegistered { name: old }) => {
                 let entry =
                     registry.get(&old).cloned().ok_or_else(|| Error::Refused(format!("project {old} vanished")))?;
                 return Ok(Registration::Unchanged(entry));

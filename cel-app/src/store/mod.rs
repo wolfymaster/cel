@@ -52,12 +52,12 @@ pub use resolve::{
 pub use services::Services;
 pub use staleness::{Freshness, freshness};
 pub use sync::{Deletion, FastForward, PullOutcome, PullReport, PushOutcome, PushReport, Status, SyncState, Syncer};
-pub(crate) use types::strip_userinfo;
 pub use types::{
     BackendId, BranchName, CelFiles, ConflictChange, ConflictTarget, ContentId, Describes, ElementConflict, Expected,
     Lineage, LockId, LockInfo, LockMode, LockOperation, LockRequest, LockVersion, ModelAt, ProjectIdentity, Pulled,
     Revision, Serial, StateMeta, StoreSpec, StoredModel, WorkingState, WriteRequest,
 };
+pub(crate) use types::{has_url_password, strip_userinfo};
 
 #[cfg(test)]
 pub(crate) mod testutil {

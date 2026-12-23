@@ -7,17 +7,19 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
-use cel_app::{ProjectRegistry, RepoConfig, StoreEnv};
+use cel_app::{ProjectRegistry, RepoConfig, StoreEnv, StoreSpec};
+use cel_mcp::LiveMcp;
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -29,9 +31,10 @@ use tower::ServiceExt;
 use crate::base::Base;
 use crate::config::{HubConfig, ModelSource, StoreChoice, StreamConfig};
 use crate::error::Error;
+use crate::hub_mcp::{HUB_MCP_PATH, HubMcpService};
 use crate::layout::LayoutConfig;
 use crate::projects_page::{self, ProjectCard, ProjectState};
-use crate::runtime::{McpService, load_project};
+use crate::runtime::{McpService, McpSessions, load_project};
 use crate::server::{ServerState, datastar_js, envelope, healthz, router};
 use crate::stream::{Next, follow};
 
@@ -43,6 +46,11 @@ pub(crate) struct Running {
     routed: Router,
     /// The same pages at the root, answered only while the project is the server's only one.
     root: Router,
+    /// Makes an MCP handler over the project, for sessions of the server's own endpoint.
+    sessions: McpSessions,
+    /// Tells this start of the project from an earlier one under the same name, so a handler kept
+    /// over the old app is not used after a restart.
+    generation: u64,
     /// Ends the project's refresh task; `None` for a server whose refresh task the caller owns.
     poller: Mutex<Option<JoinHandle<Result<(), Error>>>>,
 }
@@ -56,6 +64,20 @@ enum Slot {
         error: String,
         waited_ticks: u32,
     },
+}
+
+/// Why a session cannot be opened over a project.
+pub(crate) enum SessionRefusal {
+    Unknown,
+    /// The project could not start; the text says why.
+    Failed(String),
+}
+
+/// A hosted project as `list_projects` reports it.
+pub(crate) struct ProjectStatus {
+    pub name: String,
+    /// Why the project is not running; `None` while it runs.
+    pub error: Option<String>,
 }
 
 /// What starting a registered project needs besides its path.
@@ -74,6 +96,7 @@ pub(crate) struct Hub {
     /// One message per change of the set of projects or of anything the Projects page shows.
     changed: broadcast::Sender<()>,
     registry_error: Mutex<Option<String>>,
+    generations: AtomicU64,
     shutdown: CancellationToken,
     stream: StreamConfig,
 }
@@ -86,6 +109,7 @@ impl Hub {
             slots: RwLock::new(BTreeMap::new()),
             changed: broadcast::channel(CHANGED_CAPACITY).0,
             registry_error: Mutex::new(None),
+            generations: AtomicU64::new(0),
             shutdown,
             stream,
         })
@@ -112,11 +136,20 @@ impl Hub {
         path: PathBuf,
         state: ServerState,
         mcp: &McpService,
+        sessions: McpSessions,
         poller: Option<JoinHandle<Result<(), Error>>>,
     ) {
         let root = crate::runtime::with_mcp(router(state.clone()), mcp.clone());
         let routed = crate::runtime::with_mcp(router(state.with_base(Base::project(name))), mcp.clone());
-        let running = Arc::new(Running { path, state, routed, root, poller: Mutex::new(poller) });
+        let running = Arc::new(Running {
+            path,
+            state,
+            routed,
+            root,
+            sessions,
+            generation: self.generations.fetch_add(1, Ordering::Relaxed),
+            poller: Mutex::new(poller),
+        });
         self.forward_changes(&running);
         self.slots_mut().insert(name.to_owned(), Slot::Running(running));
         self.notify();
@@ -165,14 +198,6 @@ impl Hub {
         }
     }
 
-    fn project_urls(&self) -> Vec<String> {
-        self.slots()
-            .iter()
-            .filter(|(_, slot)| matches!(slot, Slot::Running(_)))
-            .map(|(name, _)| format!("{}/mcp", Base::project(name).as_str()))
-            .collect()
-    }
-
     /// What the Projects page shows, read on blocking threads.
     pub(crate) async fn cards(&self) -> Result<Vec<ProjectCard>, Error> {
         let snapshot: Vec<(String, PathBuf, Result<ServerState, String>)> = self
@@ -195,6 +220,37 @@ impl Hub {
             cards.push(card);
         }
         Ok(cards)
+    }
+
+    /// The running project `name`'s current generation.
+    pub(crate) fn project_generation(&self, name: &str) -> Result<u64, SessionRefusal> {
+        match self.slots().get(name) {
+            Some(Slot::Running(running)) => Ok(running.generation),
+            Some(Slot::Failed { error, .. }) => Err(SessionRefusal::Failed(error.clone())),
+            None => Err(SessionRefusal::Unknown),
+        }
+    }
+
+    /// A new MCP handler over the running project `name`, with the generation it belongs to.
+    pub(crate) fn project_session(&self, name: &str) -> Result<(u64, LiveMcp), SessionRefusal> {
+        match self.slots().get(name) {
+            Some(Slot::Running(running)) => Ok((running.generation, (running.sessions)())),
+            Some(Slot::Failed { error, .. }) => Err(SessionRefusal::Failed(error.clone())),
+            None => Err(SessionRefusal::Unknown),
+        }
+    }
+
+    pub(crate) fn listing(&self) -> Vec<ProjectStatus> {
+        self.slots()
+            .iter()
+            .map(|(name, slot)| ProjectStatus {
+                name: name.clone(),
+                error: match slot {
+                    Slot::Running(_) => None,
+                    Slot::Failed { error, .. } => Some(error.clone()),
+                },
+            })
+            .collect()
     }
 
     fn registry_error(&self) -> Option<String> {
@@ -261,7 +317,7 @@ impl Hub {
                 continue;
             }
             changed = true;
-            match self.start(&entry.name, &entry.path, build).await {
+            match self.start(&entry.name, &entry.path, entry.store.as_deref(), build).await {
                 Ok(()) => tracing::info!(project = %entry.name, path = %entry.path.display(), "project started"),
                 Err(error) => {
                     tracing::error!(project = %entry.name, %error, "project failed to start");
@@ -278,16 +334,25 @@ impl Hub {
     }
 
     /// Loads the project at `path` as `name` and adds it. Nothing is added when it fails.
-    async fn start(self: &Arc<Self>, name: &str, path: &std::path::Path, build: &ProjectBuild) -> Result<(), Error> {
+    async fn start(
+        self: &Arc<Self>,
+        name: &str,
+        path: &std::path::Path,
+        store: Option<&str>,
+        build: &ProjectBuild,
+    ) -> Result<(), Error> {
+        // A registry that parsed has valid store specs; one that was edited since fails here, and the
+        // project shows as failed with the reason.
+        let spec = store.map(str::parse::<StoreSpec>).transpose().map_err(|e| Error::StartApp(Box::new(e)))?;
         let source = ModelSource::Repo {
             path: path.to_path_buf(),
             config: build.config.clone(),
-            store: Box::new(StoreChoice { spec: None, in_repo: false, branch: None, env: build.env.clone() }),
+            store: Box::new(StoreChoice { spec, in_repo: false, branch: None, env: build.env.clone() }),
         };
         let mut parts =
             load_project(source, &build.layout, &build.stream, &build.mcp_hosts, Some(&self.shutdown)).await?;
         let poller = parts.spawn_poller();
-        self.add(name, path.to_path_buf(), parts.state, &parts.mcp, poller);
+        self.add(name, path.to_path_buf(), parts.state, &parts.mcp, parts.sessions, poller);
         Ok(())
     }
 }
@@ -362,14 +427,17 @@ impl RegistryWatch {
 /// Every route of a server that hosts projects. `Router::new` over the hub: the server-wide pages
 /// and probes first, then `/p/<name>/...` into the project, then the root, which belongs to the
 /// only project when there is exactly one.
-pub(crate) fn hub_router(hub: Arc<Hub>) -> Router {
-    Router::new()
+pub(crate) fn hub_router(hub: Arc<Hub>, hub_mcp: Option<HubMcpService>) -> Router {
+    let router = match hub_mcp {
+        Some(service) => Router::new().nest_service(HUB_MCP_PATH, service),
+        None => Router::new(),
+    };
+    router
         .route("/projects", get(projects_index))
         .route("/projects/stream", get(projects_stream))
         .route("/datastar.js", get(datastar_js))
         .route("/healthz", get(healthz))
         .route("/ready", get(ready))
-        .route("/p/{*tail}", axum::routing::any(project_dispatch))
         .fallback(root_dispatch)
         .with_state(hub)
 }
@@ -409,8 +477,12 @@ async fn projects_stream(State(hub): State<Arc<Hub>>) -> Result<Response, Error>
 }
 
 /// `/p/<name>/<rest>`: the request as the project's own router sees it, with the prefix cut off.
-async fn project_dispatch(State(hub): State<Arc<Hub>>, Path(tail): Path<String>, request: Request) -> Response {
-    let (name, rest) = tail.split_once('/').map_or((tail.as_str(), ""), |(name, rest)| (name, rest));
+///
+/// Reached from the fallback, not from a route with a `{*tail}` capture: axum keeps a matched
+/// route's captures on the request, so the project's own routes with a parameter (`/plans/{name}`)
+/// would see two path arguments and fail.
+async fn project_dispatch(hub: Arc<Hub>, tail: &str, request: Request) -> Response {
+    let (name, rest) = tail.split_once('/').map_or((tail, ""), |(name, rest)| (name, rest));
     let target = {
         let slots = hub.slots();
         match slots.get(name) {
@@ -430,9 +502,12 @@ async fn project_dispatch(State(hub): State<Arc<Hub>>, Path(tail): Path<String>,
 }
 
 /// Everything outside `/p/` and the server-wide routes: the only project's pages when there is
-/// one, the Projects page at `/` otherwise, and for `/mcp` an answer that says where each
-/// project's endpoint is.
+/// one and the Projects page at `/` otherwise.
 async fn root_dispatch(State(hub): State<Arc<Hub>>, request: Request) -> Response {
+    let project_tail = request.uri().path().strip_prefix("/p/").filter(|tail| !tail.is_empty()).map(str::to_owned);
+    if let Some(tail) = project_tail {
+        return project_dispatch(hub, &tail, request).await;
+    }
     if let Some(only) = hub.only_running() {
         let path = request.uri().path().to_owned();
         return forward(only.root.clone(), request, &path).await;
@@ -443,18 +518,6 @@ async fn root_dispatch(State(hub): State<Arc<Hub>>, request: Request) -> Respons
             Ok(cards) => Html(projects_page::page(&cards, hub.registry_error().as_deref())).into_response(),
             Err(error) => error.into_response(),
         };
-    }
-    if path == crate::runtime::MCP_PATH || path.starts_with("/mcp/") {
-        let urls = hub.project_urls();
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({"error": {
-                "code": "ambiguous_project",
-                "message": "this server hosts several projects: use the MCP endpoint of one of them",
-                "projects": urls,
-            }})),
-        )
-            .into_response();
     }
     envelope(StatusCode::NOT_FOUND, "not_found", "no such route")
 }

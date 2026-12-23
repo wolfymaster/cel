@@ -609,7 +609,11 @@ fn message_line(message: &PlanMessage, agent_read: u64) -> String {
         Author::Agent => ("agent", "Agent"),
     };
     let node = message.node.as_ref().map_or_else(String::new, |node| format!(" &middot; about {}", esc(node.as_str())));
-    let unread = if message.author == Author::User && message.id > agent_read { " &middot; not read yet" } else { "" };
+    let unread = match (message.author, message.id > agent_read) {
+        (Author::User, true) => " &middot; sent, not read by the agent yet",
+        (Author::User, false) => " &middot; read by the agent",
+        (Author::Agent, _) => "",
+    };
     format!(r#"<div class="msg {class}"><span class="who">{who}{node}{unread}</span>{}</div>"#, esc(&message.text))
 }
 
@@ -618,7 +622,7 @@ fn message_line(message: &PlanMessage, agent_read: u64) -> String {
 /// request, which reads the box when it is sent.
 fn chat_form(base: &Base, plan_name: &str) -> String {
     format!(
-        r#"<form id="chat-form" data-on:submit__prevent="@post('{route}/messages')"><span data-show="${node} !== ''" style="display:none">About step <strong data-text="${node}"></strong> <button type="button" data-on:click="${node} = ''">Clear</button></span><textarea id="chat-text" data-bind:{text} maxlength="{max}" placeholder="Answer a question or ask the agent something" aria-label="Message to the agent" data-on:keydown="(evt.key === 'Enter' && !evt.shiftKey) && (evt.preventDefault(), el.form.requestSubmit())"></textarea><button type="submit" data-attr:disabled="${text}.trim() === ''">Send</button></form>"#,
+        r#"<form id="chat-form" data-on:submit__prevent="@post('{route}/messages')"><span data-show="${node} !== ''" style="display:none">About step <strong data-text="${node}"></strong> <button type="button" data-on:click="${node} = ''">Clear</button></span><textarea id="chat-text" data-bind:chat-text maxlength="{max}" placeholder="Answer a question or ask the agent something" aria-label="Message to the agent" data-on:keydown="(evt.key === 'Enter' && !evt.shiftKey) && (evt.preventDefault(), el.form.requestSubmit())"></textarea><button type="submit" data-attr:disabled="${text}.trim() === ''">Send</button></form>"#,
         route = esc(&plan_href(base, plan_name)),
         text = CHAT_TEXT_SIGNAL,
         node = CHAT_NODE_SIGNAL,
@@ -1207,10 +1211,16 @@ mod tests {
         plan.nodes[1].blocker = Some(HOSTILE.to_owned());
         let html = plan_fragment(&Base::root(), &plan, &Nesting::default());
         assert!(html.contains("blocker-banner") && html.contains(r#"data-blocker="p/t""#));
-        assert!(html.contains("not read yet") && html.contains("about t"));
+        assert!(html.contains("sent, not read by the agent yet") && html.contains("about t"));
+        let read = plan.read_by_agent();
+        assert!(plan_fragment(&Base::root(), &read, &Nesting::default()).contains("read by the agent<"));
         assert!(!html.contains("<script>alert") && !html.contains("<img"));
         let page = plan_page(&Base::root(), &plan, &Nesting::default());
         assert!(page.contains(r#"@post('/plans/p/messages')"#) && page.contains("chatText"));
+        assert!(
+            page.contains("data-bind:chat-text"),
+            "attribute names are lowercased by HTML, so the signal chatText must be bound in kebab case"
+        );
         let (root_end, form) =
             (page.find("</div><form id=\"chat-form\"").expect("form after the root"), page.find("chat-form"));
         assert!(form.is_some() && root_end > 0, "the chat box sits outside the morphed root");
