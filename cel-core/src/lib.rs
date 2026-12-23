@@ -14,6 +14,7 @@ mod ids;
 mod layers;
 mod lifecycle;
 mod manifest;
+mod mention;
 mod ops;
 mod packs;
 mod plan;
@@ -45,6 +46,7 @@ pub use manifest::{
     ExtractSettings, FORMAT_VERSION_V1, FORMAT_VERSION_V2, FormatVersion, IdRules, LevelDef, Manifest, NodeKindDef,
     Project, Shape, Vocabulary, VocabularyList, slug_id,
 };
+pub use mention::{Mention, Piece, pieces};
 pub use ops::{Op, apply_op, apply_ops, apply_raw_ops};
 pub use packs::{PACK_FORMAT, PackDef, PackPin, PackVersion};
 pub use plan::{
