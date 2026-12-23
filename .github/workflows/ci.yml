@@ -34,6 +34,11 @@ jobs:
           git config --global user.name "ci"
           git config --global user.email "ci@example.invalid"
 
+      - name: Check the licences of the dependencies
+        uses: EmbarkStudios/cargo-deny-action@v2.1.5
+        with:
+          command: check licenses
+
       - run: cargo fmt --all --check
 
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

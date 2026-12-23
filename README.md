@@ -477,3 +477,9 @@ builds Linux x86_64 binaries, checks them, and attaches
 `cel-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` with its `.sha256` and a `SHA256SUMS` file. Pushes
 with nothing releasable (docs, tests, chores) release nothing. Running the workflow by hand
 reports the next version and builds without releasing.
+
+## License
+
+[MIT](LICENSE). The bundled `datastar.js` is MIT too, see its
+[license](cel-server/assets/datastar.LICENSE). Dependencies must be usable under a permissive
+license; CI checks them against `deny.toml`.

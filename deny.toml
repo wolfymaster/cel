@@ -1,0 +1,13 @@
+# cargo-deny: dependencies must be usable under a permissive licence. A crate that offers a choice
+# passes when one of the choices is listed.
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]

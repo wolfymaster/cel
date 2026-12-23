@@ -1,6 +1,7 @@
 [package]
 name = "cel-e2e"
 version.workspace = true
+license.workspace = true
 edition = "2024"
 publish = false
 
