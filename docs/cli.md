@@ -268,6 +268,11 @@ git repository, with or without a model.
   steps only the other options lead to are marked `skipped` (they count as satisfied and are left
   out of progress). `plans show` lists a decision's options with the one taken marked, and names
   the option each edge leaving a decision belongs to. Agents add decisions through MCP.
+- `plans wait [NAME] [--release RELEASE] [--server URL] [--format text|json]` waits until you write to the agent in a
+  plan's chat, then prints your message and exits. An agent runs it in the background so that your
+  reply reaches it even when it has stopped to wait. It also exits when every plan it watches is
+  complete. Add `--server` with the project's MCP address when the plans are kept by a cel server on
+  another machine.
 
 The rules: a plan can sit under only one task, a plan cannot end up inside itself, and a task with
 a nested plan can be marked done only once that plan is complete. The command refuses anything
