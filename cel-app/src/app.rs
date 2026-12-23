@@ -21,7 +21,9 @@ use crate::narration::{
     Anchor, Annotation, AnnotationSeverity, AnnotationStatus, AnnotationView, Description, DescriptionView, Narration,
     NarrationView, NewAnnotation,
 };
+mod adrs;
 mod releases;
+pub use adrs::AdrView;
 pub use releases::ReleaseView;
 
 use crate::plan_tree::{self, MAX_PLAN_TREE_DEPTH, PlanMap, PlanParent, PlanTree};

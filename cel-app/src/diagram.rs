@@ -27,6 +27,9 @@ pub struct RuleMark {
     pub severity: RuleSeverity,
     /// The invariant node that references the rule, when one does.
     pub invariant_id: Option<Id>,
+    /// The architecture decision record the element goes against, when one references the rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adr_id: Option<Id>,
     pub message: String,
 }
 
@@ -36,6 +39,7 @@ impl From<&Violation> for RuleMark {
             rule: violation.rule.clone(),
             severity: violation.severity,
             invariant_id: violation.invariant_id.clone(),
+            adr_id: violation.adr_id.clone(),
             message: violation.message.clone(),
         }
     }
