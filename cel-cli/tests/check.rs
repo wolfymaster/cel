@@ -475,3 +475,37 @@ fn test_version_flag_prints_the_workspace_version() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("cel {}", env!("CARGO_PKG_VERSION")));
 }
+
+#[test]
+fn test_a_project_that_lists_codebases_is_never_read_as_one_repository() {
+    let repo = repo_with_sources();
+    repo.node("n1", "module", None, &[("src/gone.ts", "")]);
+    let edit = |path: &str, change: &dyn Fn(&mut serde_json::Value)| {
+        let file = repo.path().join(path);
+        let mut value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        change(&mut value);
+        repo.write(path, &format!("{}\n", serde_json::to_string_pretty(&value).unwrap()));
+    };
+    edit(".cel/cel.json", &|v| {
+        v["format_version"] = 2.into();
+        v["codebases"] = serde_json::json!([
+            {"name": "backend", "repo": "https://h/api"},
+            {"name": "frontend", "repo": "https://h/web"},
+        ]);
+    });
+    edit(".cel/nodes/n1.json", &|v| v["code_refs"][0]["codebase"] = "backend".into());
+    repo.commit("codebases");
+
+    let run = repo.cel(&["check", "--json", "--rules"]);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert!(run.stdout.contains("code-refs-unchecked"), "{}", run.stdout);
+    assert!(!run.stdout.contains("code-ref-unresolved") && !run.stdout.contains("unowned-module"), "{}", run.stdout);
+    let sync = repo.cel(&["sync"]);
+    assert_ne!(sync.code, 0);
+    assert!(sync.stderr.contains("lists codebases"), "{}", sync.stderr);
+
+    edit(".cel/nodes/n1.json", &|v| v["code_refs"][0]["codebase"] = "ghost".into());
+    let run = repo.cel(&["check", "--json"]);
+    assert_eq!(run.code, 1);
+    assert!(rules(&run).contains(&"unknown-codebase".to_string()), "{}", run.stdout);
+}

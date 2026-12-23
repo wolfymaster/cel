@@ -136,6 +136,9 @@ fn test_rule_file_rejections_table() {
         ("bad name", rule_json(|v| v["name"] = "Db Only".into()), |e| matches!(e, Error::BadJson { .. })),
         ("bad engine", rule_json(|v| v["engine"] = "".into()), |e| matches!(e, Error::BadJson { .. })),
         ("bad severity", rule_json(|v| v["severity"] = "shall".into()), |e| matches!(e, Error::BadJson { .. })),
+        ("codebase on a rule about the model", rule_json(|v| v["codebase"] = "backend".into()), |e| {
+            matches!(e, Error::RuleCodebaseUnused(_))
+        }),
         ("blank message", rule_json(|v| v["message"] = " ".into()), |e| matches!(e, Error::EmptyRuleMessage(_))),
         ("extra field", rule_json(|v| v["code"] = 1.into()), |e| matches!(e, Error::BadJson { .. })),
         ("unknown spec kind", rule_json(|v| v["spec"] = serde_json::json!({"kind": "nope"})), |e| {

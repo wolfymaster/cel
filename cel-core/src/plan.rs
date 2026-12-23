@@ -16,6 +16,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::manifest::is_slug;
 use crate::schema::Id;
 
 /// Longest plan name, in bytes.
@@ -157,7 +158,11 @@ impl fmt::Display for PlanStatus {
 /// A pointer at a file, optionally a symbol in it, that a step touches.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlanRef {
-    /// Repository-relative path: not absolute, no `..` segment.
+    /// Which of the project's codebases the path is in, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codebase: Option<String>,
+    /// Repository-relative path (relative to the codebase's folder when it has one): not absolute,
+    /// no `..` segment.
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
@@ -502,6 +507,12 @@ fn check_ref(reference: &PlanRef) -> Result<(), PlanError> {
     }
     if path.chars().count() > MAX_REF_CHARS {
         return Err(PlanError::TextTooLong { field: "ref path", limit: MAX_REF_CHARS });
+    }
+    if reference.codebase.as_deref().is_some_and(|name| !is_slug(name)) {
+        return Err(PlanError::InvalidText {
+            field: "ref codebase",
+            reason: "must be lowercase letters, digits and '-'",
+        });
     }
     if let Some(symbol) = &reference.symbol {
         check_text("ref symbol", symbol, MAX_REF_CHARS, false)?;
@@ -1205,7 +1216,8 @@ mod tests {
             ops.push(edge(&format!("t{n}"), "complete"));
         }
         assert!(matches!(Plan::new("p", "t").unwrap().apply(&ops), Err(PlanError::TooMany { what: "nodes", .. })));
-        let refs = vec![PlanRef { path: "a.rs".into(), symbol: None, note: None }; MAX_REFS_PER_NODE + 1];
+        let refs =
+            vec![PlanRef { codebase: None, path: "a.rs".into(), symbol: None, note: None }; MAX_REFS_PER_NODE + 1];
         let mut plan = Plan::new("p", "t").unwrap();
         plan.nodes[0].refs = refs;
         assert!(matches!(plan.validate(), Err(PlanError::TooMany { .. })));
@@ -1224,8 +1236,10 @@ mod tests {
             ("..", false),
             ("a\0b", false),
         ] {
-            let op =
-                PlanOp::AddRef { id: nid("a"), reference: PlanRef { path: path.into(), symbol: None, note: None } };
+            let op = PlanOp::AddRef {
+                id: nid("a"),
+                reference: PlanRef { codebase: None, path: path.into(), symbol: None, note: None },
+            };
             assert_eq!(plan.apply(&[op]).is_ok(), ok, "{path:?}");
         }
     }
@@ -1521,7 +1535,7 @@ mod tests {
             &[
                 PlanOp::AddRef {
                     id: nid("a"),
-                    reference: PlanRef { path: "x.rs".into(), symbol: Some("f".into()), note: None },
+                    reference: PlanRef { codebase: None, path: "x.rs".into(), symbol: Some("f".into()), note: None },
                 },
                 PlanOp::LinkLayer {
                     id: nid("a"),

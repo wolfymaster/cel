@@ -12,6 +12,7 @@ use crate::adr::{
 };
 use crate::error::Error;
 use crate::manifest::Manifest;
+use crate::rules::{RuleDef, RuleName};
 use crate::schema::{Id, Model, Node, Ref};
 
 /// Node kind that records a rule the code must keep.
@@ -20,6 +21,8 @@ pub const INVARIANT_KIND: &str = "invariant";
 pub const CONSTRAINS_EDGE: &str = "constrains";
 /// Invariant prop naming where the rule is written down, as `file#heading`.
 pub const PROP_SOURCE: &str = "source";
+/// Invariant prop naming the codebase that `PROP_SOURCE` is in, as a code ref does.
+pub const PROP_SOURCE_CODEBASE: &str = "source_codebase";
 /// Invariant and decision record prop saying how strictly the rule binds: `must` or `should`.
 pub const PROP_SEVERITY: &str = "severity";
 /// Invariant and decision record prop saying how the rule is verified: `manual` or a short description. Free text;
@@ -82,6 +85,8 @@ rules! {
     InvariantBadSeverity => "invariant-bad-severity",
     InvariantUnconstrained => "invariant-unconstrained",
     ConstrainsFromNonInvariant => "constrains-from-non-invariant",
+    UnknownCodebase => "unknown-codebase",
+    MissingCodebase => "missing-codebase",
     AdrIncomplete => "adr-incomplete",
     AdrBadStatus => "adr-bad-status",
     AdrBadLink => "adr-bad-link",
@@ -180,6 +185,11 @@ pub fn check(manifest: &Manifest, model: &Model) -> Vec<Finding> {
         for level in tagged_levels.iter().filter(|level| !is_declared_depth(level, &depths)) {
             report(Rule::UnknownLevel, Severity::Error, subject(), format!("level {level:?} is not declared"));
         }
+        for code_ref in &node.code_refs {
+            if let Some((rule, problem)) = codebase_problem(manifest, code_ref.codebase.as_deref()) {
+                report(rule, Severity::Error, subject(), format!("code ref {} {problem}", code_ref.path));
+            }
+        }
         let child_count = children.get(&node.id).copied().unwrap_or(0);
         let (min, max) = (manifest.conventions().min_children as usize, manifest.conventions().max_children as usize);
         if child_count > 0 && child_count < min {
@@ -205,6 +215,10 @@ pub fn check(manifest: &Manifest, model: &Model) -> Vec<Finding> {
         }
         if node.kind.as_str() == INVARIANT_KIND {
             check_invariant(node, constrainers.contains(&node.id), &mut report);
+            let codebase = node.props.get(PROP_SOURCE_CODEBASE).map(String::as_str);
+            if let Some((rule, problem)) = codebase_problem(manifest, codebase) {
+                report(rule, Severity::Error, subject(), format!("source {problem}"));
+            }
         }
         if is_adr {
             check_adr(node, &mut report);
@@ -259,6 +273,31 @@ pub fn check(manifest: &Manifest, model: &Model) -> Vec<Finding> {
 
     findings.sort_by(|a, b| (&a.subject, a.rule, &a.message).cmp(&(&b.subject, b.rule, &b.message)));
     findings
+}
+
+/// What is wrong with a reference into `codebase`: it names one the manifest does not list, or
+/// names none while there are several to choose from.
+fn codebase_problem(manifest: &Manifest, codebase: Option<&str>) -> Option<(Rule, String)> {
+    let listed = manifest.codebases();
+    match codebase {
+        Some(name) if listed.iter().all(|c| c.name != name) => {
+            Some((Rule::UnknownCodebase, format!("names codebase {name:?}, which is not declared")))
+        }
+        None if listed.len() > 1 => {
+            Some((Rule::MissingCodebase, "names no codebase, and the project has several".to_owned()))
+        }
+        _ => None,
+    }
+}
+
+/// One finding per rule limited to a codebase the manifest does not list: it would read nothing.
+pub fn check_rule_codebases(manifest: &Manifest, rules: &BTreeMap<RuleName, RuleDef>) -> Vec<Finding> {
+    let unknown = |rule: &RuleDef| {
+        let (kind, problem) = codebase_problem(manifest, Some(rule.codebase()?))?;
+        let message = format!("rule {} {problem}", rule.name());
+        Some(Finding { rule: kind, severity: Severity::Error, subject: None, message })
+    };
+    rules.values().filter_map(unknown).collect()
 }
 
 /// True when `tag_value` is the canonical spelling of a declared depth, so `03` is not `3`.
@@ -328,10 +367,12 @@ fn check_adr(node: &Node, report: &mut impl FnMut(Rule, Severity, Ref, String)) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codebase::Codebase;
     use crate::manifest::{
         AreaDef, Conventions, EdgeKindDef, ExtractSettings, LevelDef, NodeKindDef, Project, Shape, Vocabulary,
     };
-    use crate::schema::{Edge, Kind};
+    use crate::rules::{EngineId, RuleSeverity, RuleSpec};
+    use crate::schema::{CodeRef, Edge, Kind};
 
     fn id(raw: &str) -> Id {
         Id::new(raw).expect("test id")
@@ -629,5 +670,53 @@ mod tests {
             assert_eq!(rule.to_string().parse::<Rule>(), Ok(rule));
         }
         assert_eq!("nope".parse::<Rule>(), Err(Error::UnknownRule("nope".to_owned())));
+    }
+
+    #[test]
+    fn test_check_references_name_a_listed_codebase() {
+        let codebase = |name: &str| Codebase {
+            name: name.to_owned(),
+            repo: format!("https://h/{name}"),
+            default_branch: None,
+            folder: None,
+            description: String::new(),
+        };
+        let listing = |names: &[&str]| {
+            manifest().with_codebases(names.iter().map(|name| codebase(name)).collect()).expect("codebases")
+        };
+        let model = |named: Option<&str>| {
+            let mut model = clean_model();
+            let code_ref =
+                CodeRef { codebase: named.map(str::to_owned), path: "a.rs".to_owned(), symbol: String::new() };
+            model.nodes.get_mut(&id("a")).expect("a").code_refs.push(code_ref);
+            set_prop(&mut model, "inv", PROP_SOURCE_CODEBASE, named);
+            model
+        };
+        let (unknown, missing) = (Some(Rule::UnknownCodebase), Some(Rule::MissingCodebase));
+        for (listed, named, expected) in [
+            (&[][..], None, None),
+            (&[], Some("web"), unknown),
+            (&["web"], None, None),
+            (&["web"], Some("web"), None),
+            (&["web"], Some("api"), unknown),
+            (&["web", "api"], Some("api"), None),
+            (&["web", "api"], None, missing),
+        ] {
+            let found: Vec<_> =
+                check(&listing(listed), &model(named)).into_iter().map(|f| (f.rule, f.subject)).collect();
+            let both = |rule| ["a", "inv"].map(|node| (rule, Some(node_ref(node)))).to_vec();
+            assert_eq!(found, expected.map_or_else(Vec::new, both), "{listed:?} {named:?}");
+        }
+
+        let rule = |codebase: Option<&str>| {
+            let spec = RuleSpec::ForbidImports { paths: vec!["**".to_owned()], specifiers: vec!["x".to_owned()] };
+            let name = RuleName::new("no-x").expect("name");
+            let engine = EngineId::new("imports").expect("engine");
+            let rule = RuleDef::new(name.clone(), engine, RuleSeverity::Must, "no x".to_owned(), spec).expect("rule");
+            BTreeMap::from([(name, rule.with_codebase(codebase.map(str::to_owned)).expect("codebase"))])
+        };
+        for (named, count) in [(None, 0), (Some("web"), 0), (Some("ghost"), 1)] {
+            assert_eq!(check_rule_codebases(&listing(&["web", "api"]), &rule(named)).len(), count, "{named:?}");
+        }
     }
 }

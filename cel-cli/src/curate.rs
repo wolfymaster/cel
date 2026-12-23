@@ -35,6 +35,9 @@ pub fn load_project(repo: &Repo) -> Result<Project, Error> {
     let manifest = cel.manifest.ok_or_else(|| {
         Error::Usage("this .cel/ has no cel.json (format v0); run cel init in a repository without one".into())
     })?;
+    if !manifest.codebases().is_empty() {
+        return Err(Error::ListsCodebases("curate"));
+    }
     Ok(Project { manifest, guide: cel.guide.unwrap_or_default(), model: cel.model, rules: cel.rules, stored })
 }
 

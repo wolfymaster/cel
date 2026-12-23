@@ -34,6 +34,8 @@ pub enum Error {
     PackRuleMissing { pack: cel_core::PackName, rule: cel_core::RuleName, dir: PathBuf },
     #[error("pack {pack} ships rule {rule}, which pack.json does not list")]
     PackRuleUnlisted { pack: cel_core::PackName, rule: cel_core::RuleName },
+    #[error("cel {0} does not work yet on a project that lists codebases: it reads one repository")]
+    ListsCodebases(&'static str),
     #[error("{0} is not inside a git repository")]
     NotARepo(PathBuf),
     #[error("{path}: {source}")]

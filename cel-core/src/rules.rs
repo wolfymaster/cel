@@ -233,6 +233,9 @@ struct RuleDefFields {
     severity: RuleSeverity,
     message: String,
     spec: RuleSpec,
+    /// The one codebase whose files the rule reads; absent means each codebase on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codebase: Option<String>,
 }
 
 /// A validated rule definition. The fields are private so no value exists without passing
@@ -246,6 +249,7 @@ pub struct RuleDef {
     severity: RuleSeverity,
     message: String,
     spec: RuleSpec,
+    codebase: Option<String>,
 }
 
 impl TryFrom<RuleDefFields> for RuleDef {
@@ -255,7 +259,7 @@ impl TryFrom<RuleDefFields> for RuleDef {
         if raw.format != RULE_FORMAT {
             return Err(Error::UnsupportedRuleFormat(raw.format));
         }
-        RuleDef::new(raw.name, raw.engine, raw.severity, raw.message, raw.spec)
+        RuleDef::new(raw.name, raw.engine, raw.severity, raw.message, raw.spec)?.with_codebase(raw.codebase)
     }
 }
 
@@ -268,6 +272,7 @@ impl From<RuleDef> for RuleDefFields {
             severity: rule.severity,
             message: rule.message,
             spec: rule.spec,
+            codebase: rule.codebase,
         }
     }
 }
@@ -302,7 +307,17 @@ impl RuleDef {
                 return Err(Error::EmptyRuleClause(name));
             }
         }
-        Ok(Self { name, engine, severity, message, spec })
+        Ok(Self { name, engine, severity, message, spec, codebase: None })
+    }
+
+    /// Limits a rule that reads source files to one codebase. Fails with `RuleCodebaseUnused` for a
+    /// rule about the model, which has no files to limit.
+    pub fn with_codebase(mut self, codebase: Option<String>) -> Result<Self, Error> {
+        if codebase.is_some() && self.spec.required_globs().is_empty() {
+            return Err(Error::RuleCodebaseUnused(self.name));
+        }
+        self.codebase = codebase;
+        Ok(self)
     }
 
     /// Parses and validates a rule file. `path` only labels errors.
@@ -327,6 +342,10 @@ impl RuleDef {
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    pub fn codebase(&self) -> Option<&str> {
+        self.codebase.as_deref()
     }
 
     pub fn spec(&self) -> &RuleSpec {

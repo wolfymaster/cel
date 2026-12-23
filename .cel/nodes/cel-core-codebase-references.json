@@ -1,0 +1,17 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-core/src/codebase.rs",
+      "symbol": "Codebase"
+    }
+  ],
+  "contract": "The list of codebases in the manifest, and the codebase a code ref, plan ref or rule names. A project of one repository needs no list and no names.",
+  "id": "cel-core-codebase-references",
+  "kind": "module",
+  "name": "Codebase references",
+  "parent_id": "cel-core-core-model",
+  "tags": [
+    "area:core",
+    "level:2"
+  ]
+}

@@ -994,7 +994,8 @@ fn ref_item(reference: &PlanRef) -> String {
     let symbol = reference.symbol.as_deref().map_or_else(String::new, |s| format!(" <code>{}</code>", esc(s)));
     let note =
         reference.note.as_deref().map_or_else(String::new, |n| format!(r#" <span class="muted">{}</span>"#, esc(n)));
-    format!("<li><code>{}</code>{symbol}{note}</li>", esc(&reference.path))
+    let codebase = reference.codebase.as_deref().map_or_else(String::new, |name| format!("{}: ", esc(name)));
+    format!("<li>{codebase}<code>{}</code>{symbol}{note}</li>", esc(&reference.path))
 }
 
 #[cfg(test)]
@@ -1014,6 +1015,7 @@ mod tests {
             status,
             notes: HOSTILE.to_owned(),
             refs: vec![PlanRef {
+                codebase: None,
                 path: HOSTILE.to_owned(),
                 symbol: Some(HOSTILE.to_owned()),
                 note: Some(HOSTILE.to_owned()),

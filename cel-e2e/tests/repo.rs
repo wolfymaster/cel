@@ -225,7 +225,7 @@ async fn test_repo_mode_drafted_layer_walks_the_lifecycle_and_survives_a_restart
 }
 
 fn code_ref(path: &str) -> CodeRef {
-    CodeRef { path: path.to_owned(), symbol: String::new() }
+    CodeRef { codebase: None, path: path.to_owned(), symbol: String::new() }
 }
 
 #[tokio::test]

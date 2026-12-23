@@ -110,9 +110,11 @@ pub struct Issue {
     pub message: String,
 }
 
-/// `path` or `path#symbol`: how a code ref is spelled in messages.
+/// `path` or `path#symbol`, after `codebase: ` when it names one: how a code ref is spelled in messages.
 pub fn ref_label(code_ref: &CodeRef) -> String {
-    if code_ref.symbol.is_empty() { code_ref.path.clone() } else { format!("{}#{}", code_ref.path, code_ref.symbol) }
+    let codebase = code_ref.codebase.as_deref().map_or_else(String::new, |name| format!("{name}: "));
+    let symbol = if code_ref.symbol.is_empty() { String::new() } else { format!("#{}", code_ref.symbol) };
+    format!("{codebase}{}{symbol}", code_ref.path)
 }
 
 /// Everything `check` found, sorted so equal repositories give equal reports.
@@ -241,6 +243,11 @@ struct Checked {
     rule_files: Vec<RuleName>,
 }
 
+/// Whether the model points into repositories by name. `repo` need not be one of them.
+fn lists_codebases(cel: &Cel) -> bool {
+    cel.manifest.as_ref().is_some_and(|manifest| !manifest.codebases().is_empty())
+}
+
 fn check_cel(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checked, Error> {
     let unloaded = |report| Checked { report, cel: None, rule_files: Vec::new() };
     let (files, meta) = match repo.working_model() {
@@ -276,9 +283,20 @@ fn check_cel(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checke
     }
     if let Some(manifest) = &cel.manifest {
         issues.extend(model_issues(manifest, &cel.model));
+        issues.extend(cel_core::check_rule_codebases(manifest, &cel.rules).into_iter().map(finding_issue));
     }
-    issues.extend(code_ref_issues(repo, &cel.model, reporter)?);
-    issues.extend(unowned_module_issues(repo, &cel.model, cel.manifest.as_ref(), reporter)?);
+    if lists_codebases(&cel) {
+        issues.push(issue(
+            RuleId::CodeRefsUnchecked,
+            Severity::Warning,
+            None,
+            "the project lists codebases, which check cannot read yet: code refs and rules about source files were not checked"
+                .to_string(),
+        ));
+    } else {
+        issues.extend(code_ref_issues(repo, &cel.model, reporter)?);
+        issues.extend(unowned_module_issues(repo, &cel.model, cel.manifest.as_ref(), reporter)?);
+    }
     if let Some(describes) = meta.and_then(|meta| meta.describes) {
         issues.extend(stale_model_issue(repo, &describes)?);
     }
@@ -350,9 +368,13 @@ pub fn check_rules(
     let Some(cel) = cel else {
         return Ok(RulesReport { findings, violations: Vec::new() });
     };
+    let registry = if lists_codebases(&cel) {
+        EngineRegistry::with_defaults()?
+    } else {
+        EngineRegistry::with_source_root(repo.toplevel().to_path_buf())?
+    };
     let all_rules = rules::overlay(cel.rules, extra)?;
     let conventions = cel.manifest.map(|m| m.conventions().clone()).unwrap_or_default();
-    let registry = EngineRegistry::with_source_root(repo.toplevel().to_path_buf())?;
     let violations = rules::rule_set(&all_rules, &conventions, &registry, selection)?.run(&cel.model)?;
     Ok(RulesReport { findings, violations })
 }
@@ -451,18 +473,19 @@ fn format_failure(message: String) -> CheckReport {
 }
 
 fn model_issues(manifest: &Manifest, model: &Model) -> Vec<Issue> {
-    cel_core::check(manifest, model)
-        .into_iter()
-        .map(|f| Issue {
-            subject: f.subject.map(|s| s.to_string()),
-            rule: RuleId::Model(f.rule),
-            severity: match f.severity {
-                cel_core::Severity::Error => Severity::Error,
-                cel_core::Severity::Warning => Severity::Warning,
-            },
-            message: f.message,
-        })
-        .collect()
+    cel_core::check(manifest, model).into_iter().map(finding_issue).collect()
+}
+
+fn finding_issue(finding: cel_core::Finding) -> Issue {
+    Issue {
+        subject: finding.subject.map(|s| s.to_string()),
+        rule: RuleId::Model(finding.rule),
+        severity: match finding.severity {
+            cel_core::Severity::Error => Severity::Error,
+            cel_core::Severity::Warning => Severity::Warning,
+        },
+        message: finding.message,
+    }
 }
 
 pub(crate) fn code_ref_issues(repo: &Repo, model: &Model, reporter: &Reporter) -> Result<Vec<Issue>, Error> {

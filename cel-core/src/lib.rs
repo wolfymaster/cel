@@ -7,6 +7,7 @@
 
 mod adr;
 mod check;
+mod codebase;
 mod diff_ops;
 mod error;
 mod ids;
@@ -28,9 +29,10 @@ pub use adr::{
     adr_history, adrs, current_adrs,
 };
 pub use check::{
-    CONSTRAINS_EDGE, Finding, INVARIANT_KIND, PROP_CHECK, PROP_SEVERITY, PROP_SOURCE, Rule, SEVERITY_MUST,
-    SEVERITY_SHOULD, Severity, check,
+    CONSTRAINS_EDGE, Finding, INVARIANT_KIND, PROP_CHECK, PROP_SEVERITY, PROP_SOURCE, PROP_SOURCE_CODEBASE, Rule,
+    SEVERITY_MUST, SEVERITY_SHOULD, Severity, check, check_rule_codebases,
 };
+pub use codebase::{Codebase, has_url_password, validate_repo_url};
 pub use diff_ops::diff_to_ops;
 pub use error::{ApplyError, Error};
 pub use ids::{Clock, Entropy, IdGenerator};
@@ -40,8 +42,8 @@ pub use layers::{
 pub use lifecycle::{Facts, Guard, LifecycleEvent, LifecycleState};
 pub use manifest::{
     AreaDef, Conventions, DEFAULT_ID_SEPARATOR, DEFAULT_MAX_CHILDREN, DEFAULT_MIN_CHILDREN, EdgeKindDef,
-    ExtractSettings, FORMAT_VERSION_V1, FormatVersion, IdRules, LevelDef, Manifest, NodeKindDef, Project, Shape,
-    Vocabulary, VocabularyList, slug_id,
+    ExtractSettings, FORMAT_VERSION_V1, FORMAT_VERSION_V2, FormatVersion, IdRules, LevelDef, Manifest, NodeKindDef,
+    Project, Shape, Vocabulary, VocabularyList, slug_id,
 };
 pub use ops::{Op, apply_op, apply_ops, apply_raw_ops};
 pub use packs::{PACK_FORMAT, PackDef, PackPin, PackVersion};

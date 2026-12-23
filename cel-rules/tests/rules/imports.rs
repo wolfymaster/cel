@@ -95,7 +95,7 @@ fn test_imports_engine_severity_comes_from_the_rule() {
 #[test]
 fn test_imports_engine_flags_the_node_that_owns_the_file() {
     let mut owner = node("auth-login", "module", None, None);
-    owner.code_refs.push(CodeRef { path: "src/auth/login.ts".to_owned(), symbol: "login".to_owned() });
+    owner.code_refs.push(CodeRef { codebase: None, path: "src/auth/login.ts".to_owned(), symbol: "login".to_owned() });
     let registry = EngineRegistry::with_source_root(fixture_root()).expect("registry");
     let spec = json!({"kind": "forbid-cross-imports", "from": ["src/auth/**"], "into": ["src/edge/**"]});
     let got = run_with(&registry, &model(vec![owner], Vec::new()), &rule_json("probe", "imports", "must", spec))

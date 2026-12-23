@@ -27,8 +27,11 @@ fn parent() -> impl Strategy<Value = Option<Id>> {
 }
 
 fn code_ref() -> impl Strategy<Value = CodeRef> {
-    (select(vec!["a.ts", "b.ts"]), select(vec!["f", "g"]))
-        .prop_map(|(path, symbol)| CodeRef { path: path.to_owned(), symbol: symbol.to_owned() })
+    (select(vec!["a.ts", "b.ts"]), select(vec!["f", "g"])).prop_map(|(path, symbol)| CodeRef {
+        codebase: None,
+        path: path.to_owned(),
+        symbol: symbol.to_owned(),
+    })
 }
 
 fn node() -> impl Strategy<Value = Node> {

@@ -1,4 +1,4 @@
-# The `.cel/` format, version 1
+# The `.cel/` format, versions 1 and 2
 
 A repository describes its architecture in a `.cel/` directory: a model of nodes, edges and
 statecharts, plus a manifest that fixes the project's vocabulary and conventions, and a guide for
@@ -9,7 +9,7 @@ small. `cel-core` reads and writes it (`deserialize_cel`, `serialize_cel`).
 
 ```
 .cel/
-  cel.json              the manifest (format v1)
+  cel.json              the manifest
   guide.md              the curation guide, plain Markdown
   nodes/<id>.json       one node per file
   edges/<id>.json       one edge per file
@@ -58,7 +58,7 @@ Unknown fields are rejected everywhere. A manifest that fails any rule below nev
 
 | Field | Type | Default | Rule |
 | --- | --- | --- | --- |
-| `format_version` | integer | required | exactly `1` (`FORMAT_VERSION_V1`) |
+| `format_version` | integer | required | `2` when the manifest lists `codebases`, else `1` |
 | `project.name` | string | required | not empty |
 | `project.description` | string | `""` | |
 | `project.default_branch` | string | absent | when present: only `A-Z a-z 0-9 . _ / -`, no `..`, no leading `-` or `/`, no trailing `/`, no `.lock` suffix |
@@ -72,10 +72,46 @@ Unknown fields are rejected everywhere. A manifest that fails any rule below nev
 | `conventions.ids.separator` | one character | `-` | `-` or `_` |
 | `extract.languages` | strings | `[]` | |
 | `extract.include`, `extract.exclude` | glob strings | `[]` | syntax is checked by the extractor, not here |
+| `codebases[]` | `{name, repo, default_branch, folder, description}` | `[]` | the repositories the model points into; see Codebases |
 | `rule_packs[]` | `{name, version}` | `[]` | each pins one rule pack (see Rule packs); names unique; versions are `MAJOR.MINOR.PATCH` and match exactly |
 
 A node tagged `area:<name>` belongs to a declared area, and to at most one. A node tagged `level:<depth>` sits at a
 declared level; the depth is written in plain decimal (`level:3`, not `level:03`).
+
+## Codebases
+
+A project can span several repositories. The manifest lists each as a codebase, and references say
+which one they mean:
+
+```json
+"format_version": 2,
+"codebases": [
+  { "name": "backend", "repo": "https://github.com/acme/shop-api" },
+  { "name": "frontend", "repo": "https://github.com/acme/shop", "folder": "web" }
+]
+```
+
+- `name`: lowercase letters, digits and `-`; unique.
+- `repo`: an `https://`, `git://` or `ssh://` URL or `user@host:path`, without credentials.
+- `default_branch`: the branch the model describes. Absent means the repository's own default.
+- `folder`: the folder that holds the codebase. Paths in references start there, so they stay the
+  same when the folder moves to a repository of its own. Two codebases may share a repository when
+  their folders differ.
+
+Where each one is checked out and which credentials reach it differ per machine and are not part of
+the format.
+
+A code reference and a plan reference name their codebase in `codebase`; an invariant names the one
+its `source` is in with the prop `source_codebase`; a rule that reads source files can be limited to
+one with `codebase`. The name is required once there are several, and may be left out when there is
+one. `check` reports a name that is not listed and one that is missing.
+
+A project that does not list codebases stays on version 1 and its files do not change. A build that
+knows only version 1 refuses version 2 with `UnsupportedFormatVersion`.
+
+`cel check` does not read the listed repositories yet: it says so with a `code-refs-unchecked`
+warning and skips code references and the rules that read source files. `cel sync` and `cel curate`
+refuse such a project, and change impact leaves out references that name a codebase.
 
 ## Nodes
 
@@ -96,9 +132,9 @@ case-insensitive file systems.
 
 ## Code references
 
-A node's `code_refs` anchor it in the code. Each entry is `{path, symbol}`.
+A node's `code_refs` anchor it in the code. Each entry is `{path, symbol}`, with a `codebase` when the project lists several.
 
-- `path` is repo-relative: no absolute paths and no `..`.
+- `path` is relative to the repository, or to the folder of its codebase: no absolute paths and no `..`.
 - An empty `symbol` means the path alone.
 - `cel check` resolves references at `HEAD`:
 
@@ -202,6 +238,7 @@ do not know the folder reject a directory that has one.
 | `severity` | `must` or `should`; used when no invariant links to the rule |
 | `message` | what a violation says; not empty |
 | `spec` | what the rule checks, chosen by its `kind` |
+| `codebase` | optional, only for the three kinds that read source files: the one codebase to read. Without it each codebase is checked on its own |
 
 Unknown fields anywhere in the file are rejected.
 
@@ -299,6 +336,8 @@ never rejects a model.
 | `invariant-missing-source` | error | an invariant lacks a non-empty `source` prop |
 | `invariant-bad-severity` | error | `severity` is present and not `must` or `should` |
 | `invariant-bad-severity` | warning | `severity` is missing; only a warning because severity can be filled in later, while a source cannot be inferred |
+| `unknown-codebase` | error | a code reference, an invariant's `source_codebase` or a rule names a codebase the manifest does not list |
+| `missing-codebase` | error | the project lists several codebases, and a code reference or an invariant's source names none |
 | `invariant-unconstrained` | error | an invariant has no outgoing `constrains` edge |
 | `constrains-from-non-invariant` | error | a `constrains` edge starts at a node that is neither an invariant nor a decision record |
 | `adr-incomplete` | error | a decision record has no decision, reasoning, `severity` or valid `decided` day |

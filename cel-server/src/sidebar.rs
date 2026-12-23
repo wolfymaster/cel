@@ -1021,7 +1021,10 @@ mod tests {
             ("props", Box::new(|n| _ = n.props.insert("k".to_owned(), "v".to_owned())), vec!["props"]),
             (
                 "code refs",
-                Box::new(|n| n.code_refs = vec![cel_core::CodeRef { path: "p".to_owned(), symbol: "s".to_owned() }]),
+                Box::new(|n| {
+                    n.code_refs =
+                        vec![cel_core::CodeRef { codebase: None, path: "p".to_owned(), symbol: "s".to_owned() }]
+                }),
                 vec!["code refs"],
             ),
             (
