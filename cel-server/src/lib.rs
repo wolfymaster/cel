@@ -5,6 +5,7 @@
 //! repository. The binary owns logging, signals and exit codes. `router` builds just the routes,
 //! for callers that nest further services on the same router.
 
+mod adr_page;
 mod badge;
 mod base;
 mod config;

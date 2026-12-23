@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 
 use cel_app::{LayerInfo, WorktreeMark};
 
+use crate::adr_page::ADRS_ROUTE;
 use crate::badge::StoreBadge;
 use crate::base::Base;
 use crate::layout::Bounds;
 use crate::plan_page::{PLANS_ROUTE, PROJECTS_ROUTE};
-use crate::render::{AREA_STYLE_ID, EXTENT_ID, Fragments, SELECTION_ID, esc};
+use crate::render::{AREA_STYLE_ID, EXTENT_ID, Fragments, NODE_ID_PREFIX, SELECTION_ID, esc};
 use crate::sidebar::SIDEBAR_ROW_CAP;
 
 const STYLE: &str = r#"
@@ -97,6 +98,9 @@ const STYLE: &str = r#"
   .node.kind-actor .body { stroke-dasharray: 6 4; }
   .node.kind-service .body, .node.kind-system .body { stroke-width: 2.6; }
   .node.kind-protocol .body { stroke-width: 2; }
+  .node.kind-adr { cursor: pointer; }
+  .node.kind-adr .body { stroke-dasharray: 2 3; stroke-width: 2; }
+  .node.retired { opacity: .45; }
   .node.container .body { fill-opacity: .1; pointer-events: none; }
   .node.container .title-bar { fill: #30363d; }
   .node.frame .body { fill: none; stroke-dasharray: 10 6; pointer-events: none; }
@@ -326,14 +330,16 @@ pub(crate) fn worktree_badges(mark: Option<&WorktreeMark>) -> String {
     out
 }
 
-/// Fires on any click inside the diagram: drills into the nearest node that has children, selects
+/// Fires on any click inside the diagram: opens the record of a decision, drills into the nearest node that has children, selects
 /// the box whose code-change tag was clicked (which opens its note), and clears the selection when
 /// the click lands on neither a box, a line nor a tag. The click that ends a pan
 /// never gets here: `PAN_ZOOM` swallows it. On a phone, where the sidebar floats over the canvas,
 /// using the canvas also folds the sidebar away.
-fn drill_handler() -> String {
+fn drill_handler(base: &Base) -> String {
     format!(
-        "const t = evt.target.closest('[data-focus]'); if (t) {{ {push} $_trail = [...$_trail, $focus]; $focus = t.dataset.focus }} const c = evt.target.closest('.code-tag[data-select]'); if (c) {{ $selected = c.dataset.select }} else if (!evt.target.closest('.node, .edge')) {{ $selected = '' }} if ({mobile}) {{ $_sidebarCollapsed = true }}",
+        "const d = evt.target.closest('.kind-adr'); if (d) {{ window.location.href = '{adrs}#' + d.id.slice({prefix}) }} const t = evt.target.closest('[data-focus]'); if (t) {{ {push} $_trail = [...$_trail, $focus]; $focus = t.dataset.focus }} const c = evt.target.closest('.code-tag[data-select]'); if (c) {{ $selected = c.dataset.select }} else if (!evt.target.closest('.node, .edge')) {{ $selected = '' }} if ({mobile}) {{ $_sidebarCollapsed = true }}",
+        adrs = base.url(ADRS_ROUTE),
+        prefix = NODE_ID_PREFIX.len(),
         mobile = mobile_test(),
         push = PUSH_HISTORY,
     )
@@ -723,7 +729,7 @@ pub fn page(
 <header data-class="{{'legend-open': $_legendOpen}}" data-effect="{url_sync}" data-on:popstate__window="{popstate}">
 {panel}
 {store}
-{project}<a id="plans-link" href="{plans}">Plans</a>
+{project}<a id="plans-link" href="{plans}">Plans</a> <a id="adrs-link" href="{adrs}">Decisions</a>
 <button id="rules-toggle" data-class="{{active: $rules}}" data-on:click="{rules_toggle}">Rules</button><span id="rule-problems"></span>
 <button id="legend-toggle" type="button" aria-controls="legend" data-attr="{{'aria-expanded': $_legendOpen ? 'true' : 'false'}}" data-on:click="{legend_toggle}">Key</button>
 <nav id="crumbs"><button data-attr="{{disabled: $focus === ''}}" data-on:click="{back}">Back</button>
@@ -753,7 +759,7 @@ pub fn page(
         url_sync = esc(&url_sync_effect(base)),
         popstate = esc(&popstate_handler(base)),
         rules_toggle = esc(RULES_HANDLER),
-        drill = esc(&drill_handler()),
+        drill = esc(&drill_handler(base)),
         legend_toggle = esc(LEGEND_HANDLER),
         banner_restore = esc(&banner_restore_handler()),
         banner_toggle = esc(&banner_toggle_handler()),
@@ -762,6 +768,7 @@ pub fn page(
         sidebar_toggle = esc(&sidebar_toggle_handler()),
         tabs = sidebar_tabs(base),
         plans = base.url(PLANS_ROUTE),
+        adrs = base.url(ADRS_ROUTE),
         project = project_crumb(base),
         style_id = AREA_STYLE_ID,
         defs = DEFS,
@@ -989,7 +996,7 @@ mod tests {
 
     #[test]
     fn test_page_clears_the_selection_on_clicks_outside_boxes_and_lines() {
-        let drill = drill_handler();
+        let drill = drill_handler(&Base::root());
         assert!(drill.contains("closest('.node, .edge')") && drill.contains("$selected = ''"));
     }
 
@@ -1002,7 +1009,7 @@ mod tests {
                 && html.contains("e.stopPropagation(); e.preventDefault();")
         );
         assert!(html.contains(&format!(r#"document.addEventListener("{}""#, crate::sidebar::REVEAL_EVENT)), "{html}");
-        assert!(!drill_handler().contains("Known limit"));
+        assert!(!drill_handler(&Base::root()).contains("Known limit"));
     }
 
     #[test]
@@ -1025,7 +1032,7 @@ mod tests {
             assert!(html.contains(needle), "{needle}: {html}");
         }
         // Every script that branches on the layout tests the same query, and each folds the sidebar.
-        for handler in [drill_handler(), sidebar_nav_handler(), sidebar_restore_handler()] {
+        for handler in [drill_handler(&Base::root()), sidebar_nav_handler(), sidebar_restore_handler()] {
             assert!(handler.contains(&mobile_test()) && handler.contains("$_sidebarCollapsed = true"), "{handler}");
         }
         // The fold on a phone is not saved over the desktop preference.
