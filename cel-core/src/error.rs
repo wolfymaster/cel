@@ -19,6 +19,10 @@ pub enum Error {
     EmptyKind,
     #[error("unknown node {0}")]
     UnknownNode(Id),
+    #[error("no decision record {0}")]
+    UnknownAdr(Id),
+    #[error("invalid decision record: {0}")]
+    InvalidAdr(String),
     #[error("unknown edge {0}")]
     UnknownEdge(Id),
     #[error("node {0} already exists")]
