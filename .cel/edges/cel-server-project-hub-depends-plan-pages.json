@@ -1,0 +1,7 @@
+{
+  "from": "cel-server-project-hub",
+  "id": "cel-server-project-hub-depends-plan-pages",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-server-plan-and-release-pages"
+}

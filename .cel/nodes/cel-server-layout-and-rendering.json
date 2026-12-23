@@ -11,9 +11,13 @@
     {
       "path": "cel-server/src/render.rs",
       "symbol": "render"
+    },
+    {
+      "path": "cel-server/src/impact.rs",
+      "symbol": ""
     }
   ],
-  "contract": "Scenes per level, the layout engine and the SVG fragments.",
+  "contract": "Scenes per level, the layout engine and the SVG fragments. Also draws a code change between two revisions onto the diagram.",
   "id": "cel-server-layout-and-rendering",
   "kind": "module",
   "name": "Layout and rendering",

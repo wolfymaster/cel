@@ -1,0 +1,7 @@
+{
+  "from": "cel-app-pull-and-push",
+  "id": "cel-app-pull-and-push-writes-cel-app-layer-store",
+  "kind": "writes",
+  "label": "",
+  "to": "cel-app-layer-store"
+}

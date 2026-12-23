@@ -1,0 +1,25 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/store/sync.rs",
+      "symbol": "Syncer"
+    },
+    {
+      "path": "cel-app/src/store/model_merge.rs",
+      "symbol": ""
+    },
+    {
+      "path": "cel-app/src/store/staleness.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "Keeps a branch's model and its remote in step: status, pull with a three-way merge, push under a lease, and the fast-forward a server does on a fetch. The server never merges a model or pushes.",
+  "id": "cel-app-pull-and-push",
+  "kind": "module",
+  "name": "Pull and push",
+  "parent_id": "cel-app-model-stores",
+  "tags": [
+    "area:app",
+    "level:3"
+  ]
+}

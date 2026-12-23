@@ -1,0 +1,21 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/store/in_repo.rs",
+      "symbol": "InRepoStore"
+    },
+    {
+      "path": "cel-app/src/store/local_dir.rs",
+      "symbol": "LocalDirStore"
+    }
+  ],
+  "contract": "Models kept on this machine: the project's own .cel/, or a directory of versioned copies outside the project. Neither has a remote.",
+  "id": "cel-app-local-stores",
+  "kind": "store",
+  "name": "Local stores",
+  "parent_id": "cel-app-model-stores",
+  "tags": [
+    "area:app",
+    "level:3"
+  ]
+}

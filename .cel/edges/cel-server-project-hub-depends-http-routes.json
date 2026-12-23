@@ -1,0 +1,7 @@
+{
+  "from": "cel-server-project-hub",
+  "id": "cel-server-project-hub-depends-http-routes",
+  "kind": "depends",
+  "label": "",
+  "to": "cel-server-http-routes-and-runtime"
+}

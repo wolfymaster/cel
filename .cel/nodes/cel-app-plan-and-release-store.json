@@ -1,0 +1,29 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/plans.rs",
+      "symbol": "PlanStore"
+    },
+    {
+      "path": "cel-app/src/releases.rs",
+      "symbol": ""
+    },
+    {
+      "path": "cel-app/src/plan_tree.rs",
+      "symbol": "PlanTree"
+    },
+    {
+      "path": "cel-app/src/app/releases.rs",
+      "symbol": ""
+    }
+  ],
+  "contract": "One JSON file per plan and per release in cel/plans inside the repository's git directory, and the checks on plans nested under other plans' tasks. Not part of the model: push, pull, export and import leave them out.",
+  "id": "cel-app-plan-and-release-store",
+  "kind": "store",
+  "name": "Plan and release store",
+  "parent_id": "cel-app-application",
+  "tags": [
+    "area:app",
+    "level:2"
+  ]
+}
