@@ -56,6 +56,8 @@ fn core_code(error: &CoreError) -> &'static str {
         | CoreError::InvalidRuleName(_)
         | CoreError::InvalidRef(_) => "invalid_value",
         CoreError::UnknownNode(_) => "unknown_node",
+        CoreError::UnknownAdr(_) => "unknown_adr",
+        CoreError::InvalidAdr(_) => "invalid_adr",
         CoreError::UnknownEdge(_) => "unknown_edge",
         CoreError::UnknownMachine(_) => "unknown_machine",
         CoreError::DuplicateNode(_)

@@ -6,7 +6,7 @@ use cel_app::{
     Anchor, Annotation, ChangeStatus, DescriptionView, Diagram, DiagramEdge, DiagramNode, ImpactOutcome, LayerInfo,
     NarrationView, PlanParent, PlanSummary, PlanTreeChild, ReleaseView, RuleReport, SearchField, SearchHit,
 };
-use cel_core::{Change, ChangeKind, Diff, Element, Plan};
+use cel_core::{Adr, Change, ChangeKind, Diff, Element, Plan};
 use cel_rules::Violation;
 use serde_json::{Value, json};
 
@@ -221,6 +221,21 @@ pub fn rule_report_json(report: &RuleReport) -> Value {
 /// being `{plan, node}` or `null`, `blocked` the `{node, title, question}` entries waiting on the
 /// person, `unread` the number of their chat messages the agent has not read and `release` the
 /// release the plan ships with, or `null`.
+/// A record as a list shows it: enough to follow the decision, without the reasoning behind it.
+pub fn adr_summary_json(adr: &Adr) -> Value {
+    json!({
+        "id": adr.id,
+        "title": adr.title,
+        "status": adr.status,
+        "decided": adr.decided,
+        "severity": adr.severity,
+        "decision": adr.decision,
+        "check": adr.check,
+        "governs": adr.governs,
+        "superseded_by": adr.superseded_by,
+    })
+}
+
 pub fn plan_summary_json(plans: &[PlanSummary]) -> Value {
     json!({ "plans": plans.iter().map(plan_summary_item).collect::<Vec<_>>() })
 }
