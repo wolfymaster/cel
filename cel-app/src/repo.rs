@@ -41,7 +41,7 @@ const REMOTE_NAME: &str = "origin";
 const GIT_PROGRAM: &str = "git";
 /// Every transport a cel fetch or push may use. git's other transports run programs
 /// (`ext::`) or are not network protocols; a user's own configuration must not enable them either.
-const PROTOCOL_PINS: [&str; 14] = [
+pub(crate) const PROTOCOL_PINS: [&str; 14] = [
     "-c",
     "protocol.allow=never",
     "-c",
@@ -1145,7 +1145,7 @@ fn push_refusal(stdout: &str, stderr: &[u8]) -> Error {
 }
 
 /// `text` with the userinfo of every URL in it removed: git quotes the URLs it fails on.
-fn redact_userinfo(text: &str) -> String {
+pub(crate) fn redact_userinfo(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String| {

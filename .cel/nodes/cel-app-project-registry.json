@@ -1,11 +1,15 @@
 {
   "code_refs": [
     {
+      "path": "cel-app/src/checkout.rs",
+      "symbol": "clone_project"
+    },
+    {
       "path": "cel-app/src/projects.rs",
       "symbol": "ProjectRegistry"
     }
   ],
-  "contract": "The projects one server hosts: each has a name, one checkout path and optionally one repository and one store, kept in projects.toml.",
+  "contract": "The projects one server hosts: each has a name, one checkout path and optionally one repository and one store, kept in projects.toml. Also makes the checkout of a project a server adds: a clone, or an empty repository.",
   "id": "cel-app-project-registry",
   "kind": "module",
   "name": "Project registry",

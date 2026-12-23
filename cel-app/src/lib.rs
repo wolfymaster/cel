@@ -10,6 +10,7 @@
 //! injected.
 
 mod app;
+mod checkout;
 mod config;
 mod diagram;
 mod error;
@@ -36,6 +37,7 @@ mod worktree;
 
 pub use app::{App, Applied, BlockedNode, LayerInfo, PlanSummary, ReleaseView, RuleReport};
 pub use cel_extract::CancelFlag;
+pub use checkout::{clone_project, init_project};
 pub use config::{
     AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, ObjectStoreConfig, RepoConfig,
     StoreConfig, WorktreeWatch,
