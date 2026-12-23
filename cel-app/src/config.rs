@@ -388,6 +388,9 @@ pub struct RepoConfig {
     /// fast-forwarding it) is the only network access the watcher makes, and it never pushes.
     /// Each fetch prunes remote-tracking branches that vanished upstream.
     pub fetch_interval: Option<Duration>,
+    /// After each fetch, fast-forward the checked-out branch and its files to `origin`. Only for a
+    /// clone nobody works in, such as one the server made: it changes the working tree.
+    pub follow_origin: bool,
     /// Deadline for one fetch; the process is killed when it passes.
     pub fetch_timeout: Duration,
     /// Where layer records live; `Store` keeps them where the chosen model store keeps its own
@@ -449,6 +452,7 @@ impl Default for RepoConfig {
             default_branch: None,
             read_cache_entries: DEFAULT_READ_CACHE_ENTRIES,
             fetch_interval: None,
+            follow_origin: false,
             fetch_timeout: DEFAULT_FETCH_TIMEOUT,
             layer_store: LayerStoreKind::default(),
             include_worktrees: false,

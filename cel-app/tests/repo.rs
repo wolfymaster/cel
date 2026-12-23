@@ -1141,6 +1141,51 @@ fn test_refresh_fetches_on_its_own_interval_and_never_pushes() {
     assert_eq!(after.lines().count(), before.lines().count() + 1, "only the teammate's push changed origin");
 }
 
+/// A clone of a repository whose `main` then gains the node `n1` upstream.
+fn behind_origin(follow_origin: bool) -> (Rig, tempfile::TempDir) {
+    let upstream = Fixture::new("main", None);
+    let bare = add_origin(&upstream);
+    let rig = Rig::new(Fixture::cloned_from(bare.path()), RepoConfig { follow_origin, ..fetching(false) });
+    upstream.branch_with_node("feat", "n1", "main");
+    upstream.git(&["push", "-q", "origin", "feat:main"]);
+    (rig, bare)
+}
+
+fn follow_warnings(report: &RefreshReport) -> usize {
+    report.warnings.iter().filter(|warning| warning.starts_with("cannot follow origin: ")).count()
+}
+
+#[test]
+fn test_refresh_follows_origin_only_when_told_to() {
+    for follow in [true, false] {
+        let (mut rig, _bare) = behind_origin(follow);
+        let before = rig.fixture.git(&["rev-parse", "main"]);
+        let report = rig.refresh();
+        assert!(report.fetched && follow_warnings(&report) == 0, "{report:?}");
+        assert_eq!(rig.fixture.git(&["rev-parse", "main"]) != before, follow);
+        assert_eq!(rig.fixture.path().join(".cel/nodes/n1.json").exists(), follow, "the files move with the branch");
+        assert_eq!(rig.app.search("n1", &[]).expect("search").is_empty(), !follow, "the base is what was merged");
+    }
+}
+
+#[test]
+fn test_refresh_that_cannot_follow_origin_keeps_its_place_and_warns_once() {
+    let (mut rig, _bare) = behind_origin(true);
+    rig.fixture.commit("work origin does not have");
+    let head = rig.fixture.git(&["rev-parse", "HEAD"]);
+    let report = rig.refresh();
+    assert!(report.fetched && follow_warnings(&report) == 1, "{report:?}");
+    assert_eq!(rig.fixture.git(&["rev-parse", "HEAD"]), head, "nothing was moved or merged");
+
+    rig.clock.set(1_000 + 60_000);
+    assert_eq!(follow_warnings(&rig.refresh()), 0, "said once");
+
+    rig.fixture.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    rig.clock.set(1_000 + 120_000);
+    assert_eq!(follow_warnings(&rig.refresh()), 0);
+    assert!(rig.fixture.path().join(".cel/nodes/n1.json").exists(), "it follows again once it can");
+}
+
 #[test]
 fn test_refresh_retires_the_layer_of_a_branch_deleted_upstream_after_a_pruning_fetch() {
     let fixture = Fixture::new("main", None);
