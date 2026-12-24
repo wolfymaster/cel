@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use cel_core::{CodeRef, Id, Model, deserialize_cel};
+use cel_core::{CodeRef, CodeScope, Id, Manifest, Model, deserialize_cel};
 use cel_extract::{
     AnchoredRef, CounterIds, DriftStatus, ElementKey, Extraction, GitRenames, IdMap, IdSource, ReconcileConfig,
     Registry, RenameSource, actionable, anchor, check_drift, reconcile,
@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::filter::has_glob_chars;
 use crate::repo::{Repo, WorkingModel};
 use crate::report::Reporter;
-use cel_app::write_atomic;
+use cel_app::{scopes_in, write_atomic};
 
 /// Version of the sync state file layout.
 pub const SYNC_FORMAT_VERSION: u32 = 1;
@@ -91,6 +91,9 @@ pub struct SyncReport {
     pub checked: usize,
     /// Refs no registered extractor covers (no extracted language), or that matched no element at `from`.
     pub unchecked: Vec<String>,
+    /// Refs into codebases that are in other repositories; `sync` there checks them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<String>,
     pub entries: Vec<SyncEntry>,
 }
 
@@ -127,6 +130,9 @@ impl SyncReport {
         }
         if !self.unchecked.is_empty() {
             text.push_str(&format!("{} refs not covered by the extractor\n", self.unchecked.len()));
+        }
+        if !self.elsewhere.is_empty() {
+            text.push_str(&format!("{} refs into codebases of other repositories not checked\n", self.elsewhere.len()));
         }
         if !self.baseline_advanced && !self.first_run {
             text.push_str("baseline not advanced: unresolved refs remain\n");
@@ -210,6 +216,21 @@ struct NodeRef {
     node: Id,
     index: usize,
     code_ref: CodeRef,
+    /// `code_ref` with the path this repository has.
+    here: CodeRef,
+}
+
+/// The ref that names the file `target` of this repository as `from`, a ref that moved there, would:
+/// in the same codebase when it is still in it, else in another of `scopes`. `None` when no codebase
+/// holds the file.
+fn ref_to(target: &CodeRef, from: &NodeRef, scopes: &[CodeScope]) -> Option<CodeRef> {
+    let stays = |scope: &&CodeScope| scope.in_repository(&from.code_ref).is_some();
+    let named = |scope: &CodeScope, codebase: Option<&str>| {
+        let path = scope.path_of(&target.path)?.to_owned();
+        Some(CodeRef { codebase: codebase.map(str::to_owned), path, symbol: target.symbol.clone() })
+    };
+    let same = scopes.iter().find(stays).and_then(|scope| named(scope, from.code_ref.codebase.as_deref()));
+    same.or_else(|| scopes.iter().find_map(|scope| named(scope, scope.codebase())))
 }
 
 /// The one new location a moved ref may be rewritten to. Only a move that is certain qualifies:
@@ -250,8 +271,10 @@ pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport,
     let head = repo.head()?.ok_or(Error::NoCommits)?;
     let stored = repo.working_model()?.ok_or_else(|| Error::NoCel(repo.toplevel().display().to_string()))?;
     let cel = deserialize_cel(&stored.files)?.cel;
-    if cel.manifest.is_some_and(|manifest| !manifest.codebases().is_empty()) {
-        return Err(Error::ListsCodebases("sync"));
+    let listed = cel.manifest.as_ref().map(Manifest::codebases).unwrap_or_default();
+    let scopes = scopes_in(repo.cel_repo(), listed)?;
+    if scopes.is_empty() {
+        return Err(Error::NoCodebaseHere(listed.iter().map(|codebase| codebase.name.clone()).collect()));
     }
     let mut model = cel.model;
 
@@ -263,17 +286,17 @@ pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport,
         reporter.warn("first sync only records HEAD as the baseline; --apply has no effect yet");
     }
 
-    let refs: Vec<NodeRef> = model
-        .nodes
-        .values()
-        .flat_map(|n| {
-            n.code_refs.iter().enumerate().map(move |(index, r)| NodeRef {
-                node: n.id.clone(),
-                index,
-                code_ref: r.clone(),
-            })
-        })
-        .collect();
+    let mut elsewhere = Vec::new();
+    let mut refs: Vec<NodeRef> = Vec::new();
+    for node in model.nodes.values() {
+        for (index, code_ref) in node.code_refs.iter().enumerate() {
+            match scopes.iter().find_map(|scope| scope.in_repository(code_ref)) {
+                Some(here) => refs.push(NodeRef { node: node.id.clone(), index, code_ref: code_ref.clone(), here }),
+                None => elsewhere.push(format!("node:{} {}", node.id, ref_label(code_ref))),
+            }
+        }
+    }
+    elsewhere.sort();
 
     let registry = Registry::standard();
     let prev = extract_at(repo, &from, &registry, reporter)?;
@@ -298,7 +321,7 @@ pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport,
     let mut entries: Vec<SyncEntry> = Vec::new();
     for node_ref in &refs {
         let label = format!("node:{} {}", node_ref.node, ref_label(&node_ref.code_ref));
-        let path = &node_ref.code_ref.path;
+        let path = &node_ref.here.path;
         let extractable = registry.spec_for_source(path).is_some()
             || prev.sources.contains_key(path)
             || next.sources.contains_key(path);
@@ -306,7 +329,7 @@ pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport,
             unchecked.push(label);
             continue;
         }
-        match anchor(&prev_ids, &prev, node_ref.code_ref.clone()) {
+        match anchor(&prev_ids, &prev, node_ref.here.clone()) {
             Ok(a) if a.anchors.is_empty() => unchecked.push(label),
             Ok(a) => anchored.push((node_ref, a)),
             Err(e) => entries.push(entry(node_ref, SyncStatus::Invalid, Vec::new(), false, Some(e.to_string()))),
@@ -321,8 +344,13 @@ pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport,
             DriftStatus::Ok => continue,
             DriftStatus::Drifted => entry(node_ref, SyncStatus::Drifted, Vec::new(), false, None),
             DriftStatus::Moved { targets, probable } => {
-                let mut moved = entry(node_ref, SyncStatus::Moved, targets.clone(), *probable, None);
-                if let Some(target) = rewrite_target(status, a.anchors.len()) {
+                let named: Option<Vec<CodeRef>> = targets.iter().map(|t| ref_to(t, node_ref, &scopes)).collect();
+                let lost =
+                    named.is_none().then(|| "moved out of every listed codebase; path in the repository".to_owned());
+                let mut moved =
+                    entry(node_ref, SyncStatus::Moved, named.unwrap_or_else(|| targets.clone()), *probable, lost);
+                let target = rewrite_target(status, a.anchors.len()).and_then(|t| ref_to(&t, node_ref, &scopes));
+                if let Some(target) = target {
                     moved.applied = apply && !first_run;
                     rewrites.push((node_ref.node.clone(), node_ref.index, target));
                 }
@@ -365,7 +393,16 @@ pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport,
     if baseline_advanced {
         store_state(repo, &head)?;
     }
-    Ok(SyncReport { from, to: head, first_run, baseline_advanced, checked: anchored.len(), unchecked, entries })
+    Ok(SyncReport {
+        from,
+        to: head,
+        first_run,
+        baseline_advanced,
+        checked: anchored.len(),
+        unchecked,
+        elsewhere,
+        entries,
+    })
 }
 
 /// Stores the model with the moved code refs rewritten; only the node files that changed are

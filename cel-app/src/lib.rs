@@ -43,7 +43,7 @@ pub use app::{
 pub use cel_core::validate_repo_url;
 pub use cel_extract::CancelFlag;
 pub use checkout::{clone_project, init_project};
-pub use codebases::{CloneSettings, Code, CodebaseCheckouts, CodebaseState};
+pub use codebases::{CloneSettings, Code, CodebaseCheckouts, CodebaseState, scopes_in};
 pub use config::{
     AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, ObjectStoreConfig, RepoConfig,
     StoreConfig, WorktreeWatch,

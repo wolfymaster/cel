@@ -156,7 +156,7 @@ what the server clones, with those credentials.
 The Code tab and the `impact` tool read a change in one codebase, which they ask for when the project
 lists several; it touches only the nodes whose references name that codebase. In a clone, a branch
 name means the branch as last fetched and `HEAD` the default branch. `cel check` and `cel sync` do not
-read the clones yet.
+read the clones: they check the codebases of the repository they run in.
 
 ## Layers
 

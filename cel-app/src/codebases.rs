@@ -66,6 +66,27 @@ fn clone_name(url: &str) -> String {
     Sha256::digest(url).iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
+/// Whether `url` names the repository whose `origin` is `origin`.
+fn is_origin(origin: Option<&str>, url: &str) -> bool {
+    origin.is_some_and(|origin| {
+        matches!(
+            (ProjectIdentity::from_remote_url(origin), ProjectIdentity::from_remote_url(url)),
+            (Ok(own), Ok(asked)) if own == asked
+        )
+    })
+}
+
+/// The code of a project that `repo` itself holds: those of the `listed` codebases that are in this
+/// repository, or all of it for a project that lists none.
+pub fn scopes_in(repo: &GitRepo, listed: &[Codebase]) -> Result<Vec<CodeScope>, Error> {
+    if listed.is_empty() {
+        return Ok(vec![CodeScope::whole_project()]);
+    }
+    let origin = repo.origin_url()?;
+    let here = listed.iter().filter(|codebase| is_origin(origin.as_deref(), &codebase.repo));
+    Ok(here.filter_map(|codebase| CodeScope::of(listed, &codebase.name)).collect())
+}
+
 const HEAD: &str = "HEAD";
 
 /// The code of one codebase, or of a project that lists none.
@@ -223,15 +244,8 @@ impl CodebaseCheckouts {
         Ok((repo, fetched))
     }
 
-    /// Whether `url` names the repository the project itself is a checkout of.
     fn is_project(&self, url: &str) -> Result<bool, Error> {
-        let origin = self.project.origin_url()?;
-        Ok(origin.is_some_and(|origin| {
-            matches!(
-                (ProjectIdentity::from_remote_url(&origin), ProjectIdentity::from_remote_url(url)),
-                (Ok(own), Ok(asked)) if own == asked
-            )
-        }))
+        Ok(is_origin(self.project.origin_url()?.as_deref(), url))
     }
 }
 

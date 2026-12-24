@@ -847,6 +847,9 @@ pub struct ImpactArgs {
     /// One revision (compared with the default branch) or two (base, then head).
     #[arg(required = true, num_args = 1..=2)]
     pub revisions: Vec<String>,
+    /// The codebase to compare, when this repository holds several of the project's.
+    #[arg(long, value_name = "NAME")]
+    pub codebase: Option<String>,
     /// Print JSON instead of text.
     #[arg(long)]
     pub json: bool,

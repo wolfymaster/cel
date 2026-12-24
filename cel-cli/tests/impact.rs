@@ -286,3 +286,27 @@ fn test_impact_points_at_the_edited_lines_inside_a_symbol() {
     let text = repo.cel(&["impact", "main", "feat"]);
     assert!(text.stdout.contains("      ~ big 3-8 (edited 5)\n"), "{}", text.stdout);
 }
+
+#[test]
+fn test_impact_compares_the_codebase_it_is_told() {
+    let repo = Fixture::new();
+    repo.write("server/main.ts", "export const A = 1;\n").write("apps/web/main.ts", "export const W = 1;\n");
+    repo.commit("code");
+    repo.init_cel();
+    repo.node("api", "module", None, &[("main.ts", "")]).node("web", "module", None, &[("main.ts", "")]);
+    repo.list_two_folders(&[("api", "api"), ("web", "web")]);
+    repo.commit("model");
+    repo.git(&["switch", "-q", "-c", "feat"]);
+    repo.write("server/main.ts", "export const A = 2;\n").write("apps/web/main.ts", "export const W = 2;\n");
+    repo.commit("change");
+
+    let unnamed = repo.cel(&["impact", "feat"]);
+    assert_ne!(unnamed.code, 0);
+    assert!(unnamed.stderr.contains("--codebase: api, web"), "{}", unnamed.stderr);
+    let run = repo.cel(&["impact", "feat", "--codebase", "web", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let got = run.json();
+    assert_eq!((&got["codebase"], &got["nodes"][0]["node"]), (&"web".into(), &"node:web".into()));
+    assert_eq!(files(&got["nodes"][0]), ["modified apps/web/main.ts"]);
+    assert_eq!((got["nodes"].as_array().unwrap().len(), got["unmapped"].as_array().unwrap().len()), (1, 0));
+}

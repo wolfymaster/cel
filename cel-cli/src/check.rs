@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-use cel_app::{Describes, Freshness, TreeEntry, TreeListing, check_store_place, freshness};
+use cel_app::{Describes, Freshness, TreeEntry, TreeListing, check_store_place, freshness, scopes_in};
 use cel_core::{
-    Cel, CodeRef, Layer, Loaded, Manifest, Model, RULES_PATH, Rule, RuleName, Warning, deserialize_cel, serialize_cel,
+    Cel, CodeRef, CodeScope, Codebase, Id, Layer, Loaded, Manifest, Model, RULES_PATH, Rule, RuleDef, RuleName,
+    Warning, deserialize_cel, serialize_cel,
 };
 use cel_extract::{Extraction, Ownership, Registry, Symbol, normalize_source};
 use cel_rules::{EngineRegistry, Violation, merge_checked_against};
@@ -251,6 +252,28 @@ fn lists_codebases(cel: &Cel) -> bool {
     cel.manifest.as_ref().is_some_and(|manifest| !manifest.codebases().is_empty())
 }
 
+/// What `check` leaves out of a project that lists codebases, of which only those of `scopes` are in
+/// this repository.
+fn unchecked_issues(cel: &Cel, listed: &[Codebase], scopes: &[CodeScope]) -> Vec<Issue> {
+    let unchecked = |message| issue(RuleId::CodeRefsUnchecked, Severity::Warning, None, message);
+    let here = |codebase: &Codebase| scopes.iter().any(|scope| scope.codebase() == Some(&codebase.name));
+    let elsewhere: Vec<&str> = listed.iter().filter(|c| !here(c)).map(|c| c.name.as_str()).collect();
+    let mut issues = Vec::new();
+    if !elsewhere.is_empty() {
+        issues.push(unchecked(format!(
+            "code refs into {} were not checked: this repository does not hold that code, so run check in the one that does",
+            elsewhere.join(", ")
+        )));
+    }
+    let packs = cel.manifest.as_ref().is_some_and(|manifest| !manifest.rule_packs().is_empty());
+    if lists_codebases(cel) && (packs || cel.rules.values().any(RuleDef::reads_source)) {
+        issues.push(unchecked(
+            "rules about source files were not checked: check cannot read them per codebase yet".to_owned(),
+        ));
+    }
+    issues
+}
+
 fn check_cel(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checked, Error> {
     let unloaded = |report| Checked { report, cel: None, rule_files: Vec::new() };
     let (files, meta) = match repo.working_model() {
@@ -295,18 +318,11 @@ fn check_cel(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checke
             Err(e) => return Err(e.into()),
         }
     }
-    if lists_codebases(&cel) {
-        issues.push(issue(
-            RuleId::CodeRefsUnchecked,
-            Severity::Warning,
-            None,
-            "the project lists codebases, which check cannot read yet: code refs and rules about source files were not checked"
-                .to_string(),
-        ));
-    } else {
-        issues.extend(code_ref_issues(repo, &cel.model, reporter)?);
-        issues.extend(unowned_module_issues(repo, &cel.model, cel.manifest.as_ref(), reporter)?);
-    }
+    let listed = cel.manifest.as_ref().map(Manifest::codebases).unwrap_or_default();
+    let scopes = scopes_in(repo.cel_repo(), listed)?;
+    issues.extend(unchecked_issues(&cel, listed, &scopes));
+    issues.extend(code_ref_issues(repo, &cel.model, &scopes, reporter)?);
+    issues.extend(unowned_module_issues(repo, &cel.model, cel.manifest.as_ref(), &scopes, reporter)?);
     if let Some(describes) = meta.and_then(|meta| meta.describes) {
         issues.extend(stale_model_issue(repo, &describes)?);
     }
@@ -498,9 +514,22 @@ fn finding_issue(finding: cel_core::Finding) -> Issue {
     }
 }
 
-pub(crate) fn code_ref_issues(repo: &Repo, model: &Model, reporter: &Reporter) -> Result<Vec<Issue>, Error> {
-    let refs: Vec<(String, &CodeRef)> =
-        model.nodes.values().flat_map(|n| n.code_refs.iter().map(move |r| (format!("node:{}", n.id), r))).collect();
+/// Every code ref that points into one of `scopes`, with its node, as written and with the path the
+/// repository has.
+fn refs_in<'a>(model: &'a Model, scopes: &'a [CodeScope]) -> impl Iterator<Item = (&'a Id, &'a CodeRef, CodeRef)> {
+    let refs = model.nodes.values().flat_map(|n| n.code_refs.iter().map(move |r| (&n.id, r)));
+    refs.filter_map(|(node, r)| Some((node, r, scopes.iter().find_map(|scope| scope.in_repository(r))?)))
+}
+
+/// One error per code ref into the code of `scopes` that does not resolve at HEAD.
+pub(crate) fn code_ref_issues(
+    repo: &Repo,
+    model: &Model,
+    scopes: &[CodeScope],
+    reporter: &Reporter,
+) -> Result<Vec<Issue>, Error> {
+    let refs: Vec<(String, &CodeRef, CodeRef)> =
+        refs_in(model, scopes).map(|(node, code_ref, here)| (format!("node:{node}"), code_ref, here)).collect();
     if refs.is_empty() {
         return Ok(Vec::new());
     }
@@ -513,11 +542,11 @@ pub(crate) fn code_ref_issues(repo: &Repo, model: &Model, reporter: &Reporter) -
             "the repository has no commits, so code refs were not checked".to_string(),
         )]);
     };
-    let resolver = Resolver::new(repo, &commit, refs.iter().map(|(_, r)| *r), reporter)?;
+    let resolver = Resolver::new(repo, &commit, refs.iter().map(|(_, _, here)| here), reporter)?;
     Ok(refs
         .iter()
-        .filter_map(|(subject, code_ref)| {
-            resolver.problem(code_ref).map(|problem| {
+        .filter_map(|(subject, code_ref, here)| {
+            resolver.problem(here).map(|problem| {
                 issue(
                     RuleId::CodeRefUnresolved,
                     Severity::Error,
@@ -529,32 +558,37 @@ pub(crate) fn code_ref_issues(repo: &Repo, model: &Model, reporter: &Reporter) -
         .collect())
 }
 
-/// One warning per extracted module in the manifest's extract scope that no node owns, so code
+/// One warning per extracted module of `scopes` in the manifest's extract scope that no node owns, so code
 /// the diagram forgot to mention shows up instead of passing silently. Without commits there is
 /// nothing to extract; `code_ref_issues` already says so.
 pub(crate) fn unowned_module_issues(
     repo: &Repo,
     model: &Model,
     manifest: Option<&Manifest>,
+    scopes: &[CodeScope],
     reporter: &Reporter,
 ) -> Result<Vec<Issue>, Error> {
+    if scopes.is_empty() {
+        return Ok(Vec::new());
+    }
     let Some(commit) = repo.head()? else {
         return Ok(Vec::new());
     };
-    let scope = match manifest {
+    let filter = match manifest {
         Some(m) => PathFilter::new(&m.extract().include, &m.extract().exclude)?,
         None => PathFilter::allow_all(),
     };
+    let in_scope = |path: &str| filter.allows(path) && scopes.iter().any(|scope| scope.holds(path));
     let extraction = extract_at(repo, &commit, &Registry::standard(), reporter)?;
-    let refs = model.nodes.values().flat_map(|n| n.code_refs.iter().map(move |r| (&n.id, r)));
-    let ownership = Ownership::build(&extraction, refs);
+    let refs: Vec<(&Id, CodeRef)> = refs_in(model, scopes).map(|(node, _, here)| (node, here)).collect();
+    let ownership = Ownership::build(&extraction, refs.iter().map(|(node, r)| (*node, r)));
     // A package-level module is a directory, which file globs never match; it is in scope when
     // one of its files is.
     let scoped_packages: BTreeSet<&str> =
-        extraction.sources.iter().filter(|(file, _)| scope.allows(file)).map(|(_, module)| module.as_str()).collect();
+        extraction.sources.iter().filter(|(file, _)| in_scope(file)).map(|(_, module)| module.as_str()).collect();
     Ok(ownership
         .homeless()
-        .filter(|module| scope.allows(module) || scoped_packages.contains(module))
+        .filter(|module| in_scope(module) || scoped_packages.contains(module))
         .map(|module| {
             issue(
                 RuleId::UnownedModule,
