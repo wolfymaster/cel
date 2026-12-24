@@ -39,7 +39,7 @@ pub use layers::{
     validate_layer_name,
 };
 pub use local_dir::LocalDirStore;
-pub use model_store::{ModelStore, check_cel_files};
+pub use model_store::{ModelStore, check_cel_files, check_store_place};
 pub use registry::{StoreContext, StoreFactory, StoreRegistry};
 pub use remote::{
     DEFAULT_ABANDONED_LAYER_TTL, DivergedReason, Fetched, GcLayer, LayerGcConfig, LayerGcReport, PushReceipt,

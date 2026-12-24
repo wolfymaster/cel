@@ -119,6 +119,11 @@ pub enum Error {
     DefaultBranchCycle(String),
     #[error("branch {0} does not exist")]
     BranchNotFound(String),
+    #[error(
+        "the model covers several repositories, and the {store} store keeps it inside one of them, codebase {codebase}: \
+         keep it in a bucket (object-store), a directory of its own (local-dir) or a repository of its own"
+    )]
+    StoreInCodebase { store: String, codebase: String },
     #[error("folder {folder} is not in the repository on branch {branch}")]
     CodebaseFolder { folder: String, branch: String },
     #[error("this server keeps no clones: start it with --registry and --data-dir to read other repositories")]

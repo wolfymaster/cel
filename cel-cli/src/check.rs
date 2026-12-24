@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-use cel_app::{Describes, Freshness, TreeEntry, TreeListing, freshness};
+use cel_app::{Describes, Freshness, TreeEntry, TreeListing, check_store_place, freshness};
 use cel_core::{
     Cel, CodeRef, Layer, Loaded, Manifest, Model, RULES_PATH, Rule, RuleName, Warning, deserialize_cel, serialize_cel,
 };
@@ -65,6 +65,8 @@ pub enum RuleId {
     CodeRefUnresolved,
     /// Code refs that could not be checked at all.
     CodeRefsUnchecked,
+    /// The model covers several repositories and is kept inside one of them.
+    ModelInCodebase,
     /// An extracted module, in the manifest's extract scope, that no node's code refs reach and
     /// no node's refs sit above: the diagram has no home for it.
     UnownedModule,
@@ -82,6 +84,7 @@ impl RuleId {
             RuleId::LegacyV0 => "legacy-v0",
             RuleId::CodeRefUnresolved => "code-ref-unresolved",
             RuleId::CodeRefsUnchecked => "code-refs-unchecked",
+            RuleId::ModelInCodebase => "model-in-codebase",
             RuleId::UnownedModule => "unowned-module",
             RuleId::NotCanonical => "not-canonical",
             RuleId::StaleModel => "stale-model",
@@ -284,6 +287,13 @@ fn check_cel(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checke
     if let Some(manifest) = &cel.manifest {
         issues.extend(model_issues(manifest, &cel.model));
         issues.extend(cel_core::check_rule_codebases(manifest, &cel.rules).into_iter().map(finding_issue));
+        match check_store_place(&**repo.store(), manifest) {
+            Ok(()) => {}
+            Err(e @ cel_app::Error::StoreInCodebase { .. }) => {
+                issues.push(issue(RuleId::ModelInCodebase, Severity::Error, None, e.to_string()));
+            }
+            Err(e) => return Err(e.into()),
+        }
     }
     if lists_codebases(&cel) {
         issues.push(issue(

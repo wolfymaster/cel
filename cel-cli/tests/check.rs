@@ -504,6 +504,12 @@ fn test_a_project_that_lists_codebases_is_never_read_as_one_repository() {
     assert_ne!(sync.code, 0);
     assert!(sync.stderr.contains("lists codebases"), "{}", sync.stderr);
 
+    repo.git(&["remote", "add", "origin", "https://h/web.git"]);
+    let run = repo.cel(&["check", "--json"]);
+    assert_eq!(run.code, 1);
+    assert!(rules(&run).contains(&"model-in-codebase".to_string()), "{}", run.stdout);
+    repo.git(&["remote", "remove", "origin"]);
+
     edit(".cel/nodes/n1.json", &|v| v["code_refs"][0]["codebase"] = "ghost".into());
     let run = repo.cel(&["check", "--json"]);
     assert_eq!(run.code, 1);

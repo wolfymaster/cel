@@ -1,0 +1,19 @@
+{
+  "code_refs": [
+    {
+      "path": "cel-app/src/store/model_store.rs",
+      "symbol": "check_store_place"
+    }
+  ],
+  "contract": "A model whose codebases are in several repositories is never kept inside one of them.",
+  "id": "inv-model-outside-its-codebases",
+  "kind": "invariant",
+  "name": "The model lives outside its codebases",
+  "parent_id": null,
+  "props": {
+    "check": "every store refuses the write, a server does not load it, and cel check reports model-in-codebase",
+    "severity": "must",
+    "source": "docs/stores.md"
+  },
+  "tags": []
+}

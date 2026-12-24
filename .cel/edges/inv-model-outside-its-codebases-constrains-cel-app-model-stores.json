@@ -1,0 +1,7 @@
+{
+  "from": "inv-model-outside-its-codebases",
+  "id": "inv-model-outside-its-codebases-constrains-cel-app-model-stores",
+  "kind": "constrains",
+  "label": "",
+  "to": "cel-app-model-stores"
+}

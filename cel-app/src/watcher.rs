@@ -15,8 +15,8 @@ use crate::repo::{Branch, GitRepo, LoadedCel, REMOTE_LAYER_NAME_PREFIX, load_cel
 use crate::source::{CelStamp, cel_stamp};
 use crate::store::{
     BranchName, ContentId, DivergedReason, Freshness, LayerBranch, LayerSeed, LayerVerdict, ModelAt, ModelStore,
-    Services, StoredModel, SyncState, Syncer, WorkingState, freshness, layer_branches, strip_userinfo,
-    validate_layer_name,
+    Services, StoredModel, SyncState, Syncer, WorkingState, check_store_place, freshness, layer_branches,
+    strip_userinfo, validate_layer_name,
 };
 
 /// Name of the layer holding the uncommitted `.cel/` of the working tree. `HEAD` passes
@@ -529,8 +529,8 @@ impl<C: Clock> RepoWatcher<C> {
     /// one more process to list them.
     ///
     /// Fails when the default branch cannot be resolved (including `DefaultBranchCycle`), git
-    /// cannot list branches, or the base `.cel/` cannot be read or is invalid; the app is
-    /// untouched then. It also fails with `Extract(Cancelled)` as soon as `cancel_handle` is
+    /// cannot list branches, the base `.cel/` cannot be read or is invalid, or the store may not
+    /// hold it (`StoreInCodebase`); the app is untouched then. It also fails with `Extract(Cancelled)` as soon as `cancel_handle` is
     /// tripped (checked after the fetch and before each branch), which can leave the layers
     /// handled so far in place; the next refresh completes them. Anything wrong with one other branch goes to `skipped` and never fails the
     /// refresh.
@@ -798,6 +798,9 @@ impl<C: Clock> RepoWatcher<C> {
         };
         base.tree = Some(stored.content.clone());
         let loaded = load_cel(&stored.files).map_err(|e| Error::BaseSource(Box::new(e)))?;
+        if let Some(manifest) = &loaded.manifest {
+            check_store_place(&*self.store, manifest)?;
+        }
         base.manifest = loaded.manifest.clone();
         base.new_base = Some(Cel { manifest: loaded.manifest, guide: None, model: loaded.model, rules: loaded.rules });
         base.warnings = loaded.warnings;
