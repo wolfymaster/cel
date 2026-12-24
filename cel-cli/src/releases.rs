@@ -1,5 +1,5 @@
-//! `cel releases`: the releases that group plans, read and edited straight in the git directory's
-//! store, with no server running. Every change goes through cel-app, which owns the checks.
+//! `cel releases`: the releases that group plans, read and edited straight in the files the
+//! server uses, with no server running. Every change goes through cel-app, which owns the checks.
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -16,13 +16,14 @@ use crate::error::Error;
 use crate::exit::EXIT_OK;
 use crate::plans::{NO_RELEASE, PlanApp, open_app};
 use crate::repo::Repo;
+use crate::report::Reporter;
 use crate::{print_json, print_text};
 
 /// Spaces added per nesting level in the text views.
 const INDENT: &str = "  ";
 
-pub fn run(repo: &Repo, command: &ReleasesCommand, out: &mut dyn Write) -> Result<u8, Error> {
-    let app = open_app(repo)?;
+pub fn run(repo: &Repo, command: &ReleasesCommand, out: &mut dyn Write, reporter: &Reporter) -> Result<u8, Error> {
+    let app = open_app(repo, reporter)?;
     match command {
         ReleasesCommand::List(args) => list(&app, args, out),
         ReleasesCommand::Show(args) => show(&app, args, out),

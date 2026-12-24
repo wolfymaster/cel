@@ -87,7 +87,7 @@ struct Record {
 impl Record {
     /// The layer's name: `plan` for `layers/plan`.
     fn layer(&self) -> &str {
-        layer_of(&self.name)
+        layer_of(&self.name).unwrap_or(&self.name)
     }
 }
 

@@ -181,6 +181,8 @@ project you do not control, for backups (it is what `cel export` writes) and for
 <dir>/locks/<branch>.lock                    a writer's short lock, with an expiry and a token
 <dir>/layers/<layer>/v<n>/record.json        layer records, one immutable directory per version
 <dir>/layers/<layer>/v<n>/spec.md            the layer's spec, when it has one
+<dir>/plans/<name>.json                      plans
+<dir>/plans/releases/<name>.json             releases
 ```
 
 In a branch directory name `%` is written `%25` and `/` is written `%2F`; in a layer directory name
@@ -280,6 +282,26 @@ its narration is refused without `--replace`. Push and pull send and bring in wh
 too, and a record both sides changed is merged, so two people's annotations on one layer are
 combined (see [Layer records on pull and push](#layer-records-on-pull-and-push)). The record format
 is unchanged: an older reader sees an ordinary version 1 or 2 record.
+
+### Plans and releases
+
+| Store | Plans and releases are kept in |
+| --- | --- |
+| object-store | the bucket: `plans/<name>.json` and `plans/releases/<name>.json`, with a local copy |
+| local-dir | `<dir>/plans/` |
+| in-repo, hidden-refs, sidecar | the project's git directory, `cel/plans/`, on this machine only |
+
+The first time a project is opened with an object-store or local-dir store, the plans and releases in
+its git directory are copied into the store. The originals stay where they are and are not read
+again. A name the store already uses for a different plan is not copied, and cel says which.
+
+With the object-store, `push` sends the plans and releases that changed here, `pull` brings in the
+ones that changed in the bucket, and a server that fetches on a schedule brings them in too. Deleting
+a plan deletes it for everyone at their next pull. A plan that changed on both sides is left as each
+side has it and named by `pull`, `push` and `status`. To settle it, make both sides say the same, or
+delete the plan on the side that should give way and create it again after the next pull.
+
+`cel export` and `cel import` do not carry plans yet: they stay in the store they are in.
 
 ## What a stored model carries
 

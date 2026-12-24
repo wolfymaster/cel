@@ -141,16 +141,6 @@ pub fn run(
             BackendCommand::Set(args) => remote::backend_set(&project, &args.spec, args.committed, env, out),
         };
     }
-    if let Command::Plans { command } = &cli.command {
-        // Plans live in the git directory, so they work with no model store and no .cel/.
-        let project = Repo::open(cli.repo.as_deref().or(cli.project.as_deref()).unwrap_or(Path::new(".")), services)?;
-        return plans::run(&project, command, out);
-    }
-    if let Command::Releases { command } = &cli.command {
-        // Releases live beside plans in the git directory, so they need no model store either.
-        let project = Repo::open(cli.repo.as_deref().or(cli.project.as_deref()).unwrap_or(Path::new(".")), services)?;
-        return releases::run(&project, command, out);
-    }
     let repo = match &cli.repo {
         Some(path) => Repo::open(path, services)?,
         None => {
@@ -316,8 +306,8 @@ pub fn run(
         Command::Layer { command } => layer::run(&repo, command, out, reporter),
         Command::Codebases { command } => codebases::run(&repo, command, out, reporter),
         Command::Projects { .. } => Err(Error::InvalidConfig("projects is answered before the store is opened".into())),
-        Command::Plans { .. } => Err(Error::InvalidConfig("plans is answered before the store is opened".into())),
-        Command::Releases { .. } => Err(Error::InvalidConfig("releases is answered before the store is opened".into())),
+        Command::Plans { command } => plans::run(&repo, command, out, reporter),
+        Command::Releases { command } => releases::run(&repo, command, out, reporter),
         Command::Backend { .. } => Err(Error::InvalidConfig("backend is answered before the store is opened".into())),
         Command::Pull(args) => remote::pull(&repo, &owner, args.theirs, out),
         Command::Push => remote::push(&repo, &owner, out),

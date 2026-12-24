@@ -82,6 +82,8 @@ pub enum DivergedReason {
     /// A branch layer of this store holds the name of a draft that exists only on the remote, so
     /// the draft cannot be brought in.
     NameTaken,
+    /// Both sides changed a plan or a release.
+    BothChanged,
     /// The repository could not answer for the record; carries what it said. The record is left as
     /// it is and the next advance tries again.
     Failed(String),
@@ -94,6 +96,7 @@ impl fmt::Display for DivergedReason {
             Self::RemovedOnOneSide => f.write_str("one side removed the layer"),
             Self::Unreadable(reason) => write!(f, "a version could not be read: {reason}"),
             Self::NameTaken => f.write_str("a branch layer here has the name of the remote's draft"),
+            Self::BothChanged => f.write_str("the two versions differ, and one of them has to be chosen"),
             Self::Failed(reason) => write!(f, "the repository failed on it: {reason}"),
         }
     }
@@ -127,11 +130,12 @@ pub struct RecordNote {
 
 impl fmt::Display for RecordNote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "layer record {}: {}", self.record, self.note)
+        write!(f, "{}: {}", record_label(&self.record), self.note)
     }
 }
 
-/// What `RemoteState::advance_records` did. Record names are `layers/<name>` or `drafts/<name>`.
+/// What `RemoteState::advance_records` did. Record names are `layers/<name>` or `drafts/<name>`, and
+/// `plans/<name>` or `releases/<name>` for a store that shares those.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordsAdvance {
     /// Records fast-forwarded to the fetched version.
@@ -148,17 +152,44 @@ pub struct RecordsAdvance {
 impl RecordsAdvance {
     /// The layers whose local record changed: fast-forwarded or merged.
     pub fn arrived_layers(&self) -> impl Iterator<Item = &str> {
-        self.advanced.iter().chain(&self.merged).map(|record| layer_of(record))
+        self.advanced.iter().chain(&self.merged).filter_map(|record| layer_of(record))
+    }
+
+    /// The plans that changed here.
+    pub fn arrived_plans(&self) -> impl Iterator<Item = &str> {
+        self.advanced.iter().chain(&self.merged).filter_map(|record| record.strip_prefix(PLAN_RECORDS))
+    }
+
+    /// The releases that changed here.
+    pub fn arrived_releases(&self) -> impl Iterator<Item = &str> {
+        self.advanced.iter().chain(&self.merged).filter_map(|record| record.strip_prefix(RELEASE_RECORDS))
     }
 }
 
-/// The layer a record name belongs to: `plan` for `layers/plan` and `drafts/plan`.
-pub(super) fn layer_of(record: &str) -> &str {
-    record.split_once('/').map_or(record, |(_, layer)| layer)
+/// What the name of a plan starts with where records are named.
+pub(super) const PLAN_RECORDS: &str = "plans/";
+/// What the name of a release starts with where records are named.
+pub(super) const RELEASE_RECORDS: &str = "releases/";
+
+/// The layer a record name belongs to: `idea` for `layers/idea` and `drafts/idea`, `None` for a
+/// plan or a release.
+pub fn layer_of(record: &str) -> Option<&str> {
+    record.strip_prefix("layers/").or_else(|| record.strip_prefix("drafts/"))
 }
 
-/// Where the local layer and draft records stand against the last fetch. Names are
-/// `layers/<name>` or `drafts/<name>`, sorted.
+/// The record `record` as a sentence names it: `plan work`, `release v2`, or `layer record
+/// drafts/idea`.
+pub fn record_label(record: &str) -> String {
+    if let Some(plan) = record.strip_prefix(PLAN_RECORDS) {
+        return format!("plan {plan}");
+    }
+    if let Some(release) = record.strip_prefix(RELEASE_RECORDS) {
+        return format!("release {release}");
+    }
+    format!("layer record {record}")
+}
+
+/// Where the local records stand against the last fetch, named as in `RecordsAdvance`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordStanding {
     /// Never sent, or changed since: a push sends them.

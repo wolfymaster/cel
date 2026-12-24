@@ -159,7 +159,7 @@ impl FastForward {
     /// The layers whose record a reader of the store now sees differently: brought in or merged
     /// locally, or held only as a fetched copy that moved. Sorted, each once.
     pub fn arrived_layers(&self) -> BTreeSet<&str> {
-        self.records.arrived_layers().chain(self.records_moved.iter().map(|record| layer_of(record))).collect()
+        self.records.arrived_layers().chain(self.records_moved.iter().filter_map(|record| layer_of(record))).collect()
     }
 }
 

@@ -7,6 +7,7 @@
 //! <dir>/branches/<branch>/floor.json            the last version of a deleted model
 //! <dir>/locks/<branch>.lock                     held by a writer, with an expiry and its token
 //! <dir>/layers/<layer>/v<n>/                    layer records (see `FileLayerStore`)
+//! <dir>/plans/                                  plans and releases (see `PlanStore`)
 //! ```
 //!
 //! `<branch>` is the branch name with `%` as `%25` and `/` as `%2F`. A write stages a whole new
@@ -46,6 +47,7 @@ const LAYOUT_VERSION: u32 = 1;
 const BRANCHES_DIR: &str = "branches";
 const LOCKS_DIR: &str = "locks";
 const LAYERS_DIR: &str = "layers";
+const PLANS_DIR: &str = "plans";
 const CURRENT_FILE: &str = "current.json";
 const FLOOR_FILE: &str = "floor.json";
 const LOCK_SUFFIX: &str = ".lock";
@@ -393,6 +395,11 @@ impl ModelStore for LocalDirStore {
     fn layer_store(&self) -> Result<Arc<dyn LayerStore>, Error> {
         self.ensure_marker()?;
         Ok(Arc::new(FileLayerStore::new(self.root.join(LAYERS_DIR), &self.config, self.services.clone())))
+    }
+
+    fn plans_dir(&self) -> Result<Option<PathBuf>, Error> {
+        self.ensure_marker()?;
+        Ok(Some(self.root.join(PLANS_DIR)))
     }
 
     fn branches(&self) -> Result<Vec<BranchName>, Error> {

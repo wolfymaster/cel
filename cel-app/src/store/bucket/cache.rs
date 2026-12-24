@@ -8,6 +8,8 @@
 //! <root>/fetched/records/<kind>/<layer>/v<n>   the newest version of a layer record the bucket had, as received
 //! <root>/fetched/records/<kind>/<layer>/v<n>.refused   why that version was not kept, in place of the text
 //! <root>/records/<kind>/<layer>.json        what a layer record last matched in the bucket
+//! <root>/fetched/plans/[releases/]<name>.json   a plan or release as the bucket last had it
+//! <root>/plans/[releases/]<name>.json   what a plan or release last matched in the bucket
 //! ```
 //!
 //! `<kind>` is `layers` or `drafts`, `<layer>` the layer name with `/` as `%2F`.
@@ -20,6 +22,7 @@
 //! the file with the highest number, and a change creates file `n + 1` exclusively, so of two
 //! processes that read generation `n` only one creates `n + 1` and the other finds it taken.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
@@ -33,6 +36,8 @@ use super::wire::{Digest, Pointer, RecordKind, revision_of};
 use crate::config::{ModelLimits, StoreConfig};
 use crate::error::Error;
 use crate::fsutil::{CreateOutcome, io_error, layout_error, link_new, read_capped, write_atomic};
+use crate::plans::{DocumentKind, names_in};
+use crate::releases::RELEASES_SUBDIR;
 use crate::store::branch_key::{decode_branch, encode_branch};
 use crate::store::file_layers::{decode_name, encode_name};
 use crate::store::working_state::{working_state_from_text, working_state_to_text};
@@ -59,6 +64,8 @@ const MAX_SMALL_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Generations of a working state kept below the live one: a reader that listed the directory a
 /// moment ago still finds the generation it saw.
 const KEPT_GENERATIONS: u64 = 2;
+const PLANS_DIR: &str = "plans";
+const PLAN_COPY_VERSION: u32 = 1;
 /// Staging files of `link_new` are `.<file>.tmp<pid>-<n>`.
 const STAGING_MARKER: &str = ".tmp";
 
@@ -140,6 +147,42 @@ impl CachedPointer {
             Pointer::Deleted(_) => None,
         }
     }
+}
+
+/// A plan or release as an object of the bucket once held it: the newest one fetched, or the one the
+/// local document last matched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PlanCopy {
+    pub(super) etag: ETag,
+    pub(super) body: PlanBody,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum PlanBody {
+    /// The document, as [`PlanStore`](crate::plans::PlanStore) writes it.
+    Live(String),
+    /// The object says the document was removed.
+    Gone,
+    /// The object is not one this client reads; carries why.
+    Refused(String),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanCopyWire {
+    body: PlanBody,
+    etag: String,
+    version: u32,
+}
+
+/// The two sets of plan copies the cache keeps.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PlanSet {
+    /// What the last fetch or push saw in the bucket.
+    Fetched,
+    /// What each local document last matched, the common ancestor when both sides change.
+    Matched,
 }
 
 #[derive(Clone)]
@@ -463,6 +506,59 @@ impl Cache {
             }
         }
         Ok(found)
+    }
+
+    fn plan_copies_dir(&self, set: PlanSet, kind: DocumentKind) -> PathBuf {
+        let root = match set {
+            PlanSet::Fetched => self.root.join(FETCHED_DIR).join(PLANS_DIR),
+            PlanSet::Matched => self.root.join(PLANS_DIR),
+        };
+        match kind {
+            DocumentKind::Plan => root,
+            DocumentKind::Release => root.join(RELEASES_SUBDIR),
+        }
+    }
+
+    pub(super) fn plan_copy(&self, set: PlanSet, kind: DocumentKind, name: &str) -> Result<Option<PlanCopy>, Error> {
+        let path = self.plan_copies_dir(set, kind).join(format!("{name}{JSON_SUFFIX}"));
+        let Some(text) = read_capped(&path, self.max_object_bytes.saturating_mul(MARK_SIZE_FACTOR))? else {
+            return Ok(None);
+        };
+        let wire: PlanCopyWire = serde_json::from_str(&text).map_err(|e| layout_error(&path, e.to_string()))?;
+        if wire.version != PLAN_COPY_VERSION {
+            return Err(layout_error(&path, "not a version 1 plan copy"));
+        }
+        Ok(Some(PlanCopy { etag: ETag::from_cached(&wire.etag), body: wire.body }))
+    }
+
+    pub(super) fn put_plan_copy(
+        &self,
+        set: PlanSet,
+        kind: DocumentKind,
+        name: &str,
+        copy: &PlanCopy,
+    ) -> Result<(), Error> {
+        let dir = self.plan_copies_dir(set, kind);
+        Self::ensure_dir(&dir)?;
+        let path = dir.join(format!("{name}{JSON_SUFFIX}"));
+        let wire =
+            PlanCopyWire { body: copy.body.clone(), etag: copy.etag.as_str().to_owned(), version: PLAN_COPY_VERSION };
+        let text = serde_json::to_string_pretty(&wire).map_err(|e| layout_error(&path, e.to_string()))? + "\n";
+        write_atomic(&path, text.as_bytes())
+    }
+
+    /// Forgets a plan copy; one that is not there is already forgotten.
+    pub(super) fn drop_plan_copy(&self, set: PlanSet, kind: DocumentKind, name: &str) -> Result<(), Error> {
+        let path = self.plan_copies_dir(set, kind).join(format!("{name}{JSON_SUFFIX}"));
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_error(&path)(e)),
+        }
+    }
+
+    pub(super) fn plan_copy_names(&self, set: PlanSet, kind: DocumentKind) -> Result<BTreeSet<String>, Error> {
+        names_in(&self.plan_copies_dir(set, kind))
     }
 
     /// The highest generation of `branch`'s working state and the state it holds; generation 0 and

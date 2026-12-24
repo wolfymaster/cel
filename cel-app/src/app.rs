@@ -485,6 +485,14 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         Ok(())
     }
 
+    /// Announces plans and releases that the store's remote changed or removed.
+    pub fn plans_arrived(&self, plans: &[String], releases: &[String]) {
+        self.emit_plans(plans);
+        for release in releases {
+            self.emit_release(release);
+        }
+    }
+
     /// A fresh element id, strictly increasing within this app. Fails when the injected clock
     /// is out of range or the random part is exhausted.
     pub fn next_id(&self) -> Result<Id, Error> {

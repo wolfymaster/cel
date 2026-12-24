@@ -955,3 +955,25 @@ fn test_object_store_cli_force_unlock_clears_a_lock_and_says_what_it_was() {
     assert_eq!(again.code, 2, "{}{}", again.stdout, again.stderr);
     assert!(again.stderr.contains("no lock with id"), "{}", again.stderr);
 }
+
+#[test]
+fn test_remote_cli_plans_follow_an_object_store_and_come_out_of_the_git_directory() {
+    let server = S3Server::start("cel-cli-plans").expect("server");
+    let parent = tempfile::tempdir().expect("temp dir");
+    let spec = object_spec(&server);
+    let (a, b) = shared_base(parent.path(), |_: &Path| spec.clone());
+    let in_repo = |args: &[&str]| {
+        let mut full = vec!["--project", a.project.to_str().expect("utf8"), "--store", "in-repo"];
+        full.extend_from_slice(args);
+        cel_with_env(&a.project, a.home.path(), &FAKE_AWS, &full)
+    };
+    assert_eq!(in_repo(&["plans", "create", "work", "--title", "Work"]).code, 0);
+
+    assert!(a.ok(&["plans", "list"]).stdout.contains("work"), "a plan made before the store was chosen is there");
+    assert!(a.ok(&["status"]).stdout.contains("plans and releases: 1 ahead (push sends them)"));
+    let pushed = a.ok(&["push"]).stdout;
+    assert!(pushed.contains("pushed 1 plan(s) or release(s) too"), "{pushed}");
+    assert!(!b.ok(&["plans", "list"]).stdout.contains("work"));
+    b.ok(&["pull"]);
+    assert!(b.ok(&["plans", "list"]).stdout.contains("work"));
+}

@@ -306,7 +306,10 @@ releases. A shipped release keeps its plans and refuses every change.
 Exit codes: 0 done; 1 refused (no such release, a name already taken, shipping one that is not
 ready, deleting one that still holds plans); 2 the command could not run.
 
-Plans live in the repository's git directory, not in `.cel/`, so they are never committed.
+Plans are never committed: they do not live in `.cel/`. With an object-store or local-dir store they
+live in the store, and `push` and `pull` share them through the bucket; with any other store they live
+in the repository's git directory, on this machine only. See
+[Plans and releases](stores.md#plans-and-releases).
 
 ## Stores
 

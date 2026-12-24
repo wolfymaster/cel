@@ -167,8 +167,11 @@ fn repo_app(
         services: Services::system().map_err(app)?,
         branch,
     };
-    let (live, watcher) = live_repo_app(project.clone(), wiring, config, app_config).map_err(app)?;
-    Ok((live, watcher, project))
+    let live = live_repo_app(project.clone(), wiring, config, app_config).map_err(app)?;
+    for left in &live.plans_left {
+        tracing::warn!("{left} in the git directory was not copied to the store, which has a different one");
+    }
+    Ok((live.app, live.watcher, project))
 }
 
 /// A project's refresh task, started when the server starts serving. `period` is the watcher's

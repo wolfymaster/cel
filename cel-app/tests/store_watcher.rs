@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use cel_app::{
-    App, AppConfig, Describes, Error, Expected, Freshness, InMemoryLayerStore, LayerStore, ModelAt, NarrationLimits,
-    ProjectIdentity, RefreshReport, RepoConfig, RepoWatcher, RetireReason, Serial, StateMeta, StoreStanding,
-    SyncSettings, SyncState, Syncer, WriteRequest,
+    App, AppChange, AppConfig, Describes, Error, Expected, Freshness, InMemoryLayerStore, LayerStore, ModelAt,
+    NarrationLimits, PlanStore, ProjectIdentity, RefreshReport, RepoConfig, RepoWatcher, RetireReason, Serial,
+    StateMeta, StoreStanding, SyncSettings, SyncState, Syncer, WriteRequest,
 };
-use cel_core::{LifecycleState, deserialize_cel, serialize_cel};
+use cel_core::{LifecycleState, Plan, Release, deserialize_cel, serialize_cel};
 use cel_rules::EngineRegistry;
 use common::remote_rig::{BUCKET_PREFIX, GitKind, Peer, World, WorldKind, annotation, description, git_peer};
 use common::spy_store::SpyStore;
@@ -542,4 +542,28 @@ fn test_store_watcher_warns_once_about_a_record_it_cannot_merge() {
         b.clock.set(200_000);
         assert!(b.refresh().warnings.is_empty(), "{name}: not repeated while it stays so");
     }
+}
+
+#[test]
+fn test_store_watcher_announces_the_plans_a_teammate_changed() {
+    let (_world, a, b) = shared(WorldKind::ObjectStore);
+    let plans = |peer: &Peer| PlanStore::in_dir(peer.store.plans_dir().expect("plans dir").expect("a place for plans"));
+    plans(&a).create(&Plan::new("work", "w").expect("plan")).expect("create");
+    plans(&a).create_release(&Release::new("v2", "Two").expect("release")).expect("create");
+    sync(&a).push(&branch("main")).expect("a sends the plan");
+
+    let config = RepoConfig { fetch_interval: Some(FETCH_EVERY), ..RepoConfig::default() };
+    let mut b = Rig::over_records(b.peer, config);
+    b.app = b.app.with_plans(plans(&b.peer));
+    let mut events = b.app.subscribe();
+    b.clock.set(100_000);
+    let report = b.refresh();
+    assert_eq!((report.plans_arrived, report.releases_arrived), (vec!["work".to_owned()], vec!["v2".to_owned()]));
+    assert_eq!(b.app.get_plan("work").expect("plan").title, "w");
+    let mut changes = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        changes.push(event.change);
+    }
+    assert!(changes.contains(&AppChange::PlanChanged { name: "work".to_owned() }), "{changes:?}");
+    assert!(changes.contains(&AppChange::ReleaseChanged { name: "v2".to_owned() }), "{changes:?}");
 }

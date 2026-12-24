@@ -4,6 +4,7 @@ mod cache;
 mod client;
 mod credentials;
 mod gc;
+mod plans;
 mod profile;
 mod records;
 mod spec;

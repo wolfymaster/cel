@@ -1,5 +1,5 @@
-//! `cel plans`: the plans an agent keeps while it works, read and edited straight in the git
-//! directory's plan store, with no server running. The checks on nesting live in cel-app; every
+//! `cel plans`: the plans an agent keeps while it works, read and edited straight in the files the
+//! server uses, with no server running. The checks on nesting live in cel-app; every
 //! change here goes through it.
 
 use std::fmt::Write as _;
@@ -22,6 +22,7 @@ use crate::error::Error;
 use crate::exit::EXIT_OK;
 use crate::narrate;
 use crate::repo::Repo;
+use crate::report::Reporter;
 use crate::{print_json, print_text};
 
 pub(crate) type PlanApp = App<SystemClock, OsEntropy>;
@@ -31,8 +32,8 @@ const INDENT: &str = "  ";
 /// How often `plans wait` looks for a reply.
 const WAIT_POLL: Duration = Duration::from_secs(1);
 
-pub fn run(repo: &Repo, command: &PlansCommand, out: &mut dyn Write) -> Result<u8, Error> {
-    let app = open_app(repo)?;
+pub fn run(repo: &Repo, command: &PlansCommand, out: &mut dyn Write, reporter: &Reporter) -> Result<u8, Error> {
+    let app = open_app(repo, reporter)?;
     match command {
         PlansCommand::List(args) => list(&app, args, out),
         PlansCommand::Show(args) => show(&app, args, out),
@@ -46,8 +47,17 @@ pub fn run(repo: &Repo, command: &PlansCommand, out: &mut dyn Write) -> Result<u
     }
 }
 
+/// The plans and releases of `repo`, wherever its model store keeps them.
+pub(crate) fn open_plans(repo: &Repo, reporter: &Reporter) -> Result<PlanStore, Error> {
+    let (plans, left) = PlanStore::open(&**repo.store(), &repo.cel_repo().common_git_dir()?)?;
+    for left in left {
+        reporter.warn(&format!("{left} in the git directory was not copied to the store, which has a different one"));
+    }
+    Ok(plans)
+}
+
 /// An app whose only job is the plan store; it has no layers and no model.
-pub(crate) fn open_app(repo: &Repo) -> Result<PlanApp, Error> {
+pub(crate) fn open_app(repo: &Repo, reporter: &Reporter) -> Result<PlanApp, Error> {
     let app = App::new(
         Arc::new(InMemoryLayerStore::new()),
         Arc::new(NeverMerged),
@@ -55,7 +65,7 @@ pub(crate) fn open_app(repo: &Repo) -> Result<PlanApp, Error> {
         OsEntropy::new()?,
         AppConfig::default(),
     )?;
-    Ok(app.with_plans(PlanStore::in_git_dir(&repo.cel_repo().common_git_dir()?)))
+    Ok(app.with_plans(open_plans(repo, reporter)?))
 }
 
 fn node_id(raw: &str) -> Result<PlanNodeId, Error> {

@@ -15,7 +15,8 @@ use cel_app::{
     BackendId, BranchName, ChoiceFile, ConfigOrigin, Deletion, ElementConflict, Expected, Freshness, LayerListing,
     LayerRecord, LocalDirStore, LockId, LockInfo, LockMode, ModelAt, ModelStore, PullOutcome, PullReport, PushOutcome,
     RecordStanding, RecordsAdvance, ResolvedStore, Serial, StateMeta, Status, StoreEnv, StoreRegistry, StoreSpec,
-    StoredModel, SyncState, Syncer, WriteRequest, display_location, load_store_choice, set_store_choice,
+    StoredModel, SyncState, Syncer, WriteRequest, display_location, layer_of, load_store_choice, record_label,
+    set_store_choice,
 };
 use cel_rules::EngineRegistry;
 use serde_json::{Value, json};
@@ -165,13 +166,16 @@ fn conflict_line(conflict: &ElementConflict) -> String {
 fn record_lines(records: &RecordsAdvance) -> String {
     let mut text = String::new();
     for name in &records.merged {
-        text.push_str(&format!("merged layer record {}\n", tame(name)));
+        text.push_str(&format!("merged {}\n", tame(&record_label(name))));
     }
     for note in &records.notes {
         text.push_str(&format!("{}\n", tame(&note.to_string())));
     }
     for (name, reason) in &records.diverged {
-        text.push_str(&format!("layer record {} changed on both sides and was left as it is: {reason}\n", tame(name)));
+        text.push_str(&format!(
+            "{} changed on both sides and was left as it is: {reason}\n",
+            tame(&record_label(name))
+        ));
     }
     text
 }
@@ -190,14 +194,14 @@ fn branches_unfetched_lines(failed: &[(BranchName, String)]) -> String {
         .collect()
 }
 
-/// One line per layer record the fetch could not bring in.
+/// One line per record the fetch could not bring in.
 fn records_unfetched_lines(failed: &[(String, String)]) -> String {
     failed
         .iter()
         .map(|(record, why)| {
             format!(
-                "warning: the remote's layer record {} could not be fetched and is shown as last seen: {}\n",
-                tame(record),
+                "warning: the remote's {} could not be fetched and is shown as last seen: {}\n",
+                tame(&record_label(record)),
                 tame(why)
             )
         })
@@ -267,8 +271,13 @@ pub fn push(repo: &Repo, owner: &str, out: &mut dyn Write) -> Result<u8, Error> 
             PushOutcome::Deleted => "deleted the remote's model",
         };
         let mut text = format!("push {branch}: {what}\n");
-        if !report.records_pushed.is_empty() {
-            text.push_str(&format!("pushed {} layer record(s) too\n", report.records_pushed.len()));
+        let layers = count_layers(&report.records_pushed);
+        for (count, what) in
+            [(layers, "layer record(s)"), (report.records_pushed.len() - layers, "plan(s) or release(s)")]
+        {
+            if count > 0 {
+                text.push_str(&format!("pushed {count} {what} too\n"));
+            }
         }
         text.push_str(&record_lines(&report.records));
         if let Some(failed) = &report.records_failed {
@@ -410,16 +419,29 @@ fn render_status(branch: &BranchName, status: &Status, now_ms: u64) -> String {
     text
 }
 
-/// One line for the layer records that are not level with the remote; nothing when they all are.
+fn count_layers(records: &[String]) -> usize {
+    records.iter().filter(|record| layer_of(record).is_some()).count()
+}
+
+/// A line for the layer records and one for the plans and releases that are not level with the
+/// remote; nothing when they all are.
 fn records_line(records: &RecordStanding) -> String {
-    let groups = [
-        (records.ahead.len(), "ahead (push sends them)"),
-        (records.behind.len(), "behind (pull brings them in)"),
-        (records.diverged.len(), "changed on both sides (pull merges them)"),
-    ];
-    let parts: Vec<String> =
-        groups.iter().filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}")).collect();
-    if parts.is_empty() { String::new() } else { format!("layer records: {}\n", parts.join(", ")) }
+    let line = |title: &str, count: &dyn Fn(&[String]) -> usize, diverged: &str| {
+        let groups = [
+            (count(&records.ahead), "ahead (push sends them)"),
+            (count(&records.behind), "behind (pull brings them in)"),
+            (count(&records.diverged), diverged),
+        ];
+        let parts: Vec<String> =
+            groups.iter().filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}")).collect();
+        if parts.is_empty() { String::new() } else { format!("{title}: {}\n", parts.join(", ")) }
+    };
+    line("layer records", &count_layers, "changed on both sides (pull merges them)")
+        + &line(
+            "plans and releases",
+            &|records| records.len() - count_layers(records),
+            "changed on both sides (each side keeps its own)",
+        )
 }
 
 /// Offline unless `fetch`. Exit status is 0 whatever the state: it reports, it does not judge.

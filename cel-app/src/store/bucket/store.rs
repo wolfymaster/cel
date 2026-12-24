@@ -6,14 +6,15 @@
 //! the bucket and the order of the writes are in `docs/store-protocol.md`.
 //!
 //! ```text
-//! <working copy>/local/    the local models and layer records (a `LocalDirStore`)
-//! <working copy>/fetched/  the cache of the bucket as last seen, layer records included
+//! <working copy>/local/    the local models, layer records and plans (a `LocalDirStore`)
+//! <working copy>/fetched/  the cache of the bucket as last seen, layer records and plans included
 //! <working copy>/work/     the working state of each branch
 //! <working copy>/records/  what each layer record last matched in the bucket
+//! <working copy>/plans/    what each plan and release last matched in the bucket
 //! ```
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use super::cache::{Cache, CachedPointer};
@@ -370,6 +371,10 @@ impl ModelStore for BucketStore {
         Ok(Arc::new(BucketLayerStore::new(self.local.layer_store()?, self.cache.clone())))
     }
 
+    fn plans_dir(&self) -> Result<Option<PathBuf>, Error> {
+        self.local.plans_dir()
+    }
+
     fn remote(&self) -> Option<&dyn RemoteState> {
         Some(self)
     }
@@ -409,7 +414,9 @@ impl RemoteState for BucketStore {
             }
         }
         let records = self.fetch_records()?;
-        Ok(Fetched { records_moved: records.moved, branches_unfetched, records_unfetched: records.unfetched })
+        let mut records_unfetched = records.unfetched;
+        records_unfetched.extend(self.fetch_plans()?);
+        Ok(Fetched { records_moved: records.moved, branches_unfetched, records_unfetched })
     }
 
     fn read_remote(&self, branch: &BranchName) -> Result<Option<StoredModel>, Error> {
@@ -554,7 +561,8 @@ impl RemoteState for BucketStore {
             warnings.push(format!("the push landed but the local copy of the remote could not be updated: {e}"));
         }
         warnings.extend(self.record_history(branch, &state, &text));
-        let records = self.send_records();
+        let mut records = self.send_records();
+        self.send_plans(&mut records);
         warnings.extend(records.warnings);
         Ok(PushReceipt { revision, records_pushed: records.pushed, warnings })
     }
@@ -564,7 +572,9 @@ impl RemoteState for BucketStore {
     /// to first is skipped, with a warning, and merged after the next fetch. A record that cannot
     /// be sent is a warning too, and the others still go. Makes no request when none is ahead.
     fn push_records(&self) -> Result<RecordsReceipt, Error> {
-        Ok(self.send_records())
+        let mut receipt = self.send_records();
+        self.send_plans(&mut receipt);
+        Ok(receipt)
     }
 
     /// Brings each local record level with the version the last fetch saw, offline: records behind
@@ -572,11 +582,15 @@ impl RemoteState for BucketStore {
     /// and a draft only the bucket has is written locally. A merged record is local and ahead; the
     /// next push sends it as the version above both.
     fn advance_records(&self, limits: &NarrationLimits) -> Result<RecordsAdvance, Error> {
-        self.advance_all_records(limits)
+        let mut done = self.advance_all_records(limits)?;
+        self.advance_plans(&mut done)?;
+        Ok(done)
     }
 
     fn record_standing(&self) -> Result<RecordStanding, Error> {
-        self.records_standing()
+        let mut standing = self.records_standing()?;
+        self.plans_standing(&mut standing)?;
+        Ok(standing)
     }
 
     fn gc_abandoned_layers(&self, config: &LayerGcConfig, dry_run: bool) -> Result<LayerGcReport, Error> {

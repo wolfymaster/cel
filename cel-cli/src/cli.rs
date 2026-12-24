@@ -75,8 +75,8 @@ pub enum Command {
     Plan,
     /// List, show, create and link the plans an agent keeps while it works, without a server.
     ///
-    /// Reads and writes the same plans the server shows (they live in the git directory, not in
-    /// .cel/). A plan task with several steps of its own can have a child plan; a task is done
+    /// Reads and writes the same plans the server shows (they live in the model
+    /// store when it shares plans, else in the git directory, never in .cel/). A plan task with several steps of its own can have a child plan; a task is done
     /// only once its child plan is complete.
     ///
     /// Exit status: 0 when done; 1 when the command was refused (no such plan, a name already in
@@ -91,8 +91,7 @@ pub enum Command {
     /// A release (or feature) holds the plans that must all be complete before it ships; plans of
     /// different releases are unrelated. Its status is derived from its plans: planned,
     /// in_progress, ready (every plan complete, nothing blocked) or shipped. `ship` is the person's
-    /// sign-off and only works on a ready release. Releases live in the git directory, next to
-    /// plans.
+    /// sign-off and only works on a ready release. Releases live next to plans.
     ///
     /// Exit status: 0 when done; 1 when the command was refused (no such release, a name already
     /// in use, shipping one that is not ready, deleting one that still holds plans); 2 when it

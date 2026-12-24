@@ -55,15 +55,16 @@ pub(crate) fn parents(plans: &PlanMap) -> BTreeMap<String, PlanParent> {
     parents
 }
 
-/// The plan `name` with its children, `depth` levels down at most. Fails with `UnknownPlan` for
-/// a name, the root's or a link's, that no plan has.
+/// The plan `name` with its children, `depth` levels down at most. Fails with `UnknownPlan` when
+/// there is no plan `name`; a link to a plan that is not here is left out.
 pub(crate) fn tree(plans: &PlanMap, name: &str, depth: usize) -> Result<PlanTree, Error> {
     let plan = plans.get(name).ok_or_else(|| Error::UnknownPlan(name.to_owned()))?;
     let (done, total) = plan.progress();
     let mut children = Vec::new();
     if depth > 0 {
         for node in &plan.nodes {
-            if let Some(child) = &node.child_plan {
+            // A child can be missing while a sync brings the plans in one by one.
+            if let Some(child) = node.child_plan.as_ref().filter(|child| plans.contains_key(*child)) {
                 children.push(PlanTreeChild { node_id: node.id.clone(), plan: tree(plans, child, depth - 1)? });
             }
         }

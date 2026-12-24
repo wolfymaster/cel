@@ -15,7 +15,7 @@ use crate::repo::{Branch, GitRepo, LoadedCel, REMOTE_LAYER_NAME_PREFIX, load_cel
 use crate::source::{CelStamp, cel_stamp};
 use crate::store::{
     BranchName, ContentId, DivergedReason, Freshness, LayerBranch, LayerSeed, LayerVerdict, ModelAt, ModelStore,
-    Services, StoredModel, SyncState, Syncer, WorkingState, check_store_place, freshness, layer_branches,
+    Services, StoredModel, SyncState, Syncer, WorkingState, check_store_place, freshness, layer_branches, record_label,
     strip_userinfo, validate_layer_name,
 };
 
@@ -88,6 +88,10 @@ pub struct RefreshReport {
     /// Layers whose record was brought in from the store's remote in this refresh, fast-forwarded
     /// or merged, so anything about them may have changed.
     pub records_arrived: Vec<String>,
+    /// Plans brought in from the store's remote, or removed because it removed them.
+    pub plans_arrived: Vec<String>,
+    /// Releases brought in from the store's remote, or removed because it removed them.
+    pub releases_arrived: Vec<String>,
     /// Branch layer records left behind by deleted branches, removed from the store. Drafts are
     /// never pruned; fetched copies are left to `fetch --prune`.
     pub pruned: Vec<String>,
@@ -595,6 +599,7 @@ impl<C: Clock> RepoWatcher<C> {
                     .push(format!("layer {layer}: its arrived record could not be read: {}", redact(&e.to_string())));
             }
         }
+        app.plans_arrived(&report.plans_arrived, &report.releases_arrived);
         self.standing = self.stand(&default, &mut report);
         self.last_report = Some(report.clone());
         Ok(report)
@@ -1303,10 +1308,12 @@ impl<C: Clock> RepoWatcher<C> {
             Ok(done) => {
                 report.fast_forwarded.extend(done.adopted.iter().map(ToString::to_string));
                 report.records_arrived.extend(done.arrived_layers().into_iter().map(str::to_owned));
+                report.plans_arrived.extend(done.records.arrived_plans().map(str::to_owned));
+                report.releases_arrived.extend(done.records.arrived_releases().map(str::to_owned));
                 report.warnings.extend(done.records.notes.iter().map(ToString::to_string));
                 for (record, reason) in &done.records.diverged {
                     if !self.diverged_warned.contains(&(record.clone(), reason.clone())) {
-                        report.warnings.push(format!("layer record {record} is left as each side has it: {reason}"));
+                        report.warnings.push(format!("{} is left as each side has it: {reason}", record_label(record)));
                     }
                 }
                 self.diverged_warned = done.records.diverged;
