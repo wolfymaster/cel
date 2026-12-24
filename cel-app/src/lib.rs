@@ -82,7 +82,7 @@ pub use store::{
     PushReceipt, PushReport, RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt, RemoteState, ResolvedStore,
     Revision, S3Location, Serial, Services, StateMeta, Status, StoreContext, StoreEnv, StoreFactory, StoreRegistry,
     StoreSpec, StoredModel, SyncState, Syncer, ThreadPause, Unmergeable, WorkingState, WriteRequest, check_cel_files,
-    display_location, freshness, layer_branches, load_store_choice, resolve_store, set_store_choice,
+    check_store_place, display_location, freshness, layer_branches, load_store_choice, resolve_store, set_store_choice,
     validate_layer_name,
 };
 pub use summary::{CommitPair, MAX_CHANGE_SUMMARY_CHARS, MAX_SUMMARISED_CHANGES};

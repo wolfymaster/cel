@@ -26,6 +26,13 @@ byte: `cel.json`, `guide.md`, `nodes/`, `edges/`, `machines/` and `rules/` under
 root, in canonical form. A model moves between stores unchanged (see
 [Moving between stores](#moving-between-stores)).
 
+A project whose [codebases](cel-format.md#codebases) are in several repositories cannot keep its
+model inside one of them: a branch of that repository would stand for work in all of them. Keep it in
+an object-store, a local-dir, or a repository of its own, which can be a sidecar or a repository that
+holds only `.cel/`. Otherwise saving the model fails, a server does not load it, and `cel check` reports
+`model-in-codebase`. Codebases that are folders of one repository may keep their model there. A
+local-dir placed inside a codebase's checkout is not noticed.
+
 ## The backends
 
 | Backend | Spec | The model lives in | Shared with a team through |

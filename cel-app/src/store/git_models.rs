@@ -16,11 +16,12 @@ use std::sync::Arc;
 
 use super::git_remote::GitRemote;
 use super::layers::{GitLayerStore, LayerStore};
-use super::model_store::{ModelStore, check_cel_files};
+use super::model_store::{ModelStore, check_write, origin_identity};
 use super::remote::RemoteState;
 use super::trailers;
 use super::types::{
-    BackendId, BranchName, ContentId, Expected, ModelAt, Revision, StateMeta, StoredModel, WriteRequest,
+    BackendId, BranchName, ContentId, Expected, ModelAt, ProjectIdentity, Revision, StateMeta, StoredModel,
+    WriteRequest,
 };
 use crate::error::Error;
 use crate::repo::{GitRepo, RefEdit, RefSwap, TreeHash};
@@ -169,6 +170,14 @@ impl ModelStore for GitModelStore {
         self.backend == BackendId::HIDDEN_REFS
     }
 
+    fn repository(&self) -> Result<Option<ProjectIdentity>, Error> {
+        if self.refs_in_project() {
+            return self.models.existing()?.map_or(Ok(None), |project| origin_identity(&project));
+        }
+        // A sidecar at a path on this machine has no URL.
+        Ok(ProjectIdentity::from_remote_url(&self.location).ok())
+    }
+
     fn keeps_meta(&self) -> bool {
         true
     }
@@ -231,7 +240,7 @@ impl ModelStore for GitModelStore {
     }
 
     fn write(&self, req: &WriteRequest<'_>) -> Result<Revision, Error> {
-        check_cel_files(req.files)?;
+        check_write(self, req.files)?;
         let models = self.models.ensure()?;
         let current = self.tip(&models, req.branch)?;
         let stale = || Error::StaleModel { branch: req.branch.to_string() };

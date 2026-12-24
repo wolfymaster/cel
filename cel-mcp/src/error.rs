@@ -226,6 +226,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::InvalidBranch { .. }
         | AppError::NoStoredModel { .. }
         | AppError::ReadOnlyBranch { .. }
+        | AppError::StoreInCodebase { .. }
         | AppError::DetachedHead
         | AppError::UnsafeCelDir(_)
         | AppError::StoreLayout { .. }

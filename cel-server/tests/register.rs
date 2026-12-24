@@ -302,7 +302,13 @@ async fn test_codebases_are_cloned_and_followed_and_a_broken_one_stops_nothing()
     git(&shop, &["add", "-A"]);
     git(&shop, &["commit", "-q", "-m", "model"]);
     let mut registry = ProjectRegistry::default();
-    registry.add(ProjectEntry { name: "shop".into(), path: shop, repo: None, store: None }).expect("add");
+    // The same model, committed inside the codebase `web`.
+    let inside = dir.path().join("web");
+    git(dir.path(), &["clone", "-q", "shop", "web"]);
+    git(&inside, &["remote", "set-url", "origin", "https://127.0.0.1:9/web.git"]);
+    for (name, path) in [("shop", shop), ("web", inside)] {
+        registry.add(ProjectEntry { name: name.into(), path, repo: None, store: None }).expect("add");
+    }
     registry.save(&dir.path().join("projects.toml")).expect("save");
 
     let served = serve_registry(dir.path(), true).await;
@@ -327,6 +333,10 @@ async fn test_codebases_are_cloned_and_followed_and_a_broken_one_stops_nothing()
             tokio::time::sleep(POLL).await;
         }
     }
+    let (listing, _) = call(&hub, "list_projects", json!({})).await;
+    let refused = &listing["projects"][1];
+    assert_eq!(refused["state"], "failed", "{listing}");
+    assert!(refused["error"].as_str().is_some_and(|e| e.contains("inside one of them, codebase web")), "{listing}");
     let page = reqwest::get(served.url("/projects")).await.expect("page").text().await.expect("text");
     assert!(page.contains("project-codebases") && page.contains("unavailable"), "{page}");
     stop(served).await;

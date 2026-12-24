@@ -6,9 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::layers::{GitLayerStore, LayerStore};
-use super::model_store::{ModelStore, check_cel_files};
+use super::model_store::{ModelStore, check_write, origin_identity};
 use super::types::{
-    BackendId, BranchName, CelFiles, ContentId, Expected, ModelAt, Revision, StoredModel, WriteRequest,
+    BackendId, BranchName, CelFiles, ContentId, Expected, ModelAt, ProjectIdentity, Revision, StoredModel, WriteRequest,
 };
 use crate::error::Error;
 use crate::fsutil::{CreateOutcome, commit_files, create_new};
@@ -115,6 +115,10 @@ impl ModelStore for InRepoStore {
         true
     }
 
+    fn repository(&self) -> Result<Option<ProjectIdentity>, Error> {
+        origin_identity(&self.project)
+    }
+
     fn keeps_meta(&self) -> bool {
         false
     }
@@ -163,7 +167,7 @@ impl ModelStore for InRepoStore {
     /// A detached `HEAD` or a branch name `BranchName` refuses has no name to compare, so any
     /// request is taken as the working tree's.
     fn write(&self, req: &WriteRequest<'_>) -> Result<Revision, Error> {
-        check_cel_files(req.files)?;
+        check_write(self, req.files)?;
         if let Ok(current) = self.project.current_branch()
             && BranchName::new(&current).is_ok_and(|current| current != *req.branch)
         {

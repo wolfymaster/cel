@@ -106,6 +106,9 @@ its `source` is in with the prop `source_codebase`; a rule that reads source fil
 one with `codebase`. The name is required once there are several, and may be left out when there is
 one. `check` reports a name that is not listed and one that is missing.
 
+Codebases in several repositories need a model kept outside all of them; see
+[stores.md](stores.md).
+
 A project that does not list codebases stays on version 1 and its files do not change. A build that
 knows only version 1 refuses version 2 with `UnsupportedFormatVersion`.
 
