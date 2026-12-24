@@ -704,7 +704,7 @@ mod tests {
             chat: crate::chat_panel::ChatView::default(),
         };
         let started = BTreeSet::new();
-        let diagram = crate::page::page(&base, &[], &BTreeMap::new(), None, &crate::page::Initial::default());
+        let diagram = crate::page::page(&base, &[], &BTreeMap::new(), None, &[], &crate::page::Initial::default());
         let pages = [
             diagram.clone(),
             crate::plan_page::plan_page(&base, &shown, None),

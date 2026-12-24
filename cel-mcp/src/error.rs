@@ -170,6 +170,9 @@ pub fn code_of(error: &AppError) -> &'static str {
         AppError::InvalidRev { .. } => "invalid_revision",
         AppError::UnknownRevision { .. } | AppError::BranchNotFound(_) => "unknown_revision",
         AppError::NoDefaultBranch => "no_default_branch",
+        AppError::UnknownCodebase(_) => "unknown_codebase",
+        AppError::CodebaseRequired(_) => "codebase_required",
+        AppError::CodebaseNotCloned(_) | AppError::NoCloneDir => "codebase_not_cloned",
         AppError::StaleModel { .. }
         | AppError::ModelExists(_)
         | AppError::Locked { .. }
@@ -246,8 +249,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::StoreEncoding { .. }
         | AppError::ConditionsIgnored { .. }
         // Only the server's own follower of codebases meets these two.
-        | AppError::CodebaseFolder { .. }
-        | AppError::NoCloneDir => CODE_INTERNAL,
+        | AppError::CodebaseFolder { .. } => CODE_INTERNAL,
     }
 }
 

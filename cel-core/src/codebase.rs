@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::manifest::{is_safe_branch, is_slug};
+use crate::schema::CodeRef;
 
 /// One repository, or one folder of it. Where it is checked out and which credentials reach it
 /// differ per machine, so neither is written here.
@@ -54,10 +55,58 @@ pub(crate) fn validate_codebases(codebases: &[Codebase]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Which code references mean the files of one repository, and where in it: turns references of
+/// the model into paths of the repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CodeScope {
+    /// The codebase read; `None` for a project that lists none, whose references name none.
+    codebase: Option<String>,
+    folder: Option<String>,
+    /// A reference that names no codebase means this one: the project lists no other.
+    only: bool,
+}
+
+impl CodeScope {
+    /// The one repository of a project that lists no codebases.
+    pub fn whole_project() -> Self {
+        Self { codebase: None, folder: None, only: true }
+    }
+
+    /// The codebase `name` of `listed`; `None` when it is not listed.
+    pub fn of(listed: &[Codebase], name: &str) -> Option<Self> {
+        let codebase = listed.iter().find(|codebase| codebase.name == name)?;
+        Some(Self { codebase: Some(name.to_owned()), folder: codebase.folder.clone(), only: listed.len() == 1 })
+    }
+
+    pub fn codebase(&self) -> Option<&str> {
+        self.codebase.as_deref()
+    }
+
+    /// Whether the file at `path` of the repository belongs to the codebase.
+    pub fn holds(&self, path: &str) -> bool {
+        let below = |folder: &String| path.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'));
+        self.folder.as_ref().is_none_or(below)
+    }
+
+    /// `code_ref` with its path as the repository has it; `None` when it means another codebase.
+    pub fn in_repository(&self, code_ref: &CodeRef) -> Option<CodeRef> {
+        let meant = match &code_ref.codebase {
+            Some(name) => self.codebase.as_ref() == Some(name),
+            None => self.only,
+        };
+        let path = match &self.folder {
+            Some(folder) => format!("{folder}/{}", code_ref.path),
+            None => code_ref.path.clone(),
+        };
+        meant.then(|| CodeRef { codebase: None, path, symbol: code_ref.symbol.clone() })
+    }
+}
+
 fn is_folder(folder: &str) -> bool {
     folder.split('/').all(|part| !matches!(part, "" | "." | ".."))
         && !folder.starts_with(':')
-        && !folder.contains(|c: char| c == '\\' || c.is_control())
+        // `*?[{` would turn every reference into the folder into a pattern.
+        && !folder.contains(|c: char| matches!(c, '\\' | '*' | '?' | '[' | '{') || c.is_control())
 }
 
 /// Longest repository URL a registration may carry.
@@ -148,8 +197,40 @@ mod tests {
             ("a/../b", false),
             ("a\\b", false),
             (":(top)a", false),
+            ("apps/(shop)", true),
+            ("apps/[id]", false),
+            ("apps/*", false),
         ] {
             assert_eq!(is_folder(folder), ok, "{folder:?}");
         }
+    }
+    #[test]
+    fn test_scope_reads_the_references_that_mean_its_codebase() {
+        let codebase = |name: &str, folder: Option<&str>| Codebase {
+            name: name.to_owned(),
+            repo: "https://h/shop".to_owned(),
+            default_branch: None,
+            folder: folder.map(str::to_owned),
+            description: String::new(),
+        };
+        let code_ref = |codebase: Option<&str>| CodeRef {
+            codebase: codebase.map(str::to_owned),
+            path: "src/a.ts".to_owned(),
+            symbol: "run".to_owned(),
+        };
+        let path = |scope: &CodeScope, codebase| scope.in_repository(&code_ref(codebase)).map(|r| r.path);
+        let listed = [codebase("web", Some("apps/web")), codebase("api", None)];
+        let web = CodeScope::of(&listed, "web").expect("listed");
+        assert_eq!(path(&web, Some("web")).as_deref(), Some("apps/web/src/a.ts"));
+        assert_eq!((path(&web, Some("api")), path(&web, None)), (None, None));
+        let alone = CodeScope::of(&listed[1..], "api").expect("listed");
+        assert_eq!(path(&alone, None).as_deref(), Some("src/a.ts"));
+        assert_eq!(CodeScope::of(&listed, "ghost"), None);
+        let whole = CodeScope::whole_project();
+        assert_eq!(whole.in_repository(&code_ref(None)), Some(code_ref(None)));
+        assert_eq!(path(&whole, Some("web")), None);
+
+        assert!(web.holds("apps/web/x") && whole.holds("x"));
+        assert!(!web.holds("apps/website/x") && !web.holds("apps/web") && !web.holds("x"));
     }
 }

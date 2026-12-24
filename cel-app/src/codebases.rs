@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use cel_core::Codebase;
+use cel_core::{CodeScope, Codebase};
 use cel_extract::CancelFlag;
 use sha2::{Digest as _, Sha256};
 
@@ -57,6 +57,52 @@ fn problem(error: &Error) -> String {
     match error {
         Error::GitFailed { stderr, .. } if !stderr.trim().is_empty() => redact(stderr.trim()),
         other => redact(&other.to_string()),
+    }
+}
+
+/// The directory a repository is cloned to, named after its URL, so a codebase that moves to another
+/// repository never reads the old one.
+fn clone_name(url: &str) -> String {
+    Sha256::digest(url).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+const HEAD: &str = "HEAD";
+
+/// The code of one codebase, or of a project that lists none.
+#[derive(Clone)]
+pub struct Code {
+    pub repo: GitRepo,
+    /// Which references of the model point into `repo`.
+    pub scope: CodeScope,
+    default_branch: Option<String>,
+    /// `repo` is a clone the server made, where nothing is checked out and only the branches of
+    /// `origin` move.
+    cloned: bool,
+}
+
+impl Code {
+    /// The revisions a comparison means: the default branch and `HEAD` for those left out. In a clone
+    /// the server made, a name means the branch of `origin`, and `HEAD` its default branch.
+    pub fn revisions(&self, base: Option<&str>, head: Option<&str>) -> Result<(String, String), Error> {
+        let head = head.unwrap_or(HEAD);
+        match (base, &self.default_branch) {
+            (Some(base), Some(branch)) if self.cloned => {
+                Ok((self.of_origin(base, branch)?, self.of_origin(head, branch)?))
+            }
+            (None, Some(branch)) if self.cloned => Ok((self.of_origin(branch, branch)?, self.of_origin(head, branch)?)),
+            (Some(base), _) => Ok((base.to_owned(), head.to_owned())),
+            (None, branch) => Ok((self.repo.default_branch(branch.as_deref(), None)?, head.to_owned())),
+        }
+    }
+
+    fn of_origin(&self, rev: &str, default_branch: &str) -> Result<String, Error> {
+        // `HEAD~2` counts back from the default branch; `HEADER` is a branch of its own.
+        let rev = match rev.strip_prefix(HEAD) {
+            Some(rest) if rest.is_empty() || rest.starts_with(['~', '^']) => format!("{default_branch}{rest}"),
+            _ => rev.to_owned(),
+        };
+        let fetched = self.repo.branch_commit(&format!("remotes/origin/{rev}"))?;
+        Ok(if fetched.is_some() { format!("origin/{rev}") } else { rev })
     }
 }
 
@@ -117,6 +163,37 @@ impl CodebaseCheckouts {
             .collect()
     }
 
+    /// The code of the codebase `name`, or without a name of the only one, among `listed`, the
+    /// codebases of the project; for a project that lists none, its own checkout. Never clones or
+    /// fetches: fails with `CodebaseNotCloned` until `look` has cloned it, with `UnknownCodebase`, and
+    /// with `CodebaseRequired` when several are listed and none is named.
+    pub fn code_of(&self, listed: &[Codebase], name: Option<&str>) -> Result<Code, Error> {
+        let codebase = match (name, listed) {
+            (None, []) => return Ok(self.own(CodeScope::whole_project(), None)),
+            (None, [only]) => only,
+            (None, _) => return Err(Error::CodebaseRequired(listed.iter().map(|c| c.name.clone()).collect())),
+            (Some(name), _) => {
+                listed.iter().find(|c| c.name == name).ok_or_else(|| Error::UnknownCodebase(name.to_owned()))?
+            }
+        };
+        let scope =
+            CodeScope::of(listed, &codebase.name).ok_or_else(|| Error::UnknownCodebase(codebase.name.clone()))?;
+        if self.is_project(&codebase.repo)? {
+            return Ok(self.own(scope, codebase.default_branch.clone()));
+        }
+        let path = self.clones.as_ref().ok_or(Error::NoCloneDir)?.dir.join(clone_name(&codebase.repo));
+        if !path.is_dir() {
+            return Err(Error::CodebaseNotCloned(codebase.name.clone()));
+        }
+        let repo = self.project.open_sibling_under(&path, self.cancel.clone())?;
+        let (branch, _) = repo.origin_branch(codebase.default_branch.as_deref())?;
+        Ok(Code { repo, scope, default_branch: Some(branch), cloned: true })
+    }
+
+    fn own(&self, scope: CodeScope, default_branch: Option<String>) -> Code {
+        Code { repo: self.project.clone(), scope, default_branch, cloned: false }
+    }
+
     /// The checkout of `url`, and how the fetch went if there was one.
     fn open(&self, url: &str, fetch: bool) -> Result<(GitRepo, Result<(), Error>), Error> {
         if self.is_project(url)? {
@@ -124,8 +201,7 @@ impl CodebaseCheckouts {
             return Ok((own, Ok(())));
         }
         let CloneSettings { dir, timeout } = self.clones.as_ref().ok_or(Error::NoCloneDir)?;
-        // Named after the URL, so a codebase that moves to another repository never reads the old one.
-        let name: String = Sha256::digest(url).iter().take(16).map(|b| format!("{b:02x}")).collect();
+        let name = clone_name(url);
         let path = dir.join(&name);
         let io = |path: &PathBuf, source| Error::Io { path: path.display().to_string(), source };
         let missing = !path.try_exists().map_err(|e| io(&path, e))?;
@@ -164,8 +240,13 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
+    use std::collections::BTreeMap;
+
+    use cel_core::{CodeRef, Id, Kind, Node};
+
     use super::*;
     use crate::config::{AppConfig, RepoConfig};
+    use crate::impact::CodeChange;
 
     /// Never reached: the clone of it is put in place beforehand, or the test wants it to fail.
     const URL: &str = "https://127.0.0.1:9/acme/api.git";
@@ -218,7 +299,7 @@ mod tests {
         fn place_clone(&self) -> PathBuf {
             let clones = self.dir.path().join("clones");
             fs::create_dir_all(&clones).expect("mkdir");
-            let name: String = Sha256::digest(URL).iter().take(16).map(|b| format!("{b:02x}")).collect();
+            let name = clone_name(URL);
             git(&clones, &["clone", "-q", "--no-checkout", self.api().to_str().expect("utf8"), &name]);
             clones.join(name)
         }
@@ -326,5 +407,85 @@ mod tests {
         assert!(matches!(rig.checkouts.look(URL, &asked, false)[0], CodebaseState::Unavailable { .. }));
         assert_eq!(restarted.look(URL, &asked, false), [ready("trunk", &head)]);
         rig.checkouts.project.check_cancelled().expect("the project goes on");
+    }
+
+    #[test]
+    fn test_code_of_compares_the_branches_origin_has() {
+        let rig = Rig::new();
+        let old = commit(&rig.api(), "a");
+        let trunk = commit(&rig.api(), "b");
+        let listed = [codebase(None, None)];
+        assert!(matches!(rig.checkouts.code_of(&listed, None), Err(Error::CodebaseNotCloned(name)) if name == "api"));
+        rig.place_clone();
+        git(&rig.api(), &["checkout", "-q", "-b", "feat"]);
+        let feat = commit(&rig.api(), "c");
+        rig.checkouts.look(URL, &listed, true);
+
+        let code = rig.checkouts.code_of(&listed, None).expect("code");
+        for (base, head, want) in [
+            (None, None, [&trunk, &trunk]),
+            (None, Some("feat"), [&trunk, &feat]),
+            (Some("HEAD~1"), Some("HEAD"), [&old, &trunk]),
+            (Some(old.as_str()), Some("feat"), [&old, &feat]),
+        ] {
+            let (from, to) = code.revisions(base, head).expect("revisions");
+            let commits = [from, to].map(|rev| code.repo.resolve_commit(&rev).expect("commit"));
+            assert_eq!(commits.each_ref(), want, "{base:?} {head:?}");
+        }
+    }
+
+    #[test]
+    fn test_code_of_needs_a_listed_name_when_there_are_several() {
+        let rig = Rig::new();
+        let web = Codebase { name: "web".to_owned(), ..codebase(None, None) };
+        let listed = [codebase(None, None), web];
+        assert!(
+            matches!(rig.checkouts.code_of(&listed, None), Err(Error::CodebaseRequired(names)) if names.len() == 2)
+        );
+        assert!(matches!(rig.checkouts.code_of(&listed, Some("ios")), Err(Error::UnknownCodebase(_))));
+        let own = rig.checkouts.code_of(&[], None).expect("own");
+        assert_eq!((own.repo.toplevel(), own.scope), (rig.checkouts.project.toplevel(), CodeScope::whole_project()));
+    }
+
+    #[test]
+    fn test_a_change_touches_only_the_nodes_of_its_codebase() {
+        let rig = Rig::new();
+        commit(&rig.api(), "README");
+        git(&rig.api(), &["checkout", "-q", "-b", "feat"]);
+        commit(&rig.api(), "server/main.ts");
+        commit(&rig.api(), "ios/main.ts");
+        rig.place_clone();
+        let api = codebase(Some("trunk"), Some("server"));
+        let web = Codebase { name: "web".to_owned(), repo: "https://h/web".to_owned(), ..codebase(None, None) };
+        let listed = [api, web];
+        let node = |id: &str, codebase: &str| {
+            let id = Id::new(id).expect("id");
+            let node = Node {
+                id: id.clone(),
+                kind: Kind::new("component").expect("kind"),
+                name: codebase.to_owned(),
+                parent_id: None,
+                tags: Vec::new(),
+                contract: String::new(),
+                code_refs: vec![CodeRef {
+                    codebase: Some(codebase.to_owned()),
+                    path: "main.ts".to_owned(),
+                    symbol: String::new(),
+                }],
+                notes: String::new(),
+                props: BTreeMap::new(),
+            };
+            (id, node)
+        };
+        let nodes = BTreeMap::from([node("n-api", "api"), node("n-web", "web")]);
+
+        let code = rig.checkouts.code_of(&listed, Some("api")).expect("code");
+        let (base, head) = code.revisions(None, Some("feat")).expect("revisions");
+        let (change, _) = CodeChange::read(&code.repo, &base, &head, None, &code.scope).expect("change");
+        let report = change.report(&nodes, &nodes);
+        assert_eq!(report.codebase.as_deref(), Some("api"));
+        let touched: Vec<_> = report.nodes.iter().map(|n| (n.node.as_str(), n.files[0].path.as_str())).collect();
+        assert_eq!(touched, [("node:n-api", "server/main.ts")]);
+        assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
     }
 }

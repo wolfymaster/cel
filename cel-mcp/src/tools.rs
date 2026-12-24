@@ -7,8 +7,8 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cel_app::{
-    Anchor, AnnotationStatus, App, ChatScope, Error as AppError, GitRepo, ImpactRequest, NewAnnotation, PlanParent,
-    ReleaseView, impact,
+    Anchor, AnnotationStatus, App, ChatScope, Code, CodebaseCheckouts, Error as AppError, ImpactRequest, NewAnnotation,
+    PlanParent, ReleaseView, impact,
 };
 use cel_core::{
     Author, Clock, Entropy, Id, LifecycleEvent, NewAdr, NewMessage, Plan, PlanNodeId, PlanOp, PlanStatus, ReleaseOp,
@@ -84,6 +84,8 @@ struct LayerNameArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ImpactArgs {
+    /// The codebase the change is in; needed when the project lists several.
+    codebase: Option<String>,
     /// Git revision (branch, tag or commit) to compare from; omit for the repository's default branch.
     base: Option<String>,
     /// Git revision to compare to; omit for HEAD.
@@ -106,6 +108,8 @@ struct NodeSummary {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct DescribeCodeChangeArgs {
+    /// The codebase, as for `impact`.
+    codebase: Option<String>,
     /// The `base_commit` that `impact` returned, or the same `base` revision it was given; omit
     /// for the repository's default branch.
     base: Option<String>,
@@ -320,8 +324,8 @@ impl From<AppError> for Failure {
 /// call: reads copy the name out, `set_active` replaces it.
 pub struct Ctx<'a, C: Clock + Clone, E: Entropy> {
     pub app: &'a App<C, E>,
-    /// The git repository holding the app's code; `None` for an app with no repository.
-    pub repo: Option<&'a GitRepo>,
+    /// Where the app's code is; `None` for an app with no repository.
+    pub code: Option<&'a CodebaseCheckouts>,
     pub active: &'a Mutex<Option<String>>,
     /// Name the MCP client gave in `initialize`; the author of narration that names none.
     pub client_name: Option<&'a str>,
@@ -330,6 +334,12 @@ pub struct Ctx<'a, C: Clock + Clone, E: Entropy> {
 }
 
 impl<C: Clock + Clone, E: Entropy> Ctx<'_, C, E> {
+    /// The code of `codebase`; see `CodebaseCheckouts::code_of`.
+    fn code(&self, codebase: Option<&str>) -> Result<Code, Failure> {
+        let checkouts = self.code.ok_or_else(ToolError::no_repository)?;
+        Ok(checkouts.code_of(&self.app.codebases(), codebase)?)
+    }
+
     pub fn active_name(&self) -> Option<String> {
         // A poisoned lock still holds a whole `Option<String>`: writes are a single assignment.
         self.active.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -788,33 +798,29 @@ fn record_adr<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObjec
     Ok(Reply::Json(json!(view)))
 }
 
-/// Revision `impact` compares to when the call names none.
-const DEFAULT_HEAD: &str = "HEAD";
-
 fn impact_tool<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
-    let ImpactArgs { base, head, layers } = parse_args(args)?;
-    let repo = ctx.repo.ok_or_else(ToolError::no_repository)?;
-    let base = match base {
-        Some(base) => base,
-        None => repo.default_branch(None, None)?,
-    };
-    let head = head.unwrap_or_else(|| DEFAULT_HEAD.to_string());
+    let ImpactArgs { codebase, base, head, layers } = parse_args(args)?;
+    let code = ctx.code(codebase.as_deref())?;
+    let (base, head) = code.revisions(base.as_deref(), head.as_deref())?;
     // The diagram's nodes are the only model there is here, so it judges both sides.
     let model = ctx.app.composed_model(&layers)?;
-    let request = ImpactRequest { base: &base, head: &head, base_model: &model, head_model: &model, in_scope: None };
-    Ok(Reply::Json(impact_json(&impact(repo, &request)?)?))
+    let request = ImpactRequest {
+        base: &base,
+        head: &head,
+        base_model: &model,
+        head_model: &model,
+        in_scope: None,
+        code: &code.scope,
+    };
+    Ok(Reply::Json(impact_json(&impact(&code.repo, &request)?)?))
 }
 
 fn describe_code_change<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
-    let DescribeCodeChangeArgs { base, head, summaries } = parse_args(args)?;
-    let repo = ctx.repo.ok_or_else(ToolError::no_repository)?;
-    let base = match base {
-        Some(base) => base,
-        None => repo.default_branch(None, None)?,
-    };
-    let head = head.unwrap_or_else(|| DEFAULT_HEAD.to_string());
+    let DescribeCodeChangeArgs { codebase, base, head, summaries } = parse_args(args)?;
+    let code = ctx.code(codebase.as_deref())?;
+    let (base, head) = code.revisions(base.as_deref(), head.as_deref())?;
     let resolve = |rev: &str| {
-        repo.resolve_commit(rev).map_err(|error| match error {
+        code.repo.resolve_commit(rev).map_err(|error| match error {
             AppError::GitFailed { .. } => AppError::UnknownRevision { rev: rev.to_string() },
             other => other,
         })
@@ -1075,7 +1081,7 @@ mod tests {
         )
         .expect("app");
         let active = Mutex::new(None);
-        let ctx = Ctx { app: &app, repo: None, active: &active, client_name: None, cancelled: &|| true };
+        let ctx = Ctx { app: &app, code: None, active: &active, client_name: None, cancelled: &|| true };
         let args = json!({"wait_seconds": MAX_CHAT_WAIT_SECONDS}).as_object().expect("object").clone();
         let started = std::time::Instant::now();
         assert!(matches!(plan_chat(&ctx, args), Ok(Reply::Json(_))));

@@ -33,7 +33,7 @@ pub use check::{
     CONSTRAINS_EDGE, Finding, INVARIANT_KIND, PROP_CHECK, PROP_SEVERITY, PROP_SOURCE, PROP_SOURCE_CODEBASE, Rule,
     SEVERITY_MUST, SEVERITY_SHOULD, Severity, check, check_rule_codebases,
 };
-pub use codebase::{Codebase, has_url_password, validate_repo_url};
+pub use codebase::{CodeScope, Codebase, has_url_password, validate_repo_url};
 pub use diff_ops::diff_to_ops;
 pub use error::{ApplyError, Error};
 pub use ids::{Clock, Entropy, IdGenerator};

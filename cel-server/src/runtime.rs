@@ -97,26 +97,26 @@ pub fn mcp_service_in_repo(
     config: &ServerConfig,
     shutdown: &CancellationToken,
 ) -> McpService {
-    mcp_service_over(app, Some(repo), mcp_allowed_hosts(config), shutdown)
+    mcp_service_over(app, Some(CodebaseCheckouts::new(repo, None)), mcp_allowed_hosts(config), shutdown)
 }
 
 /// Makes one MCP handler, with its own active layer, over a project's app.
 pub(crate) type McpSessions = Arc<dyn Fn() -> LiveMcp + Send + Sync>;
 
-pub(crate) fn mcp_sessions(app: Arc<LiveApp>, repo: Option<GitRepo>) -> McpSessions {
-    Arc::new(move || match &repo {
-        Some(repo) => CelMcp::in_repo(app.clone(), repo.clone()),
+pub(crate) fn mcp_sessions(app: Arc<LiveApp>, code: Option<CodebaseCheckouts>) -> McpSessions {
+    Arc::new(move || match &code {
+        Some(code) => CelMcp::with_code(app.clone(), code.clone()),
         None => CelMcp::new(app.clone()),
     })
 }
 
 fn mcp_service_over(
     app: Arc<LiveApp>,
-    repo: Option<GitRepo>,
+    code: Option<CodebaseCheckouts>,
     hosts: Vec<String>,
     shutdown: &CancellationToken,
 ) -> McpService {
-    mcp_service_from(&mcp_sessions(app, repo), hosts, shutdown)
+    mcp_service_from(&mcp_sessions(app, code), hosts, shutdown)
 }
 
 fn mcp_service_from(sessions: &McpSessions, hosts: Vec<String>, shutdown: &CancellationToken) -> McpService {
@@ -250,14 +250,15 @@ pub(crate) async fn load_project(
     .map_err(Error::ServerTask)??;
     let app = Arc::new(app);
     let mut state = ServerState::new(app.clone(), layout.clone(), stream.clone())?;
-    if let Some(repo) = &repo {
-        state = state.with_repo(repo.clone());
+    let code = repo.map(|repo| CodebaseCheckouts::new(repo, clones));
+    if let Some(code) = &code {
+        state = state.with_code(code.clone());
     }
     if let Some(parent) = parent {
         state = state.under(parent);
     }
     let shutdown = state.shutdown_token();
-    let polling = watcher.zip(repo.clone()).map(|(watcher, repo)| {
+    let polling = watcher.zip(code.clone()).map(|(watcher, code)| {
         if let Some(report) = watcher.last_report() {
             refresh::log_report(report);
         }
@@ -265,10 +266,10 @@ pub(crate) async fn load_project(
         refresh::publish_store_badge(&state, &watcher, home.as_deref());
         state.set_worktree_marks(watcher.worktree_marks());
         let period = watcher.tick_interval();
-        let checkouts = CodebaseCheckouts::new(repo, clones);
+        let checkouts = code.restarted();
         Polling { app: app.clone(), watcher, state: state.clone(), period, home, checkouts, fetch_interval }
     });
-    let sessions = mcp_sessions(app, repo);
+    let sessions = mcp_sessions(app, code);
     let mcp = mcp_service_from(&sessions, mcp_hosts.to_vec(), &shutdown);
     Ok(ProjectParts { state, mcp, sessions, polling })
 }

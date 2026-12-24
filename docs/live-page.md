@@ -153,7 +153,10 @@ A codebase that leaves the list is no longer followed; its clone stays on disk. 
 setup of the user the server runs as and never prompts. Whoever can change a project's model decides
 what the server clones, with those credentials.
 
-This only keeps the code at hand: impact and checks do not read the clones yet.
+The Code tab and the `impact` tool read a change in one codebase, which they ask for when the project
+lists several; it touches only the nodes whose references name that codebase. In a clone, a branch
+name means the branch as last fetched and `HEAD` the default branch. `cel check` and `cel sync` do not
+read the clones yet.
 
 ## Layers
 
