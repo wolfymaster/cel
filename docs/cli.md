@@ -202,7 +202,10 @@ object on standard output.
   layer's changes to the model in `.cel/` (written like any other model change, so push it to share
   it), marks the layer merged and says what changed. Running it again changes nothing and still
   succeeds. It is refused (exit 1) for an abandoned layer, a layer that mirrors a git branch, and a
-  layer whose changes no longer fit the model; nothing is written then. A layer that never went
+  layer whose changes no longer fit the model; nothing is written then. It is also refused while a
+  [branch linked to the layer](live-page.md#branches-of-a-layer) is not merged, naming the branches:
+  it looks at those of the repository it runs in and keeps what it saw, and takes those of other
+  codebases as last seen, so running it in each repository after its merge ends in one promotion. A layer that never went
   through the review steps can be promoted: running the command is the statement that the pull
   request is merged.
 - `layer abandon NAME`: marks the layer abandoned. Abandoning one already abandoned is a success.

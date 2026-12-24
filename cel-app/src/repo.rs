@@ -1062,6 +1062,23 @@ impl GitRepo {
         }
     }
 
+    /// Whether merging `commit` into `main` would change nothing, which also holds after a squash or
+    /// rebase merge, where `commit` itself never becomes part of `main`.
+    pub(crate) fn has_all_of(&self, main: &str, commit: &str) -> Result<bool, Error> {
+        if self.is_ancestor(commit, main)? {
+            return Ok(true);
+        }
+        let merged = match self.git(&["merge-tree", "--write-tree", "--no-messages", "--end-of-options", main, commit])
+        {
+            Ok(tree) => tree,
+            // It conflicts with `main`, so something on it is not there.
+            Err(Error::GitFailed { code: Some(NOT_FOUND_EXIT_CODE), .. }) => return Ok(false),
+            Err(other) => return Err(other),
+        };
+        let tree = self.git(&["rev-parse", "--verify", "--end-of-options", &format!("{main}^{{tree}}")])?;
+        Ok(merged.trim_ascii_end() == tree.trim_ascii_end())
+    }
+
     /// The blobs of the model committed at `commit`, for `write_cel_tree`; empty when that
     /// commit holds no `.cel`.
     pub(crate) fn reusable_blobs(&self, commit: &str) -> Result<ReusableBlobs, Error> {

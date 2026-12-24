@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentRunner;
 use crate::check::{heading_set, heading_wanted};
-use crate::curate::{CurateReport, UnitReport, UnitStatus, execute, load_project};
+use crate::curate::{CurateReport, UnitReport, UnitStatus, drafting_scope, execute, load_project};
 use crate::curation::{Context, CurateConfig, Summary, Task, counts};
 use crate::error::Error;
 use crate::prompt::{INVARIANTS_TEMPLATE, Retry, node_listing, ops_schema, render, retry_section, vocabulary_json};
@@ -193,6 +193,7 @@ pub fn import(
     let name = repo_relative(repo, file)?;
     let text = repo.read_working_file(&name)?.ok_or_else(|| Error::Usage(format!("{name} does not exist")))?;
     let mut project = load_project(repo)?;
+    let scope = drafting_scope(repo, &project.manifest)?;
     let headings = heading_set(&text);
     let task = InvariantsTask { file: name, text, headings };
     let ctx = Context {
@@ -200,7 +201,7 @@ pub fn import(
         manifest: &project.manifest,
         guide: &project.guide,
         rules: &project.rules,
-        scope: &project.scope,
+        scope: &scope,
         config,
     };
     let report = execute(&ctx, &task, &mut project.model, &mut project.stored, runner, dry_run, reporter)?;

@@ -58,6 +58,9 @@ pub fn layer_json(info: &LayerInfo) -> Value {
         "open_annotations": info.open_annotations,
         "highest_open_severity": info.highest_open_severity.map(|severity| severity.to_string()),
         "description_stale": info.description_stale,
+        "branches": info.branches.iter().map(|b| json!({
+            "codebase": b.codebase, "branch": b.branch, "commit": b.commit, "merged": b.merged,
+        })).collect::<Vec<_>>(),
         "created_at": info.created_at,
         "updated_at": info.updated_at,
         "version": info.version,

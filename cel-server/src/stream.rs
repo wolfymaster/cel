@@ -21,7 +21,7 @@ use crate::impact::ImpactState;
 use crate::plan_page;
 use crate::release_page;
 use crate::render::Fragments;
-use crate::server::{AreaColours, ServerState, View, WorktreeMarks};
+use crate::server::{AreaColours, CodebaseBranches, ServerState, View, WorktreeMarks};
 
 fn svg(elements: String) -> PatchElements {
     PatchElements::new(elements).namespace(Namespace::Svg)
@@ -343,6 +343,7 @@ pub(crate) struct Decorations {
     pub marks: watch::Receiver<WorktreeMarks>,
     pub badge: watch::Receiver<Option<StoreBadge>>,
     pub impact: watch::Receiver<ImpactState>,
+    pub branches: watch::Receiver<CodebaseBranches>,
 }
 
 /// Waits for the next change of the app, the area colours, the worktree marks or the store
@@ -377,6 +378,11 @@ async fn wait_for_change(
             Ok(()) => (false, false),
             Err(_) => return Err(Stop::AppClosed),
         },
+        // So do the branches of the codebases, which a layer may be linked to.
+        changed = decorations.branches.changed() => match changed {
+            Ok(()) => (false, false),
+            Err(_) => return Err(Stop::AppClosed),
+        },
         // So does the store indicator, which follows the store's remote, not the model.
         changed = decorations.badge.changed() => match changed {
             Ok(()) => (false, true),
@@ -390,7 +396,8 @@ async fn wait_for_change(
     // A closed channel is reported by the next wait; here it only means "do not skip the render".
     let decorated = decorations.colours.has_changed().unwrap_or(true)
         || decorations.marks.has_changed().unwrap_or(true)
-        || decorations.impact.has_changed().unwrap_or(true);
+        || decorations.impact.has_changed().unwrap_or(true)
+        || decorations.branches.has_changed().unwrap_or(true);
     if badge_woke && !drained.any && !resend && !decorated {
         return Ok(Change::BadgeOnly);
     }

@@ -37,6 +37,10 @@ pub enum Error {
     BranchLayerNotEditable { layer: String },
     #[error("layer {layer} is {state}, which is terminal")]
     LayerTerminal { layer: String, state: LifecycleState },
+    #[error("branch {branch} of codebase {codebase} is not linked to the layer")]
+    BranchNotLinked { codebase: String, branch: String },
+    #[error("a layer takes at most {limit} branches")]
+    TooManyBranches { limit: usize },
     #[error("unknown plan {0}")]
     UnknownPlan(String),
     #[error("{0} leads nowhere: name a step, plan, release or diagram element that exists")]

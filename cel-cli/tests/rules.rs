@@ -436,6 +436,7 @@ fn put_layer(repo: &Fixture, name: &str, changes: cel_core::Diff) {
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
             narration: Default::default(),
+            branches: Vec::new(),
             version: 0,
         },
     )

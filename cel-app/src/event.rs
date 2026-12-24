@@ -37,6 +37,8 @@ pub enum AppChange {
     SpecGenerated,
     /// The layer's description or annotations changed; its structure did not.
     NarrationChanged,
+    /// The branches linked to the layer, or what is known of them, changed; its structure did not.
+    BranchesChanged,
     /// The layer's record was brought in from the store's remote, fast-forwarded or merged:
     /// anything about the layer may have changed.
     RecordArrived,

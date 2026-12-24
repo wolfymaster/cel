@@ -1,6 +1,7 @@
 //! The code of a project that lists several codebases: a checkout per repository, cloned once,
 //! fetched after that, and read at the commit `origin` was last seen at.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -10,6 +11,7 @@ use cel_core::{CodeScope, Codebase};
 use cel_extract::CancelFlag;
 use sha2::{Digest as _, Sha256};
 
+use crate::branches::LinkedBranch;
 use crate::checkout::clone_codebase;
 use crate::error::Error;
 use crate::repo::GitRepo;
@@ -114,6 +116,46 @@ impl Code {
             (Some(base), _) => Ok((base.to_owned(), head.to_owned())),
             (None, branch) => Ok((self.repo.default_branch(branch.as_deref(), None)?, head.to_owned())),
         }
+    }
+
+    /// The branch `name` of this codebase, to link to a layer. Fails with `BranchNotFound` when
+    /// neither `origin` nor, in the project's own checkout, the repository has it.
+    pub fn branch(&self, name: &str) -> Result<LinkedBranch, Error> {
+        let commit = self.branch_head(name)?.ok_or_else(|| Error::BranchNotFound(name.to_owned()))?;
+        let codebase = self.scope.codebase().unwrap_or_default().to_owned();
+        self.branch_now(&LinkedBranch { codebase, branch: name.to_owned(), commit, merged: false })
+    }
+
+    /// `known` as it is now. A branch that is gone is judged by its last known commit, and stays as
+    /// it was known when that commit is not here either.
+    pub fn branch_now(&self, known: &LinkedBranch) -> Result<LinkedBranch, Error> {
+        let commit = self.branch_head(&known.branch)?.unwrap_or_else(|| known.commit.clone());
+        if (known.merged && commit == known.commit) || !self.repo.commit_exists(&commit)? {
+            return Ok(known.clone());
+        }
+        let (_, main) = self.repo.origin_branch(self.default_branch.as_deref())?;
+        let merged = self.repo.has_all_of(&main, &commit)?;
+        Ok(LinkedBranch { commit, merged, ..known.clone() })
+    }
+
+    fn branch_head(&self, name: &str) -> Result<Option<String>, Error> {
+        match self.repo.origin_branch(Some(name)) {
+            Ok((_, commit)) => Ok(Some(commit)),
+            Err(Error::BranchNotFound(_)) if self.cloned => Ok(None),
+            Err(Error::BranchNotFound(_)) => self.repo.local_branch_commit(name),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// The names of the branches `branch` finds.
+    pub fn branch_names(&self) -> Result<BTreeSet<String>, Error> {
+        let listed = self.repo.branches(true)?.branches.into_iter().map(|branch| branch.name);
+        Ok(listed
+            .filter_map(|name| match name.strip_prefix("origin/") {
+                Some(name) => Some(name.to_owned()),
+                None => (!self.cloned).then_some(name),
+            })
+            .collect())
     }
 
     fn of_origin(&self, rev: &str, default_branch: &str) -> Result<String, Error> {
@@ -501,5 +543,41 @@ mod tests {
         let touched: Vec<_> = report.nodes.iter().map(|n| (n.node.as_str(), n.files[0].path.as_str())).collect();
         assert_eq!(touched, [("node:n-api", "server/main.ts")]);
         assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
+    }
+
+    #[test]
+    fn test_a_branch_is_merged_once_nothing_on_it_is_left_to_merge() {
+        let rig = Rig::new();
+        let api = rig.api();
+        commit(&api, "main.rs");
+        for name in ["merge", "squash", "conflict", "open"] {
+            git(&api, &["checkout", "-q", "-b", name, "trunk"]);
+            commit(&api, &format!("{name}.rs"));
+        }
+        fs::write(api.join("main.rs"), "theirs").expect("write");
+        git(&api, &["commit", "-qam", "on open"]);
+        git(&api, &["checkout", "-q", "trunk"]);
+        let clone = rig.place_clone();
+        let listed = [codebase(None, None)];
+        let code = || rig.checkouts.code_of(&listed, Some("api")).expect("code");
+        assert!(code().branch_names().expect("names").contains("squash"));
+        assert!(matches!(code().branch("gone"), Err(Error::BranchNotFound(_))));
+        let names = ["merge", "squash", "conflict", "open"];
+        let known = names.map(|name| code().branch(name).expect("branch"));
+        assert!(known.iter().all(|branch| !branch.merged && branch.codebase == "api"), "{known:?}");
+
+        git(&api, &["merge", "-q", "--no-ff", "-m", "merge", "merge"]);
+        git(&api, &["merge", "-q", "--squash", "squash"]);
+        git(&api, &["commit", "-qm", "squashed"]);
+        fs::write(api.join("conflict.rs"), "ours").expect("write");
+        git(&api, &["add", "-A"]);
+        git(&api, &["commit", "-qm", "another conflict.rs"]);
+        git(&api, &["branch", "-D", "merge", "squash"]);
+        git(&clone, &["fetch", "-q", "--prune"]);
+        let now = known.each_ref().map(|branch| code().branch_now(branch).expect("look"));
+        assert_eq!(now.each_ref().map(|branch| branch.merged), [true, true, false, false], "{now:?}");
+        // Its last commit is not here to judge it by: it stays as it was known.
+        let lost = LinkedBranch { commit: "1".repeat(40), branch: "lost".to_owned(), ..known[0].clone() };
+        assert_eq!(code().branch_now(&lost).expect("look"), lost);
     }
 }

@@ -214,6 +214,13 @@ const STYLE: &str = r#"
   .code-callout text.summary { fill: #e6edf3; font-family: system-ui, sans-serif; }
   .code-callout text.file { fill: #8b949e; }
   .code-callout text.hint, .code-callout text.more { fill: #8b949e; font-style: italic; }
+  #sidebar .branches ul { list-style: none; margin: 0; padding: 0; }
+  #sidebar .branches li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 2px 0; }
+  .branches code { overflow-wrap: anywhere; }
+  .branches .filter-btn { margin-left: auto; }
+  .branch-merged { color: #3fb950; }
+  .branch-open { color: #d29922; }
+  .branch-hint { color: #8b949e; }
   .worktree-mark { color: #d29922; }
   .model-invalid { color: #f85149; }
   .worktree-place { color: #8b949e; }

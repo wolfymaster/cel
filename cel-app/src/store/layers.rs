@@ -6,12 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use xxhash_rust::xxh3::xxh3_64;
 
+use crate::branches::{LinkedBranch, MAX_BRANCHES};
 use crate::error::Error;
 use crate::narration::{
     Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, Description, Narration, NarrationField,
     check_content,
 };
-use crate::repo::{CelRef, CelRefKind, GitRepo, RefEdit, RefSwap, TreeKind};
+use crate::repo::{CelRef, CelRefKind, GitRepo, RefEdit, RefSwap, TreeHash, TreeKind};
 
 /// Longest layer name accepted; names may become file or branch names.
 const MAX_LAYER_NAME_LEN: usize = 100;
@@ -75,6 +76,8 @@ pub struct LayerRecord {
     /// What agents said about the layer. Commentary, not structure: it is writable in every
     /// lifecycle state, and a change to it neither stales the spec nor moves `updated_at`.
     pub narration: Narration,
+    /// Where the layer's code is written, sorted, each branch once. Written like the narration.
+    pub branches: Vec<LinkedBranch>,
     /// Optimistic-lock counter: 0 for a record that has never been stored, and one more after
     /// every successful `LayerStore::put`.
     pub version: u64,
@@ -245,6 +248,8 @@ const RECORD_VERSION_PLAIN: u64 = 1;
 /// `version` of a record with a description or annotations, which an older build refuses as
 /// unsupported rather than reading it as a record whose extra fields are corrupt.
 const RECORD_VERSION_NARRATED: u64 = 2;
+/// `version` of a record with linked branches, with or without narration.
+const RECORD_VERSION_LINKED: u64 = 3;
 pub(super) const RECORD_FILE: &str = "record.json";
 pub(super) const SPEC_FILE: &str = "spec.md";
 /// The only file of the commit that marks a layer as removed; see `GitLayerStore::remove`.
@@ -293,6 +298,39 @@ struct RecordV1 {
     description: Option<DescriptionV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     annotations: Vec<AnnotationV1>,
+    /// Only in version 3 records.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    branches: Vec<BranchV1>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BranchV1 {
+    codebase: String,
+    branch: String,
+    commit: String,
+    merged: bool,
+}
+
+/// Fails with `CorruptRecord` for more branches than a layer takes, one listed twice, or a commit
+/// that is not one.
+fn branches_from_wire(layer: &str, wire: Vec<BranchV1>) -> Result<Vec<LinkedBranch>, Error> {
+    let corrupt = |reason: String| Error::CorruptRecord { layer: layer.to_owned(), reason };
+    if wire.len() > MAX_BRANCHES {
+        return Err(corrupt(format!("{} branches, over the limit of {MAX_BRANCHES}", wire.len())));
+    }
+    let mut branches: Vec<LinkedBranch> = Vec::with_capacity(wire.len());
+    for BranchV1 { codebase, branch, commit, merged } in wire {
+        if commit.parse::<TreeHash>().is_err() {
+            return Err(corrupt(format!("branch {branch:?} has no commit id")));
+        }
+        if branches.iter().any(|known| known.is(&codebase, &branch)) {
+            return Err(corrupt(format!("branch {branch:?} of codebase {codebase:?} appears more than once")));
+        }
+        branches.push(LinkedBranch { codebase, branch, commit, merged });
+    }
+    branches.sort();
+    Ok(branches)
 }
 
 /// The two fields every stored record starts with, read first so a record of another schema or
@@ -628,7 +666,11 @@ pub(super) fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
     let (description, annotations) = narration_to_wire(&record.narration);
     let wire = RecordV1 {
         schema: RECORD_SCHEMA.to_owned(),
-        version: if record.narration.is_empty() { RECORD_VERSION_PLAIN } else { RECORD_VERSION_NARRATED },
+        version: match (record.branches.is_empty(), record.narration.is_empty()) {
+            (false, _) => RECORD_VERSION_LINKED,
+            (true, false) => RECORD_VERSION_NARRATED,
+            (true, true) => RECORD_VERSION_PLAIN,
+        },
         name: record.name.clone(),
         origin: match record.origin {
             LayerOrigin::Branch => OriginV1::Branch,
@@ -642,6 +684,12 @@ pub(super) fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
         changes: record.changes.iter().map(|(reference, change)| change_to_wire(reference, change)).collect(),
         description,
         annotations,
+        branches: record
+            .branches
+            .iter()
+            .cloned()
+            .map(|LinkedBranch { codebase, branch, commit, merged }| BranchV1 { codebase, branch, commit, merged })
+            .collect(),
     };
     let mut text = serde_json::to_string_pretty(&wire)
         .map_err(|e| Error::CorruptRecord { layer: record.name.clone(), reason: e.to_string() })?;
@@ -655,7 +703,7 @@ pub(super) fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
 pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>) -> Result<LayerRecord, Error> {
     let corrupt = |reason: String| Error::CorruptRecord { layer: layer.to_owned(), reason };
     let header: RecordHeader = serde_json::from_slice(json).map_err(|e| corrupt(format!("{RECORD_FILE}: {e}")))?;
-    if header.schema != RECORD_SCHEMA || !matches!(header.version, RECORD_VERSION_PLAIN | RECORD_VERSION_NARRATED) {
+    if header.schema != RECORD_SCHEMA || !(RECORD_VERSION_PLAIN..=RECORD_VERSION_LINKED).contains(&header.version) {
         return Err(Error::UnsupportedRecord {
             layer: layer.to_owned(),
             schema: header.schema,
@@ -670,7 +718,11 @@ pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>)
     if wire.version == RECORD_VERSION_PLAIN && (wire.description.is_some() || !wire.annotations.is_empty()) {
         return Err(corrupt(format!("{RECORD_FILE} is version {RECORD_VERSION_PLAIN} but carries narration")));
     }
+    if wire.version != RECORD_VERSION_LINKED && !wire.branches.is_empty() {
+        return Err(corrupt(format!("{RECORD_FILE} is version {} but carries branches", wire.version)));
+    }
     let narration = narration_from_wire(layer, wire.description, wire.annotations)?;
+    let branches = branches_from_wire(layer, wire.branches)?;
     Ok(LayerRecord {
         name: wire.name,
         origin: match wire.origin {
@@ -684,6 +736,7 @@ pub(super) fn record_from_files(layer: &str, json: &[u8], spec: Option<Vec<u8>>)
         created_at: wire.created_at,
         updated_at: wire.updated_at,
         narration,
+        branches,
         version: wire.record_version,
     })
 }
@@ -1168,6 +1221,7 @@ mod tests {
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_005_000,
             narration: Narration::default(),
+            branches: Vec::new(),
             version: 3,
         }
     }
@@ -1255,6 +1309,28 @@ mod tests {
     }
 
     #[test]
+    fn test_record_with_branches_round_trips_as_version_3() {
+        let branch = |codebase: &str, merged| LinkedBranch {
+            codebase: codebase.to_owned(),
+            branch: "feat/x".to_owned(),
+            commit: "a".repeat(40),
+            merged,
+        };
+        let linked = LayerRecord { branches: vec![branch("api", true), branch("web", false)], ..narrated_record() };
+        let json = record_to_json(&linked).expect("encode");
+        assert!(json.contains("\"version\": 3,"), "{json}");
+        let read = |json: &str| record_from_files("feat/x", json.as_bytes(), Some(b"# Spec\n".to_vec()));
+        assert_eq!(read(&json).expect("decode"), linked);
+        for (name, broken) in [
+            ("in a version 2 record", json.replace("\"version\": 3,", "\"version\": 2,")),
+            ("listed twice", json.replace("\"web\"", "\"api\"")),
+            ("no commit id", json.replacen(&"a".repeat(40), "-x", 1)),
+        ] {
+            assert!(matches!(read(&broken), Err(Error::CorruptRecord { .. })), "{name}");
+        }
+    }
+
+    #[test]
     fn test_record_to_json_omits_empty_narration_and_stays_version_1() {
         let json = record_to_json(&golden_record()).expect("encode");
         assert!(!json.contains("description") && !json.contains("annotations"), "{json}");
@@ -1282,7 +1358,7 @@ mod tests {
         assert!(record_from_files("feat/x", &versioned(&golden, 2), None).is_ok());
         let v1_with_narration = record_from_files("feat/x", &versioned(&golden, 1), None);
         assert!(matches!(v1_with_narration, Err(Error::CorruptRecord { .. })), "{v1_with_narration:?}");
-        for version in [0, 3] {
+        for version in [0, 4] {
             let result = record_from_files("feat/x", &versioned(&golden, version), None);
             assert!(matches!(result, Err(Error::UnsupportedRecord { version: v, .. }) if v == version), "{result:?}");
         }

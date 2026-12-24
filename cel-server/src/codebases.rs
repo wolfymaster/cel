@@ -107,9 +107,38 @@ async fn follow_repository(
                 tracing::warn!(codebase = %codebase.name, %problem, "codebase not current");
             }
         }
+        let (checkouts, codebases, state) = (checkouts.clone(), Arc::clone(&codebases), state.clone());
+        let followed = tokio::task::spawn_blocking(move || {
+            for codebase in codebases.iter() {
+                if let Err(error) = follow_branches(&checkouts, &codebases, &codebase.name, &state) {
+                    tracing::warn!(codebase = %codebase.name, %error, "branches not current");
+                }
+            }
+        });
+        if let Err(error) = followed.await {
+            tracing::error!(%error, "looking at the branches failed");
+        }
         tokio::select! {
             () = round.cancelled() => return,
             () = tokio::time::sleep(fetch_interval.map_or(LOOK_INTERVAL, |interval| interval.min(LOOK_INTERVAL))) => {}
         }
     }
+}
+
+/// Lists the branches of `codebase`, one of the `listed`, and looks again at those layers are linked
+/// to. A codebase that cannot be read is left for `look` to report.
+fn follow_branches(
+    checkouts: &CodebaseCheckouts,
+    listed: &[Codebase],
+    codebase: &str,
+    state: &ServerState,
+) -> Result<(), cel_app::Error> {
+    let Ok(code) = checkouts.code_of(listed, Some(codebase)) else {
+        return Ok(());
+    };
+    state.set_codebase_branches(codebase, code.branch_names()?);
+    for (branch, error) in state.app().refresh_branches(&code)? {
+        tracing::warn!(codebase, branch = %branch.branch, %error, "linked branch not current");
+    }
+    Ok(())
 }
