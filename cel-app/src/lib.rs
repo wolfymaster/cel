@@ -67,7 +67,7 @@ pub use narration::{
     DescriptionView, MergeNote, Narration, NarrationField, NarrationView, NewAnnotation,
 };
 pub use plan_tree::{MAX_PLAN_TREE_DEPTH, PlanParent, PlanTree, PlanTreeChild};
-pub use plans::PlanStore;
+pub use plans::{PlanDocument, PlanDocuments, PlanStore};
 pub use projects::{ProjectEntry, ProjectRegistry, RegistryConflict, suggest_project_name};
 pub use repo::{Branch, BranchListing, CelRef, CelRefKind, GitRepo, TreeEntry, TreeHash, TreeListing};
 pub use search::{SearchField, SearchHit};

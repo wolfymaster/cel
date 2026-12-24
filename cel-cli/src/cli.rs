@@ -263,16 +263,19 @@ pub enum Command {
     ///
     /// A store whose updates are atomic has no locks: the command says so and exits 1.
     ForceUnlock(ForceUnlockArgs),
-    /// Copy every branch's model, and the layer records, into a new local-dir store at DIR.
+    /// Copy every branch's model, the layer records, the plans and the releases into a new local-dir
+    /// store at DIR.
     ///
     /// Works from any store, so it is the way out of one: import DIR elsewhere, or keep it as a
     /// backup. DIR must not exist or must be empty.
     Export(ExportModelArgs),
-    /// Copy the models and layer records of a local-dir store (as export writes it) into this store.
+    /// Copy the models, layer records, plans and releases of a local-dir store (as export writes it)
+    /// into this store.
     ///
     /// Each branch becomes a new local version of the store's model. A branch the store already
     /// has with other content is refused (exit 1, nothing written) unless --replace; replacing
     /// also settles the branch's open conflicts, which is how an edited export resolves a pull.
+    /// A layer record, plan or release the store has with other content is refused the same way.
     /// The in-repo store takes only the checked-out branch's model.
     Import(ImportModelArgs),
 }
@@ -694,7 +697,8 @@ pub struct ExportModelArgs {
 pub struct ImportModelArgs {
     /// The export to read: a directory `cel export` wrote.
     pub dir: PathBuf,
-    /// Overwrite branches whose model differs, and settle their conflicts.
+    /// Overwrite models, layer records, plans and releases that differ, and settle the conflicts of
+    /// the branches.
     #[arg(long)]
     pub replace: bool,
 }

@@ -161,6 +161,9 @@ cel import /tmp/mine --replace
 cel push
 ```
 
+This also puts back the plans as they were at the export. Delete `/tmp/mine/plans` before the import
+if someone may have changed one since.
+
 `cel status` reports `in-sync`, `ahead`, `behind`, `diverged`, `local-only`, `remote-only` or
 `not-stored`, without touching the network (`--fetch` fetches first).
 
@@ -330,9 +333,9 @@ current documentation, and run `cel push` once against a scratch prefix, before 
 
 ## Moving a model between stores
 
-`cel export DIR` copies every branch's model and the layer records into a new local-dir store at
-`DIR`; `cel import DIR` copies them into the store in use (`--replace` to overwrite branches that
-already have a model).
+`cel export DIR` copies every branch's model, the layer records, the plans and the releases into a new
+local-dir store at `DIR`; `cel import DIR` copies them into the store in use. When the store already
+has something different under one of the names, the import stops and lists it (`--replace` to overwrite).
 
 ```sh
 cel --repo . export /tmp/models                     # from the project's own .cel/

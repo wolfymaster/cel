@@ -977,3 +977,111 @@ fn test_remote_cli_plans_follow_an_object_store_and_come_out_of_the_git_director
     b.ok(&["pull"]);
     assert!(b.ok(&["plans", "list"]).stdout.contains("work"));
 }
+
+#[test]
+fn test_export_and_import_carry_plans_and_releases_and_stop_on_a_name_clash() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let project = in_repo_project();
+    assert_eq!(project.cel(&["plans", "create", "work", "--title", "Work"]).code, 0);
+    assert_eq!(project.cel(&["releases", "create", "spring", "--title", "Spring"]).code, 0);
+    let first = parent.path().join("first");
+    let exported = project.cel(&["export", first.to_str().expect("utf8")]);
+    assert_eq!(exported.code, 0, "{}", exported.stderr);
+    assert!(exported.stdout.contains("2 plan(s) or release(s)"), "{}", exported.stdout);
+
+    let server = S3Server::start(BUCKET).expect("s3 server");
+    let targets = [
+        object_spec(&server),
+        format!("local-dir:{}", parent.path().join("target").display()),
+        "hidden-refs:".to_owned(),
+        "in-repo".to_owned(),
+    ];
+    for spec in targets {
+        let fresh = ts_repo();
+        let dev = Dev {
+            project: fresh.path().to_path_buf(),
+            home: tempfile::tempdir().expect("temp dir"),
+            spec: spec.clone(),
+            _keep: None,
+            _clone_parent: None,
+        };
+        let import = ["import", first.to_str().expect("utf8")];
+        let imported = dev.ok(&import).stdout;
+        assert!(imported.contains("plan work: created\nrelease spring: created"), "{spec}: {imported}");
+        assert!(!dev.ok(&import).stdout.contains("work"), "{spec}: importing twice changes nothing");
+
+        let second = tempfile::tempdir().expect("temp dir");
+        export_of(&dev, second.path());
+        assert_eq!(tree(&second.path().join("plans")), tree(&first.join("plans")), "{spec}");
+    }
+}
+
+#[test]
+fn test_import_refuses_plans_and_releases_that_differ_unless_replace() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let project = in_repo_project();
+    let create = |repo: &Fixture, title: &str| {
+        assert_eq!(repo.cel(&["plans", "create", "work", "--title", title]).code, 0);
+        assert_eq!(repo.cel(&["releases", "create", "spring", "--title", title]).code, 0);
+    };
+    create(&project, "Exported");
+    assert_eq!(project.cel(&["plans", "create", "other", "--title", "Other"]).code, 0);
+    let dir = parent.path().join("out");
+    assert_eq!(project.cel(&["export", dir.to_str().expect("utf8")]).code, 0);
+
+    let fresh = ts_repo();
+    create(&fresh, "Here");
+    let refused = fresh.cel(&["import", dir.to_str().expect("utf8")]);
+    assert_eq!(refused.code, 1, "{}{}", refused.stdout, refused.stderr);
+    for clash in ["plan work: the store has a different one", "release spring: the store has a different one"] {
+        assert!(refused.stderr.contains(clash), "{}", refused.stderr);
+    }
+    assert!(!fresh.path().join(".cel").exists(), "a refused import writes no model");
+    let kept = fresh.cel(&["plans", "list"]).stdout;
+    assert!(kept.contains("Here") && !kept.contains("Other"), "{kept}");
+
+    let replaced = fresh.cel(&["import", "--replace", dir.to_str().expect("utf8")]);
+    assert_eq!(replaced.code, 0, "{}", replaced.stderr);
+    for line in ["plan other: created", "plan work: replaced", "release spring: replaced"] {
+        assert!(replaced.stdout.contains(line), "{}", replaced.stdout);
+    }
+    assert!(fresh.cel(&["plans", "list"]).stdout.contains("Exported"));
+}
+
+#[test]
+fn test_export_and_import_of_a_project_with_plans_and_no_model() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let project = ts_repo();
+    assert_eq!(project.cel(&["plans", "create", "work", "--title", "Work"]).code, 0);
+    let dir = parent.path().join("out");
+    let exported = project.cel(&["export", dir.to_str().expect("utf8")]);
+    assert_eq!(exported.code, 0, "{}", exported.stderr);
+    let fresh = ts_repo();
+    let imported = fresh.cel(&["import", dir.to_str().expect("utf8")]);
+    assert_eq!(imported.code, 0, "{}", imported.stderr);
+    assert!(fresh.cel(&["plans", "list"]).stdout.contains("work"));
+}
+
+#[test]
+fn test_export_and_import_name_the_plans_they_could_not_read() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    let project = in_repo_project();
+    for name in ["bad", "good"] {
+        assert_eq!(project.cel(&["plans", "create", name, "--title", name]).code, 0);
+    }
+    let whole = parent.path().join("whole");
+    assert_eq!(project.cel(&["export", whole.to_str().expect("utf8")]).code, 0);
+    fs::write(whole.join("plans/bad.json"), "not json").expect("corrupt");
+    let fresh = ts_repo();
+    let imported = fresh.cel(&["import", whole.to_str().expect("utf8")]);
+    assert_eq!(imported.code, 1, "{}{}", imported.stdout, imported.stderr);
+    assert!(imported.stderr.contains("plan bad was not imported"), "{}", imported.stderr);
+    assert!(imported.stdout.contains("plan good: created"), "{}", imported.stdout);
+
+    fs::write(project.path().join(".git/cel/plans/bad.json"), "not json").expect("corrupt");
+    let part = parent.path().join("part");
+    let exported = project.cel(&["export", part.to_str().expect("utf8")]);
+    assert_eq!(exported.code, 1, "{}{}", exported.stdout, exported.stderr);
+    assert!(exported.stderr.contains("plan bad was not exported"), "{}", exported.stderr);
+    assert!(part.join("plans/good.json").is_file(), "the readable plan is still exported");
+}
