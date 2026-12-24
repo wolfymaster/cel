@@ -52,7 +52,9 @@ pub use resolve::{
 };
 pub use services::Services;
 pub use staleness::{Freshness, freshness};
-pub use sync::{Deletion, FastForward, PullOutcome, PullReport, PushOutcome, PushReport, Status, SyncState, Syncer};
+pub use sync::{
+    Deletion, FastForward, PullOutcome, PullReport, PushOutcome, PushReport, Status, SyncRound, SyncState, Syncer,
+};
 pub(crate) use types::strip_userinfo;
 pub use types::{
     BackendId, BranchName, CelFiles, ConflictChange, ConflictTarget, ContentId, Describes, ElementConflict, Expected,

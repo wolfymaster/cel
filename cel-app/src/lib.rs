@@ -48,8 +48,8 @@ pub use cel_extract::CancelFlag;
 pub use checkout::{clone_project, init_project};
 pub use codebases::{CloneSettings, Code, CodebaseCheckouts, CodebaseState, scopes_in};
 pub use config::{
-    AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, ObjectStoreConfig, RepoConfig,
-    StoreConfig, WorktreeWatch,
+    AppConfig, AutoSync, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, ObjectStoreConfig,
+    RepoConfig, StoreConfig, WorktreeWatch,
 };
 pub use diagram::{ChangeStatus, Diagram, DiagramEdge, DiagramNode, RuleMark, area_of};
 pub use error::{Error, StoreOperation};
@@ -85,9 +85,9 @@ pub use store::{
     LockVersion, ModelAt, ModelStore, Pause, ProjectIdentity, Pruned, PullOutcome, PullReport, Pulled, PushOutcome,
     PushReceipt, PushReport, RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt, RemoteState, ResolvedStore,
     Revision, S3Location, Serial, Services, StateMeta, Status, StoreContext, StoreEnv, StoreFactory, StoreRegistry,
-    StoreSpec, StoredModel, SyncState, Syncer, ThreadPause, Unmergeable, WorkingState, WriteRequest, check_cel_files,
-    check_store_place, display_location, freshness, layer_branches, layer_of, load_store_choice, record_label,
-    resolve_store, set_store_choice, validate_layer_name,
+    StoreSpec, StoredModel, SyncRound, SyncState, Syncer, ThreadPause, Unmergeable, WorkingState, WriteRequest,
+    check_cel_files, check_store_place, display_location, freshness, layer_branches, layer_of, load_store_choice,
+    record_label, resolve_store, set_store_choice, validate_layer_name,
 };
 pub use summary::{CommitPair, MAX_CHANGE_SUMMARY_CHARS, MAX_SUMMARISED_CHANGES};
 pub use system::{LiveApp, LiveRepo, OsEntropy, StoreWiring, SystemClock, live_app, live_repo_app};

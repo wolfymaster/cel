@@ -5,6 +5,7 @@
 mod common;
 
 use std::path::PathBuf;
+use std::slice::from_ref;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1695,4 +1696,175 @@ fn test_remote_a_version_that_is_not_utf8_is_reported_with_that_reason() {
             if record == "drafts/odd" && why.contains("UTF-8")),
         "{pull:?}"
     );
+}
+
+#[test]
+fn test_sync_all_merges_and_sends_until_both_sides_match() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        assert!(!a.sync().has_unsent().expect("look"), "{name}: nothing changed yet");
+        a.rename("api", "api by a");
+        b.rename("db", "db by b");
+        assert!(a.sync().has_unsent().expect("look"), "{name}");
+
+        assert_eq!(a.sync().sync_all().expect("a syncs").pushed, from_ref(&a.main), "{name}");
+        let round = b.sync().sync_all().expect("b syncs");
+        assert_eq!((&round.merged, &round.pushed), (&vec![b.main.clone()], &vec![b.main.clone()]), "{name}: {round:?}");
+        assert_eq!(a.sync().sync_all().expect("a again").pulled.adopted, from_ref(&a.main), "{name}");
+
+        assert_eq!((a.node_name("api"), a.node_name("db")), ("api by a".into(), "db by b".into()), "{name}");
+        assert_eq!(a.model().expect("model").content, b.model().expect("model").content, "{name}");
+        for dev in [&a, &b] {
+            assert!(!dev.sync().has_unsent().expect("look"), "{name}");
+            let quiet = dev.sync().sync_all().expect("nothing to do");
+            assert!(quiet.pushed.is_empty() && quiet.pulled.adopted.is_empty(), "{name}: {quiet:?}");
+        }
+    }
+}
+
+#[test]
+fn test_sync_all_keeps_a_conflict_here_and_sends_the_other_branches() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        a.rename("api", "api by a");
+        a.sync().sync_all().expect("a syncs");
+        b.rename("api", "api by b");
+        let topic = Dev::new(b.peer, "b", "topic");
+        topic.init("topic guide");
+        let b = Dev { main: branch("main"), ..topic };
+
+        let round = b.sync().sync_all().expect("b syncs");
+        assert_eq!(round.conflicted, [(branch("main"), 1)], "{name}: {round:?}");
+        assert_eq!(round.pushed, [branch("topic")], "{name}: a branch that was never shared is sent");
+        assert_eq!(b.node_name("api"), "api by b", "{name}");
+        assert!(!b.sync().has_unsent().expect("look"), "{name}: what cannot be sent is not waited for");
+        let again = b.sync().sync_all().expect("again");
+        assert_eq!((again.conflicted.len(), again.pushed.len()), (1, 0), "{name}: {again:?}");
+        a.sync().sync_all().expect("a syncs");
+        assert_eq!(a.node_name("api"), "api by a", "{name}: the conflict reached nobody");
+
+        b.sync().resolve(&b.main).expect("resolve");
+        assert_eq!(b.sync().sync_all().expect("resolved").pushed, [branch("main")], "{name}");
+    }
+}
+
+#[test]
+fn test_sync_all_sends_a_deletion_and_leaves_a_teammates_deletion_to_a_pull() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced_on(kind, "topic");
+        let name = kind.name();
+        b.sync().delete(&b.main).expect("delete");
+        assert!(b.sync().has_unsent().expect("look"), "{name}");
+        assert_eq!(b.sync().sync_all().expect("b syncs").pushed, from_ref(&b.main), "{name}");
+        assert!(!b.sync().has_unsent().expect("look"), "{name}");
+        let round = a.sync().sync_all().expect("a syncs");
+        assert!(round.pushed.is_empty(), "{name}: the deletion is not undone: {round:?}");
+        assert!(a.model().is_some() && !a.sync().has_unsent().expect("look"), "{name}");
+        assert_eq!(a.sync().pull(&a.main, false).expect("pull").outcome, PullOutcome::Deleted, "{name}");
+    }
+}
+
+#[test]
+fn test_sync_all_an_emptied_bucket_deletes_nothing_here() {
+    let (world, a, _b) = synced(WorldKind::ObjectStore);
+    assert!(world.s3().remove_prefix(BUCKET_PREFIX) > 0);
+    a.sync().sync_all().expect("a syncs");
+    assert!(a.model().is_some());
+    a.rename("api", "api by a");
+    assert_eq!(a.sync().sync_all().expect("a syncs").pushed, from_ref(&a.main), "a change sends the model again");
+}
+
+#[test]
+fn test_sync_all_a_branch_that_cannot_sync_does_not_stop_the_others() {
+    for kind in WorldKind::ALL {
+        let name = kind.name();
+        let world = World::new(kind);
+        let (a, b) = (Dev::new(world.peer(), "a", "main"), Dev::new(world.peer(), "b", "main"));
+        a.init("one");
+        a.sync().sync_all().expect("a syncs");
+        b.init("two");
+        let b = Dev::new(b.peer, "b", "topic");
+        b.init("topic guide");
+
+        let round = b.sync().sync_all().expect("b syncs");
+        assert!(
+            matches!(&round.pulled.failed[..], [(on, Error::LineageMismatch { .. })] if on.as_str() == "main"),
+            "{name}: {round:?}"
+        );
+        assert_eq!(round.pushed, [branch("topic")], "{name}");
+    }
+}
+
+#[test]
+fn test_sync_all_merges_again_when_a_teammate_sends_first() {
+    let (_world, a, b) = synced(WorldKind::ObjectStore);
+    b.rename("db", "db by b");
+    let b_remote = b.peer.store.remote().expect("remote");
+    let seen = b_remote.read_remote(&b.main).expect("read").expect("remote model");
+    a.rename("api", "api by a");
+    let (teammate_store, teammate_model) = (Arc::clone(&a.peer.store), a.model().expect("model"));
+    let teammate_main = a.main.clone();
+    let teammate: Mutex<Option<()>> = Mutex::new(Some(()));
+    let racing = SpyStore::new(Arc::clone(&b.peer.store), move |at| {
+        if matches!(at, ModelAt::Working { .. }) && teammate.lock().expect("lock").take().is_some() {
+            teammate_store
+                .remote()
+                .expect("remote")
+                .push(&teammate_main, &teammate_model, Some(&seen.revision))
+                .expect("the teammate's push lands");
+        }
+    });
+    let syncer = Syncer::new(&racing, &b.peer.project, &b.peer.services, &b.peer.config, &b.engines, &b.narration, "b");
+
+    let round = syncer.sync_all().expect("sync");
+    assert_eq!((&round.merged, &round.pushed), (&vec![b.main.clone()], &vec![b.main.clone()]), "{round:?}");
+    assert!(round.pulled.failed.is_empty(), "{round:?}");
+    assert_eq!((b.node_name("api"), b.node_name("db")), ("api by a".into(), "db by b".into()));
+}
+
+#[test]
+fn test_sync_all_starts_over_when_an_edit_lands_during_the_merge() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        a.rename("api", "api by a");
+        a.sync().sync_all().expect("a syncs");
+        b.rename("db", "db by b");
+
+        // Lands when the merge has read the local model and is about to replace it.
+        let (store, services, main) = (Arc::clone(&b.peer.store), b.peer.services.clone(), b.main.clone());
+        let reads = Mutex::new(0);
+        let racing = SpyStore::new(Arc::clone(&b.peer.store), move |at| {
+            let mut reads = reads.lock().expect("lock");
+            *reads += usize::from(matches!(at, ModelAt::Working { .. }));
+            if *reads != 3 {
+                return;
+            }
+            *reads += 1;
+            let current = store.read(&ModelAt::Working { branch: &main }).expect("read").expect("model");
+            let mut cel = deserialize_cel(&current.files).expect("load").cel;
+            cel.guide = Some("guide by b".to_owned());
+            let before = current.meta.expect("meta");
+            let meta = StateMeta { serial: before.serial.next().expect("serial"), ..before };
+            store
+                .write(&WriteRequest {
+                    branch: &main,
+                    files: &serialize_cel(&cel).expect("serialize"),
+                    meta: Some(&meta),
+                    expected: &Expected::At(current.revision),
+                    merged_from: None,
+                    when_ms: services.now_millis(),
+                })
+                .expect("local edit");
+        });
+        let (peer, limits) = (&b.peer, &b.narration);
+        let syncer = Syncer::new(&racing, &peer.project, &peer.services, &peer.config, &b.engines, limits, "b");
+        let round = syncer.sync_all().expect("sync");
+        assert!(round.pulled.failed.is_empty(), "{name}: {round:?}");
+        assert_eq!(round.pushed, from_ref(&b.main), "{name}: {round:?}");
+        assert_eq!((b.node_name("api"), b.guide()), ("api by a".into(), "guide by b".into()), "{name}");
+        assert_eq!(b.state(true), SyncState::InSync, "{name}");
+    }
 }

@@ -964,7 +964,7 @@ pub struct ImportArgs {
 pub struct ServeArgs {
     /// Serve every project in the registry (see `cel projects list`) instead of this repository.
     /// Projects added later by `cel init` join while the server runs.
-    #[arg(long, conflicts_with_all = ["include_remote", "include_working_tree", "include_worktrees", "default_branch", "fetch_interval", "layer_store"])]
+    #[arg(long, conflicts_with_all = ["include_remote", "include_working_tree", "include_worktrees", "default_branch", "fetch_interval", "sync", "layer_store"])]
     pub all: bool,
     /// Address to listen on; default 127.0.0.1:7878.
     #[arg(long, value_name = "ADDR")]
@@ -986,9 +986,15 @@ pub struct ServeArgs {
     pub default_branch: Option<String>,
     /// Seconds between two fetches of origin, 0 to 86400; default 0, which never fetches. A store
     /// with a remote is also brought up to date then, but only where nothing local needs merging:
-    /// the server never merges, records a conflict or pushes.
+    /// without --sync the server never merges, records a conflict or pushes.
     #[arg(long, value_name = "SECS")]
     pub fetch_interval: Option<String>,
+    /// Keep the store and its remote level both ways: merge on every fetch (every 60 seconds unless
+    /// --fetch-interval says otherwise) and send changes made here within seconds and on shutdown. A
+    /// conflict keeps the version here and holds that branch back until it is resolved. Layer
+    /// state is kept in the store unless --layer-store says otherwise.
+    #[arg(long)]
+    pub sync: bool,
     /// Where layer state is kept: memory (lost on restart, the default) or store (the chosen model
     /// store's own place, not necessarily the project's repository; survives restarts). git is an
     /// alias of store.

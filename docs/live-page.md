@@ -11,7 +11,7 @@ open pages as an SSE patch, without a reload.
 ```sh
 # repo mode: the default branch is the base, every other branch a layer
 cel-server --repo /path/to/repo [--default-branch NAME] [--include-worktrees] [--include-working-tree] \
-  [--include-remote] [--poll-interval SECS] [--fetch-interval SECS] [--layer-store memory|store]
+  [--include-remote] [--poll-interval SECS] [--fetch-interval SECS] [--sync] [--layer-store memory|store]
 
 # repo mode over a model kept in a store
 cel-server --project /path/to/repo [--store SPEC] [--branch NAME] ...
@@ -41,7 +41,7 @@ path = "/home/me/code/api"
 
 Each project is loaded the way `--project PATH` loads it: its model is kept where its own
 `cel.toml`, else the user's `stores.toml`, else its `.cel/` says. The polling options
-(`--poll-interval`, `--fetch-interval`, `--include-*`, `--layer-store`, `--default-branch`) apply to
+(`--poll-interval`, `--fetch-interval`, `--sync`, `--include-*`, `--layer-store`, `--default-branch`) apply to
 every project. The registry is read again every couple of seconds: a project added to it starts, a
 project removed from it stops (its open streams and MCP sessions end), and a project whose path
 changed is restarted. A project that cannot start does not stop the others: it is listed with the
@@ -134,6 +134,8 @@ deleted.
   forward to what was fetched, so work merged upstream shows up. It uses your own git setup but can never prompt, so `origin` must work
   non-interactively. With a store that has a remote, each fetch also brings in teammates' models
   where you have no changes of your own, and the header shows how the model stands.
+- `--sync` also merges and sends your changes, plans and layers included, without anyone running
+  `cel pull` or `cel push`. See [Serving a store](stores.md#serving-a-store).
 - A model that lists [codebases](cel-format.md#codebases) has each of them followed on its own: see
   [Codebases](#codebases).
 - `--layer-store store` (`git` is an alias) keeps layer state (lifecycle, specs, narration, drafted
