@@ -303,9 +303,15 @@ again. A name the store already uses for a different plan is not copied, and cel
 
 With the object-store, `push` sends the plans and releases that changed here, `pull` brings in the
 ones that changed in the bucket, and a server that fetches on a schedule brings them in too. Deleting
-a plan deletes it for everyone at their next pull. A plan that changed on both sides is left as each
-side has it and named by `pull`, `push` and `status`. To settle it, make both sides say the same, or
-delete the plan on the side that should give way and create it again after the next pull.
+a plan deletes it for everyone at their next pull. A plan that changed on both sides is
+merged by the next `pull` or `push`: step by step and field by field, with the references, arrows and
+chat lines of both. A step one side started and the other finished is finished. When both sides wrote
+chat lines, those lines get new numbers, and the agent may be shown one it has already read.
+
+A plan is left as each side has it when the changes clash: both changed the same thing differently,
+one removed what the other changed, one shipped a release the other edited, or the result would not be
+a valid plan. Nothing of that plan is merged then, and `pull` and `push` say what clashed. To settle
+it, make both sides say the same about that and pull again.
 
 `cel export` and `cel import` do not carry plans yet: they stay in the store they are in.
 

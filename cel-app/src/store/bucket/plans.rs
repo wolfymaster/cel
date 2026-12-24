@@ -13,7 +13,8 @@
 //! document sends it again.
 //!
 //! The document as it last matched the bucket is kept locally. Against it, a side that differs has
-//! changed: only here is *ahead*, only in the bucket *behind*, both *diverged*.
+//! changed: only here is *ahead*, only in the bucket *behind*. When both have, it is the base their
+//! changes are combined against.
 
 use std::collections::BTreeSet;
 
@@ -148,6 +149,8 @@ enum Standing {
     Ahead,
     Behind,
     Diverged(DivergedReason),
+    /// Both sides changed the document; the next advance tries to combine them.
+    BothChanged,
 }
 
 fn text_of(copy: Option<&PlanCopy>) -> Option<&str> {
@@ -160,6 +163,15 @@ fn text_of(copy: Option<&PlanCopy>) -> Option<&str> {
 impl Entry {
     fn report_name(&self) -> String {
         report_name(self.kind, &self.name)
+    }
+
+    /// The document with the changes of both sides, or what keeps them apart.
+    fn merged(&self) -> Result<String, String> {
+        let texts = (text_of(self.matched.as_ref()), self.local.as_deref(), text_of(self.fetched.as_ref()));
+        let (Some(base), Some(ours), Some(theirs)) = texts else {
+            return Err("each side made its own under this name".to_owned());
+        };
+        PlanStore::merge(self.kind, &self.name, [base, ours, theirs])
     }
 
     fn standing(&self) -> Standing {
@@ -179,7 +191,7 @@ impl Entry {
             (true, false) => Standing::Ahead,
             (false, _) => Standing::Behind,
             (true, true) if local.is_none() || theirs.is_none() => Standing::Diverged(DivergedReason::RemovedOnOneSide),
-            (true, true) => Standing::Diverged(DivergedReason::BothChanged),
+            (true, true) => Standing::BothChanged,
         }
     }
 }
@@ -267,7 +279,7 @@ impl BucketStore {
                     Standing::Settled => {}
                     Standing::Ahead => standing.ahead.push(entry.report_name()),
                     Standing::Behind => standing.behind.push(entry.report_name()),
-                    Standing::Diverged(_) => standing.diverged.push(entry.report_name()),
+                    Standing::Diverged(_) | Standing::BothChanged => standing.diverged.push(entry.report_name()),
                 },
             }
         }
@@ -330,8 +342,8 @@ impl BucketStore {
         Ok(true)
     }
 
-    /// Makes each document the bucket alone changed the local one. One both sides changed is left as
-    /// each has it. Releases go first, so a plan that arrives finds the release it ships with.
+    /// Makes each document the bucket alone changed the local one, and combines the ones both sides
+    /// changed; one that cannot be combined is left as each has it. Releases go first, so a plan that arrives finds the release it ships with.
     pub(super) fn advance_plans(&self, done: &mut RecordsAdvance) -> Result<(), Error> {
         let plans = self.plans()?;
         for entry in self.plan_entries(&plans)? {
@@ -350,20 +362,29 @@ impl BucketStore {
                         done.diverged.push((entry.report_name(), DivergedReason::Failed(e.to_string())));
                     }
                 }
-                Standing::Behind => match self.adopt_plan(&plans, &entry) {
+                Standing::Behind => match self.settle_on(&plans, &entry, text_of(entry.fetched.as_ref())) {
                     Ok(true) => done.advanced.push(entry.report_name()),
                     // A local write landed meanwhile; the next advance starts from what is there.
                     Ok(false) => {}
                     Err(e) => done.diverged.push((entry.report_name(), DivergedReason::Failed(e.to_string()))),
+                },
+                Standing::BothChanged => match entry.merged() {
+                    Err(clash) => done.diverged.push((entry.report_name(), DivergedReason::PlanClash(clash))),
+                    Ok(merged) => match self.settle_on(&plans, &entry, Some(&merged)) {
+                        Ok(true) => done.merged.push(entry.report_name()),
+                        Ok(false) => {}
+                        Err(e) => done.diverged.push((entry.report_name(), DivergedReason::Failed(e.to_string()))),
+                    },
                 },
             }
         }
         Ok(())
     }
 
-    fn adopt_plan(&self, plans: &PlanStore, entry: &Entry) -> Result<bool, Error> {
-        let theirs = text_of(entry.fetched.as_ref());
-        if !plans.swap_document(entry.kind, &entry.name, entry.local.as_deref(), theirs)? {
+    /// Makes `next` the local document, with the bucket's version as the one it moved on from;
+    /// `false` when the local one changed meanwhile.
+    fn settle_on(&self, plans: &PlanStore, entry: &Entry, next: Option<&str>) -> Result<bool, Error> {
+        if !plans.swap_document(entry.kind, &entry.name, entry.local.as_deref(), next)? {
             return Ok(false);
         }
         self.settle_plan(entry)?;

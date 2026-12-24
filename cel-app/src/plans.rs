@@ -13,6 +13,7 @@ use crate::error::Error;
 use crate::fsutil::{CreateOutcome, io_error, layout_error, link_new, read_capped, write_atomic};
 use crate::releases::RELEASES_SUBDIR;
 use crate::store::ModelStore;
+use crate::store::plan_merge::{merge_plans, merge_releases};
 
 /// Largest plan file read back; a plan within its caps is far smaller.
 const MAX_PLAN_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -122,6 +123,22 @@ impl PlanStore {
                 parse_release(name, json).and_then(|release| to_text(&release).map_err(|e| e.to_string()))
             }
         }
+    }
+
+    /// The document `name` with the changes both sides made to `base`, given as `[base, ours,
+    /// theirs]`, or what keeps them from being combined.
+    pub(crate) fn merge(kind: DocumentKind, name: &str, texts: [&str; 3]) -> Result<String, String> {
+        match kind {
+            DocumentKind::Plan => {
+                let [base, ours, theirs] = texts.map(|text| parse_plan(name, text));
+                to_text(&merge_plans(&base?, &ours?, &theirs?)?)
+            }
+            DocumentKind::Release => {
+                let [base, ours, theirs] = texts.map(|text| parse_release(name, text));
+                to_text(&merge_releases(&base?, &ours?, &theirs?)?)
+            }
+        }
+        .map_err(|e| e.to_string())
     }
 
     /// Makes the document `name` be `next` (`None`: absent) if it still is `expected`; `false`, with

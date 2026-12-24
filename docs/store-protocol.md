@@ -347,7 +347,9 @@ A refused write that finds exactly its own bytes at the key landed earlier and c
 
 The local working copy keeps, per document, the text and ETag it last matched. A side whose text
 differs from it has changed: only the local one is *ahead*, only the bucket's *behind*, both
-*diverged*. A diverged document is left alone on both sides. An object that is missing is not a
+*diverged*. The next `advance_records` merges a diverged document with the kept text as the base; the
+result is written locally, *ahead* of the bucket, and the next push sends it. One whose changes clash
+is left alone on both sides. An object that is missing is not a
 removal: whoever still has the document sends it again. An object this build cannot read is never
 overwritten. A fetch lists `plans/` and reads only the objects whose ETag changed.
 

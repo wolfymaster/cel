@@ -6,7 +6,7 @@ mod common;
 use cel_app::{
     DivergedReason, LocalDirStore, ModelStore, NarrationLimits, PlanStore, RecordsAdvance, RecordsReceipt, RemoteState,
 };
-use cel_core::{Plan, Release};
+use cel_core::{Author, NewMessage, Plan, Release, Topic};
 use common::remote_rig::{GitKind, Peer, bare_remote, bucket_peer, git_peer};
 use common::s3_server::S3Server;
 
@@ -122,7 +122,7 @@ fn test_object_store_a_plan_the_bucket_lost_is_kept_and_sent_again() {
 }
 
 #[test]
-fn test_object_store_a_plan_changed_on_both_sides_keeps_both_versions() {
+fn test_object_store_a_plan_whose_changes_clash_keeps_both_versions() {
     let server = server();
     let (a, b) = shared(&server);
     retitle(&a, "from a");
@@ -133,8 +133,9 @@ fn test_object_store_a_plan_changed_on_both_sides_keeps_both_versions() {
     assert!(matches!(lost.warnings.as_slice(), [warning] if warning.contains("plans/work")), "{lost:?}");
 
     for _ in 0..2 {
-        assert_eq!(pull(&b).diverged, [("plans/work".to_owned(), DivergedReason::BothChanged)]);
-        assert!(push(&b).pushed.is_empty(), "a plan both sides changed is never sent over the other");
+        let clash = DivergedReason::PlanClash("both sides changed the title".to_owned());
+        assert_eq!(pull(&b).diverged, [("plans/work".to_owned(), clash)]);
+        assert!(push(&b).pushed.is_empty(), "a plan whose changes clash is never sent over the other");
     }
     assert_eq!(remote(&b).record_standing().expect("standing").diverged, ["plans/work"]);
     assert_eq!(title(&b).as_deref(), Some("from b"));
@@ -145,6 +146,41 @@ fn test_object_store_a_plan_changed_on_both_sides_keeps_both_versions() {
     assert!(pull(&b).diverged.is_empty(), "the same text on both sides settles it");
     retitle(&b, "after");
     assert_eq!(push(&b).pushed, ["plans/work"]);
+}
+
+#[test]
+fn test_object_store_a_plan_changed_on_both_sides_is_combined_and_sent() {
+    let server = server();
+    let (a, b) = shared(&server);
+    retitle(&a, "from a");
+    let post = |peer: &Peer, text: &str, at| {
+        let line = NewMessage::new(Author::User, Topic::General, text);
+        plans(peer).modify("work", |plan| Ok(plan.post(&line, at)?)).expect("post");
+    };
+    post(&a, "from a", 1);
+    post(&b, "from b", 2);
+    push(&a);
+    let merged = pull(&b);
+    assert_eq!((merged.merged.as_slice(), merged.diverged.len()), (["plans/work".to_owned()].as_slice(), 0));
+    assert_eq!(merged.arrived_plans().collect::<Vec<_>>(), ["work"]);
+    assert_eq!(push(&b).pushed, ["plans/work"]);
+    pull(&a);
+    let both = plans(&a).get("work").expect("get").expect("work");
+    assert_eq!(Some(&both), plans(&b).get("work").expect("get").as_ref());
+    assert_eq!(both.title, "from a");
+    assert_eq!(both.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["from a", "from b"]);
+}
+
+#[test]
+fn test_object_store_two_plans_made_under_one_name_are_not_mixed() {
+    let server = server();
+    let (a, b) = (bucket_peer(&server, 1), bucket_peer(&server, 11));
+    plans(&a).create(&plan("work", "one")).expect("create");
+    plans(&b).create(&plan("work", "another")).expect("create");
+    push(&a);
+    let pulled = pull(&b);
+    assert!(matches!(pulled.diverged.as_slice(), [(_, DivergedReason::PlanClash(_))]), "{pulled:?}");
+    assert_eq!(title(&b).as_deref(), Some("another"));
 }
 
 #[test]

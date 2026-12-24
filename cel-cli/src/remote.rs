@@ -426,22 +426,17 @@ fn count_layers(records: &[String]) -> usize {
 /// A line for the layer records and one for the plans and releases that are not level with the
 /// remote; nothing when they all are.
 fn records_line(records: &RecordStanding) -> String {
-    let line = |title: &str, count: &dyn Fn(&[String]) -> usize, diverged: &str| {
+    let line = |title: &str, count: &dyn Fn(&[String]) -> usize| {
         let groups = [
             (count(&records.ahead), "ahead (push sends them)"),
             (count(&records.behind), "behind (pull brings them in)"),
-            (count(&records.diverged), diverged),
+            (count(&records.diverged), "changed on both sides (pull merges them)"),
         ];
         let parts: Vec<String> =
             groups.iter().filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}")).collect();
         if parts.is_empty() { String::new() } else { format!("{title}: {}\n", parts.join(", ")) }
     };
-    line("layer records", &count_layers, "changed on both sides (pull merges them)")
-        + &line(
-            "plans and releases",
-            &|records| records.len() - count_layers(records),
-            "changed on both sides (each side keeps its own)",
-        )
+    line("layer records", &count_layers) + &line("plans and releases", &|records| records.len() - count_layers(records))
 }
 
 /// Offline unless `fetch`. Exit status is 0 whatever the state: it reports, it does not judge.
