@@ -42,8 +42,10 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 
-use cel_app::{CodeChange, Error as AppError, GitRepo, LayerInfo, LiveApp, NarrationView, ReleaseView, WorktreeMark};
-use cel_core::{Author, Error as CoreError, Id, Layer, NewMessage, PlanNodeKind, PlanStatus, Ref, Topic};
+use cel_app::{
+    CodeChange, CodebaseState, Error as AppError, GitRepo, LayerInfo, LiveApp, NarrationView, ReleaseView, WorktreeMark,
+};
+use cel_core::{Author, Codebase, Error as CoreError, Id, Layer, NewMessage, PlanNodeKind, PlanStatus, Ref, Topic};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -233,6 +235,9 @@ pub type AreaColours = Arc<BTreeMap<String, String>>;
 /// Layer name to how the linked worktree it is read from looks; layers from git have none.
 pub type WorktreeMarks = Arc<BTreeMap<String, WorktreeMark>>;
 
+/// Codebase name to how it stands, for the codebases the base manifest lists.
+pub(crate) type CodebaseStates = BTreeMap<String, CodebaseState>;
+
 /// Everything handlers share. Cheap to clone.
 #[derive(Clone)]
 pub struct ServerState {
@@ -244,6 +249,9 @@ pub struct ServerState {
     store_badge: Arc<watch::Sender<Option<StoreBadge>>>,
     worktree_marks: Arc<watch::Sender<WorktreeMarks>>,
     impact: Arc<watch::Sender<ImpactState>>,
+    /// The codebases the base manifest lists.
+    codebases: Arc<watch::Sender<Vec<Codebase>>>,
+    codebase_states: Arc<watch::Sender<CodebaseStates>>,
     /// The repository the app's code lives in; `None` for a server over fixed sources.
     repo: Option<GitRepo>,
     base: Base,
@@ -274,6 +282,8 @@ impl ServerState {
             store_badge: Arc::new(watch::Sender::new(None)),
             worktree_marks: Arc::new(watch::Sender::new(WorktreeMarks::default())),
             impact: Arc::new(watch::Sender::new(ImpactState::default())),
+            codebases: Arc::new(watch::Sender::new(Vec::new())),
+            codebase_states: Arc::new(watch::Sender::new(CodebaseStates::new())),
             repo: None,
             base: Base::root(),
             shutdown: CancellationToken::new(),
@@ -389,6 +399,34 @@ impl ServerState {
             }
             changed
         })
+    }
+
+    /// Sets the codebases the base manifest lists; whoever follows them starts over when they differ.
+    pub(crate) fn set_codebases(&self, codebases: &[Codebase]) {
+        self.codebases.send_if_modified(|current| {
+            let changed = *current != codebases;
+            if changed {
+                *current = codebases.to_vec();
+            }
+            changed
+        });
+    }
+
+    pub(crate) fn codebases(&self) -> watch::Receiver<Vec<Codebase>> {
+        self.codebases.subscribe()
+    }
+
+    /// Changes how the codebases stand and returns whether that made a difference.
+    pub(crate) fn update_codebase_states(&self, update: impl FnOnce(&mut CodebaseStates)) -> bool {
+        self.codebase_states.send_if_modified(|current| {
+            let before = current.clone();
+            update(current);
+            *current != before
+        })
+    }
+
+    pub(crate) fn codebase_states(&self) -> watch::Receiver<CodebaseStates> {
+        self.codebase_states.subscribe()
     }
 
     pub fn app(&self) -> &Arc<LiveApp> {

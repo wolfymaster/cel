@@ -9,6 +9,7 @@ mod adr_page;
 mod badge;
 mod base;
 mod chat_panel;
+mod codebases;
 mod config;
 mod error;
 mod hub;

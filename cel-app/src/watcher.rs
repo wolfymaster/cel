@@ -1597,7 +1597,7 @@ fn layer_name_problem(name: &str) -> Result<(), String> {
 
 /// `text` with the userinfo and the query string of every URL in it removed: a failure message
 /// must not carry the credentials of the remote it is about, nor a token passed in its query.
-fn redact(text: &str) -> String {
+pub(crate) fn redact(text: &str) -> String {
     text.split(' ').map(redact_word).collect::<Vec<_>>().join(" ")
 }
 

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -18,7 +19,7 @@ use axum::http::{StatusCode, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
-use cel_app::{ProjectEntry, ProjectRegistry, RepoConfig, StoreEnv, StoreSpec};
+use cel_app::{CloneSettings, ProjectEntry, ProjectRegistry, RepoConfig, StoreEnv, StoreSpec};
 use cel_mcp::LiveMcp;
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc};
@@ -35,7 +36,7 @@ use crate::hub_mcp::{HUB_MCP_PATH, HubMcpService};
 use crate::layout::LayoutConfig;
 use crate::projects_page::{self, ProjectCard, ProjectState};
 use crate::runtime::{McpService, McpSessions, load_project};
-use crate::server::{ServerState, datastar_js, envelope, healthz, router};
+use crate::server::{CodebaseStates, ServerState, datastar_js, envelope, healthz, router};
 use crate::stream::{Next, follow};
 
 /// One project that is up: its pages under both bases and what keeps it current.
@@ -78,6 +79,7 @@ pub(crate) struct ProjectStatus {
     pub name: String,
     /// Why the project is not running; `None` while it runs.
     pub error: Option<String>,
+    pub codebases: CodebaseStates,
 }
 
 /// What starting a registered project needs besides its path.
@@ -91,6 +93,9 @@ pub(crate) struct ProjectBuild {
     pub mcp_hosts: Vec<String>,
     /// Where the server keeps the clones it made; `None` when it makes none.
     pub clones_dir: Option<PathBuf>,
+    /// Where the codebases of each project are cloned; `None` when the server makes no clones.
+    pub codebases_dir: Option<PathBuf>,
+    pub clone_timeout: Duration,
 }
 
 impl ProjectBuild {
@@ -169,12 +174,15 @@ impl Hub {
     /// stops.
     fn forward_changes(self: &Arc<Self>, running: &Arc<Running>) {
         let mut events = running.state.app().subscribe();
+        let mut codebases = running.state.codebase_states();
         let ended = running.state.shutdown_token();
         let hub = Arc::clone(self);
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     () = ended.cancelled() => return,
+                    // It cannot close: `running` holds the sender for as long as the project runs.
+                    Ok(()) = codebases.changed() => hub.notify(),
                     received = events.recv() => match received {
                         Ok(event) if projects_page::shows(&event.change) => hub.notify(),
                         Ok(_) => {}
@@ -223,7 +231,8 @@ impl Hub {
             let card = match state {
                 Ok(state) => {
                     let (views, plans) = state.release_board().await?;
-                    ProjectCard::running(name, path, &views, &plans)
+                    let codebases = state.codebase_states().borrow().clone();
+                    ProjectCard { codebases, ..ProjectCard::running(name, path, &views, &plans) }
                 }
                 Err(error) => ProjectCard { name, path, state: ProjectState::Failed(error), ..ProjectCard::default() },
             };
@@ -253,12 +262,12 @@ impl Hub {
     pub(crate) fn listing(&self) -> Vec<ProjectStatus> {
         self.slots()
             .iter()
-            .map(|(name, slot)| ProjectStatus {
-                name: name.clone(),
-                error: match slot {
-                    Slot::Running(_) => None,
-                    Slot::Failed { error, .. } => Some(error.clone()),
-                },
+            .map(|(name, slot)| {
+                let (error, codebases) = match slot {
+                    Slot::Running(running) => (None, running.state.codebase_states().borrow().clone()),
+                    Slot::Failed { error, .. } => (Some(error.clone()), CodebaseStates::new()),
+                };
+                ProjectStatus { name: name.clone(), error, codebases }
             })
             .collect()
     }
@@ -359,8 +368,12 @@ impl Hub {
             config: RepoConfig { follow_origin: build.made_the_clone(entry), ..build.config.clone() },
             store: Box::new(StoreChoice { spec, in_repo: false, branch: None, env: build.env.clone() }),
         };
+        let clones = build
+            .codebases_dir
+            .as_ref()
+            .map(|dir| CloneSettings { dir: dir.join(&entry.name), timeout: build.clone_timeout });
         let mut parts =
-            load_project(source, &build.layout, &build.stream, &build.mcp_hosts, Some(&self.shutdown)).await?;
+            load_project(source, clones, &build.layout, &build.stream, &build.mcp_hosts, Some(&self.shutdown)).await?;
         let poller = parts.spawn_poller();
         self.add(&entry.name, path.clone(), parts.state, &parts.mcp, parts.sessions, poller);
         Ok(())
@@ -562,6 +575,8 @@ mod tests {
             stream: StreamConfig::default(),
             mcp_hosts: Vec::new(),
             clones_dir: clones_dir.map(PathBuf::from),
+            codebases_dir: None,
+            clone_timeout: Duration::from_secs(1),
         };
         let entry = |path: &str, repo: Option<&str>| ProjectEntry {
             name: "api".to_owned(),

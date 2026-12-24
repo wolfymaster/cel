@@ -3,9 +3,12 @@
 
 mod common;
 
+use std::path::Path;
+use std::process::{Child, Command};
 use std::time::Duration;
 
-use cel_app::{ProjectRegistry, StoreEnv};
+use cel_app::{ProjectEntry, ProjectRegistry, StoreEnv};
+use cel_core::{Cel, Codebase, Conventions, ExtractSettings, Manifest, Project, Vocabulary, serialize_cel};
 use cel_server::{Cli, ModelSource, ServerConfig};
 use clap::Parser;
 use common::*;
@@ -40,13 +43,14 @@ async fn call(
     )
 }
 
-async fn serve_registry(dir: &std::path::Path, data: bool) -> Served {
+async fn serve_registry(dir: &Path, data: bool) -> Served {
     let file = dir.join("projects.toml");
     let mut args = vec!["cel-server".to_owned(), "--bind".into(), "127.0.0.1:0".into(), "--registry".into()];
     args.push(file.to_str().expect("utf8").to_owned());
     if data {
         args.push("--data-dir".into());
         args.push(dir.join("data").to_str().expect("utf8").to_owned());
+        args.extend(["--fetch-interval".into(), "1".into()]);
     }
     let cli = Cli::try_parse_from(args).expect("cli parses");
     let mut config = ServerConfig::from_cli(cli, StoreEnv::default()).expect("config validates");
@@ -220,5 +224,110 @@ async fn test_project_tools_are_listed_from_the_start_and_act_on_the_named_proje
         tokio::time::sleep(POLL).await;
     }
 
+    stop(served).await;
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim_end().to_owned()
+}
+
+/// `git daemon` serving the repositories in a directory, killed on drop.
+struct Daemon {
+    child: Child,
+    port: u16,
+}
+
+impl Daemon {
+    fn start(dir: &Path) -> Self {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("free port").local_addr().expect("addr").port();
+        // The daemon itself, not `git daemon`: killing that leaves the server it started running.
+        let exec_path = git(dir, &["--exec-path"]);
+        let child = Command::new(Path::new(&exec_path).join("git-daemon"))
+            .args(["--listen=127.0.0.1", "--reuseaddr", "--export-all"])
+            .args([format!("--port={port}"), format!("--base-path={}", dir.display())])
+            .spawn()
+            .expect("git-daemon starts");
+        Self { child, port }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[tokio::test]
+async fn test_codebases_are_cloned_and_followed_and_a_broken_one_stops_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let api = dir.path().join("remotes/api");
+    let shop = dir.path().join("shop");
+    for repo in [&api, &shop] {
+        std::fs::create_dir_all(repo).expect("mkdir");
+        git(repo, &["init", "-q", "-b", "main"]);
+    }
+    git(&api, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let daemon = Daemon::start(&dir.path().join("remotes"));
+
+    let codebase = |name: &str, repo: String| Codebase {
+        name: name.to_owned(),
+        repo,
+        default_branch: None,
+        folder: None,
+        description: String::new(),
+    };
+    let project = Project { name: "shop".to_owned(), description: String::new(), default_branch: None };
+    let manifest = Manifest::new(project, Vocabulary::default(), Conventions::default(), ExtractSettings::default())
+        .expect("manifest")
+        .with_codebases(vec![
+            codebase("api", format!("git://127.0.0.1:{}/api", daemon.port)),
+            codebase("web", "https://127.0.0.1:9/web.git".to_owned()),
+        ])
+        .expect("codebases");
+    let model = Cel { model: base_model(), manifest: Some(manifest), guide: None, rules: Default::default() };
+    for (path, text) in serialize_cel(&model).expect("serialize") {
+        let target = shop.join(path);
+        std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
+        std::fs::write(target, text).expect("write");
+    }
+    git(&shop, &["add", "-A"]);
+    git(&shop, &["commit", "-q", "-m", "model"]);
+    let mut registry = ProjectRegistry::default();
+    registry.add(ProjectEntry { name: "shop".into(), path: shop, repo: None, store: None }).expect("add");
+    registry.save(&dir.path().join("projects.toml")).expect("save");
+
+    let served = serve_registry(dir.path(), true).await;
+    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))).await.expect("client");
+    // The second commit arrives while the server runs, so it can only come from a fetch.
+    for message in ["one", "two"] {
+        if message == "two" {
+            git(&api, &["commit", "-q", "--allow-empty", "-m", message]);
+        }
+        let head = git(&api, &["rev-parse", "HEAD"]);
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let (listing, _) = call(&hub, "list_projects", json!({})).await;
+            let project = &listing["projects"][0];
+            let (api, web) = (&project["codebases"][0], &project["codebases"][1]);
+            if api["commit"] == *head && web["state"] == "unavailable" {
+                assert_eq!((&project["state"], &api["branch"]), (&json!("running"), &json!("main")), "{listing}");
+                assert!(web["problem"].is_string(), "{listing}");
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "commit {message} never shown: {listing}");
+            tokio::time::sleep(POLL).await;
+        }
+    }
+    let page = reqwest::get(served.url("/projects")).await.expect("page").text().await.expect("text");
+    assert!(page.contains("project-codebases") && page.contains("unavailable"), "{page}");
     stop(served).await;
 }

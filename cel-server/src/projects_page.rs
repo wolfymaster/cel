@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use cel_app::{AppChange, PlanSummary, ReleaseView};
+use cel_app::{AppChange, CodebaseState, PlanSummary, ReleaseView};
 use cel_core::ReleaseStatus;
 
 use crate::base::Base;
@@ -16,6 +16,7 @@ use crate::plan_page::{
     progress_bar, shell,
 };
 use crate::render::esc;
+use crate::server::CodebaseStates;
 
 pub(crate) const PROJECTS_ROOT_ID: &str = "projects-root";
 
@@ -62,6 +63,8 @@ pub(crate) struct ProjectCard {
     pub releases: Vec<ReleaseLine>,
     pub shipped: usize,
     pub waiting: Vec<Waiting>,
+    /// Empty for a project that lists none.
+    pub codebases: CodebaseStates,
 }
 
 impl ProjectCard {
@@ -97,6 +100,7 @@ impl ProjectCard {
             name,
             path,
             state: ProjectState::Running,
+            codebases: CodebaseStates::new(),
         }
     }
 }
@@ -174,12 +178,13 @@ fn card(card: &ProjectCard) -> String {
             format!(r#"<p class="empty" role="alert">Could not start: {}</p>"#, esc(error))
         }
         ProjectState::Running => format!(
-            "{}{}<p class=\"muted\">{} plans{}</p>{links}",
+            "{}{}{}<p class=\"muted\">{} plans{}</p>{links}",
             if card.waiting.is_empty() {
                 String::new()
             } else {
                 format!(r#"<span class="badge blocked">{} waiting on you</span>"#, card.waiting.len())
             },
+            codebases(&card.codebases),
             releases(&card.releases),
             card.plans,
             if card.shipped == 0 { String::new() } else { format!(", {} releases shipped", card.shipped) },
@@ -190,6 +195,34 @@ fn card(card: &ProjectCard) -> String {
         name = esc(&card.name),
         path = esc(&card.path.display().to_string()),
     )
+}
+
+/// Characters of a commit id shown, as git abbreviates them.
+const SHORT_COMMIT: usize = 7;
+
+fn codebases(states: &CodebaseStates) -> String {
+    if states.is_empty() {
+        return String::new();
+    }
+    let items: String = states
+        .iter()
+        .map(|(name, state)| {
+            let detail = match state {
+                CodebaseState::Pending => r#"<span class="muted">getting the code</span>"#.to_owned(),
+                CodebaseState::Ready { branch, commit, .. } => format!(
+                    r#"<span class="muted">{} at <code>{}</code></span>"#,
+                    esc(branch),
+                    esc(commit.get(..SHORT_COMMIT).unwrap_or(commit))
+                ),
+                CodebaseState::Unavailable { .. } => r#"<span class="badge blocked">unavailable</span>"#.to_owned(),
+            };
+            let problem = state
+                .problem()
+                .map_or_else(String::new, |problem| format!(r#"<br><span role="alert">{}</span>"#, esc(problem)));
+            format!("<li>{} {detail}{problem}</li>", esc(name))
+        })
+        .collect();
+    format!(r#"<ul class="project-codebases" aria-label="Codebases">{items}</ul>"#)
 }
 
 fn releases(lines: &[ReleaseLine]) -> String {
@@ -261,6 +294,33 @@ mod tests {
         assert!(html.contains("Could not start") && html.contains("The project registry cannot be read"));
         assert!(!html.contains("<script>alert") && !html.contains("<img"));
         assert!(!html.contains("/p/broken/plans"), "a project that is down has no links");
+    }
+
+    #[test]
+    fn test_a_card_shows_where_each_codebase_stands() {
+        let mut running = card_of("shop", Vec::new());
+        assert!(!fragment(std::slice::from_ref(&running), None).contains("project-codebases"));
+        let ready = |problem: Option<&str>| CodebaseState::Ready {
+            branch: "main".into(),
+            commit: "0123456789".into(),
+            problem: problem.map(str::to_owned),
+        };
+        running.codebases = CodebaseStates::from([
+            ("api".into(), ready(None)),
+            ("docs".into(), CodebaseState::Pending),
+            ("ios".into(), CodebaseState::Unavailable { problem: HOSTILE.into() }),
+            ("web".into(), ready(Some("fetch failed: no route"))),
+        ]);
+        let html = fragment(&[running], None);
+        for needle in [
+            r#"<li>api <span class="muted">main at <code>0123456</code></span></li>"#,
+            "docs <span class=\"muted\">getting the code",
+            "ios <span class=\"badge blocked\">unavailable</span>",
+            "fetch failed: no route",
+        ] {
+            assert!(html.contains(needle), "{needle}: {html}");
+        }
+        assert!(!html.contains("<script>alert") && !html.contains("<img"));
     }
 
     #[test]

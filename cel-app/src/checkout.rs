@@ -1,4 +1,5 @@
-//! Makes the git checkout of a project that is added to a server.
+//! Makes the git checkouts a server needs: of a project that is added to it, and of the codebases a
+//! project lists.
 
 use std::path::Path;
 use std::time::Duration;
@@ -24,7 +25,30 @@ pub fn clone_project(
     timeout: Duration,
     cancel: &CancelFlag,
 ) -> Result<(), Error> {
-    let args = [PROTOCOL_PINS.as_slice(), &NO_LOCAL_CLONES, &["clone", "--quiet", "--", url, name]].concat();
+    clone(parent, name, url, &[], timeout, cancel)
+}
+
+/// `clone_project` without writing the files out: a codebase is only ever read at a commit.
+pub(crate) fn clone_codebase(
+    parent: &Path,
+    name: &str,
+    url: &str,
+    timeout: Duration,
+    cancel: &CancelFlag,
+) -> Result<(), Error> {
+    clone(parent, name, url, &["--no-checkout"], timeout, cancel)
+}
+
+fn clone(
+    parent: &Path,
+    name: &str,
+    url: &str,
+    options: &[&str],
+    timeout: Duration,
+    cancel: &CancelFlag,
+) -> Result<(), Error> {
+    let args =
+        [PROTOCOL_PINS.as_slice(), &NO_LOCAL_CLONES, &["clone", "--quiet"], options, &["--", url, name]].concat();
     let config = GitConfig { timeout, user_config: true, cancel: Some(cancel.clone()), ..GitConfig::default() };
     run_git(parent, &args, &config).map_err(|e| match git_error(&args, timeout, e) {
         Error::GitFailed { command, code, stderr } => {

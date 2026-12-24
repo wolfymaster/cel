@@ -109,7 +109,7 @@ one. `check` reports a name that is not listed and one that is missing.
 A project that does not list codebases stays on version 1 and its files do not change. A build that
 knows only version 1 refuses version 2 with `UnsupportedFormatVersion`.
 
-`cel check` does not read the listed repositories yet: it says so with a `code-refs-unchecked`
+A server keeps a clone of each (see [live-page.md](live-page.md#codebases)), but `cel check` does not read the listed repositories yet: it says so with a `code-refs-unchecked`
 warning and skips code references and the rules that read source files. `cel sync` and `cel curate`
 refuse such a project, and change impact leaves out references that name a codebase.
 

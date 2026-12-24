@@ -119,6 +119,10 @@ pub enum Error {
     DefaultBranchCycle(String),
     #[error("branch {0} does not exist")]
     BranchNotFound(String),
+    #[error("folder {folder} is not in the repository on branch {branch}")]
+    CodebaseFolder { folder: String, branch: String },
+    #[error("this server keeps no clones: start it with --registry and --data-dir to read other repositories")]
+    NoCloneDir,
     #[error("{0:?} is not a git tree hash (40 or 64 lowercase hex digits)")]
     InvalidTreeHash(String),
     #[error("git {command} printed something unexpected: {reason}")]

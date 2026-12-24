@@ -397,14 +397,15 @@ impl GitRepo {
     /// The repository at `path`, with this one's deadlines, cache size and cancel switch. Fails
     /// like `new`.
     pub(crate) fn open_sibling(&self, path: &Path) -> Result<Self, Error> {
+        self.open_sibling_under(path, self.inner.cancel.clone())
+    }
+
+    /// `open_sibling` with a cancel switch of its own.
+    pub(crate) fn open_sibling_under(&self, path: &Path, cancel: CancelFlag) -> Result<Self, Error> {
         let capacity = self.cache().capacity;
-        let sibling = Self::build(
-            path,
-            self.inner.git.clone(),
-            self.inner.fetch_git.clone(),
-            self.inner.cancel.clone(),
-            capacity,
-        )?;
+        let under = |config: &GitConfig| GitConfig { cancel: Some(cancel.clone()), ..config.clone() };
+        let sibling =
+            Self::build(path, under(&self.inner.git), under(&self.inner.fetch_git), cancel.clone(), capacity)?;
         Ok(sibling.with_model_limits(self.limits))
     }
 
@@ -876,6 +877,36 @@ impl GitRepo {
             }
         }
         Err(Error::NoDefaultBranch)
+    }
+
+    /// The branch `origin` is followed on and its commit, both as last fetched: `named`, else the
+    /// target of `origin/HEAD`, `main`, `master`. Unlike `default_branch` it needs no local branch.
+    /// Fails with `BranchNotFound` when `origin` has no branch `named`, and with `NoDefaultBranch`
+    /// when nothing matches.
+    pub(crate) fn origin_branch(&self, named: Option<&str>) -> Result<(String, String), Error> {
+        let commit = |branch: &str| {
+            check_rev(branch)?;
+            let reference = format!("{ORIGIN_BRANCH_PREFIX}{branch}");
+            self.git_probe(&["rev-parse", "--verify", "--quiet", "--end-of-options", &reference])
+        };
+        if let Some(named) = named {
+            let commit = commit(named)?.ok_or_else(|| Error::BranchNotFound(named.to_owned()))?;
+            return Ok((named.to_owned(), commit));
+        }
+        let origin_head = self.git_probe(&["symbolic-ref", "--quiet", ORIGIN_HEAD_REF])?;
+        let origin_target = origin_head.as_deref().and_then(|target| target.strip_prefix(ORIGIN_BRANCH_PREFIX));
+        for candidate in origin_target.into_iter().chain(CONVENTIONAL_DEFAULTS) {
+            if let Some(commit) = commit(candidate)? {
+                return Ok((candidate.to_owned(), commit));
+            }
+        }
+        Err(Error::NoDefaultBranch)
+    }
+
+    /// Whether `folder` is a directory in `commit`.
+    pub(crate) fn has_folder(&self, commit: &str, folder: &str) -> Result<bool, Error> {
+        check_rev(commit)?;
+        Ok(!self.git(&["ls-tree", "-d", "--name-only", "--full-tree", commit, "--", folder])?.is_empty())
     }
 
     /// Local branches, plus remote-tracking ones (`origin/x`, never `*/HEAD`) when

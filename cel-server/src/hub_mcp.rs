@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use cel_app::CodebaseState;
 use cel_mcp::LiveMcp;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject, ListToolsResult,
@@ -134,7 +135,8 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             TOOL_LIST,
-            "List the projects this server hosts, whether each started, and where its pages and MCP endpoint are.",
+            "List the projects this server hosts, whether each started, where its pages and MCP endpoint are, and, for \
+             a project that lists codebases, the branch and commit each is read at or why it cannot be read.",
             object(json!({"type": "object", "properties": {}, "additionalProperties": false})),
         ),
     ]
@@ -192,13 +194,26 @@ fn session_refusal(name: &str, refusal: SessionRefusal) -> Refusal {
 
 fn status_json(status: &ProjectStatus) -> Value {
     let base = Base::project(&status.name);
-    json!({
+    let mut project = json!({
         "name": status.name,
         "state": if status.error.is_some() { "failed" } else { "running" },
         "error": status.error,
         "pages": format!("{}/", base.as_str()),
         "mcp": format!("{}/mcp", base.as_str()),
-    })
+    });
+    if !status.codebases.is_empty() {
+        project["codebases"] = status.codebases.iter().map(|(name, state)| codebase_json(name, state)).collect();
+    }
+    project
+}
+
+fn codebase_json(name: &str, state: &CodebaseState) -> Value {
+    let (word, branch, commit) = match state {
+        CodebaseState::Pending => ("pending", None, None),
+        CodebaseState::Ready { branch, commit, .. } => ("ready", Some(branch), Some(commit)),
+        CodebaseState::Unavailable { .. } => ("unavailable", None, None),
+    };
+    json!({"name": name, "state": word, "branch": branch, "commit": commit, "problem": state.problem()})
 }
 
 impl ServerHandler for HubMcp {

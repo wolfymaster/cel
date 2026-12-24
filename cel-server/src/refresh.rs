@@ -34,9 +34,10 @@ fn shadowed_areas(manifest: Option<&Manifest>) -> Vec<String> {
     areas.filter(|a| !seen.insert(area_slug(&a.name))).map(|a| a.name.clone()).collect()
 }
 
-/// Installs the manifest's area colours in `state`, warning when two declared areas share a
+/// Installs the manifest's codebases and area colours in `state`, warning when two declared areas share a
 /// slug. The warning repeats only when the colours change, not on every poll.
 pub fn apply_manifest(state: &ServerState, manifest: Option<&Manifest>) {
+    state.set_codebases(manifest.map_or(&[], Manifest::codebases));
     if state.set_area_colours(area_colours(manifest)) {
         for name in shadowed_areas(manifest) {
             tracing::warn!(area = %name, "area name collides with an earlier area after slugging; its colour is ignored");

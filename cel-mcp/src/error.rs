@@ -243,7 +243,10 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::StoreRefused { .. }
         | AppError::CorruptStore { .. }
         | AppError::StoreEncoding { .. }
-        | AppError::ConditionsIgnored { .. } => CODE_INTERNAL,
+        | AppError::ConditionsIgnored { .. }
+        // Only the server's own follower of codebases meets these two.
+        | AppError::CodebaseFolder { .. }
+        | AppError::NoCloneDir => CODE_INTERNAL,
     }
 }
 
