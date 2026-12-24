@@ -145,12 +145,16 @@ pub fn read_capped(path: &Path, max_bytes: u64) -> Result<Option<String>, Error>
     if !meta.is_file() {
         return Err(refuse("not a regular file"));
     }
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        // Another process can remove the file after the check above, as a released lock is.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
     let mut text = String::new();
-    fs::File::open(path).and_then(|file| file.take(max_bytes + 1).read_to_string(&mut text)).map_err(|e| {
-        match e.kind() {
-            io::ErrorKind::InvalidData => refuse("not valid UTF-8"),
-            _ => io(e),
-        }
+    file.take(max_bytes + 1).read_to_string(&mut text).map_err(|e| match e.kind() {
+        io::ErrorKind::InvalidData => refuse("not valid UTF-8"),
+        _ => io(e),
     })?;
     if text.len() as u64 > max_bytes {
         return Err(refuse("larger than allowed"));
@@ -247,6 +251,26 @@ mod tests {
         std::os::unix::fs::symlink(&file, &link).unwrap();
         assert!(matches!(read_capped(&link, 8), Err(Error::StoreLayout { .. })));
         assert!(matches!(read_capped(dir.path(), 8), Err(Error::StoreLayout { .. })));
+    }
+
+    #[test]
+    fn test_read_capped_file_removed_during_the_read_is_absent() {
+        const ROUNDS: usize = 20_000;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..ROUNDS {
+                    fs::write(&file, "x").unwrap();
+                    fs::remove_file(&file).unwrap();
+                }
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                read_capped(&file, 8).unwrap();
+            }
+        });
     }
 
     #[test]
