@@ -123,9 +123,9 @@ only the checked-out branch changes, so other branches differ in every reference
 A server keeps a clone of each (see [live-page.md](live-page.md#codebases)). The command line reads
 the codebases in the repository it runs in, found by its `origin`:
 
-- `cel check` resolves code references into those, and names the codebases it did not check in a
-  `code-refs-unchecked` warning. Run it in each repository to cover them all. Rules that read source
-  files are not checked yet, which it also says.
+- `cel check` resolves code references into those and runs the rules that read source files on them.
+  It names the codebases it did not check in a `code-refs-unchecked` warning; run it in each
+  repository to cover them all.
 - `cel sync` follows moves in those, also from one codebase of the repository to another.
 - `cel impact` compares one, chosen with `--codebase` when the repository holds several.
 - `cel curate` and `cel invariants import` work in a repository that is, as a whole, one of the
@@ -284,7 +284,10 @@ The last three read source files, not the model, so their rules name `imports` a
 read TypeScript (`.ts`, `.tsx`; `node_modules` skipped) only, and only `cel check --rules` runs them:
 a check of stored layers that has no source tree reports nothing for them. Globs use `globset`
 syntax, where `*` also crosses `/`, so `@nestjs/*` covers `@nestjs/core/testing`. Every glob list
-must hold at least one glob (`allowed_in` may be empty).
+must hold at least one glob (`allowed_in` may be empty). In a project that lists codebases, globs
+match paths as references write them, from the codebase's folder, and a violation starts with the
+codebase's name. Imports are followed within one codebase only, so a rule between two of them is an
+`edge-filter` over the connections in the model, for example `src_under` and `dst_under`.
 
 A clause in an edge filter holds when every field it sets holds, and it must set at least one:
 
