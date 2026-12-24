@@ -62,6 +62,13 @@ pub enum Command {
         #[command(subcommand)]
         command: ProjectsCommand,
     },
+    /// List the codebases the project is made of, and add one.
+    ///
+    /// Exit status: 0 when done; 2 when it could not run.
+    Codebases {
+        #[command(subcommand)]
+        command: CodebasesCommand,
+    },
     /// Print deterministic facts about the repository as JSON.
     Scan,
     /// Split the repository into curation units and store the plan in the git directory.
@@ -334,6 +341,42 @@ pub enum ProjectsCommand {
     Remove(PlanNameArgs),
     /// Show a project's name, path and URLs (default: the project of the current directory).
     Show(ProjectsShowArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CodebasesCommand {
+    /// List the codebases of the project.
+    List,
+    /// Add a codebase, turning a project of one repository into one of several.
+    ///
+    /// The first time, the project's own repository becomes a codebase too, and its name is written
+    /// into every code reference, layer and plan. Everything is backed up under the git directory
+    /// (cel/backups) first. Running it again changes nothing, and finishes a run that was cut short.
+    ///
+    /// A model whose codebases are in several repositories cannot be kept inside one of them: move
+    /// it first with export, backend set and import. Stop a server that writes to the project while
+    /// this runs. Layer specs have to be generated again afterwards.
+    Add(CodebasesAddArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CodebasesAddArgs {
+    /// Its name: lowercase letters, digits and '-'.
+    pub name: String,
+    /// The URL its repository is cloned from.
+    #[arg(long = "url", value_name = "URL")]
+    pub repo_url: String,
+    /// The folder of the repository that holds it, when it is not the whole repository.
+    #[arg(long, value_name = "PATH")]
+    pub folder: Option<String>,
+    /// The branch the model describes, when it is not the repository's default.
+    #[arg(long, value_name = "BRANCH")]
+    pub default_branch: Option<String>,
+    #[arg(long, value_name = "TEXT")]
+    pub description: Option<String>,
+    /// What to call the project's own repository, the first time (default: the project's name).
+    #[arg(long, value_name = "NAME")]
+    pub current: Option<String>,
 }
 
 #[derive(Debug, Args)]

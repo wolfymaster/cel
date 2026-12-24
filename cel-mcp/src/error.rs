@@ -92,6 +92,7 @@ fn core_code(error: &CoreError) -> &'static str {
         | CoreError::Encode(_)
         | CoreError::UnsupportedFormatVersion(..)
         | CoreError::CodebaseVersion(..)
+        | CoreError::MissingManifest
         | CoreError::InvalidCodebase { .. }
         | CoreError::RuleCodebaseUnused(..)
         | CoreError::EmptyProjectName
