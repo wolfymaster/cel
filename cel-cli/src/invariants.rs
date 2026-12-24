@@ -195,7 +195,14 @@ pub fn import(
     let mut project = load_project(repo)?;
     let headings = heading_set(&text);
     let task = InvariantsTask { file: name, text, headings };
-    let ctx = Context { repo, manifest: &project.manifest, guide: &project.guide, rules: &project.rules, config };
+    let ctx = Context {
+        repo,
+        manifest: &project.manifest,
+        guide: &project.guide,
+        rules: &project.rules,
+        scope: &project.scope,
+        config,
+    };
     let report = execute(&ctx, &task, &mut project.model, &mut project.stored, runner, dry_run, reporter)?;
     Ok(CurateReport { units: vec![report] })
 }

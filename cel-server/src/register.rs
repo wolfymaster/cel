@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cel_app::{
-    BackendId, CancelFlag, ProjectEntry, ProjectRegistry, RegistryConflict, StoreSpec, clone_project, init_project,
-    validate_repo_url,
+    BackendId, CancelFlag, ProjectEntry, ProjectRegistry, RegistryConflict, Started, StoreSpec, clone_project,
+    init_project, start_model, validate_repo_url,
 };
-use cel_core::validate_plan_name;
+use cel_core::{Codebase, validate_codebases, validate_plan_name};
 use serde::Deserialize;
 use tokio::sync::Mutex;
 
@@ -33,6 +33,9 @@ pub(crate) struct RegisterRequest {
     /// `local-dir`. Absent means `in-repo` for a project with a repo and `local-dir` without.
     #[serde(default)]
     pub store: Option<String>,
+    /// The repositories of a project made of several, instead of `repo`.
+    #[serde(default)]
+    pub codebases: Vec<Codebase>,
 }
 
 /// Where a server with `data_dir` keeps the clones it makes.
@@ -65,6 +68,9 @@ struct Plan {
     entry: ProjectEntry,
     /// The remote to clone the code from; `None` makes an empty repository.
     clone_from: Option<String>,
+    /// The codebases the first model lists, and the store it goes in; `None` when the project brings
+    /// its model or starts without one.
+    first_model: Option<(StoreSpec, Vec<Codebase>)>,
 }
 
 /// Turns a request into the registry entry it stands for, or says why not. Pure: nothing is
@@ -74,6 +80,13 @@ fn plan(request: &RegisterRequest, data_dir: &Path) -> Result<Plan, Refusal> {
     if let Some(repo) = &request.repo {
         validate_repo_url(repo).map_err(|reason| Refusal::new("invalid_repo", reason))?;
     }
+    if !request.codebases.is_empty() && request.repo.is_some() {
+        return Err(Refusal::new(
+            "invalid_repo",
+            "give either repo or codebases: with codebases, list every repository there",
+        ));
+    }
+    validate_codebases(&request.codebases).map_err(|e| Refusal::new("invalid_codebase", e.to_string()))?;
     let default_store = if request.repo.is_some() { BackendId::IN_REPO } else { BackendId::LOCAL_DIR };
     let written = request.store.as_deref().unwrap_or(default_store.as_str());
     let spec: StoreSpec = written.parse().map_err(|e: cel_app::Error| Refusal::new("invalid_store", e.to_string()))?;
@@ -101,10 +114,25 @@ fn plan(request: &RegisterRequest, data_dir: &Path) -> Result<Plan, Refusal> {
     } else {
         Some(spec.written())
     };
+    let first_model = match (&store, request.codebases.is_empty()) {
+        (_, true) => None,
+        (Some(written), false) if backend == BackendId::LOCAL_DIR.as_str() => {
+            let spec = written.parse().map_err(|e: cel_app::Error| Refusal::new("invalid_store", e.to_string()))?;
+            Some((spec, request.codebases.clone()))
+        }
+        _ => {
+            return Err(Refusal::new(
+                "invalid_store",
+                "codebases needs the local-dir store: for another one, put a cel.json that lists the codebases there \
+                 and register the project without codebases",
+            ));
+        }
+    };
     let path = clones_dir(data_dir).join(&request.name);
     Ok(Plan {
         entry: ProjectEntry { name: request.name.clone(), path, repo: request.repo.clone(), store },
         clone_from: request.repo.clone(),
+        first_model,
     })
 }
 
@@ -136,12 +164,25 @@ impl Registrar {
     /// registered, with the same repo and store, succeeds and changes nothing.
     pub(crate) async fn register(&self, request: RegisterRequest) -> Result<ProjectEntry, Refusal> {
         let data_dir = self.data_dir()?;
-        let Plan { entry, clone_from } = plan(&request, data_dir)?;
+        let Plan { entry, clone_from, first_model } = plan(&request, data_dir)?;
         let _writing = self.write.lock().await;
         let mut registry = self.load().await?;
         // Checked before cloning, so a refused registration leaves nothing behind.
         registry.add(entry.clone()).map_err(|conflict| conflict_refusal(&conflict))?;
         self.prepare_checkout(&entry.path, clone_from.as_deref()).await?;
+        if let Some((spec, codebases)) = first_model {
+            let (path, name) = (entry.path.clone(), entry.name.clone());
+            let started = tokio::task::spawn_blocking(move || start_model(&path, &spec, &name, &codebases))
+                .await
+                .map_err(|e| Refusal::new("internal", format!("model task failed: {e}")))?
+                .map_err(|e| Refusal::new("model_unwritable", e.to_string()))?;
+            if started == Started::ListsOthers {
+                return Err(Refusal::new(
+                    "settings_differ",
+                    format!("the server already keeps a model of {} that lists other codebases", entry.name),
+                ));
+            }
+        }
         self.save(registry).await?;
         Ok(entry)
     }
@@ -262,10 +303,17 @@ fn conflict_refusal(conflict: &RegistryConflict) -> Refusal {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn request(name: &str, repo: Option<&str>, store: Option<&str>) -> RegisterRequest {
-        RegisterRequest { name: name.into(), repo: repo.map(Into::into), store: store.map(Into::into) }
+        RegisterRequest {
+            name: name.into(),
+            repo: repo.map(Into::into),
+            store: store.map(Into::into),
+            codebases: Vec::new(),
+        }
     }
 
     fn data() -> PathBuf {
@@ -300,6 +348,39 @@ mod tests {
             let refusal = plan(&request, &data()).expect_err(code);
             assert_eq!(refusal.code, code, "{request:?}");
         }
+    }
+
+    fn with_codebases(names: &[&str], repo: Option<&str>, store: Option<&str>) -> RegisterRequest {
+        let codebases = names.iter().map(|name| json!({"name": name, "repo": format!("https://h/{name}")}));
+        let codebases = serde_json::from_value(codebases.collect()).expect("codebases");
+        RegisterRequest { codebases, ..request("shop", repo, store) }
+    }
+
+    #[test]
+    fn test_plan_refuses_codebases_it_cannot_list() {
+        for (request, code) in [
+            (with_codebases(&["api"], Some("https://h/x"), None), "invalid_repo"),
+            (with_codebases(&["api", "api"], None, None), "invalid_codebase"),
+            (with_codebases(&["Not Valid"], None, None), "invalid_codebase"),
+            (with_codebases(&["api"], None, Some("object-store:s3://bucket/shop")), "invalid_store"),
+        ] {
+            assert_eq!(plan(&request, &data()).expect_err(code).code, code, "{request:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_register_starts_a_model_that_lists_the_codebases_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let registrar = registrar(dir.path(), true);
+        let asked = with_codebases(&["api", "web"], None, None);
+        let first = registrar.register(asked.clone()).await.expect("register");
+        assert_eq!(registrar.register(asked.clone()).await.expect("again"), first);
+        // The model outlives the registration, so it is what a later one is compared with.
+        registrar.unregister("shop").await.expect("unregister");
+        let other = registrar.register(with_codebases(&["api"], None, None)).await.expect_err("others");
+        assert_eq!(other.code, "settings_differ");
+        assert!(ProjectRegistry::load(&dir.path().join("projects.toml")).expect("load").entries().is_empty());
+        registrar.register(asked).await.expect("the same codebases pick the model up again");
     }
 
     #[test]

@@ -34,8 +34,10 @@ pub enum Error {
     PackRuleMissing { pack: cel_core::PackName, rule: cel_core::RuleName, dir: PathBuf },
     #[error("pack {pack} ships rule {rule}, which pack.json does not list")]
     PackRuleUnlisted { pack: cel_core::PackName, rule: cel_core::RuleName },
-    #[error("cel {0} does not work yet on a project that lists codebases: it reads one repository")]
-    ListsCodebases(&'static str),
+    #[error(
+        "this needs a repository that is exactly one of the project's codebases, as a whole and not a folder of it"
+    )]
+    NotOneCodebase,
     #[error("this repository holds no code of the project: its codebases are {}", .0.join(", "))]
     NoCodebaseHere(Vec<String>),
     #[error("name the codebase with --codebase: {}", .0.join(", "))]

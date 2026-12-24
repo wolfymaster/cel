@@ -30,6 +30,7 @@ mod repo;
 mod search;
 mod source;
 mod spec;
+mod start_model;
 mod store;
 mod summary;
 mod system;
@@ -71,6 +72,7 @@ pub use projects::{ProjectEntry, ProjectRegistry, RegistryConflict, suggest_proj
 pub use repo::{Branch, BranchListing, CelRef, CelRefKind, GitRepo, TreeEntry, TreeHash, TreeListing};
 pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};
+pub use start_model::{Started, start_model};
 pub use store::{
     BackendId, BranchName, Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject, BucketReplace, BucketStore,
     CelFiles, ChoiceFile, ConfigOrigin, ConfigText, ConflictChange, ConflictTarget, ContentId, CredentialSource,

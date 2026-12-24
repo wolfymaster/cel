@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use cel_core::{Model, Op, RuleDef, RuleName, deserialize_cel};
+use cel_app::scopes_in;
+use cel_core::{CodeScope, Model, Op, RuleDef, RuleName, deserialize_cel};
 use serde::Serialize;
 
 use crate::agent::AgentRunner;
@@ -23,22 +24,27 @@ pub struct Project {
     pub guide: String,
     pub model: Model,
     pub rules: BTreeMap<RuleName, RuleDef>,
+    /// Which references of the model are into this repository.
+    pub scope: CodeScope,
     /// The stored state `model` was read from, advanced by every write.
     pub stored: WorkingModel,
 }
 
 /// Loads the working tree's `.cel/`. Fails with `NoCel` when there is none and with
-/// `Usage` for a legacy v0 directory, which has no vocabulary to curate against.
+/// `Usage` for a legacy v0 directory, which has no vocabulary to curate against. In a project that
+/// lists codebases this repository must be exactly one of them, or `NotOneCodebase`: the tools
+/// that draft a model read a whole repository.
 pub fn load_project(repo: &Repo) -> Result<Project, Error> {
     let stored = repo.working_model()?.ok_or_else(|| Error::NoCel(repo.toplevel().display().to_string()))?;
     let cel = deserialize_cel(&stored.files)?.cel;
     let manifest = cel.manifest.ok_or_else(|| {
         Error::Usage("this .cel/ has no cel.json (format v0); run cel init in a repository without one".into())
     })?;
-    if !manifest.codebases().is_empty() {
-        return Err(Error::ListsCodebases("curate"));
-    }
-    Ok(Project { manifest, guide: cel.guide.unwrap_or_default(), model: cel.model, rules: cel.rules, stored })
+    let scope = match scopes_in(repo.cel_repo(), manifest.codebases())?.as_slice() {
+        [only] if only.is_whole_repository() => only.clone(),
+        _ => return Err(Error::NotOneCodebase),
+    };
+    Ok(Project { scope, manifest, guide: cel.guide.unwrap_or_default(), model: cel.model, rules: cel.rules, stored })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -211,6 +217,15 @@ impl CurateTask {
     }
 }
 
+impl CurateTask {
+    /// Another codebase the unit's own nodes point into: two repositories can have a unit of the
+    /// same name, and curating one must not change the nodes of the other.
+    fn other_codebase<'a>(&self, model: &'a Model, scope: &CodeScope) -> Option<&'a str> {
+        let refs = self.own_nodes(model).flat_map(|node| &node.code_refs);
+        refs.filter(|r| scope.in_repository(r).is_none()).find_map(|r| r.codebase.as_deref())
+    }
+}
+
 impl Task for CurateTask {
     fn label(&self) -> String {
         self.unit.id.clone()
@@ -329,11 +344,23 @@ pub fn curate(
             ));
             continue;
         }
+        if let Some(other) = task.other_codebase(&project.model, &project.scope) {
+            report.units.push(failed(
+                task.label(),
+                0,
+                vec![format!(
+                    "the ids starting with {} are used by nodes of codebase {other}",
+                    task.prefix_with_separator()
+                )],
+            ));
+            continue;
+        }
         let ctx = Context {
             repo,
             manifest: &project.manifest,
             guide: &project.guide,
             rules: &project.rules,
+            scope: &project.scope,
             config: &options.config,
         };
         // One unit failing for any reason must not lose the reports of the units before it.

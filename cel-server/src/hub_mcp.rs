@@ -100,13 +100,30 @@ fn tools() -> Vec<Tool> {
             "Add a project to this server. The server clones `repo` (https://, ssh:// or git@host:path) and serves \
              it at /p/<name>/. `store` says where the model is kept: in-repo (default with a repo), hidden-refs, \
              sidecar:<git url>, object-store:s3://<bucket>[/<prefix>], or local-dir (default without a repo; the \
-             server keeps the model and you fill it over the project's MCP endpoint).",
+             server keeps the model and you fill it over the project's MCP endpoint). For a project made of \
+             several repositories give `codebases` instead of `repo`, with the local-dir store: the server starts \
+             a model that lists them, and clones each.",
             object(json!({
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Letters, digits, '.', '_' and '-'; the project's URL segment."},
                     "repo": {"type": "string", "description": "Git remote to clone the code from."},
-                    "store": {"type": "string", "description": "Store spec, as above."}
+                    "store": {"type": "string", "description": "Store spec, as above."},
+                    "codebases": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string", "description": "Lowercase letters, digits and '-'; how references name it."},
+                                "repo": {"type": "string", "description": "Git remote to clone it from."},
+                                "default_branch": {"type": "string", "description": "Omit for the repository's own default."},
+                                "folder": {"type": "string", "description": "The folder that holds it, when it is not the whole repository."},
+                                "description": {"type": "string"}
+                            },
+                            "required": ["name", "repo"],
+                            "additionalProperties": false
+                        }
+                    }
                 },
                 "required": ["name"],
                 "additionalProperties": false

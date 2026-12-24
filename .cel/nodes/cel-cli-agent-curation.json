@@ -17,7 +17,7 @@
       "symbol": "AgentRunner"
     }
   ],
-  "contract": "The validate-and-retry loop that turns agent answers into model changes, for curate and invariants import.",
+  "contract": "The validate-and-retry loop that turns agent answers into model changes, for curate and invariants import. In a project of several codebases it works in a repository that is one of them, names it in every reference, and leaves the others' elements alone.",
   "id": "cel-cli-agent-curation",
   "kind": "module",
   "name": "Agent curation",

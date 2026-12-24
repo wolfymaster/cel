@@ -128,7 +128,12 @@ the codebases in the repository it runs in, found by its `origin`:
   files are not checked yet, which it also says.
 - `cel sync` follows moves in those, also from one codebase of the repository to another.
 - `cel impact` compares one, chosen with `--codebase` when the repository holds several.
-- `cel curate` refuses a project that lists codebases.
+- `cel curate` and `cel invariants import` work in a repository that is, as a whole, one of the
+  codebases, and name it in every reference they write. They refuse a repository that holds a
+  codebase in a folder. `cel curate` also refuses a unit whose ids are used by another codebase.
+
+The server refuses an edit to a layer or plan whose references name a codebase that is not listed,
+or name none when there are several.
 
 The `extract` globs match paths of the repository, not of a codebase's folder.
 

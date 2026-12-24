@@ -388,8 +388,12 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     /// `apply_plan_ops` without the events: the new plan and the names that need one.
     fn apply_plan_ops_quietly(&self, name: &str, ops: &[PlanOp]) -> Result<(Plan, Vec<String>), Error> {
         for op in ops {
-            if let PlanOp::LinkLayer { link: Some(link), .. } = op {
-                validate_layer_name(&link.layer)?;
+            match op {
+                PlanOp::LinkLayer { link: Some(link), .. } => validate_layer_name(&link.layer)?,
+                PlanOp::AddRef { reference, .. } => {
+                    self.check_codebase_names(std::iter::once(reference.codebase.as_deref()))?;
+                }
+                _ => {}
             }
         }
         let mut plans = self.plan_snapshot()?;
@@ -572,6 +576,24 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     /// The codebases the base's manifest lists; empty for a project of one repository.
     pub fn codebases(&self) -> Vec<Codebase> {
         self.base.read().unwrap_or_else(PoisonError::into_inner).codebases.clone()
+    }
+
+    /// Fails with `UnknownCodebase` when one of the `named` codebases is not listed, and with
+    /// `CodebaseRequired` for a reference that names none while there are several.
+    fn check_codebase_names<'a>(&self, named: impl Iterator<Item = Option<&'a str>>) -> Result<(), Error> {
+        let listed = self.codebases();
+        for name in named {
+            match name {
+                Some(name) if listed.iter().all(|c| c.name != name) => {
+                    return Err(Error::UnknownCodebase(name.to_owned()));
+                }
+                None if listed.len() > 1 => {
+                    return Err(Error::CodebaseRequired(listed.into_iter().map(|c| c.name).collect()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// `set_base_cel` with the cel read from `source`.
@@ -788,6 +810,11 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         let before = Self::branch_model(&base, &record);
         let after = run(&before)?;
         let touched: BTreeSet<Ref> = diff(&before, &after).into_keys().collect();
+        for node in touched.iter().filter_map(|r| if let Ref::Node(id) = r { after.nodes.get(id) } else { None }) {
+            if before.nodes.get(&node.id).is_none_or(|old| old.code_refs != node.code_refs) {
+                self.check_codebase_names(node.code_refs.iter().map(|r| r.codebase.as_deref()))?;
+            }
+        }
         if touched.is_empty() {
             return Ok(Applied { layer: self.info(&record, &identity), touched });
         }

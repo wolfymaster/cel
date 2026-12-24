@@ -148,6 +148,35 @@ pub struct LevelDef {
     pub name: String,
 }
 
+/// Node kinds every project starts with: name, shape, what it stands for.
+const NODE_KINDS: &[(&str, Shape, &str)] = &[
+    ("system", Shape::Rounded, "The whole product or a large part of it, as one box."),
+    ("service", Shape::Box, "A deployable process that runs on its own."),
+    ("module", Shape::Box, "A cohesive part of a service or library with one concern."),
+    ("library", Shape::Box, "Code shared by several components, not deployed alone."),
+    ("handler", Shape::Pill, "An entrypoint that reacts to a request, message or schedule."),
+    ("store", Shape::Cylinder, "A database, cache or file area that holds state."),
+    ("queue", Shape::Pipe, "A channel that carries messages between components."),
+    ("protocol", Shape::Hexagon, "A contract between components: an API, schema or message format."),
+    ("actor", Shape::Pill, "A person or outside system that interacts with the product."),
+    ("invariant", Shape::Rounded, "A rule the code must keep."),
+    ("group", Shape::Rounded, "A container that only organises other nodes."),
+];
+
+/// Edge kinds every project starts with: name, what it says.
+const EDGE_KINDS: &[(&str, &str)] = &[
+    ("calls", "The source invokes the target synchronously."),
+    ("depends", "The source needs the target to build or run."),
+    ("reads", "The source reads state the target holds."),
+    ("writes", "The source changes state the target holds."),
+    ("publishes", "The source sends messages to the target."),
+    ("subscribes", "The source receives messages from the target."),
+    ("constrains", "The source invariant governs the target."),
+];
+
+/// Abstraction levels: depth and name.
+const LEVELS: &[(u32, &str)] = &[(1, "system"), (2, "component"), (3, "part")];
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Vocabulary {
@@ -159,6 +188,28 @@ pub struct Vocabulary {
     pub areas: Vec<AreaDef>,
     #[serde(default)]
     pub levels: Vec<LevelDef>,
+}
+
+impl Vocabulary {
+    /// The kinds and levels a new project starts with.
+    pub fn starter() -> Self {
+        Self {
+            node_kinds: NODE_KINDS
+                .iter()
+                .map(|(name, shape, description)| NodeKindDef {
+                    name: name.to_string(),
+                    shape: *shape,
+                    description: description.to_string(),
+                })
+                .collect(),
+            edge_kinds: EDGE_KINDS
+                .iter()
+                .map(|(name, description)| EdgeKindDef { name: name.to_string(), description: description.to_string() })
+                .collect(),
+            areas: Vec::new(),
+            levels: LEVELS.iter().map(|(depth, name)| LevelDef { depth: *depth, name: name.to_string() }).collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cel_core::{
-    ChangeKind, CodeScope, Edge, Id, IdRules, Layer, Manifest, Model, Node, Op, PROP_SOURCE, Ref, RuleDef, RuleName,
-    RuleSeverity, Severity, apply_ops, diff, slug_id,
+    ChangeKind, CodeScope, Edge, INVARIANT_KIND, Id, IdRules, Layer, Manifest, Model, Node, Op, PROP_SOURCE,
+    PROP_SOURCE_CODEBASE, Ref, RuleDef, RuleName, RuleSeverity, Severity, apply_ops, diff, slug_id,
 };
 use cel_rules::{EngineRegistry, RuleSet, merge_checked};
 use serde::Serialize;
@@ -52,6 +52,8 @@ pub struct Context<'a> {
     pub guide: &'a str,
     /// The architecture rules of `.cel/rules/`, which every accepted change must keep.
     pub rules: &'a BTreeMap<RuleName, RuleDef>,
+    /// Which references of the model are into this repository.
+    pub scope: &'a CodeScope,
     pub config: &'a CurateConfig,
 }
 
@@ -195,7 +197,10 @@ pub fn canonicalise(
         } else if let Some(existing) = base.nodes.get(&id) {
             let source = |n: &Node| n.props.get(PROP_SOURCE).cloned();
             match (idempotent, source(existing)) {
-                (true, Some(found)) if source(node).as_ref() == Some(&found) => {
+                (true, Some(found))
+                    if source(node).as_ref() == Some(&found)
+                        && node.props.get(PROP_SOURCE_CODEBASE) == existing.props.get(PROP_SOURCE_CODEBASE) =>
+                {
                     nodes.insert(node.id.clone(), id);
                     dropped.insert(index);
                 }
@@ -469,7 +474,7 @@ fn model_issues(
             touched.nodes.insert(id, node.clone());
         }
     }
-    for issue in code_ref_issues(ctx.repo, &touched, &[CodeScope::whole_project()], reporter)? {
+    for issue in code_ref_issues(ctx.repo, &touched, std::slice::from_ref(ctx.scope), reporter)? {
         let line = match &issue.subject {
             Some(subject) => format!("{subject}: {}", issue.message),
             None => issue.message.clone(),
@@ -521,6 +526,25 @@ pub(crate) fn counts(base: &Model, next: &Model) -> (Counts, Counts) {
     (nodes, edges)
 }
 
+/// Says `codebase` in every reference `op` writes. The agent reads one repository, so whatever it
+/// refers to is there.
+fn name_refs(op: &mut Op, codebase: &str) {
+    let (refs, props) = match op {
+        Op::AddNode { node } => {
+            let props = (node.kind.as_str() == INVARIANT_KIND).then_some(&mut node.props);
+            (Some(&mut node.code_refs), props)
+        }
+        Op::UpdateNode { patch, .. } => (patch.code_refs.as_mut(), None),
+        _ => return,
+    };
+    for code_ref in refs.into_iter().flatten() {
+        code_ref.codebase = Some(codebase.to_owned());
+    }
+    if let Some(props) = props {
+        props.insert(PROP_SOURCE_CODEBASE.to_owned(), codebase.to_owned());
+    }
+}
+
 fn judge(
     ctx: &Context<'_>,
     task: &dyn Task,
@@ -530,10 +554,13 @@ fn judge(
 ) -> Result<Result<Accepted, Vec<String>>, Error> {
     let separator = ctx.manifest.conventions().ids.separator;
     let prefix = format!("{}{separator}", task.id_prefix());
-    let parsed = match parse_ops(answer) {
+    let mut parsed = match parse_ops(answer) {
         Ok(ops) => ops,
         Err(errors) => return Ok(Err(errors)),
     };
+    if let Some(codebase) = ctx.scope.codebase() {
+        parsed.iter_mut().for_each(|op| name_refs(op, codebase));
+    }
     let rules = &ctx.manifest.conventions().ids;
     let mut ops = match canonicalise(parsed, base, task.id_prefix(), rules, task.idempotent_adds()) {
         Ok(ops) => ops,
