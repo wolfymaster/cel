@@ -7,8 +7,9 @@ use std::time::Duration;
 use axum::Router;
 use cel_app::suggest_project_name;
 use cel_app::{
-    AppConfig, BackendId, ConfigOrigin, Error as AppError, GitRepo, LiveApp, RepoConfig, RepoWatcher, ResolvedStore,
-    Services, StoreConfig, StoreSpec, StoreWiring, SystemClock, live_app, live_repo_app, load_store_choice,
+    AppConfig, BackendId, CloneSettings, CodebaseCheckouts, ConfigOrigin, Error as AppError, GitRepo, LiveApp,
+    RepoConfig, RepoWatcher, ResolvedStore, Services, StoreConfig, StoreSpec, StoreWiring, SystemClock, live_app,
+    live_repo_app, load_store_choice,
 };
 use cel_mcp::{CelMcp, LiveMcp};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -17,13 +18,14 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::codebases;
 use crate::config::{ModelSource, ServerConfig, StoreChoice, StreamConfig};
 use crate::error::Error;
 use crate::hub::{Hub, ProjectBuild, RegistryWatch, hub_router};
 use crate::hub_mcp::hub_mcp_service;
 use crate::layout::LayoutConfig;
 use crate::refresh::{self, apply_manifest};
-use crate::register::{Registrar, clones_dir};
+use crate::register::{Registrar, clones_dir, codebases_dir};
 use crate::server::ServerState;
 
 pub const MCP_PATH: &str = "/mcp";
@@ -178,6 +180,23 @@ struct Polling {
     period: Duration,
     /// For shortening paths the store indicator shows.
     home: Option<PathBuf>,
+    checkouts: CodebaseCheckouts,
+    fetch_interval: Option<Duration>,
+}
+
+impl Polling {
+    /// Keeps the project and its codebases current until `shutdown` is cancelled. Fails when a
+    /// refresh of the project panics; a codebase never fails it.
+    async fn run(self, shutdown: CancellationToken) -> Result<(), Error> {
+        let following = shutdown.child_token();
+        let codebases = codebases::follow(self.checkouts, self.state.clone(), self.fetch_interval, following.clone());
+        let polling = async {
+            let ended = refresh::poll(self.app, self.watcher, self.state, self.period, self.home, shutdown).await;
+            following.cancel();
+            ended
+        };
+        tokio::join!(codebases, polling).1
+    }
 }
 
 /// What loading one project yields: its pages' state, its MCP endpoint and, in repo mode, the task
@@ -197,20 +216,26 @@ impl ProjectParts {
     pub(crate) fn spawn_poller(&mut self) -> Option<JoinHandle<Result<(), Error>>> {
         let p = self.polling.take()?;
         let token = self.state.shutdown_token();
-        Some(tokio::spawn(async move { refresh::poll(p.app, p.watcher, p.state, p.period, p.home, token).await }))
+        Some(tokio::spawn(p.run(token)))
     }
 }
 
 /// Loads the project `source` describes. The project's shutdown token is a child of `parent`, so
-/// cancelling `parent` ends its streams and MCP sessions. A registry names projects and is not one.
+/// cancelling `parent` ends its streams and MCP sessions. Its codebases are cloned as `clones` says. A
+/// registry names projects and is not one.
 pub(crate) async fn load_project(
     source: ModelSource,
+    clones: Option<CloneSettings>,
     layout: &LayoutConfig,
     stream: &StreamConfig,
     mcp_hosts: &[String],
     parent: Option<&CancellationToken>,
 ) -> Result<ProjectParts, Error> {
     // Loading shells out to git, so it stays off the async threads.
+    let fetch_interval = match &source {
+        ModelSource::Repo { config, .. } => config.fetch_interval,
+        ModelSource::Fixed { .. } | ModelSource::Registry { .. } => None,
+    };
     let (app, watcher, repo, home) = tokio::task::spawn_blocking(move || match source {
         ModelSource::Fixed { base, layers } => live_app(&base, &layers, AppConfig::default())
             .map(|app| (app, None, None, None))
@@ -232,7 +257,7 @@ pub(crate) async fn load_project(
         state = state.under(parent);
     }
     let shutdown = state.shutdown_token();
-    let polling = watcher.map(|watcher| {
+    let polling = watcher.zip(repo.clone()).map(|(watcher, repo)| {
         if let Some(report) = watcher.last_report() {
             refresh::log_report(report);
         }
@@ -240,7 +265,8 @@ pub(crate) async fn load_project(
         refresh::publish_store_badge(&state, &watcher, home.as_deref());
         state.set_worktree_marks(watcher.worktree_marks());
         let period = watcher.tick_interval();
-        Polling { app: app.clone(), watcher, state: state.clone(), period, home }
+        let checkouts = CodebaseCheckouts::new(repo, clones);
+        Polling { app: app.clone(), watcher, state: state.clone(), period, home, checkouts, fetch_interval }
     });
     let sessions = mcp_sessions(app, repo);
     let mcp = mcp_service_from(&sessions, mcp_hosts.to_vec(), &shutdown);
@@ -285,6 +311,8 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
                 stream: config.stream.clone(),
                 mcp_hosts: hosts.clone(),
                 clones_dir: data_dir.as_deref().map(clones_dir),
+                codebases_dir: data_dir.as_deref().map(codebases_dir),
+                clone_timeout: tunables.clone_timeout,
             };
             let registrar = Registrar::new(file.clone(), data_dir.clone(), tunables.clone_timeout);
             let hub_mcp = hub_mcp_service(hub.clone(), registrar, hosts, &shutdown);
@@ -295,7 +323,7 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
         source => {
             let (name, path) = single_project(source);
             let mut parts =
-                load_project(source.clone(), &config.layout, &config.stream, &hosts, Some(&shutdown)).await?;
+                load_project(source.clone(), None, &config.layout, &config.stream, &hosts, Some(&shutdown)).await?;
             let polling = parts.polling.take();
             let layers = parts.state.app().layers().map_err(|e| Error::StartApp(Box::new(e)))?.len();
             tracing::info!(project = %name, layers, "project loaded");
@@ -339,7 +367,7 @@ impl PreparedServer {
         let poller = polling.map(|p| {
             let token = shutdown.clone();
             tokio::spawn(async move {
-                let ended = refresh::poll(p.app, p.watcher, p.state, p.period, p.home, token.clone()).await;
+                let ended = p.run(token.clone()).await;
                 token.cancel();
                 ended
             })

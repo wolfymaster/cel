@@ -5,11 +5,15 @@
       "symbol": "clone_project"
     },
     {
+      "path": "cel-app/src/codebases.rs",
+      "symbol": "CodebaseCheckouts"
+    },
+    {
       "path": "cel-app/src/projects.rs",
       "symbol": "ProjectRegistry"
     }
   ],
-  "contract": "The projects one server hosts: each has a name, one checkout path and optionally one repository and one store, kept in projects.toml. Also makes the checkout of a project a server adds: a clone, or an empty repository.",
+  "contract": "The projects one server hosts: each has a name, one checkout path and optionally one repository and one store, kept in projects.toml. Also makes the checkout of a project a server adds: a clone, or an empty repository. Clones and fetches the codebases a project lists, each repository on its own, and says at which commit each can be read.",
   "id": "cel-app-project-registry",
   "kind": "module",
   "name": "Project registry",

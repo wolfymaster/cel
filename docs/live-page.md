@@ -129,9 +129,31 @@ deleted.
   forward to what was fetched, so work merged upstream shows up. It uses your own git setup but can never prompt, so `origin` must work
   non-interactively. With a store that has a remote, each fetch also brings in teammates' models
   where you have no changes of your own, and the header shows how the model stands.
+- A model that lists [codebases](cel-format.md#codebases) has each of them followed on its own: see
+  [Codebases](#codebases).
 - `--layer-store store` (`git` is an alias) keeps layer state (lifecycle, specs, narration, drafted
   layers) in the store's own place, so it survives restarts; the default, `memory`, loses it. Saved
   layer records are not pushed for you (see [stores.md](stores.md)).
+
+### Codebases
+
+When the default branch's manifest lists codebases, a server started with `--data-dir DIR` clones
+each repository to `DIR/codebases/<project>/`, without writing its files out, and fetches it every
+`--fetch-interval` seconds (never by default). A codebase in the same repository as the project's
+own checkout is read there instead. Two codebases in one repository share a clone.
+
+The Projects page and `list_projects` show the branch and commit each codebase is at. Each repository
+is handled on its own, so one that is slow or cannot be reached holds up nothing else:
+
+- one that cannot be cloned is `unavailable`, with the reason, and is tried again every minute;
+- one whose fetch fails stays at the last commit fetched and says why;
+- a branch or folder the repository does not have makes only that codebase `unavailable`.
+
+A codebase that leaves the list is no longer followed; its clone stays on disk. Cloning uses the git
+setup of the user the server runs as and never prompts. Whoever can change a project's model decides
+what the server clones, with those credentials.
+
+This only keeps the code at hand: impact and checks do not read the clones yet.
 
 ## Layers
 

@@ -1,0 +1,7 @@
+{
+  "from": "cel-server-sse-stream-and-refresh",
+  "id": "cel-server-sse-stream-and-refresh-calls-cel-app-project-registry",
+  "kind": "calls",
+  "label": "",
+  "to": "cel-app-project-registry"
+}

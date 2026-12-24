@@ -18,6 +18,7 @@ use serde::Deserialize;
 use tokio::sync::Mutex;
 
 const REPOS_DIR: &str = "repos";
+const CODEBASES_DIR: &str = "codebases";
 const MODELS_DIR: &str = "models";
 
 /// A registration as the caller sends it.
@@ -37,6 +38,12 @@ pub(crate) struct RegisterRequest {
 /// Where a server with `data_dir` keeps the clones it makes.
 pub(crate) fn clones_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(REPOS_DIR)
+}
+
+/// Where a server with `data_dir` clones what its projects list as codebases, in a directory per
+/// project.
+pub(crate) fn codebases_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(CODEBASES_DIR)
 }
 
 /// Why a registration or removal was refused. `code` is the stable word callers match on.

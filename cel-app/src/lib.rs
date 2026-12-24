@@ -11,6 +11,7 @@
 
 mod app;
 mod checkout;
+mod codebases;
 mod config;
 mod diagram;
 mod error;
@@ -42,6 +43,7 @@ pub use app::{
 pub use cel_core::validate_repo_url;
 pub use cel_extract::CancelFlag;
 pub use checkout::{clone_project, init_project};
+pub use codebases::{CloneSettings, CodebaseCheckouts, CodebaseState};
 pub use config::{
     AppConfig, LayerStoreKind, MAX_EVENT_CAPACITY, ModelLimits, NarrationLimits, ObjectStoreConfig, RepoConfig,
     StoreConfig, WorktreeWatch,

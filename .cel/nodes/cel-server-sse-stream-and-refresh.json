@@ -1,19 +1,23 @@
 {
   "code_refs": [
     {
-      "path": "cel-server/src/stream.rs",
-      "symbol": "patches"
+      "path": "cel-server/src/badge.rs",
+      "symbol": "StoreBadge"
+    },
+    {
+      "path": "cel-server/src/codebases.rs",
+      "symbol": ""
     },
     {
       "path": "cel-server/src/refresh.rs",
       "symbol": "apply_manifest"
     },
     {
-      "path": "cel-server/src/badge.rs",
-      "symbol": "StoreBadge"
+      "path": "cel-server/src/stream.rs",
+      "symbol": "patches"
     }
   ],
-  "contract": "Patches between rendered fragments, the repo-mode refresh loop and the store indicator the header shows, patched live.",
+  "contract": "Patches between rendered fragments, the repo-mode refresh loop and the store indicator the header shows, patched live. Follows each codebase of the project in a task of its own, so one that fails holds up neither the others nor the project.",
   "id": "cel-server-sse-stream-and-refresh",
   "kind": "module",
   "name": "SSE stream and refresh",

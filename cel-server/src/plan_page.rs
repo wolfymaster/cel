@@ -72,7 +72,7 @@ const STYLE: &str = r#"
   .project-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr)); }
   .project-cards > li { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
   .project-cards strong, .project-cards .muted { display: block; overflow-wrap: anywhere; }
-  .project-releases { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+  .project-releases, .project-codebases { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
   .project-releases .bar { margin: 4px 0; }
   .project-links { display: flex; gap: 8px; margin: 8px 0 0; }
   .project-links a { color: inherit; text-decoration: none; border: 1px solid var(--line); border-radius: 6px; padding: 2px 10px; }
