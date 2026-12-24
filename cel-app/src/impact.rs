@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use cel_core::{Id, Model, Node};
+use cel_core::{CodeRef, CodeScope, Id, Model, Node};
 use cel_extract::{
     Extraction, GitRenames, Hunk, LineRange, NameStatus, Ownership, Registry, SymbolChange, SymbolChangeKind,
     SymbolKind, diff_symbols,
@@ -209,6 +209,10 @@ pub struct NodeImpact {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ImpactReport {
+    /// The codebase the change is in, when the project lists codebases. Paths are those of its
+    /// repository.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codebase: Option<String>,
     pub base: String,
     pub head: String,
     /// Nodes owning, or nearest to, at least one changed file, sorted by id.
@@ -255,6 +259,8 @@ pub struct ImpactRequest<'a> {
     pub base_model: &'a Model,
     pub head_model: &'a Model,
     pub in_scope: Option<&'a dyn Fn(&str) -> bool>,
+    /// Which references of the models point into the repository compared.
+    pub code: &'a CodeScope,
 }
 
 /// The report and what reading the code skipped along the way.
@@ -282,9 +288,12 @@ impl Code {
     }
 
     /// Who owns the files of this side when `nodes` are the diagram.
-    fn owned_by(&self, nodes: &BTreeMap<Id, Node>) -> Ownership {
-        let refs = nodes.values().flat_map(|n| n.code_refs.iter().map(move |r| (&n.id, r)));
-        Ownership::build_covering(&self.extraction, self.paths.iter().cloned(), refs)
+    fn owned_by(&self, nodes: &BTreeMap<Id, Node>, scope: &CodeScope) -> Ownership {
+        let refs: Vec<(&Id, CodeRef)> = nodes
+            .values()
+            .flat_map(|n| n.code_refs.iter().filter_map(move |r| Some((&n.id, scope.in_repository(r)?))))
+            .collect();
+        Ownership::build_covering(&self.extraction, self.paths.iter().cloned(), refs.iter().map(|(id, r)| (*id, r)))
     }
 }
 
@@ -315,18 +324,21 @@ pub struct CodeChange {
     changes: Vec<FileChange>,
     /// Whether a diagram is expected to account for the file at the same index of `changes`.
     in_scope: Vec<bool>,
+    /// Which references of a diagram point into the repository the change was read from.
+    code: CodeScope,
     /// The code at the head and at the base; `None` when nothing changed.
     sides: Option<(Code, Code)>,
 }
 
 impl CodeChange {
-    /// Reads the change from `base` to `head`. `in_scope` is as for [`ImpactRequest`]. Returns the
-    /// change and what reading the code skipped along the way.
+    /// Reads the change from `base` to `head` to the files `code` holds. `in_scope` is as for
+    /// [`ImpactRequest`]. Returns the change and what reading the code skipped along the way.
     pub fn read(
         repo: &GitRepo,
         base: &str,
         head: &str,
         in_scope: Option<&dyn Fn(&str) -> bool>,
+        code: &CodeScope,
     ) -> Result<(Self, Vec<String>), Error> {
         let resolve = |rev: &str| {
             repo.resolve_commit(rev).map_err(|error| match error {
@@ -342,10 +354,13 @@ impl CodeChange {
             None => registry.specs().iter().any(|spec| spec.reads_source(path)),
         };
         let mut changes: Vec<FileChange> = git.changes(base, head)?.into_iter().map(FileChange::from).collect();
+        changes
+            .retain(|change| code.holds(&change.path) || change.from.as_deref().is_some_and(|from| code.holds(from)));
+        let code = code.clone();
         let mut warnings = Vec::new();
         let (base, head) = (base.to_string(), head.to_string());
         if changes.is_empty() {
-            return Ok((Self { base, head, commits, changes, in_scope: Vec::new(), sides: None }, warnings));
+            return Ok((Self { base, head, commits, changes, in_scope: Vec::new(), code, sides: None }, warnings));
         }
         for change in &mut changes {
             let paths: Vec<&str> = change.from.iter().map(String::as_str).chain([change.path.as_str()]).collect();
@@ -368,7 +383,7 @@ impl CodeChange {
             file.symbols = symbols.map(|s| SymbolEdit::of(s, &file.hunks)).collect();
         }
         let in_scope = changes.iter().map(|c| in_scope(&c.path)).collect();
-        Ok((Self { base, head, commits, changes, in_scope, sides: Some((head_code, base_code)) }, warnings))
+        Ok((Self { base, head, commits, changes, in_scope, code, sides: Some((head_code, base_code)) }, warnings))
     }
 
     pub fn base(&self) -> &str {
@@ -389,11 +404,12 @@ impl CodeChange {
     /// both sides is fine.
     pub fn report(&self, base_nodes: &BTreeMap<Id, Node>, head_nodes: &BTreeMap<Id, Node>) -> ImpactReport {
         let (base, head) = (self.base.clone(), self.head.clone());
+        let codebase = self.code.codebase().map(str::to_owned);
         let Some((head_code, base_code)) = &self.sides else {
-            return ImpactReport { base, head, nodes: Vec::new(), unmapped: Vec::new() };
+            return ImpactReport { codebase, base, head, nodes: Vec::new(), unmapped: Vec::new() };
         };
-        let head_side = Side(head_code.owned_by(head_nodes));
-        let base_side = Side(base_code.owned_by(base_nodes));
+        let head_side = Side(head_code.owned_by(head_nodes, &self.code));
+        let base_side = Side(base_code.owned_by(base_nodes, &self.code));
 
         let mut touched: BTreeMap<Id, Vec<FileChange>> = BTreeMap::new();
         let mut unmapped: Vec<FileChange> = Vec::new();
@@ -439,15 +455,15 @@ impl CodeChange {
                 NodeImpact { node: format!("node:{id}"), name, files }
             })
             .collect();
-        ImpactReport { base, head, nodes, unmapped }
+        ImpactReport { codebase, base, head, nodes, unmapped }
     }
 }
 
 /// What the code change from `request.base` to `request.head` touches. A deleted file, or the old
 /// path of a renamed one that no node covers any more, is looked up in the base model.
 pub fn impact(repo: &GitRepo, request: &ImpactRequest<'_>) -> Result<ImpactOutcome, Error> {
-    let ImpactRequest { base, head, base_model, head_model, in_scope } = request;
-    let (change, warnings) = CodeChange::read(repo, base, head, *in_scope)?;
+    let ImpactRequest { base, head, base_model, head_model, in_scope, code } = request;
+    let (change, warnings) = CodeChange::read(repo, base, head, *in_scope, code)?;
     let report = change.report(&base_model.nodes, &head_model.nodes);
     Ok(ImpactOutcome { report, warnings, commits: change.commits.clone() })
 }

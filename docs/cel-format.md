@@ -96,7 +96,7 @@ which one they mean:
 - `default_branch`: the branch the model describes. Absent means the repository's own default.
 - `folder`: the folder that holds the codebase. Paths in references start there, so they stay the
   same when the folder moves to a repository of its own. Two codebases may share a repository when
-  their folders differ.
+  their folders differ. It may not contain `*`, `?`, `[` or `{`, which references use for patterns.
 
 Where each one is checked out and which credentials reach it differ per machine and are not part of
 the format.

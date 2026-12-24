@@ -63,6 +63,8 @@ impl ImpactState {
 pub struct ImpactSignals {
     /// The layers composed over the base when the change was asked for.
     pub layers: Vec<String>,
+    /// The codebase the revisions are of; empty unless the project lists several.
+    pub impact_codebase: String,
     /// Revision to compare from; empty for the repository's default branch.
     pub impact_base: String,
     /// Revision to compare to; empty for `HEAD`.
@@ -231,7 +233,8 @@ fn tree_html(
             });
         }
     }
-    let range = format!("{}..{}", esc(&report.base), esc(&report.head));
+    let codebase = report.codebase.as_ref().map(|name| format!("{} ", esc(name))).unwrap_or_default();
+    let range = format!("{codebase}{}..{}", esc(&report.base), esc(&report.head));
     let mut html = match focus {
         None => {
             for file in &report.unmapped {
@@ -470,6 +473,7 @@ mod tests {
 
     fn report(nodes: &[(&str, &[&str])], unmapped: &[&str]) -> ImpactReport {
         ImpactReport {
+            codebase: None,
             base: "main".to_owned(),
             head: "feat".to_owned(),
             nodes: nodes

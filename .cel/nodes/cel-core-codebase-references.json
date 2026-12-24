@@ -3,9 +3,13 @@
     {
       "path": "cel-core/src/codebase.rs",
       "symbol": "Codebase"
+    },
+    {
+      "path": "cel-core/src/codebase.rs",
+      "symbol": "CodeScope"
     }
   ],
-  "contract": "The list of codebases in the manifest, and the codebase a code ref, plan ref or rule names. A project of one repository needs no list and no names.",
+  "contract": "The list of codebases in the manifest, and the codebase a code ref, plan ref or rule names. A project of one repository needs no list and no names. Turns a reference into a path of its repository.",
   "id": "cel-core-codebase-references",
   "kind": "module",
   "name": "Codebase references",

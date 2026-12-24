@@ -2,7 +2,7 @@
 //! impact computation in cel-app.
 
 use cel_app::{ImpactReport, ImpactRequest, impact};
-use cel_core::{Model, deserialize_cel};
+use cel_core::{CodeScope, Model, deserialize_cel};
 
 use crate::error::Error;
 use crate::filter::PathFilter;
@@ -52,6 +52,7 @@ pub fn impact_revisions(
         base_model: &base_model,
         head_model: &head_model,
         in_scope: Some(&in_scope),
+        code: &CodeScope::whole_project(),
     };
     let outcome = impact(repo.cel_repo(), &request)?;
     for warning in &outcome.warnings {

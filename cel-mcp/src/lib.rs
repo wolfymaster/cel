@@ -14,7 +14,7 @@ mod wire;
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use cel_app::{App, GitRepo};
+use cel_app::{App, CodebaseCheckouts};
 use cel_core::{Clock, Entropy};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject, ListToolsResult,
@@ -65,7 +65,7 @@ pub struct CelMcp<C: Clock + Clone, E: Entropy> {
 struct Inner<C: Clock + Clone, E: Entropy> {
     app: Arc<App<C, E>>,
     /// The repository the app's code lives in, when it has one.
-    repo: Option<GitRepo>,
+    code: Option<CodebaseCheckouts>,
     toolbox: Toolbox<C, E>,
     /// The session's active layer name; see `Ctx`.
     active: Mutex<Option<String>>,
@@ -94,15 +94,15 @@ where
         Self::build(app, None)
     }
 
-    /// Like [`CelMcp::new`], for an app whose code lives in `repo`, so `impact` can compare revisions.
-    pub fn in_repo(app: Arc<App<C, E>>, repo: GitRepo) -> Self {
-        Self::build(app, Some(repo))
+    /// Like [`CelMcp::new`], for an app whose code `code` finds, so `impact` can compare revisions.
+    pub fn with_code(app: Arc<App<C, E>>, code: CodebaseCheckouts) -> Self {
+        Self::build(app, Some(code))
     }
 
-    fn build(app: Arc<App<C, E>>, repo: Option<GitRepo>) -> Self {
+    fn build(app: Arc<App<C, E>>, code: Option<CodebaseCheckouts>) -> Self {
         let toolbox = Toolbox::new();
         let offered = Mutex::new(toolbox.fixed_names());
-        let inner = Inner { app, repo, toolbox, active: Mutex::new(None), offered, watcher: OnceLock::new() };
+        let inner = Inner { app, code, toolbox, active: Mutex::new(None), offered, watcher: OnceLock::new() };
         Self { inner: Arc::new(inner) }
     }
 }
@@ -113,7 +113,7 @@ where
     E: Entropy + Send + 'static,
 {
     fn ctx(&self) -> Ctx<'_, C, E> {
-        Ctx { app: &self.app, repo: self.repo.as_ref(), active: &self.active, client_name: None, cancelled: &|| false }
+        Ctx { app: &self.app, code: self.code.as_ref(), active: &self.active, client_name: None, cancelled: &|| false }
     }
 
     /// Recomputes the offered tools and reports whether they differ from what the client last

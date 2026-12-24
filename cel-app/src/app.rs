@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use cel_core::{
-    ApplyError, Cel, Clock, Composed, Conventions, Diff, Entropy, Facts, Id, IdGenerator, Layer, LifecycleEvent,
-    LifecycleState, Merged, Model, NewMessage, Op, Plan, PlanNodeId, PlanOp, Ref, RuleDef, RuleName, apply_ops,
-    apply_raw_ops, compose, diff, materialize, merge, serialize_cel,
+    ApplyError, Cel, Clock, Codebase, Composed, Conventions, Diff, Entropy, Facts, Id, IdGenerator, Layer,
+    LifecycleEvent, LifecycleState, Merged, Model, NewMessage, Op, Plan, PlanNodeId, PlanOp, Ref, RuleDef, RuleName,
+    apply_ops, apply_raw_ops, compose, diff, materialize, merge, serialize_cel,
 };
 use cel_extract::{Decision, IdMap, IdSource, Reconciled, ReviewItem, ReviewQueue, apply_decision};
 use cel_rules::{EngineRegistry, RuleSet, Violation, merge_checked, merge_checked_against};
@@ -98,6 +98,7 @@ struct BaseState {
     model: Model,
     rules: BTreeMap<RuleName, RuleDef>,
     conventions: Conventions,
+    codebases: Vec<Codebase>,
     identity: String,
 }
 
@@ -222,6 +223,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
                 model: Model::new(),
                 rules: BTreeMap::new(),
                 conventions: Conventions::default(),
+                codebases: Vec::new(),
                 identity: identity_of(&empty_cel())?,
             }),
             engines: EngineRegistry::with_defaults()?,
@@ -558,12 +560,18 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             self.engines.get(rule.engine())?;
         }
         let conventions = cel.manifest.as_ref().map(|m| m.conventions().clone()).unwrap_or_default();
+        let codebases = cel.manifest.as_ref().map(|m| m.codebases().to_vec()).unwrap_or_default();
         let identity = identity_of(&cel)?;
         let mut base = self.base.write().unwrap_or_else(PoisonError::into_inner);
-        *base = BaseState { model: cel.model, rules: cel.rules, conventions, identity };
+        *base = BaseState { model: cel.model, rules: cel.rules, conventions, codebases, identity };
         drop(base);
         self.emit(None, AppChange::BaseSet);
         Ok(())
+    }
+
+    /// The codebases the base's manifest lists; empty for a project of one repository.
+    pub fn codebases(&self) -> Vec<Codebase> {
+        self.base.read().unwrap_or_else(PoisonError::into_inner).codebases.clone()
     }
 
     /// `set_base_cel` with the cel read from `source`.

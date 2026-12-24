@@ -43,7 +43,8 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 
 use cel_app::{
-    CodeChange, CodebaseState, Error as AppError, GitRepo, LayerInfo, LiveApp, NarrationView, ReleaseView, WorktreeMark,
+    CodeChange, CodebaseCheckouts, CodebaseState, Error as AppError, LayerInfo, LiveApp, NarrationView, ReleaseView,
+    WorktreeMark,
 };
 use cel_core::{Author, Codebase, Error as CoreError, Id, Layer, NewMessage, PlanNodeKind, PlanStatus, Ref, Topic};
 use serde::Deserialize;
@@ -204,6 +205,12 @@ impl Error {
             }
             Self::App(AppError::InvalidRelease(_)) => (StatusCode::BAD_REQUEST, "invalid_release"),
             Self::App(AppError::ReleaseNotReady { .. }) => (StatusCode::CONFLICT, "release_not_ready"),
+            Self::App(AppError::UnknownCodebase(_) | AppError::CodebaseRequired(_)) => {
+                (StatusCode::BAD_REQUEST, "invalid_codebase")
+            }
+            Self::App(AppError::CodebaseNotCloned(_) | AppError::NoCloneDir) => {
+                (StatusCode::CONFLICT, "codebase_not_cloned")
+            }
             _ if self.is_bad_revision() => (StatusCode::BAD_REQUEST, "invalid_revision"),
             _ if self.is_bad_view() => (StatusCode::BAD_REQUEST, "invalid_view"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
@@ -225,9 +232,6 @@ impl IntoResponse for Error {
         envelope(status, code, &self.to_string())
     }
 }
-
-/// The revision a code-change request compares to when it names none.
-const DEFAULT_IMPACT_HEAD: &str = "HEAD";
 
 /// Area slug to the `#rrggbb` colour the base manifest declares for it.
 pub type AreaColours = Arc<BTreeMap<String, String>>;
@@ -252,8 +256,8 @@ pub struct ServerState {
     /// The codebases the base manifest lists.
     codebases: Arc<watch::Sender<Vec<Codebase>>>,
     codebase_states: Arc<watch::Sender<CodebaseStates>>,
-    /// The repository the app's code lives in; `None` for a server over fixed sources.
-    repo: Option<GitRepo>,
+    /// Where the app's code is; `None` for a server over fixed sources.
+    code: Option<CodebaseCheckouts>,
     base: Base,
     shutdown: CancellationToken,
 }
@@ -284,16 +288,16 @@ impl ServerState {
             impact: Arc::new(watch::Sender::new(ImpactState::default())),
             codebases: Arc::new(watch::Sender::new(Vec::new())),
             codebase_states: Arc::new(watch::Sender::new(CodebaseStates::new())),
-            repo: None,
+            code: None,
             base: Base::root(),
             shutdown: CancellationToken::new(),
         })
     }
 
-    /// This server's code lives in `repo`, so a viewer can ask what a change between two of its
+    /// This server's code is where `code` finds it, so a viewer can ask what a change between two
     /// revisions touches.
-    pub fn with_repo(mut self, repo: GitRepo) -> Self {
-        self.repo = Some(repo);
+    pub fn with_code(mut self, code: CodebaseCheckouts) -> Self {
+        self.code = Some(code);
         self
     }
 
@@ -332,14 +336,12 @@ impl ServerState {
     /// Reads the change between the revisions `signals` name, which each view then maps onto its own
     /// layers. Shells out to git and extracts both revisions: call it on a blocking thread.
     pub(crate) fn compute_impact(&self, signals: &ImpactSignals) -> Result<CodeChange, Error> {
-        let repo = self.repo.as_ref().ok_or(Error::NoRepository)?;
-        let named = |text: &str| Some(text.trim()).filter(|t| !t.is_empty()).map(str::to_owned);
-        let base = match named(&signals.impact_base) {
-            Some(base) => base,
-            None => repo.default_branch(None, None)?,
-        };
-        let head = named(&signals.impact_head).unwrap_or_else(|| DEFAULT_IMPACT_HEAD.to_owned());
-        let (change, warnings) = CodeChange::read(repo, &base, &head, None)?;
+        let checkouts = self.code.as_ref().ok_or(Error::NoRepository)?;
+        let named = |text: &str| Some(text.trim().to_owned()).filter(|t| !t.is_empty());
+        let code = checkouts.code_of(&self.app.codebases(), named(&signals.impact_codebase).as_deref())?;
+        let (base, head) =
+            code.revisions(named(&signals.impact_base).as_deref(), named(&signals.impact_head).as_deref())?;
+        let (change, warnings) = CodeChange::read(&code.repo, &base, &head, None, &code.scope)?;
         for warning in &warnings {
             tracing::warn!(warning, "reading code for the impact");
         }
@@ -804,7 +806,14 @@ async fn page_response(
             .await
             .map_err(Error::RenderTask)??;
     let marks = state.worktree_marks.borrow().clone();
-    Ok(Html(page::page(state.base(), &state.app.layers()?, &marks, state.store_badge().as_ref(), &initial)))
+    Ok(Html(page::page(
+        state.base(),
+        &state.app.layers()?,
+        &marks,
+        state.store_badge().as_ref(),
+        &state.app.codebases(),
+        &initial,
+    )))
 }
 
 #[derive(Deserialize, Default)]

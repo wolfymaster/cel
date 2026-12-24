@@ -124,6 +124,12 @@ pub enum Error {
          keep it in a bucket (object-store), a directory of its own (local-dir) or a repository of its own"
     )]
     StoreInCodebase { store: String, codebase: String },
+    #[error("the project lists no codebase {0:?}")]
+    UnknownCodebase(String),
+    #[error("the project has several codebases: name one of {}", .0.join(", "))]
+    CodebaseRequired(Vec<String>),
+    #[error("the code of codebase {0} is not here yet: the Projects page and list_projects show how it stands")]
+    CodebaseNotCloned(String),
     #[error("folder {folder} is not in the repository on branch {branch}")]
     CodebaseFolder { folder: String, branch: String },
     #[error("this server keeps no clones: start it with --registry and --data-dir to read other repositories")]
