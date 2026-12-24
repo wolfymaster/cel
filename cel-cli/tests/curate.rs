@@ -45,7 +45,7 @@ fn options(update: bool, dry_run: bool, max_attempts: u32) -> CurateOptions {
 
 fn run(repo: &Fixture, answers: Vec<String>, options: &CurateOptions) -> (CurateReport, ReplayRunner) {
     let runner = ReplayRunner::new(answers);
-    let opened = Repo::open(repo.path(), cel_app::Services::system().unwrap()).unwrap();
+    let opened = repo.opened();
     let report = curate(&opened, options, &runner, &Reporter::silent()).unwrap();
     (report, runner)
 }
@@ -432,4 +432,31 @@ fn test_curate_tags_levels_and_warns_about_missing_areas() {
     let warnings = &unit.summary.as_ref().unwrap().warnings;
     assert!(warnings.iter().any(|w| w.contains("web-web-app has no area: tag")), "{warnings:?}");
     assert!(runner.prompts()[0].contains("Give every node exactly one tag `area:<name>`"));
+}
+
+#[test]
+fn test_curate_names_the_codebase_it_read_and_leaves_the_others_alone() {
+    let repo = Fixture::new();
+    repo.write("web/src/index.ts", "export function run(): number { return 1; }\n")
+        .write("web/src/util.ts", "export function helper(): number { return 2; }\n");
+    repo.commit("code");
+    repo.share_model_with_api();
+    let (report, _) = run(&repo, vec![valid_answer()], &options(false, false, 1));
+    assert_eq!(report.units[0].status, UnitStatus::Written, "{:?}", report.units[0].errors);
+    assert_eq!(repo.stored_node("web-helpers").code_refs[0].codebase.as_deref(), Some("web"));
+
+    // The same model seen from the other repository, which has a unit of the same name.
+    repo.git(&["remote", "set-url", "origin", "https://h/api"]);
+    let (report, runner) = run(&repo, vec![valid_answer()], &options(true, false, 1));
+    assert!(report.units[0].errors[0].contains("codebase web"), "{:?}", report.units[0].errors);
+    assert!(runner.prompts().is_empty(), "the agent is not asked");
+}
+
+#[test]
+fn test_curate_needs_a_repository_that_is_one_codebase() {
+    let repo = web_repo();
+    repo.list_two_folders(&[]);
+    let opened = Repo::open(repo.path(), cel_app::Services::system().unwrap()).unwrap();
+    let refused = curate(&opened, &options(false, true, 1), &ReplayRunner::new(vec![]), &Reporter::silent());
+    assert!(matches!(refused, Err(cel_cli::Error::NotOneCodebase)));
 }

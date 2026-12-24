@@ -56,7 +56,7 @@ A server started with `--data-dir DIR` (an absolute path) lets callers add and r
 MCP, at the server's own `/mcp`. A server started with `--registry` always has that endpoint, whatever
 number of projects it hosts, but without `--data-dir` it refuses `register_project`. Besides the four tools below it lists every project tool.
 
-- `register_project {name, repo?, store?}` adds a project and returns where its pages and MCP
+- `register_project {name, repo?, store?, codebases?}` adds a project and returns where its pages and MCP
   endpoint are. Registering the same arguments again changes nothing; the same name with another
   repo or store is refused until it is unregistered.
 - `unregister_project {name}` stops serving the project. Its clone and model stay in the data
@@ -76,6 +76,11 @@ number of projects it hosts, but without `--data-dir` it refuses `register_proje
 | Model committed in the repository | `repo` | clones it to `DIR/repos/<name>` and serves its `.cel/`; with `--fetch-interval` branches show up as layers |
 | Model in a bucket, a sidecar repository or hidden refs | `repo` and `store` (`object-store:s3://...`, `sidecar:<url>`, `hidden-refs`) | clones the code and reads the model from the store |
 | Model not committed anywhere | `store` `local-dir`, no `repo` needed | keeps the model in `DIR/models/<name>`; the agent fills it through the project's own MCP endpoint |
+| Several repositories | `codebases` (a list of `{name, repo, default_branch?, folder?, description?}`), no `repo` | keeps the model in `DIR/models/<name>`, starting with an empty one that lists them, and clones each; see [Codebases](#codebases) |
+
+`codebases` works with the `local-dir` store only. A model that is already there is never changed: it
+is used when it lists the same codebases, else the registration is refused. For another store, put a
+`cel.json` that lists the codebases there and register the project without `codebases`.
 
 A `repo` must be an `https://` or `git://` URL without credentials, an `ssh://` URL or
 `user@host:path`; local paths and `file:` are refused. A private repository is reached with an SSH

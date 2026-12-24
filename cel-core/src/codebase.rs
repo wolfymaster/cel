@@ -31,7 +31,7 @@ pub struct Codebase {
 
 /// Fails with the first codebase whose name is not a slug or is taken, whose repository, branch
 /// or folder is not usable, or which is the same place as an earlier one.
-pub(crate) fn validate_codebases(codebases: &[Codebase]) -> Result<(), Error> {
+pub fn validate_codebases(codebases: &[Codebase]) -> Result<(), Error> {
     for (index, codebase) in codebases.iter().enumerate() {
         let invalid = |reason| Err(Error::InvalidCodebase { name: codebase.name.clone(), reason });
         let earlier = &codebases[..index];
@@ -82,6 +82,11 @@ impl CodeScope {
 
     pub fn codebase(&self) -> Option<&str> {
         self.codebase.as_deref()
+    }
+
+    /// Whether the codebase is all of its repository, so that references have the repository's paths.
+    pub fn is_whole_repository(&self) -> bool {
+        self.folder.is_none()
     }
 
     /// Whether the file at `path` of the repository belongs to the codebase.

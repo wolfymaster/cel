@@ -341,3 +341,61 @@ async fn test_codebases_are_cloned_and_followed_and_a_broken_one_stops_nothing()
     assert!(page.contains("project-codebases") && page.contains("unavailable"), "{page}");
     stop(served).await;
 }
+
+#[tokio::test]
+async fn test_a_project_of_several_repositories_registers_and_checks_the_codebases_references_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let api = dir.path().join("remotes/api");
+    std::fs::create_dir_all(&api).expect("mkdir");
+    git(&api, &["init", "-q", "-b", "main"]);
+    git(&api, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let head = git(&api, &["rev-parse", "HEAD"]);
+    let daemon = Daemon::start(&dir.path().join("remotes"));
+
+    let served = serve_registry(dir.path(), true).await;
+    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))).await.expect("client");
+    let codebases = json!([
+        {"name": "api", "repo": format!("git://127.0.0.1:{}/api", daemon.port)},
+        {"name": "web", "repo": "https://127.0.0.1:9/web.git"},
+    ]);
+    let (reply, refused) = call(&hub, "register_project", json!({"name": "shop", "codebases": codebases})).await;
+    assert!(!refused, "{reply}");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let (listing, _) = call(&hub, "list_projects", json!({})).await;
+        if listing["projects"][0]["codebases"][0]["commit"] == *head {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "api was never cloned: {listing}");
+        tokio::time::sleep(POLL).await;
+    }
+
+    let (created, refused) = call(&hub, "create_layer", json!({"project": "shop", "name": "first"})).await;
+    assert!(!refused, "{created}");
+    let steps = json!([
+        {"op": "add_node", "id": "a", "title": "A"},
+        {"op": "add_edge", "from": "start", "to": "a"},
+        {"op": "add_edge", "from": "a", "to": "complete"},
+    ]);
+    let (plan, refused) = call(&hub, "create_plan", json!({"project": "shop", "name": "work", "title": "Work"})).await;
+    assert!(!refused, "{plan}");
+    let (plan, refused) = call(&hub, "update_plan", json!({"project": "shop", "name": "work", "ops": steps})).await;
+    assert!(!refused, "{plan}");
+    for (codebase, problem) in
+        [(json!("ios"), Some("unknown_codebase")), (Value::Null, Some("codebase_required")), (json!("web"), None)]
+    {
+        let mut reference = json!({"path": "src/main.rs", "symbol": "main"});
+        if !codebase.is_null() {
+            reference["codebase"] = codebase.clone();
+        }
+        let mut cache = serde_json::to_value(node("cache", None, &[])).expect("node json");
+        cache["code_refs"] = json!([reference]);
+        let add = json!({"project": "shop", "ops": [{"op": "add_node", "node": cache}]});
+        let link = json!({"project": "shop", "name": "work", "ops": [{"op": "add_ref", "id": "a", "ref": reference}]});
+        for (tool, args) in [("apply_ops", add), ("update_plan", link)] {
+            let (reply, refused) = call(&hub, tool, args).await;
+            assert_eq!(refused.then(|| reply["error"]["code"].as_str().expect("code")), problem, "{tool}: {reply}");
+        }
+    }
+    stop(served).await;
+}

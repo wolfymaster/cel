@@ -39,7 +39,7 @@ fn constrains(id: &str, from: &str, to: &str) -> Value {
 
 fn run(repo: &Fixture, answers: Vec<String>, dry_run: bool) -> (cel_cli::curate::CurateReport, ReplayRunner) {
     let runner = ReplayRunner::new(answers);
-    let opened = Repo::open(repo.path(), cel_app::Services::system().unwrap()).unwrap();
+    let opened = repo.opened();
     let config = CurateConfig { max_attempts: 1 };
     let report = import(&opened, Path::new("CLAUDE.md"), dry_run, &config, &runner, &Reporter::silent()).unwrap();
     (report, runner)
@@ -286,4 +286,28 @@ fn test_invariants_import_replace_refuses_a_set_that_does_not_fit() {
     assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
     let doc = repo.cel(&["invariants", "import", "--replace", "CLAUDE.md"]);
     assert_eq!(doc.code, 2, "--replace needs a json file: {}", doc.stderr);
+}
+
+#[test]
+fn test_invariants_import_says_which_codebase_the_file_is_in() {
+    let repo = Fixture::new();
+    repo.write("CLAUDE.md", DOC);
+    repo.commit("code");
+    repo.share_model_with_api();
+    let opened = repo.opened();
+    let empty = cel_core::Model::new();
+    let ci = json!({"op": "add_node", "node": {
+        "id": "ci", "kind": "service", "name": "ci", "parent_id": null, "tags": [], "contract": "", "code_refs": []}});
+    let with_ci = cel_core::apply_raw_ops(&empty, &[ci]).unwrap();
+    opened.write_cel(&opened.working_model().unwrap().unwrap(), &empty, &with_ci).unwrap();
+    let ops = text(&[invariant("i1", "No AI attribution", good_props()), constrains("c1", "i1", "ci")]);
+    for attempt in ["first", "again"] {
+        let (report, _) = run(&repo, vec![ops.clone()], false);
+        assert_eq!(report.units[0].status, UnitStatus::Written, "{attempt}: {:?}", report.units[0].errors);
+    }
+    assert_eq!(repo.stored_node("inv-no-ai-attribution").props["source_codebase"], "web");
+
+    repo.git(&["remote", "set-url", "origin", "https://h/api"]);
+    let (report, _) = run(&repo, vec![ops], false);
+    assert!(report.units[0].errors[0].contains("already imported"), "{:?}", report.units[0].errors);
 }

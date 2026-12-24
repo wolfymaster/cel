@@ -50,6 +50,37 @@ impl Fixture {
             edit(&format!(".cel/nodes/{node}.json"), &|v| v["code_refs"][0]["codebase"] = (*codebase).into());
         }
     }
+
+    /// Gives this repository, the codebase `web` of `https://h/web`, the empty model of a project
+    /// whose other codebase is `api`, in a store outside `.cel/`.
+    #[allow(dead_code)]
+    pub fn share_model_with_api(&self) {
+        let codebases = serde_json::json!([
+            {"name": "api", "repo": "https://h/api"},
+            {"name": "web", "repo": "https://h/web"},
+        ]);
+        let codebases: Vec<cel_core::Codebase> = serde_json::from_value(codebases).unwrap();
+        let spec = format!("local-dir:{}", self.path().join("models").display());
+        cel_app::start_model(self.path(), &spec.parse().unwrap(), "shop", &codebases).unwrap();
+        self.write("cel.toml", "[store]\nspec = \"local-dir:models\"\n");
+        self.git(&["remote", "add", "origin", "https://h/web"]);
+    }
+
+    /// The repository with the store its `cel.toml` chooses, as the commands open it.
+    #[allow(dead_code)]
+    pub fn opened(&self) -> cel_cli::Repo {
+        let services = cel_app::Services::system().unwrap();
+        cel_cli::Repo::open_resolved(self.path(), None, None, &cel_app::StoreEnv::default(), services).unwrap()
+    }
+
+    /// The node `id` of the stored model.
+    #[allow(dead_code)]
+    pub fn stored_node(&self, id: &str) -> cel_core::Node {
+        let files = self.opened().working_model().unwrap().expect("a model").files;
+        let model = cel_core::deserialize_cel(&files).unwrap().cel.model;
+        model.nodes.into_values().find(|node| node.id.as_str() == id).unwrap_or_else(|| panic!("no node {id}"))
+    }
+
     pub fn new() -> Self {
         let fixture = Self { dir: tempfile::tempdir().expect("temp dir") };
         fixture.git(&["init", "-q", "-b", "main"]);
