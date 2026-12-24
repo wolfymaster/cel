@@ -128,10 +128,10 @@ fn symbol_files(extraction: &Extraction) -> HashMap<(&str, &str), &str> {
 /// a Go file ref without a symbol that moves is retargeted to its package directory.
 fn code_ref_of(key: &ElementKey, files: &HashMap<(&str, &str), &str>) -> CodeRef {
     match key {
-        ElementKey::Module(path) => CodeRef { path: path.clone(), symbol: String::new() },
+        ElementKey::Module(path) => CodeRef { codebase: None, path: path.clone(), symbol: String::new() },
         ElementKey::Symbol { module, name } => {
             let path = files.get(&(module.as_str(), name.as_str())).map_or(module.as_str(), |f| *f);
-            CodeRef { path: path.to_string(), symbol: name.clone() }
+            CodeRef { codebase: None, path: path.to_string(), symbol: name.clone() }
         }
     }
 }
@@ -225,7 +225,7 @@ mod tests {
     }
 
     fn code_ref(path: &str, symbol: &str) -> CodeRef {
-        CodeRef { path: path.into(), symbol: symbol.into() }
+        CodeRef { codebase: None, path: path.into(), symbol: symbol.into() }
     }
 
     fn status(ids: &IdMap, extraction: &Extraction, anchored: &AnchoredRef) -> RefDrift {

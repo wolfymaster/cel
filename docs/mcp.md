@@ -312,7 +312,7 @@ now allowed.
 - `update_plan` ops are `add_node` (`id`, `title`, `notes?`; a `task`, `proposed`), `update_node`
   (`id`, `title?`, `notes?`), `remove_node` (`id`; only a `proposed` or `blocked` task),
   `add_edge` / `remove_edge` (`from`, `to`), `set_status` (`id`, `status`), `add_ref` (`id`,
-  `ref`), `link_layer` (`id`, `link`: `{layer, node}` or `null`), `block` (`id`, `question`: blocks a `proposed` or `in_progress` node on the person), `link_plan` (`id`, `plan`: the
+  `ref`: `{path, symbol?, note?, codebase?}`), `link_layer` (`id`, `link`: `{layer, node}` or `null`), `block` (`id`, `question`: blocks a `proposed` or `in_progress` node on the person), `link_plan` (`id`, `plan`: the
   name of the task's child plan, or `null` to unlink), `link_adr` / `unlink_adr` (`id`, `adr`: a
   decision record the step follows or led to, listed in the node's `adrs`) and `set_description` (`description`). Adding a task needs `add_node` plus the `add_edge` ops that connect it into a
   path from `start` to `complete`, in the same batch; the result is validated as a whole.

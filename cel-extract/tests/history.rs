@@ -23,7 +23,7 @@ fn history() -> &'static [Step] {
 }
 
 fn code_ref(path: &str, symbol: &str) -> CodeRef {
-    CodeRef { path: path.to_string(), symbol: symbol.to_string() }
+    CodeRef { codebase: None, path: path.to_string(), symbol: symbol.to_string() }
 }
 
 fn build_history() -> Vec<Step> {

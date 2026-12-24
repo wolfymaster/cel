@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::fsutil::{read_capped, write_atomic};
-use crate::store::{StoreEnv, StoreSpec, has_url_password};
+use crate::store::{StoreEnv, StoreSpec};
 
 const REGISTRY_FILE: &str = "projects.toml";
 const USER_CONFIG_DIR: &str = "cel";
@@ -82,7 +82,7 @@ impl ProjectRegistry {
         for (index, entry) in self.projects.iter().enumerate() {
             validate_plan_name(&entry.name).map_err(|e| e.to_string())?;
             if let Some(repo) = &entry.repo {
-                validate_repo_url(repo).map_err(|reason| format!("project {}: {reason}", entry.name))?;
+                cel_core::validate_repo_url(repo).map_err(|reason| format!("project {}: {reason}", entry.name))?;
             }
             if let Some(store) = &entry.store {
                 store.parse::<StoreSpec>().map_err(|e| format!("project {}: {e}", entry.name))?;
@@ -140,41 +140,6 @@ impl ProjectRegistry {
         let before = self.projects.len();
         self.projects.retain(|entry| entry.name != name);
         self.projects.len() != before
-    }
-}
-
-/// Longest repository URL a registration may carry.
-const MAX_REPO_URL_LEN: usize = 2048;
-
-/// Whether `url` is a remote a server may clone: `https://` and `git://` URLs without credentials,
-/// `ssh://` URLs and scp-style `user@host:path`. Local paths, `file:` and helper-backed schemes
-/// (`ext::`) are refused, so a caller cannot make the server read its own filesystem. Credentials
-/// in an https or git URL are refused: the URL is written to the registry in clear text, so a
-/// private repository is reached with a key or credential helper configured on the server.
-pub fn validate_repo_url(url: &str) -> Result<(), &'static str> {
-    if url.is_empty() || url.len() > MAX_REPO_URL_LEN {
-        return Err("the repository URL must be 1 to 2048 characters");
-    }
-    if url.starts_with('-') || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("the repository URL must not start with '-' or contain whitespace");
-    }
-    if has_url_password(url) {
-        return Err("the repository URL must not carry a password");
-    }
-    let carries_userinfo =
-        |rest: &str| rest.split(['/', '?', '#']).next().is_some_and(|authority| authority.contains('@'));
-    let has_remote_scheme = url.strip_prefix("ssh://").is_some()
-        || ["https://", "git://"]
-            .iter()
-            .any(|scheme| url.strip_prefix(scheme).is_some_and(|rest| !carries_userinfo(rest)));
-    let is_scp_style = !url.contains("://")
-        && url
-            .split_once(':')
-            .is_some_and(|(host, path)| host.contains('@') && !host.contains('/') && !path.is_empty());
-    if has_remote_scheme || is_scp_style {
-        Ok(())
-    } else {
-        Err("the repository URL must be https:// or git:// without credentials, ssh://, or user@host:path")
     }
 }
 
@@ -263,32 +228,6 @@ mod tests {
             "[[project]]\nname = \"a\"\npath = \"/a\"\nstore = \"Not A Store\"\n",
         ] {
             assert!(ProjectRegistry::parse(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn test_repo_urls_name_only_remotes_without_passwords() {
-        for good in [
-            "https://github.com/acme/api.git",
-            "ssh://git@host/acme/api",
-            "git://host/acme/api",
-            "git@github.com:acme/api.git",
-        ] {
-            assert!(validate_repo_url(good).is_ok(), "{good}");
-        }
-        for bad in [
-            "",
-            "/srv/repos/api",
-            "file:///srv/repos/api",
-            "ext::sh -c id",
-            "-oProxyCommand=id",
-            "https://u:secret@host/x",
-            "https://token@github.com/acme/api",
-            "host:path",
-            "https://host/a b",
-            "http://host/x",
-        ] {
-            assert!(validate_repo_url(bad).is_err(), "{bad}");
         }
     }
 

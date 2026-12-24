@@ -137,6 +137,10 @@ impl From<Kind> for String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CodeRef {
+    /// Which of the manifest's codebases the path is in. Needed once there are several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codebase: Option<String>,
+    /// Relative to the codebase's folder, or to the repository when it has none.
     pub path: String,
     pub symbol: String,
 }

@@ -1,0 +1,14 @@
+{
+  "code_refs": [],
+  "contract": "In a project with more than one codebase, every code ref says which one it is in.",
+  "id": "inv-code-refs-name-a-codebase",
+  "kind": "invariant",
+  "name": "Code refs name their codebase",
+  "parent_id": null,
+  "props": {
+    "check": "cel check reports missing-codebase and unknown-codebase",
+    "severity": "must",
+    "source": "docs/cel-format.md#Codebases"
+  },
+  "tags": []
+}

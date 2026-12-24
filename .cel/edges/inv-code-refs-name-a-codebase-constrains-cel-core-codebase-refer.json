@@ -1,0 +1,7 @@
+{
+  "from": "inv-code-refs-name-a-codebase",
+  "id": "inv-code-refs-name-a-codebase-constrains-cel-core-codebase-refer",
+  "kind": "constrains",
+  "label": "",
+  "to": "cel-core-codebase-references"
+}

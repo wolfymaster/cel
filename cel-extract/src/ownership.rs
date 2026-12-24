@@ -39,7 +39,7 @@ impl Ownership {
     /// Like [`Ownership::build`], and also resolves `extra_paths`: files the extractor does not
     /// turn into modules (markdown a node describes, configuration) whose owners a caller still
     /// wants. They are matched like modules and show up in [`Ownership::unowned`] when no ref
-    /// reaches them.
+    /// reaches them. A ref that names a codebase is left out: its path may mean another repository.
     pub fn build_covering<'a>(
         extraction: &Extraction,
         extra_paths: impl IntoIterator<Item = String>,
@@ -49,7 +49,8 @@ impl Ownership {
         let mut owners: BTreeMap<String, BTreeSet<Id>> =
             universe.iter().map(|p| (p.clone(), BTreeSet::new())).collect();
         let mut anchors: BTreeMap<String, BTreeSet<Id>> = BTreeMap::new();
-        for (node, code_ref) in refs {
+        // An extraction is of one repository, which has no codebase name to compare with.
+        for (node, code_ref) in refs.into_iter().filter(|(_, r)| r.codebase.is_none()) {
             for path in paths_named(&universe, &extraction.sources, &code_ref.path) {
                 if let Some(set) = owners.get_mut(&path) {
                     set.insert(node.clone());
@@ -149,7 +150,7 @@ mod tests {
     }
 
     fn code_ref(path: &str, symbol: &str) -> CodeRef {
-        CodeRef { path: path.into(), symbol: symbol.into() }
+        CodeRef { codebase: None, path: path.into(), symbol: symbol.into() }
     }
 
     fn extraction(modules: &[&str], sources: &[(&str, &str)]) -> Extraction {

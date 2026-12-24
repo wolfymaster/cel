@@ -1,0 +1,155 @@
+//! The codebases a project is made of: the repositories its model points into.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::error::Error;
+use crate::manifest::{is_safe_branch, is_slug};
+
+/// One repository, or one folder of it. Where it is checked out and which credentials reach it
+/// differ per machine, so neither is written here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Codebase {
+    /// How references name it: lowercase letters, digits and `-`.
+    pub name: String,
+    /// See `validate_repo_url`.
+    pub repo: String,
+    /// The branch the model describes; absent means the repository's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    /// The folder of the repository that holds the codebase, `/`-separated. References are
+    /// relative to it. Absent means the whole repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+/// Fails with the first codebase whose name is not a slug or is taken, whose repository, branch
+/// or folder is not usable, or which is the same place as an earlier one.
+pub(crate) fn validate_codebases(codebases: &[Codebase]) -> Result<(), Error> {
+    for (index, codebase) in codebases.iter().enumerate() {
+        let invalid = |reason| Err(Error::InvalidCodebase { name: codebase.name.clone(), reason });
+        let earlier = &codebases[..index];
+        if !is_slug(&codebase.name) {
+            return invalid("its name must be lowercase letters, digits and '-'");
+        }
+        if earlier.iter().any(|other| other.name == codebase.name) {
+            return invalid("the name is used twice");
+        }
+        if let Err(reason) = validate_repo_url(&codebase.repo) {
+            return invalid(reason);
+        }
+        if codebase.default_branch.as_deref().is_some_and(|branch| !is_safe_branch(branch)) {
+            return invalid("default_branch is not a safe branch name");
+        }
+        if codebase.folder.as_deref().is_some_and(|folder| !is_folder(folder)) {
+            return invalid("folder must be a path inside the repository, such as \"apps/web\"");
+        }
+        if earlier.iter().any(|other| (&other.repo, &other.folder) == (&codebase.repo, &codebase.folder)) {
+            return invalid("another codebase has the same repo and folder");
+        }
+    }
+    Ok(())
+}
+
+fn is_folder(folder: &str) -> bool {
+    folder.split('/').all(|part| !matches!(part, "" | "." | ".."))
+        && !folder.starts_with(':')
+        && !folder.contains(|c: char| c == '\\' || c.is_control())
+}
+
+/// Longest repository URL a registration may carry.
+const MAX_REPO_URL_LEN: usize = 2048;
+
+/// Whether `url` is a remote a server may clone: `https://` and `git://` URLs without credentials,
+/// `ssh://` URLs and scp-style `user@host:path`. Local paths, `file:` and helper-backed schemes
+/// (`ext::`) are refused, so a caller cannot make the server read its own filesystem. Credentials
+/// in an https or git URL are refused: the URL is written to the registry in clear text, so a
+/// private repository is reached with a key or credential helper configured on the server.
+pub fn validate_repo_url(url: &str) -> Result<(), &'static str> {
+    if url.is_empty() || url.len() > MAX_REPO_URL_LEN {
+        return Err("the repository URL must be 1 to 2048 characters");
+    }
+    if url.starts_with('-') || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("the repository URL must not start with '-' or contain whitespace");
+    }
+    if has_url_password(url) {
+        return Err("the repository URL must not carry a password");
+    }
+    let carries_userinfo =
+        |rest: &str| rest.split(['/', '?', '#']).next().is_some_and(|authority| authority.contains('@'));
+    let has_remote_scheme = url.strip_prefix("ssh://").is_some()
+        || ["https://", "git://"]
+            .iter()
+            .any(|scheme| url.strip_prefix(scheme).is_some_and(|rest| !carries_userinfo(rest)));
+    let is_scp_style = !url.contains("://")
+        && url
+            .split_once(':')
+            .is_some_and(|(host, path)| host.contains('@') && !host.contains('/') && !path.is_empty());
+    if has_remote_scheme || is_scp_style {
+        Ok(())
+    } else {
+        Err("the repository URL must be https:// or git:// without credentials, ssh://, or user@host:path")
+    }
+}
+
+/// True when the location is a URL whose userinfo carries a password (`scheme://user:pass@host`).
+pub fn has_url_password(location: &str) -> bool {
+    let Some((_, rest)) = location.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.rsplit_once('@').is_some_and(|(userinfo, _)| userinfo.contains(':'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_repo_urls_name_only_remotes_without_passwords() {
+        for good in [
+            "https://github.com/acme/api.git",
+            "ssh://git@host/acme/api",
+            "git://host/acme/api",
+            "git@github.com:acme/api.git",
+        ] {
+            assert!(validate_repo_url(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "/srv/repos/api",
+            "file:///srv/repos/api",
+            "ext::sh -c id",
+            "-oProxyCommand=id",
+            "https://u:secret@host/x",
+            "https://token@github.com/acme/api",
+            "host:path",
+            "https://host/a b",
+            "http://host/x",
+        ] {
+            assert!(validate_repo_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn test_folders_stay_inside_the_repository() {
+        for (folder, ok) in [
+            ("web", true),
+            ("apps/web", true),
+            ("", false),
+            ("/web", false),
+            ("web/", false),
+            ("a//b", false),
+            (".", false),
+            ("../web", false),
+            ("a/../b", false),
+            ("a\\b", false),
+            (":(top)a", false),
+        ] {
+            assert_eq!(is_folder(folder), ok, "{folder:?}");
+        }
+    }
+}

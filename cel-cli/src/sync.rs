@@ -249,7 +249,11 @@ fn entry(
 pub fn sync(repo: &Repo, apply: bool, reporter: &Reporter) -> Result<SyncReport, Error> {
     let head = repo.head()?.ok_or(Error::NoCommits)?;
     let stored = repo.working_model()?.ok_or_else(|| Error::NoCel(repo.toplevel().display().to_string()))?;
-    let mut model = deserialize_cel(&stored.files)?.cel.model;
+    let cel = deserialize_cel(&stored.files)?.cel;
+    if cel.manifest.is_some_and(|manifest| !manifest.codebases().is_empty()) {
+        return Err(Error::ListsCodebases("sync"));
+    }
+    let mut model = cel.model;
 
     let (from, first_run) = match load_state(repo)? {
         Some(state) => (state.synced_commit, false),
@@ -387,7 +391,7 @@ mod tests {
     use super::*;
 
     fn target(path: &str) -> CodeRef {
-        CodeRef { path: path.into(), symbol: String::new() }
+        CodeRef { codebase: None, path: path.into(), symbol: String::new() }
     }
 
     #[test]

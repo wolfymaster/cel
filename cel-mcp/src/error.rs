@@ -91,6 +91,9 @@ fn core_code(error: &CoreError) -> &'static str {
         | CoreError::IdMismatch { .. }
         | CoreError::Encode(_)
         | CoreError::UnsupportedFormatVersion(..)
+        | CoreError::CodebaseVersion(..)
+        | CoreError::InvalidCodebase { .. }
+        | CoreError::RuleCodebaseUnused(..)
         | CoreError::EmptyProjectName
         | CoreError::InvalidDefaultBranch(..)
         | CoreError::EmptyVocabularyName(..)

@@ -5,8 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use cel_core::{
-    Cel, Error, GUIDE_PATH, MANIFEST_PATH, Model, Node, Op, Warning, apply_op, check, deserialize, deserialize_cel,
-    format_schemas, serialize, serialize_cel,
+    Cel, Error, GUIDE_PATH, MANIFEST_PATH, Model, Node, Op, Warning, apply_op, canonical, check, deserialize,
+    deserialize_cel, format_schemas, serialize, serialize_cel,
 };
 use serde_json::Value;
 
@@ -70,8 +70,28 @@ fn test_deserialize_rejects_stray_and_invalid_files() {
     assert!(matches!(deserialize(&stray), Err(Error::UnexpectedPath(p)) if p == ".cel/notes.txt"));
 
     let mut bad = golden("v1");
-    bad.insert(MANIFEST_PATH.to_owned(), r#"{"format_version": 2, "project": {"name": "x"}}"#.to_owned());
-    assert!(matches!(deserialize(&bad), Err(Error::UnsupportedFormatVersion(2))));
+    bad.insert(MANIFEST_PATH.to_owned(), r#"{"format_version": 3, "project": {"name": "x"}}"#.to_owned());
+    assert!(matches!(deserialize(&bad), Err(Error::UnsupportedFormatVersion(3))));
+}
+
+#[test]
+fn test_a_model_with_codebases_survives_the_round_trip() {
+    let mut files = golden("v1");
+    let mut edit = |path: &str, change: &dyn Fn(&mut Value)| {
+        let mut value: Value = serde_json::from_str(&files[path]).expect("json");
+        change(&mut value);
+        files.insert(path.to_owned(), canonical(&value).expect("canonical"));
+    };
+    edit(MANIFEST_PATH, &|v| {
+        v["format_version"] = 2.into();
+        v["codebases"] = serde_json::json!([{"name": "backend", "repo": "https://h/shop", "folder": "api"}]);
+    });
+    edit(".cel/nodes/inv-single-writer.json", &|v| {
+        v["code_refs"] = serde_json::json!([{"codebase": "backend", "path": "src/a.ts", "symbol": ""}]);
+    });
+    let cel = deserialize_cel(&files).expect("loads").cel;
+    assert_eq!(cel.manifest.as_ref().expect("manifest").codebases()[0].folder.as_deref(), Some("api"));
+    assert_eq!(serialize_cel(&cel).expect("serializes"), files);
 }
 
 #[test]
@@ -143,7 +163,7 @@ fn test_format_schemas_describe_the_golden_files() {
     for key in manifest.as_object().expect("object").keys() {
         assert!(manifest_props.contains_key(key), "manifest schema lacks {key}");
     }
-    assert_eq!(schemas["manifest"]["$defs"]["FormatVersion"]["const"], 1);
+    assert_eq!(schemas["manifest"]["$defs"]["FormatVersion"]["enum"], serde_json::json!([1, 2]));
 }
 
 #[test]

@@ -65,8 +65,12 @@ pub enum Error {
     Encode(String),
     #[error("model is inconsistent ({} issues): {}", .0.len(), join_issues(.0))]
     InvalidModel(Vec<Issue>),
-    #[error("unsupported format_version {0}: this build reads only version 1")]
+    #[error("unsupported format_version {0}: this build reads versions 1 and 2")]
     UnsupportedFormatVersion(u32),
+    #[error("format_version {0} does not fit: a manifest with codebases has version 2, one without has version 1")]
+    CodebaseVersion(u32),
+    #[error("codebase {name:?}: {reason}")]
+    InvalidCodebase { name: String, reason: &'static str },
     #[error("project name must not be empty")]
     EmptyProjectName,
     #[error(
@@ -129,6 +133,8 @@ pub enum Error {
     DuplicatePackPin(PackName),
     #[error("rule {0} has an empty glob list or a blank glob, so it can flag nothing or everything")]
     EmptyRuleGlobs(RuleName),
+    #[error("rule {0} names a codebase, but its kind checks the model and reads no source files")]
+    RuleCodebaseUnused(RuleName),
     #[error("{path}: file holds rule {name}")]
     RuleNameMismatch { path: String, name: RuleName },
     #[error("duplicate state id {0}")]

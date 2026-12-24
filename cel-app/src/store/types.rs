@@ -96,15 +96,6 @@ impl StoreSpec {
     }
 }
 
-/// True when the location is a URL whose userinfo carries a password (`scheme://user:pass@host`).
-pub(crate) fn has_url_password(location: &str) -> bool {
-    let Some((_, rest)) = location.split_once("://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    authority.rsplit_once('@').is_some_and(|(userinfo, _)| userinfo.contains(':'))
-}
-
 /// `location` without the userinfo of a URL, which names an account and must not be echoed.
 pub(crate) fn strip_userinfo(location: &str) -> String {
     let Some((scheme, rest)) = location.split_once("://") else {
@@ -132,7 +123,7 @@ impl FromStr for StoreSpec {
         if !backend.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
             return Err(invalid("the backend id may only use a-z, 0-9 and '-'"));
         }
-        if has_url_password(location) {
+        if cel_core::has_url_password(location) {
             return Err(Error::SecretInLocation);
         }
         Ok(Self { backend: backend.to_owned(), location: location.to_owned() })

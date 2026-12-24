@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use xxhash_rust::xxh3::xxh3_64;
 
+use crate::codebase::{Codebase, validate_codebases};
 use crate::error::Error;
 use crate::packs::PackPin;
 use crate::schema::{Id, MAX_ID_LEN};
@@ -19,8 +20,11 @@ use crate::serialize::MANIFEST_PATH;
 /// fixed by its specification, so ids stay the same on every build and platform.
 const SLUG_HASH_HEX: usize = 8;
 
-/// The only format version this build reads and writes.
+/// The format of a project whose references all mean one, unnamed repository.
 pub const FORMAT_VERSION_V1: FormatVersion = FormatVersion(1);
+/// The format of a project that lists its codebases. Everything else is as in version 1; the
+/// number keeps a build that knows only one repository from misreading the references.
+pub const FORMAT_VERSION_V2: FormatVersion = FormatVersion(2);
 /// Default lower bound on the children of a container node.
 pub const DEFAULT_MIN_CHILDREN: u32 = 3;
 /// Default upper bound on the children of a container node.
@@ -32,7 +36,7 @@ pub const DEFAULT_ID_SEPARATOR: char = '-';
 const ID_SEPARATORS: [char; 2] = ['-', '_'];
 const COLOR_LEN: usize = 7;
 
-/// The manifest's `format_version`. Only version 1 can be built, from a number or from JSON.
+/// The manifest's `format_version`. Only versions 1 and 2 can be built, from a number or from JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
 pub struct FormatVersion(u32);
@@ -43,7 +47,7 @@ impl JsonSchema for FormatVersion {
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({ "type": "integer", "const": 1 })
+        json_schema!({ "type": "integer", "enum": [1, 2] })
     }
 }
 
@@ -51,7 +55,11 @@ impl TryFrom<u32> for FormatVersion {
     type Error = Error;
 
     fn try_from(raw: u32) -> Result<Self, Error> {
-        if raw == FORMAT_VERSION_V1.0 { Ok(Self(raw)) } else { Err(Error::UnsupportedFormatVersion(raw)) }
+        if [FORMAT_VERSION_V1.0, FORMAT_VERSION_V2.0].contains(&raw) {
+            Ok(Self(raw))
+        } else {
+            Err(Error::UnsupportedFormatVersion(raw))
+        }
     }
 }
 
@@ -226,6 +234,8 @@ struct ManifestFields {
     extract: ExtractSettings,
     #[serde(default)]
     rule_packs: Vec<PackPin>,
+    #[serde(default)]
+    codebases: Vec<Codebase>,
 }
 
 /// A validated manifest. The fields are private so no value can exist, or be edited into
@@ -241,14 +251,22 @@ pub struct Manifest {
     extract: ExtractSettings,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     rule_packs: Vec<PackPin>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    codebases: Vec<Codebase>,
 }
 
 impl TryFrom<ManifestFields> for Manifest {
     type Error = Error;
 
     fn try_from(raw: ManifestFields) -> Result<Self, Error> {
-        FormatVersion::try_from(raw.format_version)?;
-        Manifest::new(raw.project, raw.vocabulary, raw.conventions, raw.extract)?.with_rule_packs(raw.rule_packs)
+        let version = FormatVersion::try_from(raw.format_version)?;
+        let manifest = Manifest::new(raw.project, raw.vocabulary, raw.conventions, raw.extract)?
+            .with_rule_packs(raw.rule_packs)?
+            .with_codebases(raw.codebases)?;
+        if manifest.format_version != version {
+            return Err(Error::CodebaseVersion(raw.format_version));
+        }
+        Ok(manifest)
     }
 }
 
@@ -301,6 +319,7 @@ impl Manifest {
             conventions,
             extract,
             rule_packs: Vec::new(),
+            codebases: Vec::new(),
         })
     }
 
@@ -312,6 +331,17 @@ impl Manifest {
             return Err(Error::DuplicatePackPin(twice.name.clone()));
         }
         self.rule_packs = pins;
+        Ok(self)
+    }
+
+    /// Lists the repositories the model points into, which makes this a version 2 manifest; an empty
+    /// list makes it version 1 again. Fails with `InvalidCodebase` for a name that is not a slug or
+    /// is used twice, a repository URL `validate_repo_url` refuses, an unsafe default branch, a
+    /// folder outside the repository, or two codebases in the same place.
+    pub fn with_codebases(mut self, codebases: Vec<Codebase>) -> Result<Self, Error> {
+        validate_codebases(&codebases)?;
+        self.format_version = if codebases.is_empty() { FORMAT_VERSION_V1 } else { FORMAT_VERSION_V2 };
+        self.codebases = codebases;
         Ok(self)
     }
 
@@ -337,6 +367,11 @@ impl Manifest {
 
     pub fn rule_packs(&self) -> &[PackPin] {
         &self.rule_packs
+    }
+
+    /// Empty for a project of one repository that never listed it.
+    pub fn codebases(&self) -> &[Codebase] {
+        &self.codebases
     }
 
     /// Parses and validates `cel.json` text. Malformed JSON, unknown fields and every
@@ -377,7 +412,7 @@ fn unique_names<'a>(list: VocabularyList, names: impl Iterator<Item = &'a str>) 
 }
 
 /// A branch name that is safe to hand to git as a ref and as a command-line argument.
-fn is_safe_branch(branch: &str) -> bool {
+pub(crate) fn is_safe_branch(branch: &str) -> bool {
     let chars_ok = branch.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'));
     chars_ok
         && !branch.is_empty()
@@ -387,7 +422,7 @@ fn is_safe_branch(branch: &str) -> bool {
         && !branch.ends_with(".lock")
 }
 
-fn is_slug(name: &str) -> bool {
+pub(crate) fn is_slug(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
@@ -481,12 +516,54 @@ mod tests {
     }
 
     #[test]
+    fn test_codebases_make_a_version_2_manifest_and_are_validated() {
+        let read = |codebases: serde_json::Value| {
+            Manifest::from_json(&with(|v| {
+                v["format_version"] = 2.into();
+                v["codebases"] = codebases;
+            }))
+        };
+        let shop = serde_json::json!([
+            {"name": "backend", "repo": "https://h/shop"},
+            {"name": "frontend", "repo": "https://h/shop", "folder": "web", "default_branch": "main"},
+        ]);
+        let manifest = read(shop.clone()).expect("two codebases");
+        assert_eq!(manifest.format_version, FORMAT_VERSION_V2);
+        assert_eq!(serde_json::to_value(&manifest).expect("json")["codebases"], shop);
+        let single = manifest.with_codebases(Vec::new()).expect("none");
+        assert_eq!(single.format_version, FORMAT_VERSION_V1);
+        assert!(serde_json::to_value(&single).expect("json").get("codebases").is_none());
+
+        let a = serde_json::json!({"name": "a", "repo": "https://h/a"});
+        for (bad, reason) in [
+            (serde_json::json!([{"name": "Web App", "repo": "https://h/a"}]), "lowercase"),
+            (serde_json::json!([a, {"name": "a", "repo": "https://h/b"}]), "used twice"),
+            (serde_json::json!([a, {"name": "b", "repo": "https://h/a"}]), "same repo and folder"),
+            (serde_json::json!([{"name": "a", "repo": "https://token@h/a"}]), "credentials"),
+            (serde_json::json!([{"name": "a", "repo": "https://h/a", "folder": "../b"}]), "folder"),
+            (serde_json::json!([{"name": "a", "repo": "https://h/a", "default_branch": "-x"}]), "default_branch"),
+        ] {
+            let error = read(bad.clone()).expect_err("refused");
+            assert!(matches!(error, Error::InvalidCodebase { .. }), "{bad}: {error}");
+            assert!(error.to_string().contains(reason), "{bad}: {error}");
+        }
+    }
+
+    #[test]
     fn test_from_json_invalid_manifests_table() {
         type Matcher = fn(&Error) -> bool;
         let cases: Vec<(&str, String, Matcher)> = vec![
-            ("version 2", with(|v| v["format_version"] = 2.into()), |e| {
-                matches!(e, Error::UnsupportedFormatVersion(2))
+            ("version 3", with(|v| v["format_version"] = 3.into()), |e| {
+                matches!(e, Error::UnsupportedFormatVersion(3))
             }),
+            ("version 2 without codebases", with(|v| v["format_version"] = 2.into()), |e| {
+                matches!(e, Error::CodebaseVersion(2))
+            }),
+            (
+                "version 1 with codebases",
+                with(|v| v["codebases"] = serde_json::json!([{"name": "a", "repo": "https://h/a"}])),
+                |e| matches!(e, Error::CodebaseVersion(1)),
+            ),
             ("version 0", with(|v| v["format_version"] = 0.into()), |e| {
                 matches!(e, Error::UnsupportedFormatVersion(0))
             }),
