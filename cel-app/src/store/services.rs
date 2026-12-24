@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use cel_core::{Clock, Entropy};
 
@@ -80,6 +81,17 @@ impl Services {
         let mut bytes = [0u8; 8];
         self.entropy.lock().unwrap_or_else(PoisonError::into_inner).fill(&mut bytes)?;
         Ok(u64::from_le_bytes(bytes))
+    }
+
+    /// The pause after failed try `attempt` (from 0): `base * 2^attempt` capped at `cap`, then drawn
+    /// uniformly from half of it to all of it. Fails when the entropy source does.
+    pub(crate) fn backoff(&self, base: Duration, cap: Duration, attempt: u32) -> Result<Duration, Error> {
+        let factor = 2u32.checked_pow(attempt).unwrap_or(u32::MAX);
+        let ceiling = base.saturating_mul(factor).min(cap);
+        let nanos = u64::try_from(ceiling.as_nanos()).unwrap_or(u64::MAX);
+        let floor = nanos / 2;
+        let spread = nanos - floor;
+        Ok(Duration::from_nanos(floor + self.random_u64()? % spread.saturating_add(1)))
     }
 
     /// 32 lowercase hex digits nobody else draws: tells one holder of a lock from another. Fails

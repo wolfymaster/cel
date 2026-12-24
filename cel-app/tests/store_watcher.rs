@@ -568,12 +568,14 @@ fn test_store_watcher_announces_the_plans_a_teammate_changed() {
     assert!(changes.contains(&AppChange::ReleaseChanged { name: "v2".to_owned() }), "{changes:?}");
 }
 
-/// `shared`, with the second developer's watcher keeping both sides level by itself.
+/// `shared`, with the second developer's watcher keeping both sides level by itself. It syncs from
+/// its second refresh on.
 fn auto_synced(kind: WorldKind) -> (World, Peer, Rig) {
     let (world, a, b) = shared(kind);
     let config =
         RepoConfig { fetch_interval: Some(FETCH_EVERY), auto_sync: Some(AutoSync::default()), ..RepoConfig::default() };
     let mut b = Rig::over_records(b.peer, config);
+    b.refresh();
     b.refresh();
     (world, a, b)
 }
@@ -638,32 +640,66 @@ fn test_store_watcher_auto_sync_merges_and_shows_a_conflict_until_it_is_resolved
 }
 
 #[test]
-fn test_store_watcher_auto_sync_waits_for_the_next_fetch_after_a_failure_and_then_sends() {
-    let (world, a, mut b) = auto_synced(WorldKind::ObjectStore);
+fn test_store_watcher_auto_sync_waits_longer_after_each_failure_and_then_sends() {
+    let (world, a, b) = shared(WorldKind::ObjectStore);
+    let fetch_interval = Some(Duration::from_secs(40));
+    let config = RepoConfig { fetch_interval, auto_sync: Some(AutoSync::default()), ..RepoConfig::default() };
+    let mut b = Rig::over_records(b.peer, config);
+    b.refresh();
+    b.refresh();
     put_model(&b.peer, "main", "guide by b", None);
     world.s3().fail_prefix("", 403);
-    b.clock.set(6_000);
-    let report = b.refresh();
-    assert!(report.pushed.is_empty() && report.warnings.len() == 1, "{report:?}");
+
+    let (mut tried_at, mut warnings) = (Vec::new(), 0);
+    for second in 2..=200 {
+        let asked = world.s3().request_count();
+        b.clock.set(second * 1_000);
+        warnings += b.refresh().warnings.len();
+        if world.s3().request_count() > asked {
+            tried_at.push(second);
+        }
+    }
+    assert_eq!(warnings, 1, "the same problem is said once");
     assert_eq!(b.watcher.sync_status().sync, Some(SyncState::Ahead), "how it stands needs no bucket");
     assert!(b.watcher.sync_status().problem.as_ref().is_some_and(|p| p.starts_with("sync failed")));
-
-    let asked = world.s3().request_count();
-    b.clock.set(11_500);
-    b.refresh();
-    b.clock.set(17_000);
-    assert!(b.refresh().warnings.is_empty(), "the same problem is said once");
-    let retried = world.s3().request_count();
-    assert!(retried > asked, "the next fetch tries again");
-    b.clock.set(20_000);
-    b.refresh();
-    assert_eq!(world.s3().request_count(), retried, "nothing is asked in between");
+    let waits: Vec<u64> = tried_at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(waits.len() >= 5, "{waits:?}");
+    // Each wait is drawn from half of its longest to all of it, seen in steps of a second.
+    for (wait, longest) in waits.iter().zip([5, 10, 20, 40].into_iter().chain(std::iter::repeat(40))) {
+        assert!((longest / 2..=longest + 1).contains(wait), "{wait} s where at most {longest} was due: {waits:?}");
+    }
 
     world.s3().clear_faults();
-    b.clock.set(100_000);
+    b.clock.set(300_000);
     assert_eq!(b.refresh().pushed, ["main"]);
     assert_eq!(shared_guide(&a), "guide by b");
     assert_eq!(b.watcher.sync_status().problem, None);
+    put_model(&b.peer, "main", "another by b", None);
+    b.clock.set(305_000);
+    assert_eq!(b.refresh().pushed, ["main"], "back to the usual pace");
+}
+
+#[test]
+fn test_store_watcher_auto_sync_starts_while_the_bucket_is_down_and_sends_what_an_earlier_run_could_not() {
+    let (world, a, mut b) = auto_synced(WorldKind::ObjectStore);
+    world.s3().fail_prefix("", 403);
+    put_model(&b.peer, "main", "guide by b", None);
+    let unsent = b.watcher.push_unsent().expect("something waited");
+    assert!(unsent.pushed.is_empty() && unsent.warnings.len() == 1, "{unsent:?}");
+
+    let config =
+        RepoConfig { fetch_interval: Some(FETCH_EVERY), auto_sync: Some(AutoSync::default()), ..RepoConfig::default() };
+    let asked = world.s3().request_count();
+    let mut restarted = Rig::over_records(b.peer, config);
+    assert!(restarted.refresh().base_changed, "shows the model on disk");
+    assert_eq!(world.s3().request_count(), asked, "a start waits for no bucket");
+    restarted.refresh();
+    assert!(restarted.watcher.sync_status().problem.is_some());
+
+    world.s3().clear_faults();
+    restarted.clock.set(12_000);
+    assert_eq!(restarted.refresh().pushed, ["main"]);
+    assert_eq!(shared_guide(&a), "guide by b");
 }
 
 #[test]

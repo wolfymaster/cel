@@ -276,6 +276,22 @@ async fn test_object_store_server_with_sync_sends_the_last_changes_when_it_stops
 }
 
 #[tokio::test]
+async fn test_object_store_server_with_sync_starts_and_stops_while_the_bucket_does_not_answer() {
+    let bucket = S3Server::start(BUCKET).expect("s3 server");
+    let spec = spec_for(&bucket);
+    bucket.delay_responses(Duration::from_secs(300));
+    let served = project("https://example.com/served.git");
+    let mut server = ServerProcess::start(served.path(), &spec, &["--sync"]);
+    server.page_when("a page", |page| page.contains(r#"<span id="store""#)).await;
+    let deadline = tokio::time::Instant::now() + WAIT * 4;
+    while bucket.request_count() == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "never asked the bucket");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    server.stop();
+}
+
+#[tokio::test]
 async fn test_object_store_server_refuses_the_flags_that_need_the_projects_own_model() {
     let bucket = S3Server::start(BUCKET).expect("s3 server");
     let spec = spec_for(&bucket);
