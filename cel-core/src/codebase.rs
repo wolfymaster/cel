@@ -3,9 +3,11 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::check::{INVARIANT_KIND, PROP_SOURCE_CODEBASE};
 use crate::error::Error;
 use crate::manifest::{is_safe_branch, is_slug};
-use crate::schema::CodeRef;
+use crate::schema::{CodeRef, Element};
+use crate::serialize::Cel;
 
 /// One repository, or one folder of it. Where it is checked out and which credentials reach it
 /// differ per machine, so neither is written here.
@@ -109,6 +111,45 @@ impl CodeScope {
     }
 }
 
+/// Says `codebase` in every reference of `element` that names none.
+pub fn name_codebase(element: &mut Element, codebase: &str) {
+    let Element::Node(node) = element else { return };
+    for code_ref in &mut node.code_refs {
+        code_ref.codebase.get_or_insert_with(|| codebase.to_owned());
+    }
+    if node.kind.as_str() == INVARIANT_KIND {
+        node.props.entry(PROP_SOURCE_CODEBASE.to_owned()).or_insert_with(|| codebase.to_owned());
+    }
+}
+
+/// Lists `added` in `cel` as one more codebase. A project that lists none is `current` until now;
+/// one that has a single codebase gets its name written into every reference that names none, since
+/// a second one makes them ambiguous. Rules stay as they are: one that names no codebase holds in each.
+/// Adding the same codebase again changes nothing. Fails with `MissingManifest` for a model of
+/// format v0, and like `Manifest::with_codebases`.
+pub fn add_codebase(cel: &mut Cel, current: &Codebase, added: &Codebase) -> Result<(), Error> {
+    let manifest = cel.manifest.as_ref().ok_or(Error::MissingManifest)?;
+    let mut listed = manifest.codebases().to_vec();
+    if listed.is_empty() {
+        listed.push(current.clone());
+    }
+    let only = (listed.len() == 1).then(|| listed[0].name.clone());
+    if !listed.contains(added) {
+        listed.push(added.clone());
+    }
+    cel.manifest = Some(manifest.clone().with_codebases(listed)?);
+    if let Some(only) = only {
+        for node in cel.model.nodes.values_mut() {
+            let mut element = Element::Node(node.clone());
+            name_codebase(&mut element, &only);
+            if let Element::Node(named) = element {
+                *node = named;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn is_folder(folder: &str) -> bool {
     folder.split('/').all(|part| !matches!(part, "" | "." | ".."))
         && !folder.starts_with(':')
@@ -163,6 +204,9 @@ pub fn has_url_password(location: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::{Manifest, Project};
+    use crate::schema::Id;
+    use crate::serialize::deserialize_cel;
 
     #[test]
     fn test_repo_urls_name_only_remotes_without_passwords() {
@@ -239,5 +283,44 @@ mod tests {
 
         assert!(web.holds("apps/web/x") && whole.holds("x"));
         assert!(!web.holds("apps/website/x") && !web.holds("apps/web") && !web.holds("x"));
+    }
+
+    #[test]
+    fn test_add_codebase_names_the_first_one_everywhere_and_only_once() {
+        let codebase = |name: &str| Codebase {
+            name: name.to_owned(),
+            repo: format!("https://h/{name}"),
+            default_branch: None,
+            folder: None,
+            description: String::new(),
+        };
+        let json = |id: &str, kind: &str, refs: &str| {
+            let text = format!(
+                r#"{{"id":"{id}","kind":"{kind}","name":"n","parent_id":null,"tags":[],"contract":"","code_refs":[{refs}]}}"#
+            );
+            (format!(".cel/nodes/{id}.json"), text)
+        };
+        let project = Project { name: "shop".to_owned(), description: String::new(), default_branch: None };
+        let manifest = Manifest::new(project, Default::default(), Default::default(), Default::default());
+        let files = [json("a", "module", r#"{"path":"x","symbol":""}"#), json("inv", INVARIANT_KIND, "")];
+        let mut cel = deserialize_cel(&files.into_iter().collect()).expect("model").cel;
+        assert!(matches!(add_codebase(&mut cel, &codebase("api"), &codebase("web")), Err(Error::MissingManifest)));
+        cel.manifest = Some(manifest.expect("manifest"));
+        assert!(add_codebase(&mut cel, &codebase("api"), &codebase("api")).is_ok(), "the first one alone");
+
+        add_codebase(&mut cel, &codebase("other"), &codebase("web")).expect("add");
+        let names = |cel: &Cel| -> Vec<String> {
+            cel.manifest.as_ref().expect("manifest").codebases().iter().map(|c| c.name.clone()).collect()
+        };
+        assert_eq!(names(&cel), ["api", "web"]);
+        let node = |id: &str| cel.model.nodes[&Id::new(id).expect("id")].clone();
+        assert_eq!(node("a").code_refs[0].codebase.as_deref(), Some("api"));
+        assert_eq!(node("inv").props[PROP_SOURCE_CODEBASE], "api");
+
+        let once = cel.clone();
+        add_codebase(&mut cel, &codebase("other"), &codebase("web")).expect("again");
+        assert_eq!(cel, once);
+        let clash = Codebase { repo: "https://h/x".to_owned(), ..codebase("web") };
+        assert!(add_codebase(&mut cel, &codebase("other"), &clash).is_err(), "a name in use");
     }
 }

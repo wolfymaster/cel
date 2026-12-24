@@ -6,6 +6,7 @@ pub mod adr;
 pub mod agent;
 pub mod check;
 pub mod cli;
+mod codebases;
 pub mod curate;
 pub mod curation;
 pub mod diff;
@@ -313,6 +314,7 @@ pub fn run(
             Ok(EXIT_OK)
         }
         Command::Layer { command } => layer::run(&repo, command, out, reporter),
+        Command::Codebases { command } => codebases::run(&repo, command, out, reporter),
         Command::Projects { .. } => Err(Error::InvalidConfig("projects is answered before the store is opened".into())),
         Command::Plans { .. } => Err(Error::InvalidConfig("plans is answered before the store is opened".into())),
         Command::Releases { .. } => Err(Error::InvalidConfig("releases is answered before the store is opened".into())),

@@ -112,6 +112,14 @@ Codebases in several repositories need a model kept outside all of them; see
 A project that does not list codebases stays on version 1 and its files do not change. A build that
 knows only version 1 refuses version 2 with `UnsupportedFormatVersion`.
 
+`cel codebases add NAME --url URL` turns a project of one repository into one of several. It lists the
+project's own repository as the first codebase (`--current` names it), writes that name into every
+reference that names none, in the models of all branches, the layers and the plans, and backs all of
+them up first under the git directory in `cel/backups/`. A run that was cut short is finished by
+running it again. `cel codebases list` shows the list. It changes the plans of the repository it runs
+in only; plans kept by a server elsewhere are not reached. With the model in the project's own `.cel/`
+only the checked-out branch changes, so other branches differ in every reference until they merge it.
+
 A server keeps a clone of each (see [live-page.md](live-page.md#codebases)). The command line reads
 the codebases in the repository it runs in, found by its `origin`:
 

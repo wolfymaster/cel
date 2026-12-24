@@ -69,6 +69,8 @@ pub enum Error {
     UnsupportedFormatVersion(u32),
     #[error("format_version {0} does not fit: a manifest with codebases has version 2, one without has version 1")]
     CodebaseVersion(u32),
+    #[error("the model has no cel.json (format v0)")]
+    MissingManifest,
     #[error("codebase {name:?}: {reason}")]
     InvalidCodebase { name: String, reason: &'static str },
     #[error("project name must not be empty")]

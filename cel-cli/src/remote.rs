@@ -491,7 +491,16 @@ fn model_branches(repo: &Repo) -> Result<BTreeSet<BranchName>, Error> {
     Ok(branches)
 }
 
-fn read_branch(repo: &Repo, branch: &BranchName) -> Result<StoredModel, Error> {
+/// The branches whose model a command may change: for a store that tracks the checkout, only that one.
+pub(crate) fn writable_branches(repo: &Repo) -> Result<BTreeSet<BranchName>, Error> {
+    if !repo.store().tracks_checkout() {
+        return model_branches(repo);
+    }
+    let working = repo.working_branch()?;
+    Ok(model_branches(repo)?.into_iter().filter(|branch| *branch == working).collect())
+}
+
+pub(crate) fn read_branch(repo: &Repo, branch: &BranchName) -> Result<StoredModel, Error> {
     let at = if repo.store().tracks_checkout() && repo.working_branch()? == *branch {
         ModelAt::Working { branch }
     } else {

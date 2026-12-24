@@ -3,9 +3,13 @@
     {
       "path": "cel-cli/src/projects.rs",
       "symbol": "register"
+    },
+    {
+      "path": "cel-cli/src/codebases.rs",
+      "symbol": "run"
     }
   ],
-  "contract": "projects, and the registration init does, so one server can host the project.",
+  "contract": "projects, and the registration init does, so one server can host the project. codebases, which turns a project of one repository into one of several.",
   "id": "cel-cli-project-commands",
   "kind": "module",
   "name": "Project commands",
