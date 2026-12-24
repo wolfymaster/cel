@@ -32,6 +32,38 @@ pub(crate) enum DocumentKind {
     Release,
 }
 
+/// A plan or a release, whole, to carry from one [`PlanStore`] to another. Two are equal when the
+/// stores hold the same thing under the same name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanDocument {
+    kind: DocumentKind,
+    name: String,
+    text: String,
+}
+
+impl PlanDocument {
+    /// `plan <name>` or `release <name>`.
+    pub fn label(&self) -> String {
+        label(self.kind, &self.name)
+    }
+}
+
+/// Every plan and release of a [`PlanStore`].
+#[derive(Debug, Default)]
+pub struct PlanDocuments {
+    /// Plans first, then releases, each ordered by name.
+    pub documents: Vec<PlanDocument>,
+    /// The label of each one that cannot be read, with why.
+    pub unreadable: Vec<(String, Error)>,
+}
+
+fn label(kind: DocumentKind, name: &str) -> String {
+    match kind {
+        DocumentKind::Plan => format!("plan {name}"),
+        DocumentKind::Release => format!("release {name}"),
+    }
+}
+
 /// Keeps other processes from changing a directory of plans; released when dropped.
 pub(crate) struct DirLock {
     _file: Option<fs::File>,
@@ -112,6 +144,35 @@ impl PlanStore {
             DocumentKind::Plan => self.get(name)?.as_ref().map(to_text).transpose(),
             DocumentKind::Release => self.get_release(name)?.as_ref().map(to_text).transpose(),
         }
+    }
+
+    /// Every plan and release; one that cannot be read does not hide the others.
+    pub fn documents(&self) -> Result<PlanDocuments, Error> {
+        let mut found = PlanDocuments::default();
+        for kind in [DocumentKind::Plan, DocumentKind::Release] {
+            for name in self.document_names(kind)? {
+                match self.document(kind, &name) {
+                    Ok(Some(text)) => found.documents.push(PlanDocument { kind, name, text }),
+                    // Deleted since its name was listed.
+                    Ok(None) => {}
+                    Err(e) => found.unreadable.push((label(kind, &name), e)),
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// What this store holds under the kind and name of `document`.
+    pub fn namesake(&self, document: &PlanDocument) -> Result<Option<PlanDocument>, Error> {
+        let text = self.document(document.kind, &document.name)?;
+        Ok(text.map(|text| PlanDocument { text, ..document.clone() }))
+    }
+
+    /// Stores `document` if its [`PlanStore::namesake`] still is `expected`; `false`, with nothing
+    /// changed, when it is not.
+    pub fn put_document(&self, document: &PlanDocument, expected: Option<&PlanDocument>) -> Result<bool, Error> {
+        let expected = expected.map(|expected| expected.text.as_str());
+        self.swap_document(document.kind, &document.name, expected, Some(&document.text))
     }
 
     /// `json` as this store would write it. The text is untrusted: it fails when it is not a valid

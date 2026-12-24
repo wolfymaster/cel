@@ -13,16 +13,17 @@ use std::path::{Path, PathBuf};
 
 use cel_app::{
     BackendId, BranchName, ChoiceFile, ConfigOrigin, Deletion, ElementConflict, Expected, Freshness, LayerListing,
-    LayerRecord, LocalDirStore, LockId, LockInfo, LockMode, ModelAt, ModelStore, PullOutcome, PullReport, PushOutcome,
-    RecordStanding, RecordsAdvance, ResolvedStore, Serial, StateMeta, Status, StoreEnv, StoreRegistry, StoreSpec,
-    StoredModel, SyncState, Syncer, WriteRequest, display_location, layer_of, load_store_choice, record_label,
-    set_store_choice,
+    LayerRecord, LocalDirStore, LockId, LockInfo, LockMode, ModelAt, ModelStore, PlanDocument, PlanDocuments,
+    PlanStore, PullOutcome, PullReport, PushOutcome, RecordStanding, RecordsAdvance, ResolvedStore, Serial, StateMeta,
+    Status, StoreEnv, StoreRegistry, StoreSpec, StoredModel, SyncState, Syncer, WriteRequest, display_location,
+    layer_of, load_store_choice, record_label, set_store_choice,
 };
 use cel_rules::EngineRegistry;
 use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::exit::{EXIT_FINDINGS, EXIT_OK};
+use crate::plans::open_plans;
 use crate::repo::Repo;
 use crate::report::Reporter;
 use crate::{print_json, print_text};
@@ -555,9 +556,10 @@ pub fn export(repo: &Repo, dir: &Path, out: &mut dyn Write, reporter: &Reporter)
     print_text(
         out,
         &format!(
-            "exported {} branch(es) and {} layer record(s) to {}\n",
+            "exported {} branch(es), {} layer record(s) and {} plan(s) or release(s) to {}\n",
             exported.branches,
             exported.records,
+            exported.plans,
             dir.display()
         ),
     )?;
@@ -565,7 +567,7 @@ pub fn export(repo: &Repo, dir: &Path, out: &mut dyn Write, reporter: &Reporter)
         return Ok(EXIT_OK);
     }
     for name in &exported.unreadable {
-        reporter.error(&format!("layer record {} was not exported", tame(name)));
+        reporter.error(&format!("{name} was not exported"));
     }
     Ok(EXIT_FINDINGS)
 }
@@ -574,7 +576,8 @@ pub fn export(repo: &Repo, dir: &Path, out: &mut dyn Write, reporter: &Reporter)
 struct Exported {
     branches: usize,
     records: usize,
-    /// Layer records that could not be read, with why.
+    plans: usize,
+    /// The layer records, plans and releases that could not be read.
     unreadable: Vec<String>,
 }
 
@@ -601,22 +604,54 @@ fn write_export(repo: &Repo, staging: &Path, reporter: &Reporter) -> Result<Expo
         })?;
     }
     let listing = repo.store().layer_store()?.list()?;
-    let unreadable = unreadable_records(&listing, reporter);
+    let mut unreadable = unreadable_records(&listing, reporter);
     let layers = target.layer_store()?;
     for record in &listing.records {
         layers.put(LayerRecord { version: 0, ..record.clone() })?;
     }
-    Ok(Exported { branches: branches.len(), records: listing.records.len(), unreadable })
+    let plans = open_plans(repo, reporter)?.documents()?;
+    unreadable.extend(unreadable_plans(&plans, reporter));
+    let target_plans = plans_of(target.as_ref())?;
+    for document in &plans.documents {
+        put_plan(&target_plans, document, None)?;
+    }
+    Ok(Exported { branches: branches.len(), records: listing.records.len(), plans: plans.documents.len(), unreadable })
 }
 
-/// Names the records of `listing` that could not be read, each with why, and returns the names.
+/// The plans kept in `store` itself, without the ones of any git directory.
+fn plans_of(store: &dyn ModelStore) -> Result<PlanStore, Error> {
+    let dir = store.plans_dir()?;
+    Ok(PlanStore::in_dir(dir.ok_or_else(|| Error::Refused("the export has no place for plans".to_owned()))?))
+}
+
+fn put_plan(plans: &PlanStore, document: &PlanDocument, expected: Option<&PlanDocument>) -> Result<(), Error> {
+    if plans.put_document(document, expected)? {
+        return Ok(());
+    }
+    Err(Error::Refused(format!("{} changed while it was being copied: run the command again", document.label())))
+}
+
+/// Warns of each plan and release of `plans` that could not be read, and returns what to call it.
+fn unreadable_plans(plans: &PlanDocuments, reporter: &Reporter) -> Vec<String> {
+    plans
+        .unreadable
+        .iter()
+        .map(|(label, error)| {
+            reporter.warn(&format!("{label} cannot be read: {}", tame(&error.to_string())));
+            label.clone()
+        })
+        .collect()
+}
+
+/// Warns of each record of `listing` that could not be read, and returns what to call it.
 fn unreadable_records(listing: &LayerListing, reporter: &Reporter) -> Vec<String> {
     listing
         .unreadable
         .iter()
         .map(|(name, error)| {
-            reporter.warn(&format!("layer record {} cannot be read: {error}", tame(name)));
-            name.clone()
+            let label = format!("layer record {}", tame(name));
+            reporter.warn(&format!("{label} cannot be read: {error}"));
+            label
         })
         .collect()
 }
@@ -648,8 +683,9 @@ pub fn import(
         repo.services().clone(),
     )?;
     let source_branches = source.branches()?;
-    if source_branches.is_empty() {
-        return Err(Error::Usage(format!("{} holds no model to import", dir.display())));
+    let source_plans = plans_of(&source)?.documents()?;
+    if source_branches.is_empty() && source_plans.documents.is_empty() {
+        return Err(Error::Usage(format!("{} holds no model, plan or release to import", dir.display())));
     }
     let store = repo.store();
     let working = if store.tracks_checkout() { Some(repo.working_branch()?) } else { None };
@@ -677,7 +713,8 @@ pub fn import(
         }
     }
     let source_layers = source.layer_store()?.list()?;
-    let skipped = unreadable_records(&source_layers, reporter);
+    let mut skipped = unreadable_records(&source_layers, reporter);
+    skipped.extend(unreadable_plans(&source_plans, reporter));
     let layers = store.layer_store()?;
     let mut layer_plan = Vec::new();
     for record in &source_layers.records {
@@ -688,6 +725,17 @@ pub fn import(
             Some(_) => {
                 refused.push(format!("layer {}: the store has a different record (use --replace)", tame(&record.name)))
             }
+        }
+    }
+    let plans = open_plans(repo, reporter)?;
+    let mut documents = Vec::new();
+    for document in source_plans.documents {
+        match plans.namesake(&document)? {
+            Some(found) if found == document => {}
+            Some(_) if !replace => {
+                refused.push(format!("{}: the store has a different one (use --replace)", document.label()));
+            }
+            found => documents.push((document, found)),
         }
     }
     if !refused.is_empty() {
@@ -705,12 +753,13 @@ pub fn import(
         owner,
     );
     let mut landed = String::new();
-    let applied = apply_import(repo, &syncer, plan, layer_plan, replace, &mut landed);
+    let applied = apply_import(repo, &syncer, plan, layer_plan, replace, &mut landed)
+        .and_then(|()| import_plans(&plans, &documents, &mut landed));
     // What landed is shown even when a later step failed: the import is not atomic.
     print_text(out, &landed)?;
     applied?;
     for name in &skipped {
-        reporter.error(&format!("layer record {} was not imported", tame(name)));
+        reporter.error(&format!("{name} was not imported"));
     }
     Ok(if skipped.is_empty() { EXIT_OK } else { EXIT_FINDINGS })
 }
@@ -753,6 +802,20 @@ fn apply_import(
         let name = record.name.clone();
         layers.put(record)?;
         landed.push_str(&format!("layer {}: stored\n", tame(&name)));
+    }
+    Ok(())
+}
+
+/// Stores each document in place of what was found under its name, and notes it in `landed`.
+fn import_plans(
+    plans: &PlanStore,
+    documents: &[(PlanDocument, Option<PlanDocument>)],
+    landed: &mut String,
+) -> Result<(), Error> {
+    for (document, found) in documents {
+        put_plan(plans, document, found.as_ref())?;
+        let verb = if found.is_some() { "replaced" } else { "created" };
+        landed.push_str(&format!("{}: {verb}\n", document.label()));
     }
     Ok(())
 }

@@ -313,7 +313,8 @@ one removed what the other changed, one shipped a release the other edited, or t
 a valid plan. Nothing of that plan is merged then, and `pull` and `push` say what clashed. To settle
 it, make both sides say the same about that and pull again.
 
-`cel export` and `cel import` do not carry plans yet: they stay in the store they are in.
+`cel export` and `cel import` carry plans and releases too, chat included (see
+[Moving between stores](#moving-between-stores)).
 
 ## What a stored model carries
 
@@ -545,6 +546,9 @@ Resolve in one of two ways:
   cel import /tmp/mine --replace
   ```
 
+  This also puts back the plans as they were at the export. Delete `/tmp/mine/plans` before the
+  import if someone may have changed one since.
+
   A replaced branch has its conflicts marked resolved, and so does importing the model you already
   have with `--replace`: that is how "keep mine" is said. Run `cel push` afterwards.
 
@@ -689,6 +693,9 @@ that is the head of the named branch.
   cel import /tmp/mine --replace
   ```
 
+  This also puts back the plans as they were at the export. Delete `/tmp/mine/plans` before the
+  import if someone may have changed one since.
+
   The import checks that the edited set still loads as a model before it stores anything. In a store
   with a remote it also marks the branch's open conflicts resolved, so edit the files to settle a
   conflict and then `cel push`.
@@ -725,17 +732,23 @@ Credentials for the remote come from the CI environment in the usual git ways (s
 
 ## Moving between stores
 
-`cel export DIR` writes every branch's model and every layer record of the current store into a
+`cel export DIR` writes every branch's model, layer record, plan and release of the current store into a
 new local-dir store at `DIR` (which must not exist or must be empty). It is built beside `DIR` and
 renamed into place, so a failed export leaves nothing that looks finished. From a store that keeps no
 metadata (in-repo), the exported models get one fresh lineage, serial 1 and the code head as their
-described commit. A layer record that cannot be read is named, skipped and makes the exit status 1.
+described commit. A layer record, plan or release that cannot be read is named, skipped and makes the
+exit status 1.
 
 `cel import DIR` reads such an export into the store now in use. Each branch becomes a new local
 version, keeping the lineage of the model already stored, else the export's, with a serial above both.
 A branch the store already has with different content is refused (exit 1, nothing written) unless
 `--replace`. The in-repo store takes only the checked-out branch's model. An import is not atomic: what
 landed is printed even if a later step failed.
+
+Layer records, plans and releases follow the same rule: one the store already has with different
+content stops the import before anything is written, and every such name is listed. `--replace` then
+takes the export's version whole, so a chat message or a finished step added since the export is lost
+in those plans. Delete `DIR/plans` first to import the rest and leave plans alone.
 
 Into a git-held shared store from `.cel/`:
 
@@ -753,6 +766,9 @@ cel export /tmp/models
 cel backend set in-repo     # or pass --repo .
 cel import /tmp/models
 ```
+
+The git directory may still hold older copies of the plans from before the project moved out of the
+tree. The import lists them as different; `--replace` brings the current ones back.
 
 After moving a project into another store, remove the old `.cel/` from the tree yourself when you
 no longer want it: a project whose store is not in-repo never reads it.
