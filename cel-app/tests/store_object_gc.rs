@@ -139,6 +139,7 @@ fn test_gc_leaves_branch_layer_records_and_unreadable_records_alone() {
             created_at: 1,
             updated_at: 1,
             narration: Default::default(),
+            branches: Vec::new(),
             version: 0,
         })
         .expect("put");

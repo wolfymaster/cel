@@ -190,12 +190,15 @@ base in the order given; later layers win element values.
 | `create_layer` | `name` | the new layer's summary; it becomes the active layer, in `drafting` |
 | `create_or_select` | `name` | the layer's summary; it becomes the active layer. The layer is created in `drafting` when no layer has the name, and selected as it is otherwise |
 | `select_layer` | `name` | the layer's summary; it becomes the active layer |
+| `link_branch` | `layer?`, `codebase`, `branch` | the layer's summary. Says that code of the layer is on that branch; see [Branches of a layer](live-page.md#branches-of-a-layer). Refused with `unknown_revision` when the codebase has no such branch as last fetched |
+| `unlink_branch` | `layer?`, `codebase`, `branch` | the layer's summary, without the branch |
 | `apply_ops` | `ops` | `{layer: summary, touched: ["node:<id>", ...]}`; the ops apply to the active layer all or nothing. Refused with `layer_not_editable` when the layer takes no edits |
 | `generate_spec` | none | the Markdown implementation spec of the active layer's changes; stored on the layer, so `approve` can pass |
 | `propose`, `approve`, `reject`, `start`, `request_review`, `merge`, `changes_requested`, `abandon` | none | `{layer: summary, valid_events: [...]}` after taking that step on the active layer |
 
 A layer summary is `{name, state, has_spec, change_count, open_annotations,
-highest_open_severity, description_stale, created_at, updated_at, version}`. Times are milliseconds
+highest_open_severity, description_stale, branches, created_at, updated_at, version}`. `branches`
+lists `{codebase, branch, commit, merged}`. Times are milliseconds
 since the Unix epoch. `highest_open_severity` is `null` without open annotations and
 `description_stale` is `null` without a description.
 

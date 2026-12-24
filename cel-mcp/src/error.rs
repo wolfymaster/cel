@@ -150,6 +150,8 @@ pub fn code_of(error: &AppError) -> &'static str {
         AppError::StaleVersion { .. } | AppError::RefMovedUnderVersion { .. } => "stale_version",
         AppError::LayerNotEditable { .. } | AppError::BranchLayerNotEditable { .. } => "layer_not_editable",
         AppError::LayerTerminal { .. } => "layer_terminal",
+        AppError::BranchNotLinked { .. } => "branch_not_linked",
+        AppError::TooManyBranches { .. } => "too_many_branches",
         AppError::UnknownPlan(_) => "unknown_plan",
         AppError::UnknownReference(_) => "unknown_reference",
         AppError::PlanExists(_) => "plan_exists",

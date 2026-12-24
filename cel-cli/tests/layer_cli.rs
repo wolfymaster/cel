@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use cel_app::{GitLayerStore, LayerStore};
 use cel_cli::cli::parse_age;
-use common::{Fixture, Run, cel_with_env, run_in, ts_repo};
+use common::{Fixture, Run, cel_in, cel_with_env, run_in, ts_repo};
 use s3_server::S3Server;
 use serde_json::{Value, json};
 
@@ -370,6 +370,47 @@ fn test_layer_promote_folds_the_changes_into_the_model_and_is_idempotent() {
     let again = ok(&repo, &["layer", "promote", "pr-1", "--format", "json"]).json();
     assert_eq!(again["action"], "already_merged");
     assert!(again.get("folded").is_none());
+}
+
+#[test]
+fn test_layer_promote_waits_for_the_branches_of_every_codebase() {
+    let repo = Fixture::new();
+    repo.write("a.ts", "1\n").commit("one");
+    repo.git(&["checkout", "-q", "-b", "feat"]);
+    repo.write("b.ts", "2\n");
+    repo.commit("two");
+    let commit = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(&["checkout", "-q", "main"]);
+    repo.share_model_with_api();
+    repo.git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    let ops = json!([{"op": "add_node", "node": {
+        "id": "m", "kind": "module", "name": "m", "parent_id": null, "tags": [], "contract": "", "code_refs": []}}]);
+    let upsert = cel_in(repo.path(), &["layer", "upsert", "pr-1", "--ops", &ops_file(repo.path(), &ops)]);
+    assert_eq!(upsert.code, 0, "{}", upsert.stderr);
+    let store = repo.opened().store().layer_store().unwrap();
+    let see = |api_merged: bool| {
+        let record = store.get("pr-1").unwrap().unwrap();
+        let branch = |codebase: &str, merged| cel_app::LinkedBranch {
+            codebase: codebase.into(),
+            branch: "feat".into(),
+            commit: commit.clone(),
+            merged,
+        };
+        let branches = vec![branch("api", api_merged), branch("web", false)];
+        store.put(cel_app::LayerRecord { branches, ..record }).unwrap();
+    };
+    let refused = |names: &str| {
+        let run = cel_in(repo.path(), &["layer", "promote", "pr-1"]);
+        assert!(run.code == 1 && run.stderr.contains(&format!("not merged yet: {names}")), "{}", run.stderr);
+    };
+    see(false);
+    refused("api feat, web feat");
+    // Merged here, which this run sees for itself; of the other repository it knows what is stored.
+    repo.git(&["update-ref", "refs/remotes/origin/main", "feat"]);
+    refused("api feat");
+    see(true);
+    assert_eq!(cel_in(repo.path(), &["layer", "promote", "pr-1", "--format", "json"]).json()["action"], "promoted");
+    assert_eq!(repo.stored_node("m").name, "m");
 }
 
 #[test]

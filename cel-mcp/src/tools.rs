@@ -39,6 +39,8 @@ pub const TOOL_CHECK_RULES: &str = "check_rules";
 pub const TOOL_DIFF: &str = "diff";
 pub const TOOL_IMPACT: &str = "impact";
 pub const TOOL_DESCRIBE_CODE_CHANGE: &str = "describe_code_change";
+pub const TOOL_LINK_BRANCH: &str = "link_branch";
+pub const TOOL_UNLINK_BRANCH: &str = "unlink_branch";
 pub const TOOL_NEW_ID: &str = "new_id";
 pub const TOOL_APPLY_OPS: &str = "apply_ops";
 pub const TOOL_GENERATE_SPEC: &str = "generate_spec";
@@ -103,6 +105,16 @@ struct NodeSummary {
     /// One or two plain-language sentences on what the change does to this node and why it
     /// matters to a reader of the diagram; no line numbers or file lists, which the diff has.
     summary: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BranchArgs {
+    /// The layer; omit for the active one.
+    layer: Option<String>,
+    /// The codebase the branch is in, by its name in the project.
+    codebase: String,
+    branch: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -517,6 +529,22 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             shows: Shows::Always,
         },
         ToolSpec {
+            name: TOOL_LINK_BRANCH,
+            description: "Say that the code of a layer is written on a branch of one of the project's codebases. \
+                          Link the branch you work on in each codebase, once it is pushed: the layer counts as \
+                          merged only when every linked branch is.",
+            schema: schema::<BranchArgs>,
+            handler: link_branch,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_UNLINK_BRANCH,
+            description: "Take a branch off a layer, for one that was linked by mistake or will never be merged.",
+            schema: schema::<BranchArgs>,
+            handler: unlink_branch,
+            shows: Shows::Always,
+        },
+        ToolSpec {
             name: TOOL_NEW_ID,
             description: "A fresh, unique element id for a new node or edge.",
             schema: schema::<NoArgs>,
@@ -813,6 +841,19 @@ fn impact_tool<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObje
         code: &code.scope,
     };
     Ok(Reply::Json(impact_json(&impact(&code.repo, &request)?)?))
+}
+
+fn link_branch<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let BranchArgs { layer, codebase, branch } = parse_args(args)?;
+    let layer = ctx.layer_or_active(layer)?;
+    let branch = ctx.code(Some(&codebase))?.branch(&branch)?;
+    Ok(Reply::Json(layer_json(&ctx.app.link_branch(&layer, branch)?)))
+}
+
+fn unlink_branch<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let BranchArgs { layer, codebase, branch } = parse_args(args)?;
+    let layer = ctx.layer_or_active(layer)?;
+    Ok(Reply::Json(layer_json(&ctx.app.unlink_branch(&layer, &codebase, &branch)?)))
 }
 
 fn describe_code_change<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {

@@ -124,6 +124,7 @@ fn fresh(name: &str) -> LayerRecord {
         created_at: 1_700_000_000_000,
         updated_at: 1_700_000_000_000,
         narration: Default::default(),
+        branches: Vec::new(),
         version: 0,
     }
 }
@@ -350,7 +351,7 @@ fn test_get_records_of_an_unknown_schema_or_version_are_refused_and_not_guessed(
     let store = repo.store();
     let cases = [
         ("other-schema", r#"{"schema": "something.else", "version": 1}"#),
-        ("future", r#"{"schema": "cel.layer-record", "version": 3, "anything": true}"#),
+        ("future", r#"{"schema": "cel.layer-record", "version": 4, "anything": true}"#),
     ];
     for (name, json) in cases {
         repo.plant(&format!("refs/cel/drafts/{name}"), json);
@@ -374,7 +375,7 @@ fn test_list_reports_unreadable_records_next_to_the_good_ones() {
     let repo = Repo::new();
     let store = repo.store();
     store.put(fresh("good")).expect("put");
-    repo.plant("refs/cel/drafts/future", r#"{"schema": "cel.layer-record", "version": 3}"#);
+    repo.plant("refs/cel/drafts/future", r#"{"schema": "cel.layer-record", "version": 4}"#);
     repo.plant("refs/cel/drafts/garbage", "not json");
     repo.git(&["update-ref", "refs/cel/remotes/origin/drafts/caf\u{e9}", "main"]);
 
@@ -757,11 +758,11 @@ fn test_live_repo_app_warns_once_about_an_unreadable_layer_record() {
     let repo = Repo::new();
     let (app, mut watcher) = start(&repo, git_config());
     app.create_layer("good").expect("draft");
-    repo.plant("refs/cel/drafts/future", r#"{"schema": "cel.layer-record", "version": 3}"#);
+    repo.plant("refs/cel/drafts/future", r#"{"schema": "cel.layer-record", "version": 4}"#);
 
     let report = watcher.refresh(&app).expect("refresh");
     assert_eq!(report.warnings.len(), 1, "{report:?}");
-    assert!(report.warnings[0].contains("future") && report.warnings[0].contains("version 3"), "{report:?}");
+    assert!(report.warnings[0].contains("future") && report.warnings[0].contains("version 4"), "{report:?}");
     assert!(watcher.refresh(&app).expect("refresh").warnings.is_empty());
     assert_eq!(app.layers().expect("layers").len(), 1, "the good layer is still served");
     assert_eq!(app.unreadable_layers().expect("unreadable")[0].0, "future");

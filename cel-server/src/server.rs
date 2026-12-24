@@ -208,6 +208,9 @@ impl Error {
             Self::App(AppError::UnknownCodebase(_) | AppError::CodebaseRequired(_)) => {
                 (StatusCode::BAD_REQUEST, "invalid_codebase")
             }
+            Self::App(AppError::BranchNotLinked { .. }) => (StatusCode::NOT_FOUND, "branch_not_linked"),
+            Self::App(AppError::LayerTerminal { .. }) => (StatusCode::CONFLICT, "layer_terminal"),
+            Self::App(AppError::TooManyBranches { .. }) => (StatusCode::BAD_REQUEST, "too_many_branches"),
             Self::App(AppError::CodebaseNotCloned(_) | AppError::NoCloneDir) => {
                 (StatusCode::CONFLICT, "codebase_not_cloned")
             }
@@ -242,6 +245,12 @@ pub type WorktreeMarks = Arc<BTreeMap<String, WorktreeMark>>;
 /// Codebase name to how it stands, for the codebases the base manifest lists.
 pub(crate) type CodebaseStates = BTreeMap<String, CodebaseState>;
 
+/// Links a branch to a layer (`POST`) and takes it off (`DELETE`).
+const BRANCHES_ROUTE: &str = "/branches";
+
+/// Codebase name to the names of its branches, for the codebases whose code can be read.
+pub(crate) type CodebaseBranches = BTreeMap<String, BTreeSet<String>>;
+
 /// Everything handlers share. Cheap to clone.
 #[derive(Clone)]
 pub struct ServerState {
@@ -256,6 +265,7 @@ pub struct ServerState {
     /// The codebases the base manifest lists.
     codebases: Arc<watch::Sender<Vec<Codebase>>>,
     codebase_states: Arc<watch::Sender<CodebaseStates>>,
+    codebase_branches: Arc<watch::Sender<CodebaseBranches>>,
     /// Where the app's code is; `None` for a server over fixed sources.
     code: Option<CodebaseCheckouts>,
     base: Base,
@@ -288,6 +298,7 @@ impl ServerState {
             impact: Arc::new(watch::Sender::new(ImpactState::default())),
             codebases: Arc::new(watch::Sender::new(Vec::new())),
             codebase_states: Arc::new(watch::Sender::new(CodebaseStates::new())),
+            codebase_branches: Arc::new(watch::Sender::new(CodebaseBranches::new())),
             code: None,
             base: Base::root(),
             shutdown: CancellationToken::new(),
@@ -387,6 +398,7 @@ impl ServerState {
             marks: self.worktree_marks.subscribe(),
             badge: self.store_badge.subscribe(),
             impact: self.impact.subscribe(),
+            branches: self.codebase_branches.subscribe(),
         }
     }
 
@@ -425,6 +437,37 @@ impl ServerState {
             update(current);
             *current != before
         })
+    }
+
+    /// Sets the names of the branches `codebase` has.
+    pub(crate) fn set_codebase_branches(&self, codebase: &str, names: BTreeSet<String>) {
+        self.codebase_branches.send_if_modified(|current| {
+            let changed = current.get(codebase) != Some(&names);
+            if changed {
+                current.insert(codebase.to_owned(), names);
+            }
+            changed
+        });
+    }
+
+    /// Branches that share the layer's name, in repositories none of its linked branches is in.
+    fn suggested_branches(&self, layer: &LayerInfo) -> Vec<(String, String)> {
+        if layer.terminal {
+            return Vec::new();
+        }
+        let listed = self.app.codebases();
+        let branches = self.codebase_branches.borrow();
+        let name = layer.name.strip_prefix("origin/").unwrap_or(&layer.name);
+        let linked = |repo: &str| {
+            let here = |codebase: &str| listed.iter().any(|c| c.name == codebase && c.repo == repo);
+            layer.branches.iter().any(|branch| here(&branch.codebase))
+        };
+        listed
+            .iter()
+            .filter(|codebase| branches.get(&codebase.name).is_some_and(|names| names.contains(name)))
+            .filter(|codebase| !linked(&codebase.repo))
+            .map(|codebase| (codebase.name.clone(), name.to_owned()))
+            .collect()
     }
 
     pub(crate) fn codebase_states(&self) -> watch::Receiver<CodebaseStates> {
@@ -552,8 +595,10 @@ impl ServerState {
             .zip(introduced.into_iter().zip(narrations))
             .map(|(name, (violations, narration))| {
                 let unknown = || AppError::UnknownLayer(name.clone());
+                let info = infos.get(name).ok_or_else(unknown)?.clone();
                 Ok(LayerInput {
-                    info: infos.get(name).ok_or_else(unknown)?.clone(),
+                    suggested: self.suggested_branches(&info),
+                    info,
                     layer: loaded.get(name).ok_or_else(unknown)?.clone(),
                     world: layer_worlds.remove(name).ok_or_else(unknown)?,
                     rules,
@@ -567,6 +612,7 @@ impl ServerState {
             base: &base,
             view_world: &view_world,
             layers: active,
+            branches_route: self.base.url(BRANCHES_ROUTE),
             max_depth: config.max_depth,
             row_limit: view.sidebar_limit,
         };
@@ -726,6 +772,7 @@ pub fn router(state: ServerState) -> Router {
         .route("/stream", get(stream_handler))
         .route("/healthz", get(healthz))
         .route("/ready", get(ready))
+        .route(BRANCHES_ROUTE, post(branch_link).delete(branch_unlink))
         .route("/impact", get(impact_state).post(impact_request).delete(impact_clear))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
@@ -918,6 +965,41 @@ async fn release_stream(State(state): State<ServerState>, Path(name): Path<Strin
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
     tokio::spawn(stream::run_release(state, name, events, first, tx));
     Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).keep_alive(keep_alive).into_response())
+}
+
+#[derive(Deserialize)]
+struct BranchQuery {
+    layer: String,
+    codebase: String,
+    branch: String,
+}
+
+/// The person confirming that a branch holds code of the layer; every open page shows it through
+/// its stream.
+async fn branch_link(
+    State(state): State<ServerState>,
+    query: Result<Query<BranchQuery>, QueryRejection>,
+) -> Result<Response, Error> {
+    let Query(BranchQuery { layer, codebase, branch }) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    tokio::task::spawn_blocking(move || {
+        let code = state.code.as_ref().ok_or(Error::NoRepository)?;
+        let branch = code.code_of(&state.app.codebases(), Some(&codebase))?.branch(&branch)?;
+        Ok::<_, Error>(state.app.link_branch(&layer, branch)?)
+    })
+    .await
+    .map_err(Error::RenderTask)??;
+    Ok(no_events())
+}
+
+async fn branch_unlink(
+    State(state): State<ServerState>,
+    query: Result<Query<BranchQuery>, QueryRejection>,
+) -> Result<Response, Error> {
+    let Query(BranchQuery { layer, codebase, branch }) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    tokio::task::spawn_blocking(move || state.app.unlink_branch(&layer, &codebase, &branch))
+        .await
+        .map_err(Error::RenderTask)??;
+    Ok(no_events())
 }
 
 /// The person's sign-off. Refused unless the release is ready; every open page of it follows the

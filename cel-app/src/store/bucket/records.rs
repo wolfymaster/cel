@@ -760,6 +760,7 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             narration: Default::default(),
+            branches: Vec::new(),
             version,
         }
     }

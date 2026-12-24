@@ -238,12 +238,13 @@ the job that runs it a credential that may delete under the prefix.
 A record is `record.json` (canonical JSON, schema `cel.layer-record`) plus, when the layer has
 one, its spec. Fields: `schema`, `version`, `name`, `origin` (`branch` or `draft`), `state`,
 `spec_base`, `created_at`, `updated_at`, `record_version` (the optimistic-lock counter), `changes`
-(the layer's structural diff against the base), and the narration fields below.
+(the layer's structural diff against the base), the narration fields below and `branches`.
 
 `version` is the format version. A record without narration is version 1 and is written exactly
 as it always was. A record with a description or annotations is version 2; a build that only knows
 version 1 reports such a record as unsupported instead of reading it as corrupt. A version 1 record
-that carries narration fields is corrupt. Narration changes neither `updated_at` nor the
+that carries narration fields is corrupt. A record with linked branches is version 3, with or
+without narration, and an older build reports it as unsupported in the same way. Narration changes neither `updated_at` nor the
 layer's spec.
 
 Narration fields (both omitted when empty):
@@ -258,6 +259,11 @@ Narration fields (both omitted when empty):
   `severity` is `info`, `should` or `must`; `status` is `open`, `resolved` or `dismissed`.
   `status_by` is omitted until the status first changes; `updated_at` moves with it. Ids are unique
   within the layer.
+
+`branches` (omitted when empty, at most 100) lists where the layer's code is written, each
+`{codebase, branch, commit, merged}`: the branch's last known commit, and whether the codebase's
+default branch had everything on it. Linking a branch or looking at it again changes neither
+`updated_at` nor the spec. When both sides changed a record, each branch is merged on its own.
 
 An annotation is **orphaned** when its element anchor names an element that is in neither the base
 model nor the layer's branch model. This is computed when the narration is read and is never stored;
@@ -279,7 +285,7 @@ records, so it moves between stores, and importing a record that differs from th
 its narration is refused without `--replace`. Push and pull send and bring in whole records
 too, and a record both sides changed is merged, so two people's annotations on one layer are
 combined (see [Layer records on pull and push](#layer-records-on-pull-and-push)). The record format
-is unchanged: an older reader sees an ordinary version 1 or 2 record.
+is unchanged: an older reader sees an ordinary version 1, 2 or 3 record.
 
 ## What a stored model carries
 

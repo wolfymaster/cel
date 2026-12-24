@@ -104,6 +104,7 @@ impl Dev {
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
             narration: Default::default(),
+            branches: Vec::new(),
             version,
         };
         layers.put(record).expect("put");
@@ -534,6 +535,7 @@ fn in_repo_project() -> Fixture {
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
             narration: Default::default(),
+            branches: Vec::new(),
             version: 0,
         },
     )

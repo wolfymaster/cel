@@ -617,6 +617,7 @@ mod tests {
             created_at: 1,
             updated_at: created_at,
             narration: Narration { description: None, annotations: vec![annotation] },
+            branches: Vec::new(),
             version: 1,
         }
     }

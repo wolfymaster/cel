@@ -93,10 +93,44 @@ fn test_transition_merge_follows_fact_source() {
     }
 }
 
+fn linked(codebase: &str, merged: bool) -> cel_app::LinkedBranch {
+    cel_app::LinkedBranch { codebase: codebase.into(), branch: "feat".into(), commit: "a".repeat(40), merged }
+}
+
+#[test]
+fn test_transition_merge_waits_for_every_linked_branch() {
+    let h = harness_with(Arc::new(FixedFacts(true)));
+    h.app.load_read_only_layer("l", &base_model(), &LayerSeed::default()).expect("branch layer");
+    set_state(&h, "l", S::InReview);
+    h.app.link_branch("l", linked("api", true)).expect("link");
+    h.app.link_branch("l", linked("web", false)).expect("link");
+    assert!(!h.app.valid_events("l").expect("events").contains(&E::Merge));
+    h.app.link_branch("l", linked("web", true)).expect("seen again");
+    assert_eq!(h.app.transition("l", E::Merge).expect("merge"), S::Merged);
+    assert!(matches!(h.app.unlink_branch("l", "web", "feat"), Err(Error::LayerTerminal { .. })));
+}
+
+#[test]
+fn test_linked_branches_leave_the_rest_of_the_layer_alone() {
+    let h = harness();
+    h.app.create_layer("l").expect("create");
+    h.app.generate_spec("l").expect("spec");
+    let before = h.app.layer("l").expect("layer");
+    h.app.link_branch("l", linked("web", false)).expect("link");
+    let info = h.app.link_branch("l", linked("api", false)).expect("link");
+    assert_eq!(info.branches, [linked("api", false), linked("web", false)]);
+    assert_eq!((info.has_spec, info.updated_at), (true, before.updated_at));
+    let version = info.version;
+    assert_eq!(h.app.link_branch("l", linked("api", false)).expect("again").version, version, "nothing to write");
+    assert_eq!(h.app.unlink_branch("l", "api", "feat").expect("unlink").branches, [linked("web", false)]);
+    assert!(matches!(h.app.unlink_branch("l", "api", "feat"), Err(Error::BranchNotLinked { .. })));
+}
+
 #[test]
 fn test_transition_merge_never_holds_for_a_draft() {
     let h = harness_with(Arc::new(FixedFacts(true)));
     h.app.create_layer("l").expect("create");
+    h.app.link_branch("l", linked("api", true)).expect("its code is merged, its changes are not in the model");
     set_state(&h, "l", S::InReview);
     assert!(!h.app.valid_events("l").expect("events").contains(&E::Merge));
     let err = h.app.transition("l", E::Merge).expect_err("a draft has no branch to merge");
@@ -128,6 +162,7 @@ fn test_store_put_version_rules() {
         created_at: 0,
         updated_at: 0,
         narration: Default::default(),
+        branches: Vec::new(),
         version,
     };
     store.put(record("a", 0)).expect("new");

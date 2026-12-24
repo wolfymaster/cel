@@ -7,8 +7,8 @@ use std::io::{IsTerminal, Write};
 use std::sync::Arc;
 
 use cel_app::{
-    App, AppConfig, DirSource, LayerGcConfig, LayerGcReport, LayerOrigin, LayerRecord, LayerStore, ModelSource,
-    NeverMerged, OsEntropy, Services,
+    App, AppConfig, CodebaseCheckouts, DirSource, LayerGcConfig, LayerGcReport, LayerOrigin, LayerRecord, LayerStore,
+    ModelSource, NeverMerged, OsEntropy, Services, scopes_in,
 };
 use cel_core::{Clock, Layer, LifecycleEvent, LifecycleState, Model, apply_raw_ops, deserialize_cel, diff, merge};
 use serde::Serialize;
@@ -261,10 +261,27 @@ pub fn abandon(repo: &Repo, args: &LayerNameArgs, reporter: &Reporter) -> Result
     })
 }
 
+/// Looks again at the linked branches of the codebases in this repository. Those of the others stay
+/// as they were last seen, by the server or by a run there.
+fn refresh_branches(repo: &Repo, reporter: &Reporter) -> Result<(), Error> {
+    let app = open_app(repo)?;
+    let listed = app.codebases();
+    let checkouts = CodebaseCheckouts::new(repo.cel_repo().clone(), None);
+    for scope in scopes_in(repo.cel_repo(), &listed)? {
+        if let Some(codebase) = scope.codebase() {
+            for (branch, error) in app.refresh_branches(&checkouts.code_of(&listed, Some(codebase))?)? {
+                reporter.warn(&format!("could not look at branch {} of codebase {codebase}: {error}", branch.branch));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn promote(repo: &Repo, args: &LayerNameArgs, reporter: &Reporter) -> Result<LayerOutcome, Error> {
     fetch_records(repo, reporter)?;
     let store = repo.store().layer_store()?;
     let name = args.name.as_str();
+    refresh_branches(repo, reporter)?;
     let record = stored(store.as_ref(), name)?;
     let outcome = |action, folded| LayerOutcome {
         layer: args.name.clone(),
@@ -282,6 +299,13 @@ pub fn promote(repo: &Repo, args: &LayerNameArgs, reporter: &Reporter) -> Result
             return Err(Error::Refused(format!("layer {name} mirrors a branch: its model arrives with the branch")));
         }
         _ => {}
+    }
+    let waiting: Vec<String> =
+        record.branches.iter().filter(|b| !b.merged).map(|b| format!("{} {}", b.codebase, b.branch)).collect();
+    if !waiting.is_empty() {
+        // What was just seen of the branches here is what the next promotion elsewhere builds on.
+        send_records(repo)?;
+        return Err(Error::Refused(format!("layer {name} has code that is not merged yet: {}", waiting.join(", "))));
     }
     let mut project = load_project(repo)?;
     let merged = merge(&project.model, &[Layer { name: record.name.clone(), changes: record.changes.clone() }]);

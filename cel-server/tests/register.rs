@@ -397,5 +397,35 @@ async fn test_a_project_of_several_repositories_registers_and_checks_the_codebas
             assert_eq!(refused.then(|| reply["error"]["code"].as_str().expect("code")), problem, "{tool}: {reply}");
         }
     }
+
+    // A branch that shares the layer's name is offered, and the layer follows it once linked.
+    git(&api, &["checkout", "-q", "-b", "first"]);
+    std::fs::write(api.join("main.rs"), "fn main() {}\n").expect("write");
+    git(&api, &["add", "-A"]);
+    git(&api, &["commit", "-qm", "work"]);
+    let mut page = SseReader::open_at(&served, "/p/shop/stream", json!({"layers": ["first"], "focus": ""})).await;
+    page.until("same name, not linked").await;
+    let branch = served.url("/p/shop/branches?layer=first&codebase=api&branch=first");
+    let client = reqwest::Client::new();
+    assert!(client.post(&branch).send().await.expect("link").status().is_success());
+    page.until("not merged").await;
+    git(&api, &["checkout", "-q", "main"]);
+    git(&api, &["merge", "-q", "--squash", "first"]);
+    git(&api, &["commit", "-qm", "squashed"]);
+    git(&api, &["branch", "-D", "first"]);
+    page.until(r#"<span class="branch-merged">merged</span>"#).await;
+    let (layers, _) = call(&hub, "list_layers", json!({"project": "shop"})).await;
+    assert_eq!(layers["layers"][0]["branches"][0]["merged"], true, "{layers}");
+
+    assert!(client.delete(&branch).send().await.expect("unlink").status().is_success());
+    assert_eq!(client.delete(&branch).send().await.expect("again").status(), 404);
+    let gone = json!({"project": "shop", "layer": "first", "codebase": "api", "branch": "first"});
+    let (reply, refused) = call(&hub, "link_branch", gone).await;
+    assert!(refused && reply["error"]["code"] == "unknown_revision", "{reply}");
+    let main = json!({"project": "shop", "codebase": "api", "branch": "main"});
+    let (linked, refused) = call(&hub, "link_branch", main.clone()).await;
+    assert!(!refused && linked["branches"][0]["branch"] == "main", "{linked}");
+    let (unlinked, refused) = call(&hub, "unlink_branch", main).await;
+    assert!(!refused && unlinked["branches"] == json!([]), "{unlinked}");
     stop(served).await;
 }

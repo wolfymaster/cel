@@ -116,7 +116,12 @@ pub struct SseReader {
 impl SseReader {
     /// Opens `/stream` with the given Datastar signals.
     pub async fn open(served: &Served, signals: serde_json::Value) -> Self {
-        let request = reqwest::Client::new().get(served.url("/stream")).query(&[("datastar", signals.to_string())]);
+        Self::open_at(served, "/stream", signals).await
+    }
+
+    /// `open` for the stream at `path`, such as a project's own.
+    pub async fn open_at(served: &Served, path: &str, signals: serde_json::Value) -> Self {
+        let request = reqwest::Client::new().get(served.url(path)).query(&[("datastar", signals.to_string())]);
         Self::send(request).await
     }
 

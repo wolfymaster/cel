@@ -181,7 +181,7 @@ States: `drafting`, `proposed`, `approved`, `implementing`, `in_review`, `merged
 | proposed | `reject` | drafting | |
 | approved | `start` | implementing | |
 | implementing | `request_review` | in_review | |
-| in_review | `merge` | merged | the branch is an ancestor of the default branch |
+| in_review | `merge` | merged | the branch is an ancestor of the default branch, and every [linked branch](#branches-of-a-layer) is merged |
 | in_review | `changes_requested` | implementing | |
 | any state but merged and abandoned | `abandon` | abandoned | |
 
@@ -196,6 +196,25 @@ the default branch, so `merge` fails its guard (`guard_failed`); from review it 
 `changes_requested` or ends with `abandon`. A branch created later under a draft's name is not
 shown as a layer: the server logs `branch skipped` with a warning, and the draft keeps the name
 until one of the two is renamed.
+
+### Branches of a layer
+
+In a project that lists [codebases](#codebases), a layer can be linked to the branches its code is
+written on, any number in each codebase. An agent links the branch it works on with `link_branch`
+once it is pushed. A branch that has the layer's name is offered in the Layers tab under **Code
+branches**, and a person links it: nothing is linked by name alone. **Unlink** takes a branch off.
+Merged and abandoned layers keep the branches they had.
+
+The server looks at linked branches as often as it looks at the codebases. A branch is **merged** when
+merging it into the codebase's default branch would change nothing, so squash and rebase merges
+count, and so does a branch with no work on it yet. The last known commit is kept with the layer, so a
+branch deleted after its merge stays merged.
+
+A layer counts as merged only when every linked branch is:
+
+- a layer read from a branch of the model cannot take `merge` before that;
+- a drafted layer cannot be folded into the model with [`cel layer promote`](cli.md) before that. It
+  never takes `merge` itself, because merging code does not put its changes in the model.
 
 ## The page
 

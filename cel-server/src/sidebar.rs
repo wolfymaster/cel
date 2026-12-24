@@ -28,14 +28,15 @@
 use std::collections::BTreeSet;
 
 use cel_app::{
-    Anchor, Annotation, AnnotationSeverity, AnnotationStatus, AnnotationView, LayerInfo, NarrationView, WorktreeMark,
-    area_of,
+    Anchor, Annotation, AnnotationSeverity, AnnotationStatus, AnnotationView, LayerInfo, LinkedBranch, NarrationView,
+    WorktreeMark, area_of,
 };
 use cel_core::{Change, ChangeKind, Composed, Element, Layer, LifecycleState, Model, Ref, RuleSeverity, compose};
 use cel_rules::Violation;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::page::{js_literal, utc_time_of_day, worktree_badges};
+use crate::plan_page::percent_encode;
 use crate::render::{SIDEBAR_ID, esc, first_line};
 use crate::scene::{NavResolver, NavTarget, Unreachable, World, base_element};
 
@@ -109,6 +110,8 @@ pub struct LayerInput {
     pub mark: Option<WorktreeMark>,
     /// What agents wrote about the layer.
     pub narration: NarrationView,
+    /// Branches the layer might be written on, as codebase and name, for a person to confirm.
+    pub suggested: Vec<(String, String)>,
 }
 
 /// Everything `sidebar_view` reads.
@@ -122,6 +125,8 @@ pub struct SidebarInputs<'a> {
     pub max_depth: usize,
     /// Rows per layer; see `clamp_row_limit`.
     pub row_limit: usize,
+    /// Where a branch is linked to a layer and taken off it.
+    pub branches_route: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -231,6 +236,11 @@ pub struct Section {
     pub limit: usize,
     /// Set when the layer is read from a linked worktree.
     pub mark: Option<WorktreeMark>,
+    /// Where the layer's code is written.
+    pub branches: Vec<LinkedBranch>,
+    pub suggested: Vec<(String, String)>,
+    /// Whether the layer takes no more changes, its branches included.
+    pub terminal: bool,
 }
 
 impl Section {
@@ -245,6 +255,8 @@ impl Section {
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct SidebarView {
+    /// See `SidebarInputs::branches_route`.
+    pub branches_route: String,
     pub sections: Vec<Section>,
 }
 
@@ -478,6 +490,9 @@ fn section(inputs: &SidebarInputs, input: &LayerInput, composed: &Composed, reso
         hidden,
         limit,
         mark: input.mark.clone(),
+        branches: input.info.branches.clone(),
+        suggested: input.suggested.clone(),
+        terminal: input.info.terminal,
     }
 }
 
@@ -487,7 +502,7 @@ pub fn sidebar_view(inputs: &SidebarInputs) -> SidebarView {
     let composed = compose(&layers);
     let mut resolver = NavResolver::new(inputs.view_world, inputs.max_depth);
     let sections = inputs.layers.iter().map(|input| section(inputs, input, &composed, &mut resolver)).collect();
-    SidebarView { sections }
+    SidebarView { branches_route: inputs.branches_route.clone(), sections }
 }
 
 fn status_word(status: ChangeKind) -> &'static str {
@@ -788,7 +803,41 @@ fn worktree_html(mark: Option<&WorktreeMark>) -> String {
     format!(r#"<span class="worktree-place">{}{modified}</span>{}"#, esc(&found.place), worktree_badges(mark))
 }
 
-fn section_html(section: &Section) -> String {
+/// The branches the layer's code is on, and those that may be: a shared name is only a hint, so a
+/// person links them.
+fn branches_html(section: &Section, route: &str) -> String {
+    if section.branches.is_empty() && section.suggested.is_empty() {
+        return String::new();
+    }
+    let button = |action: &str, text: &str, codebase: &str, branch: &str| {
+        let [layer, codebase, branch] = [&section.name, codebase, branch].map(percent_encode);
+        let click = esc(&format!("@{action}('{route}?layer={layer}&codebase={codebase}&branch={branch}')"));
+        format!(r#"<button type="button" class="filter-btn" data-on:click="{click}">{text}</button>"#)
+    };
+    let linked = section.branches.iter().map(|LinkedBranch { codebase, branch, merged, .. }| {
+        let (class, state) = if *merged { ("merged", "merged") } else { ("open", "not merged") };
+        let unlink = if section.terminal { String::new() } else { button("delete", "Unlink", codebase, branch) };
+        format!(
+            r#"<li><b>{}</b> <code>{}</code> <span class="branch-{class}">{state}</span>{unlink}</li>"#,
+            esc(codebase),
+            esc(branch),
+        )
+    });
+    let suggested = section.suggested.iter().map(|(codebase, branch)| {
+        format!(
+            r#"<li><b>{}</b> <code>{}</code> <span class="branch-hint">same name, not linked</span>{}</li>"#,
+            esc(codebase),
+            esc(branch),
+            button("post", "Link", codebase, branch),
+        )
+    });
+    format!(
+        r#"<div class="branches"><h4>Code branches</h4><ul>{}</ul></div>"#,
+        linked.chain(suggested).collect::<String>()
+    )
+}
+
+fn section_html(section: &Section, branches_route: &str) -> String {
     let (name, literal) = (esc(&section.name), js_literal(&section.name));
     let open = open_expr(&literal);
     let body_id = hashed_id(BODY_ID_PREFIX, &[&section.name]);
@@ -826,6 +875,7 @@ fn section_html(section: &Section) -> String {
     );
     out.push_str(&violations_html(&section.name, section));
     out.push_str(&conflicts_html(&section.name, section));
+    out.push_str(&branches_html(section, branches_route));
     out.push_str(&annotations_html(&section.name, section));
     if section.groups.is_empty() {
         out.push_str(r#"<p class="empty">No changes in this layer.</p>"#);
@@ -850,7 +900,10 @@ pub fn sidebar_html(view: &SidebarView) -> String {
     if view.sections.is_empty() {
         return format!(r#"<div id="{SIDEBAR_ID}"><p class="empty">{NO_LAYER_TEXT}</p></div>"#);
     }
-    format!(r#"<div id="{SIDEBAR_ID}">{}</div>"#, view.sections.iter().map(section_html).collect::<String>())
+    format!(
+        r#"<div id="{SIDEBAR_ID}">{}</div>"#,
+        view.sections.iter().map(|section| section_html(section, &view.branches_route)).collect::<String>()
+    )
 }
 
 #[cfg(test)]
@@ -905,6 +958,7 @@ mod tests {
             open_annotations: 0,
             highest_open_severity: None,
             description_stale: None,
+            branches: Vec::new(),
             created_at: 0,
             updated_at: 0,
             version: 0,
@@ -918,6 +972,7 @@ mod tests {
             violations,
             mark: None,
             narration: NarrationView { description: None, annotations: Vec::new() },
+            suggested: Vec::new(),
         }
     }
 
@@ -928,7 +983,14 @@ mod tests {
     fn view_of(base: &Model, layers: Vec<LayerInput>, row_limit: usize) -> SidebarView {
         let all: Vec<Layer> = layers.iter().map(|l| l.layer.clone()).collect();
         let view_world = World::compose(base, &all);
-        sidebar_view(&SidebarInputs { base, view_world: &view_world, layers, max_depth: DEPTH, row_limit })
+        sidebar_view(&SidebarInputs {
+            base,
+            view_world: &view_world,
+            layers,
+            max_depth: DEPTH,
+            row_limit,
+            branches_route: "/branches".to_owned(),
+        })
     }
 
     fn html_of(base: &Model, layers: Vec<LayerInput>) -> String {
@@ -1193,6 +1255,7 @@ mod tests {
             layers: vec![input],
             max_depth: DEPTH,
             row_limit: SIDEBAR_ROW_CAP,
+            branches_route: "/branches".to_owned(),
         }));
         let reason = described_reason_id(&html);
         let digits = reason.strip_prefix(REASON_ID_PREFIX).expect("prefix");
@@ -1213,6 +1276,7 @@ mod tests {
             layers: vec![input],
             max_depth: DEPTH,
             row_limit: SIDEBAR_ROW_CAP,
+            branches_route: "/branches".to_owned(),
         });
         let html = sidebar_html(&view);
         let reason = esc(&Unreachable::NotInView.to_string());

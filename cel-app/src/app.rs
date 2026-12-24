@@ -12,6 +12,7 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 use xxhash_rust::xxh3::xxh3_64;
 
+use crate::branches::LinkedBranch;
 use crate::config::{AppConfig, NarrationLimits};
 use crate::diagram::{Diagram, build_diagram};
 use crate::error::Error;
@@ -59,6 +60,8 @@ pub struct LayerInfo {
     /// Whether the description was written against other changes than the layer has now; `None`
     /// without a description.
     pub description_stale: Option<bool>,
+    /// Where the layer's code is written, sorted by codebase and name.
+    pub branches: Vec<LinkedBranch>,
     pub created_at: u64,
     pub updated_at: u64,
     pub version: u64,
@@ -534,6 +537,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
                 // description, so stale is the safe answer (it asks the author to describe again).
                 changes_digest(&record.changes).map_or(true, |digest| digest != description.changes_digest)
             }),
+            branches: record.branches.clone(),
             created_at: record.created_at,
             updated_at: record.updated_at,
             version: record.version,
@@ -618,6 +622,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             created_at: now,
             updated_at: now,
             narration: Narration::default(),
+            branches: Vec::new(),
             version: 0,
         })
     }
@@ -676,8 +681,13 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
                 let same = seed.changes == fresh.changes;
                 let (spec, spec_base) = if same { (seed.spec, seed.spec_base) } else { (None, None) };
                 let updated_at = if same { seed.updated_at } else { fresh.updated_at };
-                let started =
-                    LayerRecord { state: seed.state, created_at: seed.created_at, narration: seed.narration, ..fresh };
+                let started = LayerRecord {
+                    state: seed.state,
+                    created_at: seed.created_at,
+                    narration: seed.narration,
+                    branches: seed.branches,
+                    ..fresh
+                };
                 return self.store.put(LayerRecord { spec, spec_base, updated_at, ..started });
             }
         };
@@ -849,7 +859,11 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     fn facts_for(&self, record: &LayerRecord) -> Result<Facts, Error> {
         let head_is_ancestor_of_main = match record.origin {
             LayerOrigin::Draft => false,
-            LayerOrigin::Branch => self.facts.head_is_ancestor_of_main(&record.name)?,
+            // Every branch of its code has to be in as well.
+            LayerOrigin::Branch => {
+                record.branches.iter().all(|branch| branch.merged)
+                    && self.facts.head_is_ancestor_of_main(&record.name)?
+            }
         };
         Ok(Facts { has_spec: has_fresh_spec(record, &self.current_identity()), head_is_ancestor_of_main })
     }
@@ -1003,32 +1017,46 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         Ok(spec)
     }
 
-    /// Reads, edits and stores the narration of `layer` as one compare-and-swap write, and
-    /// announces it, unless `edit` left the narration as it was: then nothing is written or
-    /// announced. Commentary, not structure: allowed in every lifecycle state and on read-only
-    /// layers, and it leaves the spec and `updated_at` of the layer alone.
-    ///
-    /// Narration is orthogonal to the structural writes that move a layer's version (the watcher
-    /// refreshing its changes), so a write that lost such a race reads again and runs `edit`
-    /// again on the fresh record, up to `NarrationLimits::write_attempts` times. Fails with
-    /// `UnknownLayer`, with whatever `edit` refuses, and with `StaleVersion` once every attempt
-    /// lost.
+    /// Reads, edits and stores the narration of `layer`, in every lifecycle state and on read-only
+    /// layers alike. See `write_aside`.
     fn write_narration<T>(
         &self,
         layer: &str,
         edit: impl Fn(&LayerRecord, &mut Narration) -> Result<T, Error>,
     ) -> Result<(T, LayerRecord), Error> {
+        self.write_aside(layer, AppChange::NarrationChanged, |record| {
+            let mut narration = record.narration.clone();
+            let out = edit(record, &mut narration)?;
+            Ok((out, LayerRecord { narration, ..record.clone() }))
+        })
+    }
+
+    /// Reads, edits and stores what is kept beside the structure of `layer` (its narration, its
+    /// branches) as one compare-and-swap write, and announces `change`, unless `edit` left the
+    /// record as it was: then nothing is written or announced. It leaves the spec and `updated_at`
+    /// of the layer alone.
+    ///
+    /// Such an edit is orthogonal to the structural writes that move a layer's version (the watcher
+    /// refreshing its changes), so a write that lost such a race reads again and runs `edit`
+    /// again on the fresh record, up to `NarrationLimits::write_attempts` times. Fails with
+    /// `UnknownLayer`, with whatever `edit` refuses, and with `StaleVersion` once every attempt
+    /// lost.
+    pub(crate) fn write_aside<T>(
+        &self,
+        layer: &str,
+        change: AppChange,
+        edit: impl Fn(&LayerRecord) -> Result<(T, LayerRecord), Error>,
+    ) -> Result<(T, LayerRecord), Error> {
         let mut attempt = 1;
         loop {
             let record = self.record(layer)?;
-            let mut narration = record.narration.clone();
-            let out = edit(&record, &mut narration)?;
-            if narration == record.narration {
+            let (out, edited) = edit(&record)?;
+            if edited == record {
                 return Ok((out, record));
             }
-            match self.store.put(LayerRecord { narration, ..record }) {
+            match self.store.put(edited) {
                 Ok(stored) => {
-                    self.emit(Some(&stored), AppChange::NarrationChanged);
+                    self.emit(Some(&stored), change);
                     return Ok((out, stored));
                 }
                 Err(Error::StaleVersion { .. } | Error::RefMovedUnderVersion { .. })

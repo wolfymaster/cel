@@ -6,6 +6,7 @@ use std::fmt;
 use crate::config::NarrationLimits;
 use cel_core::Id;
 
+use crate::branches::{LinkedBranch, MAX_BRANCHES};
 use crate::narration::{IdCollisionUnresolved, MergeNote, merge_narration, three_way};
 
 use super::layers::{LayerOrigin, LayerRecord, STORED_ANNOTATIONS_MAX, record_to_json};
@@ -18,6 +19,10 @@ pub enum Unmergeable {
     StateChangedOnBothSides,
     /// A draft's changes are its author's work, not derived data, so neither side may win.
     ChangesChangedOnBothSides,
+    TooManyBranches {
+        count: usize,
+        limit: usize,
+    },
     /// Re-keying a colliding annotation never found a free id.
     IdCollisionUnresolved {
         id: Id,
@@ -38,6 +43,9 @@ impl fmt::Display for Unmergeable {
             Self::ChangesChangedOnBothSides => f.write_str("both sides edited the draft's changes"),
             Self::IdCollisionUnresolved { id } => {
                 write!(f, "two annotations share the id {} and it could not be made unique", id.as_str())
+            }
+            Self::TooManyBranches { count, limit } => {
+                write!(f, "{count} linked branches would exceed the limit of {limit}")
             }
             Self::TooManyAnnotations { count, limit } => {
                 write!(f, "{count} annotations would exceed the stored limit of {limit}")
@@ -82,6 +90,37 @@ fn newer_side<'a>(ours: &'a LayerRecord, theirs: &'a LayerRecord) -> &'a LayerRe
     }
 }
 
+/// The branches of both sides, each merged on its own: one side's link or unlink since `base` holds,
+/// an unlink also when the other side only looked at the branch again, and of a branch both sides saw
+/// differently the newer side's view, which the next look corrects.
+/// Without a `base`, a branch only one side has is kept.
+fn merge_branches(
+    base: Option<&[LinkedBranch]>,
+    ours: &LayerRecord,
+    theirs: &LayerRecord,
+    newer: &LayerRecord,
+) -> Vec<LinkedBranch> {
+    let find = |side: &[LinkedBranch], key: &LinkedBranch| {
+        side.iter().find(|known| known.is(&key.codebase, &key.branch)).cloned()
+    };
+    let mut merged: Vec<LinkedBranch> = Vec::new();
+    for key in ours.branches.iter().chain(&theirs.branches) {
+        if find(&merged, key).is_some() {
+            continue;
+        }
+        let (mine, other) = (find(&ours.branches, key), find(&theirs.branches, key));
+        let before = base.map(|base| find(base, key));
+        let kept = match three_way(before.as_ref(), &mine, &other) {
+            Some(kept) => kept.clone(),
+            None if before.flatten().is_some() && (mine.is_none() || other.is_none()) => None,
+            None => find(&newer.branches, key).or(mine).or(other),
+        };
+        merged.extend(kept);
+    }
+    merged.sort();
+    merged
+}
+
 /// Combines two records of one layer that both moved on from `base` (the last record they share;
 /// `None` when unknown, which makes every difference in state, changes and spec a change on both
 /// sides, and reads the narration as having had none).
@@ -124,6 +163,11 @@ pub(super) fn merge_records(
     let (spec, spec_base) =
         three_way(base_spec.as_ref(), &ours_spec, &theirs_spec).cloned().unwrap_or_else(|| spec_of(newer));
 
+    let branches = merge_branches(base.map(|b| b.branches.as_slice()), ours, theirs, newer);
+    if branches.len() > MAX_BRANCHES {
+        return unmergeable(Unmergeable::TooManyBranches { count: branches.len(), limit: MAX_BRANCHES });
+    }
+
     let base_narration = base.map(|b| &b.narration);
     let narration = match merge_narration(base_narration, &ours.narration, &theirs.narration) {
         Ok(narration) => narration,
@@ -149,6 +193,7 @@ pub(super) fn merge_records(
         created_at: ours.created_at.min(theirs.created_at),
         updated_at: ours.updated_at.max(theirs.updated_at),
         narration: narration.narration,
+        branches,
         version: ours.version.max(theirs.version),
     };
     let holds = |side: &LayerRecord| LayerRecord { version: side.version, ..merged.clone() } == *side;
@@ -189,6 +234,7 @@ mod tests {
             created_at: 10,
             updated_at: 20,
             narration: Narration::default(),
+            branches: Vec::new(),
             version: 3,
         }
     }
@@ -527,6 +573,42 @@ mod tests {
                 let theirs_again = merge_records(Some(&base), other, &result, &limits());
                 assert!(!matches!(theirs_again, RecordMerge::Merged { .. }), "round {round}: bumped again");
                 assert_eq!(outcome(theirs_again, other, &result), Ok(result.clone()), "round {round}: theirs");
+            }
+        }
+    }
+
+    #[test]
+    fn test_merge_records_merges_each_branch_on_its_own() {
+        let at = |codebase: &str, commit: &str| LinkedBranch {
+            codebase: codebase.to_owned(),
+            branch: "feat".to_owned(),
+            commit: commit.repeat(40),
+            merged: false,
+        };
+        let with = |branches: &[LinkedBranch], updated_at| LayerRecord {
+            branches: branches.to_vec(),
+            updated_at,
+            ..record(LayerOrigin::Draft)
+        };
+        let (api, api_later, web) = (at("api", "1"), at("api", "2"), at("web", "3"));
+        let (one, later, two) = ([api.clone()], [api_later], [web.clone()]);
+        let both = [api, web];
+        type Side<'a> = &'a [LinkedBranch];
+        let cases: [(&str, Option<Side<'_>>, Side<'_>, Side<'_>, Side<'_>); 5] = [
+            ("each side links one", Some(&[]), &one, &two, &both),
+            ("one side unlinks", Some(&both), &two, &both, &two),
+            ("unlinked while looked at again", Some(&one), &[], &later, &[]),
+            ("both looked", Some(&[]), &one, &later, &later),
+            ("no shared record", None, &[], &two, &two),
+        ];
+        for (name, base, ours, theirs, expected) in cases {
+            let base = base.map(|branches| with(branches, 1));
+            for (left, right) in [(with(ours, 20), with(theirs, 30)), (with(theirs, 30), with(ours, 20))] {
+                let merged = match merge_records(base.as_ref(), &left, &right, &limits()) {
+                    RecordMerge::Merged { record, .. } => record.branches,
+                    other => panic!("{name}: {other:?}"),
+                };
+                assert_eq!(merged, expected, "{name}");
             }
         }
     }
