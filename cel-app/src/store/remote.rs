@@ -75,15 +75,15 @@ pub struct RecordsReceipt {
 pub enum DivergedReason {
     /// The two versions cannot be combined without a person choosing.
     Unmergeable(Unmergeable),
-    /// One side removed the layer and the other changed it.
+    /// One side removed the record and the other changed it.
     RemovedOnOneSide,
     /// A version of the record could not be read; carries what the read said.
     Unreadable(String),
     /// A branch layer of this store holds the name of a draft that exists only on the remote, so
     /// the draft cannot be brought in.
     NameTaken,
-    /// Both sides changed a plan or a release.
-    BothChanged,
+    /// Both sides changed a plan or a release in ways that do not combine; says which.
+    PlanClash(String),
     /// The repository could not answer for the record; carries what it said. The record is left as
     /// it is and the next advance tries again.
     Failed(String),
@@ -93,10 +93,10 @@ impl fmt::Display for DivergedReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unmergeable(reason) => reason.fmt(f),
-            Self::RemovedOnOneSide => f.write_str("one side removed the layer"),
+            Self::RemovedOnOneSide => f.write_str("one side removed it"),
             Self::Unreadable(reason) => write!(f, "a version could not be read: {reason}"),
             Self::NameTaken => f.write_str("a branch layer here has the name of the remote's draft"),
-            Self::BothChanged => f.write_str("the two versions differ, and one of them has to be chosen"),
+            Self::PlanClash(clash) => f.write_str(clash),
             Self::Failed(reason) => write!(f, "the repository failed on it: {reason}"),
         }
     }

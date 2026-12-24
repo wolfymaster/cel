@@ -13,6 +13,7 @@ mod layers;
 mod local_dir;
 mod model_merge;
 mod model_store;
+pub(crate) mod plan_merge;
 mod registry;
 mod remote;
 mod resolve;
