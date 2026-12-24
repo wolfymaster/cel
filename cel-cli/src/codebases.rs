@@ -9,6 +9,7 @@ use cel_core::{Cel, Codebase, add_codebase, deserialize_cel, name_codebase, seri
 use crate::cli::{CodebasesAddArgs, CodebasesCommand};
 use crate::error::Error;
 use crate::exit::EXIT_OK;
+use crate::plans::open_plans;
 use crate::print_text;
 use crate::remote;
 use crate::repo::Repo;
@@ -112,7 +113,7 @@ fn add(repo: &Repo, args: &CodebasesAddArgs, out: &mut dyn Write, reporter: &Rep
     }
 
     let common = repo.cel_repo().common_git_dir()?;
-    let plans = PlanStore::in_git_dir(&common);
+    let plans = open_plans(repo, reporter)?;
     let backup = common.join(BACKUPS_DIR).join(format!("{}-before-{}", repo.services().now_millis(), added.name));
     if remote::export(repo, &backup.join("store"), &mut std::io::sink(), reporter)? != EXIT_OK {
         return Err(Error::Refused(

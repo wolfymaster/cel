@@ -68,7 +68,7 @@ impl Project {
     }
 
     fn plans(&self) -> PlanStore {
-        PlanStore::in_git_dir(&self.fixture.path().join(".git"))
+        PlanStore::open(&**self.repo().store(), &self.fixture.path().join(".git")).expect("plans").0
     }
 
     fn cel(&self, args: &[&str]) -> Run {

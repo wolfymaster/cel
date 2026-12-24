@@ -51,6 +51,8 @@ states/<branch>.json                                       the pointer: the curr
 states/<branch>/<lineage>-<serial>.json                    one immutable state per saved version: the history a merge reads its base from
 locks/<branch>.json                                        the lock on a branch
 records/<kind>/<layer>/v<20 digits>/record.json            one immutable version of a layer record
+plans/<name>.json                                          a plan, or the mark of its removal
+plans/releases/<name>.json                                 a release, or the mark of its removal
 probe/<token>                                              scratch object of the conditions probe, removed right after when the policy allows
 ```
 
@@ -323,6 +325,32 @@ Semantics worth knowing:
   send failure is a warning.
 - **Deletion only by garbage collection.** A client deletes the versions and spec objects of abandoned drafts, and nothing else.
 
+## Plans and releases
+
+A plan is one object, `plans/<name>.json`, and a release is `plans/releases/<name>.json`. Unlike a
+layer record it is replaced in place: a plan changes with every chat line, so a version per change
+would grow without end.
+
+```json
+{
+  "document": { "...": "the plan or release" },
+  "removed": false,
+  "schema": "cel.store-plan",
+  "version": 1
+}
+```
+
+A removal has `"removed": true` and `"document": null`; any other combination is refused, and so is a
+document whose own name is not the key's. The first write is `If-None-Match: *`; every later one is
+`If-Match` with the ETag the last fetch saw, so a change the writer has not seen is never overwritten.
+A refused write that finds exactly its own bytes at the key landed earlier and counts as sent.
+
+The local working copy keeps, per document, the text and ETag it last matched. A side whose text
+differs from it has changed: only the local one is *ahead*, only the bucket's *behind*, both
+*diverged*. A diverged document is left alone on both sides. An object that is missing is not a
+removal: whoever still has the document sends it again. An object this build cannot read is never
+overwritten. A fetch lists `plans/` and reads only the objects whose ETag changed.
+
 ## Mapping to the remote-state interface
 
 What the backend does for each operation of `RemoteState` (see `cel-app/src/store/remote.rs`):
@@ -386,6 +414,8 @@ fetched/objects/<sha256>    model files and specs, verified against their name
 fetched/pointers/<branch>.json   each pointer's bytes and real ETag, as last seen
 fetched/records/<kind>/<layer>/v<n>   the newest version of each record, as received
 records/<kind>/<layer>.json the marks: what each record last matched in the bucket
+fetched/plans/[releases/]<name>.json   each plan and release, and its ETag, as last seen
+plans/[releases/]<name>.json   what each plan and release last matched in the bucket
 work/<branch>/<n>.json      the working state of a branch (pulled revision, conflicts, tombstone), mode 0700
 ```
 

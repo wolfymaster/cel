@@ -38,7 +38,8 @@ pub fn live_in_repo(
         services: Services::system()?,
         branch: None,
     };
-    live_repo_app(project, wiring, repo_config, config)
+    let live = live_repo_app(project, wiring, repo_config, config)?;
+    Ok((live.app, live.watcher))
 }
 
 pub fn id(raw: &str) -> Id {

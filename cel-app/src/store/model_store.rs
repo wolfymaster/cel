@@ -1,5 +1,6 @@
 //! The interface every model store implements.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use cel_core::Manifest;
@@ -75,6 +76,13 @@ pub trait ModelStore: Send + Sync {
     /// local-dir. May create what holds them (a sidecar's working copy, a local-dir's marker),
     /// because a record is about to be written.
     fn layer_store(&self) -> Result<Arc<dyn LayerStore>, Error>;
+
+    /// The directory of this machine the store keeps plans and releases in, ready to be written to;
+    /// `None` for a store that has no place for them, whose plans stay in the project's git
+    /// directory.
+    fn plans_dir(&self) -> Result<Option<PathBuf>, Error> {
+        Ok(None)
+    }
 
     /// The store's link to a remote; `None` for a store that keeps its models in one place only
     /// (pull and push then fail with `NoRemote`).

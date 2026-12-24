@@ -56,10 +56,20 @@ pub struct StoreWiring {
     pub branch: Option<BranchName>,
 }
 
+/// What `live_repo_app` starts.
+pub struct LiveRepo {
+    pub app: LiveApp,
+    pub watcher: RepoWatcher<SystemClock>,
+    /// Plans and releases of the git directory that were not copied to the store, which already has
+    /// different ones under those names.
+    pub plans_left: Vec<String>,
+}
+
 /// The startup wiring of repo mode: the model store `wiring` names, the layer store
 /// `repo_config.layer_store` names (in memory, or that store's own records, in which case the
 /// layers of an earlier run are picked up again, and nothing is written to the project repository
-/// unless that is where the store keeps them), plans kept as files in the git directory, the system clock and OS randomness, git facts for
+/// unless that is where the store keeps them), plans kept where the store keeps
+/// them or else in the git directory, the system clock and OS randomness, git facts for
 /// `project`, and the first refresh already applied, so the base and the current branch layers are
 /// loaded when this returns. The caller keeps the watcher and calls `refresh` whenever `due`.
 ///
@@ -73,8 +83,7 @@ pub fn live_repo_app(
     wiring: StoreWiring,
     repo_config: RepoConfig,
     config: AppConfig,
-) -> Result<(LiveApp, RepoWatcher<SystemClock>), Error> {
-    let plans = PlanStore::in_git_dir(&project.common_git_dir()?);
+) -> Result<LiveRepo, Error> {
     let StoreWiring { resolved, env, config: store_config, services, branch } = wiring;
     let models = StoreRegistry::builtin().open(
         &resolved.spec,
@@ -83,6 +92,7 @@ pub fn live_repo_app(
         store_config.clone(),
         services.clone(),
     )?;
+    let (plans, plans_left) = PlanStore::open(&*models, &project.common_git_dir()?)?;
     let store: Arc<dyn LayerStore> = match repo_config.layer_store {
         LayerStoreKind::Memory => Arc::new(InMemoryLayerStore::new()),
         LayerStoreKind::Store => models.layer_store()?,
@@ -98,7 +108,7 @@ pub fn live_repo_app(
     let app =
         App::new(store, Arc::new(watcher.facts()), SystemClock::new()?, OsEntropy::new()?, config)?.with_plans(plans);
     watcher.refresh(&app)?;
-    Ok((app, watcher))
+    Ok(LiveRepo { app, watcher, plans_left })
 }
 
 /// The wall clock, in milliseconds since the Unix epoch.

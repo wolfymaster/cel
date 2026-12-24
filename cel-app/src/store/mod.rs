@@ -43,7 +43,7 @@ pub use model_store::{ModelStore, check_cel_files, check_store_place};
 pub use registry::{StoreContext, StoreFactory, StoreRegistry};
 pub use remote::{
     DEFAULT_ABANDONED_LAYER_TTL, DivergedReason, Fetched, GcLayer, LayerGcConfig, LayerGcReport, PushReceipt,
-    RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt, RemoteState,
+    RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt, RemoteState, layer_of, record_label,
 };
 pub use resolve::{
     ChoiceFile, ConfigOrigin, ConfigText, ResolvedStore, StoreEnv, display_location, load_store_choice, resolve_store,
