@@ -290,7 +290,9 @@ mod tests {
             ),
             (
                 "unread chat",
-                chain(vec![]).post(cel_core::Author::User, None, "hi", 1).expect("post"),
+                chain(vec![])
+                    .post(&cel_core::NewMessage::new(cel_core::Author::User, cel_core::Topic::General, "hi"), 1)
+                    .expect("post"),
                 None,
                 vec![
                     "1 unread message(s) from the person watching this plan: read them with plan_chat, answer, and pass its confirm back",

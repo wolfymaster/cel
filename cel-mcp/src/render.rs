@@ -3,8 +3,8 @@
 //! which `cel impact --json` prints in the same shape, serialize themselves.
 
 use cel_app::{
-    Anchor, Annotation, ChangeStatus, DescriptionView, Diagram, DiagramEdge, DiagramNode, ImpactOutcome, LayerInfo,
-    NarrationView, PlanParent, PlanSummary, PlanTreeChild, ReleaseView, RuleReport, SearchField, SearchHit,
+    Anchor, Annotation, ChangeStatus, DescriptionView, Diagram, DiagramEdge, DiagramNode, ImpactOutcome, InboxMessage,
+    LayerInfo, NarrationView, PlanParent, PlanSummary, PlanTreeChild, ReleaseView, RuleReport, SearchField, SearchHit,
 };
 use cel_core::{Adr, Change, ChangeKind, Diff, Element, Plan};
 use cel_rules::Violation;
@@ -296,7 +296,13 @@ fn parent_json(parent: &PlanParent) -> Value {
 /// what an agent may start next, the plans nested under its nodes (`{node, name, title, done, total,
 /// complete}` each, one level), the node it hangs from (`{plan, node}` or `null`), and suggested
 /// next steps.
-pub fn plan_view_json(plan: &Plan, children: &[PlanTreeChild], parent: Option<&PlanParent>, hints: &[String]) -> Value {
+pub fn plan_view_json(
+    plan: &Plan,
+    inbox: &[InboxMessage],
+    children: &[PlanTreeChild],
+    parent: Option<&PlanParent>,
+    hints: &[String],
+) -> Value {
     let (done, total) = plan.progress();
     let ready: Vec<&str> = plan.ready().iter().map(|node| node.id.as_str()).collect();
     let children: Vec<Value> = children
@@ -319,7 +325,7 @@ pub fn plan_view_json(plan: &Plan, children: &[PlanTreeChild], parent: Option<&P
     }
     json!({
         "plan": plan_json,
-        "inbox": plan.unread_for_agent(),
+        "inbox": inbox,
         "ready": ready,
         "progress": { "done": done, "total": total },
         "children": children,

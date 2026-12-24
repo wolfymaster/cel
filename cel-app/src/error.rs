@@ -39,6 +39,8 @@ pub enum Error {
     LayerTerminal { layer: String, state: LifecycleState },
     #[error("unknown plan {0}")]
     UnknownPlan(String),
+    #[error("{0} leads nowhere: name a step, plan, release or diagram element that exists")]
+    UnknownReference(cel_core::Mention),
     #[error("plan {0} already exists")]
     PlanExists(String),
     #[error("plan {plan} would loop back onto itself through its child plan {child}")]

@@ -217,7 +217,9 @@ you are waiting for an answer: keep calling plan_chat with wait_seconds until on
 plan_chat say, and carry on without being told to. The one other way to wait, when you can run shell commands in the \
 background and are woken when they exit, is `cel plans wait <plan>` in the repository (with --server and the URL of this \
 MCP endpoint when the server runs on another machine). Never end your turn on an unanswered question without one of the two. Use plan_chat to read and answer \
-their messages at any time. When the work forks on a choice, add a decision node with the options you see \
+their messages at any time. Several conversations can run at once: work from the `context` each message comes with, \
+answer it with say and reply_to its id, and leave messages about plans you are not working on to the agent that is. \
+When you mention a step, plan, release or diagram element to the person, link it, as in [[step:build]] or [[node:svc-api]]. When the work forks on a choice, add a decision node with the options you see \
 (update_plan add_decision, then one add_branch per option) instead of choosing silently; if the person should \
 choose, block the decision with a question and wait with plan_chat, and do not decide for them; if they answer in words \
 that name an option, take that option with the decide op. \

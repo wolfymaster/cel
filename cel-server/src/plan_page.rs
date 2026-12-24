@@ -12,15 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use cel_app::{PlanParent, PlanSummary};
-use cel_core::{
-    Author, DecisionOption, LayerLink, MAX_MESSAGE_CHARS, Plan, PlanEdge, PlanMessage, PlanNode, PlanNodeKind, PlanRef,
-    PlanStatus,
-};
+use cel_core::{DecisionOption, Plan, PlanEdge, PlanNode, PlanNodeKind, PlanRef, PlanStatus};
 use serde::Deserialize;
 
 use crate::adr_page::{ADRS_ROUTE, adr_href};
 use crate::base::Base;
-use crate::page::{LAYER_PARAM, NODE_ROUTE, pan_zoom_script};
+use crate::chat_panel::{self, ChatView, STYLE as CHAT_STYLE, open_href, plain, write_about_button};
+use crate::page::pan_zoom_script;
 use crate::plan_layout::{PlacedEdge, PlacedNode, PlanLayout, layout};
 use crate::render::esc;
 
@@ -32,11 +30,6 @@ pub(crate) const PLAN_ROOT_ID: &str = "plan-root";
 pub(crate) const PLANS_ROOT_ID: &str = "plans-root";
 /// The picked node's id, or empty for none. Underscore-prefixed signals stay in the browser.
 pub(crate) const SELECTED_SIGNAL: &str = "_sel";
-/// The chat box and the node it is about. Unlike `_sel` these are sent with the post.
-pub(crate) const CHAT_TEXT_SIGNAL: &str = "chatText";
-pub(crate) const CHAT_NODE_SIGNAL: &str = "chatNode";
-/// How many of the newest chat messages a plan page shows.
-const CHAT_SHOWN: usize = 50;
 pub(crate) const SVG_ID: &str = "plan-svg";
 pub(crate) const VIEWPORT_ID: &str = "plan-viewport";
 pub(crate) const EXTENT_ID: &str = "plan-extent";
@@ -87,21 +80,10 @@ const STYLE: &str = r#"
   .filters a { color: inherit; text-decoration: none; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 4px 10px; }
   .filters a[aria-current="true"] { border-color: var(--accent); }
   #blockers { margin: 0 0 16px; padding: 12px; border: 2px solid var(--bad); border-radius: 8px; background: color-mix(in srgb, var(--bad) 8%, var(--bg)); }
-  #blockers h2, .blocker-banner h2 { margin: 0 0 8px; font-size: 15px; color: var(--bad); }
+  #blockers h2 { margin: 0 0 8px; font-size: 15px; color: var(--bad); }
   #blockers ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   #blockers a { color: inherit; }
-  .blocker-banner { margin: 0 0 12px; padding: 12px; border: 2px solid var(--bad); border-radius: 8px; background: color-mix(in srgb, var(--bad) 8%, var(--bg)); }
-  .blocker-banner p { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
   #notify-enable { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-  #plan-chat { margin-top: 16px; max-width: 48rem; }
-  #plan-chat h2 { font-size: 15px; margin: 0 0 8px; }
-  #chat-log { display: grid; gap: 6px; max-height: 40vh; overflow: auto; margin-bottom: 8px; }
-  .msg { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; white-space: pre-wrap; }
-  .msg.user { border-color: var(--accent); }
-  .msg .who { display: block; font-size: 11px; color: var(--muted); }
-  #chat-form { max-width: 48rem; display: grid; gap: 6px; }
-  #chat-form textarea { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-height: 3.5em; resize: vertical; }
-  #chat-form button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; justify-self: start; }
   #zoom-controls { display: none; }
   #plan-body { display: flex; gap: 16px; align-items: flex-start; }
   #plan-canvas { position: relative; flex: 1 1 auto; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
@@ -245,7 +227,7 @@ fn kind_class(kind: PlanNodeKind) -> &'static str {
     }
 }
 
-fn clip(text: &str, max_chars: usize) -> String {
+pub(crate) fn clip(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
     }
@@ -263,15 +245,6 @@ pub(crate) fn percent_encode(text: &str) -> String {
         }
     }
     out
-}
-
-/// The diagram page with the layer on and the node drilled into.
-pub(crate) fn layer_link_href(base: &Base, link: &LayerLink) -> String {
-    base.url(&format!(
-        "{NODE_ROUTE}{}?{LAYER_PARAM}={}",
-        percent_encode(link.node.as_str()),
-        percent_encode(&link.layer)
-    ))
 }
 
 pub(crate) fn progress_bar(done: usize, total: usize) -> String {
@@ -325,7 +298,7 @@ pub(crate) fn shell(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
 <script type="module" src="/datastar.js"></script>
-<style>{STYLE}</style></head>
+<style>{STYLE}{CHAT_STYLE}</style></head>
 <body{body_attrs}>
 {nav}
 <main>{content}</main>{script_tag}
@@ -414,11 +387,11 @@ pub(crate) fn blockers_section(base: &Base, plans: &[PlanSummary]) -> String {
             format!(
                 r#"<li data-blocker="{key}" data-question="{question}"><a href="{href}#plan-chat"><strong>{plan_title}</strong> &rsaquo; {node}</a><br>{question_text}</li>"#,
                 key = esc(&format!("{}/{}", plan.name, blocked.node)),
-                question = esc(&blocked.question),
+                question = esc(&plain(&blocked.question)),
                 href = esc(&plan_href(base, &plan.name)),
                 plan_title = esc(&plan.title),
                 node = esc(&blocked.title),
-                question_text = esc(&blocked.question),
+                question_text = esc(&plain(&blocked.question)),
             )
         })
         .collect();
@@ -518,22 +491,47 @@ pub(crate) fn plan_href(base: &Base, name: &str) -> String {
     base.url(&format!("{PLANS_ROUTE}/{}", percent_encode(name)))
 }
 
-/// The page of one plan, which opens a stream that keeps `#plan-root` current.
-pub(crate) fn plan_page(base: &Base, plan: &Plan, nesting: &Nesting) -> String {
+/// A plan with everything its page shows.
+pub(crate) struct PlanView {
+    pub plan: Plan,
+    pub nesting: Nesting,
+    pub chat: ChatView,
+}
+
+/// The page of one plan, which opens a stream that keeps it current. It opens on `step`, when the
+/// plan has a step with that id.
+pub(crate) fn plan_page(base: &Base, view: &PlanView, step: Option<&str>) -> String {
+    let PlanView { plan, nesting, chat } = view;
+    let mut signals = chat_panel::signals();
+    signals[SELECTED_SIGNAL] =
+        plan.nodes.iter().map(|n| n.id.as_str()).find(|id| Some(*id) == step).unwrap_or("").into();
     let attrs = format!(
         r#" data-signals="{signals}" data-init="{init}""#,
-        signals = esc(&format!(
-            "{{\"{SELECTED_SIGNAL}\": \"\", \"{CHAT_TEXT_SIGNAL}\": \"\", \"{CHAT_NODE_SIGNAL}\": \"\"}}"
-        )),
+        signals = esc(&signals.to_string()),
         init = esc(&format!(
             "@get('{}/stream', {{retry: 'always', retryMaxCount: {STREAM_RETRY_MAX_COUNT}}})",
             plan_href(base, &plan.name)
         )),
     );
-    let script =
-        format!("{}\n{NOTIFY_SCRIPT}", pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID)));
-    let content = format!("{}{}", plan_fragment(base, plan, nesting), chat_form(base, &plan.name));
+    let script = format!(
+        "{}\n{NOTIFY_SCRIPT}\n{}",
+        pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID)),
+        chat_panel::SCRIPT
+    );
+    let to_chat = esc("celChatLink() && ($_tab = 'chat', $_chatHidden = false)");
+    let content = format!(
+        r#"<div id="plan-page" data-class="{{'tab-chat': $_tab === 'chat', 'chat-hidden': $_chatHidden}}" data-init="{to_chat}" data-on:hashchange__window="{to_chat}" data-on-interval__duration.30s="$_now = Date.now()">{tabs}<div id="plan-columns">{root}{panel}</div></div>"#,
+        tabs = chat_panel::tabs(plan),
+        root = plan_fragment(base, plan, nesting),
+        panel = chat_panel::panel(base, plan, chat),
+    );
     shell(base, &format!("{} - cel plan", plan.title), &attrs, &content, &script, Section::Other)
+}
+
+/// Every part of the page a live update morphs, each found by its id.
+pub(crate) fn plan_live(base: &Base, view: &PlanView) -> String {
+    let PlanView { plan, nesting, chat } = view;
+    format!("{}{}{}", chat_panel::tabs(plan), plan_fragment(base, plan, nesting), chat_panel::live(base, plan, chat))
 }
 
 /// What a stream sends when the plan it follows is gone.
@@ -548,9 +546,8 @@ pub(crate) fn plan_fragment(base: &Base, plan: &Plan, nesting: &Nesting) -> Stri
     let (done, total) = plan.progress();
     let placed = layout(plan);
     format!(
-        r#"<div id="{PLAN_ROOT_ID}">{crumb}{banner}<h1>{title}</h1><div class="muted">{name}</div><p class="description">{description}</p><div class="progress">{bar}<span>{done} of {total} done</span></div><div id="plan-body"><div id="plan-canvas">{canvas}{zoom}</div><aside id="plan-inspector" aria-live="polite" data-class="{open_class}">{close}{panels}</aside></div>{chat}</div>"#,
+        r#"<div id="{PLAN_ROOT_ID}">{crumb}<h1>{title}</h1><div class="muted">{name}</div><p class="description">{description}</p><div class="progress">{bar}<span>{done} of {total} done</span></div><div id="plan-body"><div id="plan-canvas">{canvas}{zoom}</div><aside id="plan-inspector" aria-live="polite" data-class="{open_class}">{close}{panels}</aside></div></div>"#,
         crumb = crumb(base, nesting),
-        banner = blocker_banner(base, plan),
         title = esc(&plan.title),
         name = esc(&plan.name),
         description = esc(&plan.description),
@@ -560,73 +557,6 @@ pub(crate) fn plan_fragment(base: &Base, plan: &Plan, nesting: &Nesting) -> Stri
         zoom = zoom_controls(),
         close = close_button(),
         panels = inspector(base, plan, nesting),
-        chat = chat_log(plan),
-    )
-}
-
-/// What the agent is waiting to hear from the person, with a button that aims the chat box at it.
-fn blocker_banner(base: &Base, plan: &Plan) -> String {
-    let items: String = plan
-        .blocked()
-        .into_iter()
-        .map(|node| {
-            let id = esc(node.id.as_str());
-            let question = node.blocker.as_deref().unwrap_or_default();
-            let picks = if node.kind == PlanNodeKind::Decision {
-                format!(r#"<p class="options">{}</p>"#, option_buttons(base, plan, node))
-            } else {
-                String::new()
-            };
-            format!(
-                r#"<div data-blocker="{key}" data-question="{q}"><p><strong>{title}</strong> needs an answer:</p><p>{q}</p>{picks}<button type="button" data-on:click="${CHAT_NODE_SIGNAL} = '{id}'; document.getElementById('chat-text').focus()">Answer in the chat</button></div>"#,
-                key = esc(&format!("{}/{}", plan.name, node.id)),
-                q = esc(question),
-                title = esc(&node.title),
-            )
-        })
-        .collect();
-    if items.is_empty() {
-        String::new()
-    } else {
-        format!(r#"<section class="blocker-banner" aria-live="polite"><h2>Waiting on you</h2>{items}</section>"#)
-    }
-}
-
-fn chat_log(plan: &Plan) -> String {
-    let skipped = plan.messages.len().saturating_sub(CHAT_SHOWN);
-    let lines: String = plan.messages[skipped..].iter().map(|m| message_line(m, plan.agent_read)).collect();
-    let empty = if lines.is_empty() {
-        r#"<p class="empty">Nothing yet. Write to the agent below; it reads this chat as it works.</p>"#
-    } else {
-        ""
-    };
-    format!(r#"<section id="plan-chat"><h2>Chat</h2><div id="chat-log">{lines}{empty}</div></section>"#)
-}
-
-fn message_line(message: &PlanMessage, agent_read: u64) -> String {
-    let (class, who) = match message.author {
-        Author::User => ("user", "You"),
-        Author::Agent => ("agent", "Agent"),
-    };
-    let node = message.node.as_ref().map_or_else(String::new, |node| format!(" &middot; about {}", esc(node.as_str())));
-    let unread = match (message.author, message.id > agent_read) {
-        (Author::User, true) => " &middot; sent, not read by the agent yet",
-        (Author::User, false) => " &middot; read by the agent",
-        (Author::Agent, _) => "",
-    };
-    format!(r#"<div class="msg {class}"><span class="who">{who}{node}{unread}</span>{}</div>"#, esc(&message.text))
-}
-
-/// Outside `#plan-root` so a live redraw never replaces what the person is typing. The server
-/// empties the box once the message is stored (`chat_sent`): clearing it here would race the
-/// request, which reads the box when it is sent.
-fn chat_form(base: &Base, plan_name: &str) -> String {
-    format!(
-        r#"<form id="chat-form" data-on:submit__prevent="@post('{route}/messages')"><span data-show="${node} !== ''" style="display:none">About step <strong data-text="${node}"></strong> <button type="button" data-on:click="${node} = ''">Clear</button></span><textarea id="chat-text" data-bind:chat-text maxlength="{max}" placeholder="Answer a question or ask the agent something" aria-label="Message to the agent" data-on:keydown="(evt.key === 'Enter' && !evt.shiftKey) && (evt.preventDefault(), el.form.requestSubmit())"></textarea><button type="submit" data-attr:disabled="${text}.trim() === ''">Send</button></form>"#,
-        route = esc(&plan_href(base, plan_name)),
-        text = CHAT_TEXT_SIGNAL,
-        node = CHAT_NODE_SIGNAL,
-        max = MAX_MESSAGE_CHARS,
     )
 }
 
@@ -858,7 +788,7 @@ fn panel(base: &Base, plan: &Plan, node: &PlanNode, child: Option<&PlanSummary>)
     let link = node.layer_link.as_ref().map_or_else(String::new, |link| {
         format!(
             r#"<h3>Diagram</h3><a href="{}">{} &middot; {}</a>"#,
-            esc(&layer_link_href(base, link)),
+            esc(&open_href(base, &link.node, Some(&link.layer))),
             esc(&link.layer),
             esc(link.node.as_str())
         )
@@ -884,7 +814,8 @@ fn panel(base: &Base, plan: &Plan, node: &PlanNode, child: Option<&PlanSummary>)
         )
     });
     format!(
-        r#"<section data-show="${SELECTED_SIGNAL} === '{id}'" style="display:none"><h2>{title}</h2><span class="badge {status}">{label}</span>{notes}{options}{refs}{link}{adrs}{child}</section>"#,
+        r#"<section data-show="${SELECTED_SIGNAL} === '{id}'" style="display:none"><h2>{title}</h2><span class="badge {status}">{label}</span>{notes}{options}{refs}{link}{adrs}{child}{write}</section>"#,
+        write = write_about_button(node),
         options = decision_panel(base, plan, node),
         id = esc(node.id.as_str()),
         title = esc(&node.title),
@@ -894,35 +825,18 @@ fn panel(base: &Base, plan: &Plan, node: &PlanNode, child: Option<&PlanSummary>)
 }
 
 /// Whether the person can still pick: the decision is not taken and not left out.
-fn is_open_decision(node: &PlanNode) -> bool {
+pub(crate) fn is_open_decision(node: &PlanNode) -> bool {
     node.kind == PlanNodeKind::Decision
         && matches!(node.status, PlanStatus::Proposed | PlanStatus::InProgress | PlanStatus::Blocked)
 }
 
-fn decide_href(base: &Base, plan: &Plan, node: &PlanNode, option: &DecisionOption) -> String {
+pub(crate) fn decide_href(base: &Base, plan: &Plan, node: &PlanNode, option: &DecisionOption) -> String {
     base.url(&format!(
         "{PLANS_ROUTE}/{}/nodes/{}/decide/{}",
         percent_encode(&plan.name),
         percent_encode(node.id.as_str()),
         percent_encode(option.id.as_str())
     ))
-}
-
-/// One button per option of an open decision; nothing for any other node.
-fn option_buttons(base: &Base, plan: &Plan, node: &PlanNode) -> String {
-    if !is_open_decision(node) {
-        return String::new();
-    }
-    node.options
-        .iter()
-        .map(|option| {
-            format!(
-                r#"<button type="button" class="opt" data-on:click="{}">{}</button>"#,
-                esc(&format!("@post('{}')", decide_href(base, plan, node, option))),
-                esc(&option.label)
-            )
-        })
-        .collect()
 }
 
 /// The steps below `node` that deciding left out, in plan order.
@@ -1000,9 +914,13 @@ fn ref_item(reference: &PlanRef) -> String {
 
 #[cfg(test)]
 mod tests {
-    use cel_core::{DecisionOption, Id, PlanEdge, PlanNodeId, PlanOp};
+    use cel_core::{Author, DecisionOption, Id, LayerLink, NewMessage, PlanEdge, PlanNodeId, PlanOp, Topic};
 
     use super::*;
+
+    fn view(plan: Plan) -> PlanView {
+        PlanView { plan, nesting: Nesting::default(), chat: ChatView::default() }
+    }
 
     const HOSTILE: &str = r#"<script>alert(1)</script> "q" 'a' & <img src=x onerror=1>"#;
 
@@ -1057,7 +975,7 @@ mod tests {
 
     #[test]
     fn test_plan_page_escapes_the_title_and_index_escapes_summaries() {
-        assert!(!plan_page(&Base::root(), &hostile_plan(), &Nesting::default()).contains("<script>alert"));
+        assert!(!plan_page(&Base::root(), &view(hostile_plan()), None).contains("<script>alert"));
         let summary = summary("p", 1, 2, None, HOSTILE);
         let index = plans_index_page(&Base::root(), &[summary], PlanFilter::All);
         assert!(!index.contains("<script>alert") && !index.contains("<img"));
@@ -1067,7 +985,7 @@ mod tests {
     #[test]
     fn test_layer_link_percent_encodes_layer_and_node() {
         let link = LayerLink { layer: "feat/x y".to_owned(), node: Id::new("api").expect("id") };
-        assert_eq!(layer_link_href(&Base::root(), &link), "/node/api?layer=feat%2Fx%20y");
+        assert_eq!(open_href(&Base::root(), &link.node, Some(&link.layer)), "/open/api?layer=feat%2Fx%20y");
     }
 
     #[test]
@@ -1082,7 +1000,7 @@ mod tests {
 
     #[test]
     fn test_plan_canvas_pans_and_zooms_with_the_shared_script_and_does_not_scroll() {
-        let page = plan_page(&Base::root(), &hostile_plan(), &Nesting::default());
+        let page = plan_page(&Base::root(), &view(hostile_plan()), None);
         assert!(page.contains(&pan_zoom_script(SVG_ID, VIEWPORT_ID, EXTENT_ID, Some(ZOOM_CONTROLS_ID))));
         for part in [r#"id="plan-svg""#, r#"id="plan-viewport""#, r#"id="plan-extent""#, "data-view=\"p\""] {
             assert!(page.contains(part), "{part} missing: {page}");
@@ -1201,31 +1119,81 @@ mod tests {
         assert_eq!(PlanFilter::default(), PlanFilter::Active);
     }
 
+    fn chat_of(html: &str) -> &str {
+        html.split(r#"id="chat-live""#).nth(1).expect("the chat")
+    }
+
     #[test]
-    fn test_plan_page_shows_the_blocker_and_the_chat_with_unread_marks() {
+    fn test_plan_page_shows_the_question_and_the_chat_with_read_marks() {
         let id = |s: &str| PlanNodeId::new(s).expect("id");
-        let plan = hostile_plan()
-            .post(Author::Agent, Some(id("t")), HOSTILE, 1)
-            .and_then(|p| p.post(Author::User, None, HOSTILE, 2))
-            .expect("chat");
-        let mut plan = plan;
+        let say = |plan: &Plan, author, topic| plan.post(&NewMessage::new(author, topic, HOSTILE), 2).expect("post");
+        let mut plan = hostile_plan();
         plan.nodes[1].status = PlanStatus::Blocked;
         plan.nodes[1].blocker = Some(HOSTILE.to_owned());
-        let html = plan_fragment(&Base::root(), &plan, &Nesting::default());
-        assert!(html.contains("blocker-banner") && html.contains(r#"data-blocker="p/t""#));
-        assert!(html.contains("sent, not read by the agent yet") && html.contains("about t"));
-        let read = plan.read_by_agent(99);
-        assert!(plan_fragment(&Base::root(), &read, &Nesting::default()).contains("read by the agent<"));
+        let unlogged = plan_live(&Base::root(), &view(plan.clone()));
+        assert!(chat_of(&unlogged).contains(r#"id="ask-t""#), "a question without its message still shows");
+        let plan = say(&plan.post_question(&id("t"), 1).expect("ask"), Author::User, Topic::General);
+        let html = plan_page(&Base::root(), &view(plan.clone()), None);
+        assert_eq!(html.matches(r#"data-blocker="p/t""#).count(), 1);
+        assert!(html.contains(r#"class="msg agent asks open""#) && html.contains("sent, not read yet"));
+        assert!(html.contains("$chatReply = 1, $chatNode"), "the box is aimed at the only question");
         assert!(!html.contains("<script>alert") && !html.contains("<img"));
-        let page = plan_page(&Base::root(), &plan, &Nesting::default());
-        assert!(page.contains(r#"@post('/plans/p/messages')"#) && page.contains("chatText"));
+        assert!(html.contains("@post('/plans/p/messages')"));
         assert!(
-            page.contains("data-bind:chat-text"),
+            html.contains("data-bind:chat-text"),
             "attribute names are lowercased by HTML, so the signal chatText must be bound in kebab case"
         );
-        let (root_end, form) =
-            (page.find("</div><form id=\"chat-form\"").expect("form after the root"), page.find("chat-form"));
-        assert!(form.is_some() && root_end > 0, "the chat box sits outside the morphed root");
+        assert!(!plan_live(&Base::root(), &view(plan.clone())).contains("chat-form"), "a redraw leaves the box alone");
+
+        let answered = say(&plan, Author::User, Topic::Message(1)).read_by_agent(99);
+        let html = plan_live(&Base::root(), &view(answered));
+        assert!(!html.contains("data-blocker") && html.contains(">seen<"), "{html}");
+        assert!(html.contains(r##"<a href="#m-3">Answered below</a>"##), "{html}");
+        assert!(html.contains(r##"class="quote" href="#m-1""##), "the answer names what it answers");
+    }
+
+    #[test]
+    fn test_chat_text_never_reaches_an_expression() {
+        let text = "$chatText @post('/x') `$_sel`";
+        let plan = hostile_plan().post(&NewMessage::new(Author::Agent, Topic::General, text), 1).expect("post");
+        let html = plan_live(&Base::root(), &view(plan));
+        let chat = chat_of(&html);
+        let inside = |tag: &str| tag.split(" data-").any(|a| !a.starts_with("quote=") && a.contains("/x"));
+        assert!(
+            chat.contains("/x") && !chat.split('<').any(|tag| inside(tag.split('>').next().unwrap_or(""))),
+            "{chat}"
+        );
+    }
+
+    #[test]
+    fn test_references_become_links_and_dead_ones_do_not() {
+        let app = crate::testing::app(cel_app::AppConfig::default());
+        for name in ["one", "two"] {
+            app.create_plan(name, &format!("Plan {name}"), "").expect("plan");
+        }
+        let text = "[[step:start]] [[step:two/complete]] [[plan:two]] `start` [[plan:gone]] https://x.dev/a.";
+        app.post_plan_message("one", &NewMessage::new(Author::User, Topic::General, text)).expect("post");
+        let mut shown = view(app.get_plan("one").expect("plan"));
+        shown.chat.references = app.chat_references("one").expect("references");
+        let html = plan_live(&Base::project("api"), &shown);
+        for link in [
+            r#"href="/p/api/plans/one?step=start""#,
+            r#"href="/p/api/plans/two?step=complete""#,
+            r#"href="/p/api/plans/two" title="Plan">Plan two</a>"#,
+            r#"<code><a href="/p/api/plans/one?step=start""#,
+            r#"<span class="gone" title="No longer exists">gone</span>"#,
+            r#"<a href="https://x.dev/a" target="_blank" rel="noopener noreferrer">https://x.dev/a</a>."#,
+        ] {
+            assert!(html.contains(link), "{link} missing: {html}");
+        }
+        assert_eq!(plain("see [[step:two/build]] and `x`"), "see build and x");
+    }
+
+    #[test]
+    fn test_plan_page_opens_on_the_step_its_url_names() {
+        let open = |step| plan_page(&Base::root(), &view(hostile_plan()), Some(step));
+        assert!(open("t").contains("&quot;_sel&quot;:&quot;t&quot;"));
+        assert!(open("'; alert(1)").contains("&quot;_sel&quot;:&quot;&quot;"), "an unknown step selects nothing");
     }
 
     /// start -> d; d -a-> x; d -b-> y; x -> complete; y -> complete, every text hostile.
@@ -1286,16 +1254,26 @@ mod tests {
     }
 
     #[test]
-    fn test_a_blocked_decision_offers_its_options_in_the_waiting_banner() {
+    fn test_a_blocked_decision_offers_its_options_in_the_chat_until_one_is_picked() {
         let id = |s: &str| PlanNodeId::new(s).expect("id");
-        let asked =
-            decision_plan().apply(&[PlanOp::Block { id: id("d"), question: HOSTILE.to_owned() }]).expect("block");
-        let html = plan_fragment(&Base::project("api"), &asked, &Nesting::default());
-        let banner = html.split("blocker-banner").nth(1).and_then(|r| r.split("</section>").next()).expect("banner");
-        assert_eq!(button_count(banner), 2, "{banner}");
-        assert!(banner.contains("@post(&#39;/p/api/plans/p/nodes/d/decide/b&#39;)"), "{banner}");
-        assert!(!banner.contains("<script>alert") && !banner.contains("<img"), "{banner}");
+        let asked = decision_plan()
+            .apply(&[PlanOp::Block { id: id("d"), question: HOSTILE.to_owned() }])
+            .and_then(|p| p.post_question(&id("d"), 1))
+            .expect("block");
+        let html = plan_live(&Base::project("api"), &view(asked.clone()));
+        let chat = chat_of(&html);
+        assert_eq!(button_count(chat), 2, "{chat}");
+        assert!(chat.contains("@post(&#39;/p/api/plans/p/nodes/d/decide/b&#39;)"), "{chat}");
+        assert!(!chat.contains("<script>alert") && !chat.contains("<img"), "{chat}");
         assert_eq!(button_count(&html), 4, "the inspector keeps its own buttons");
+
+        let picked = asked
+            .apply(&[PlanOp::Decide { id: id("d"), option: id("a") }])
+            .and_then(|p| p.post_pick(&id("d"), &id("a"), asked.message(1), 2))
+            .expect("pick");
+        let html = plan_live(&Base::root(), &view(picked));
+        assert_eq!(button_count(&html), 0);
+        assert!(html.contains("You chose a "), "{html}");
     }
 
     #[test]

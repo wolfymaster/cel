@@ -219,7 +219,7 @@ fn test_plans_wait_ends_with_the_reply_and_leaves_it_unread() {
         write_reply(&repo, "p", "postgres");
         let run = waiting.join().expect("wait");
         assert_eq!(run.code, 0, "{}", run.stderr);
-        assert!(run.stdout.contains("p (asked: which database?): postgres"), "{}", run.stdout);
+        assert!(run.stdout.contains("p #1: postgres\n  answers: which database?\n"), "{}", run.stdout);
         assert!(run.stdout.contains(r#"confirm {"p":1}"#), "{}", run.stdout);
     });
     let again = repo.cel(&["plans", "wait", "--format", "json"]).json();

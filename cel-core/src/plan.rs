@@ -19,6 +19,10 @@ use thiserror::Error;
 use crate::manifest::is_slug;
 use crate::schema::Id;
 
+mod chat;
+
+pub use chat::{Author, MAX_MESSAGE_CHARS, MAX_MESSAGES, NewMessage, PlanMessage, Topic};
+
 /// Longest plan name, in bytes.
 pub const MAX_PLAN_NAME_LEN: usize = 100;
 /// Longest node id, in bytes.
@@ -35,9 +39,6 @@ pub const MAX_REFS_PER_NODE: usize = 32;
 /// Longest title, in characters (plan and node titles).
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Longest notes or description text, in characters.
-/// A chat holds at most this many messages, so a plan file stays small.
-pub const MAX_MESSAGES: usize = 200;
-pub const MAX_MESSAGE_CHARS: usize = 2000;
 pub const MAX_TEXT_CHARS: usize = 8000;
 /// Longest reference path, symbol or note, in characters.
 pub const MAX_REF_CHARS: usize = 500;
@@ -209,32 +210,6 @@ pub struct PlanNode {
     /// The option taken, once the decision is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<PlanNodeId>,
-}
-
-/// Who wrote a [`PlanMessage`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Author {
-    User,
-    Agent,
-}
-
-/// One line of a plan's chat between the person watching it and the agent working it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct PlanMessage {
-    /// 1, 2, 3, ... in posting order: the key the agent's read mark counts against.
-    pub id: u64,
-    pub author: Author,
-    /// The node the message is about, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node: Option<PlanNodeId>,
-    pub text: String,
-    /// The question that was open on `node` when the person replied. Answering clears it from the
-    /// node, so the reply keeps it for an agent that reads the answer later.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub question: Option<String>,
-    /// Unix milliseconds, taken from the app's clock when the message was posted.
-    pub at: u64,
 }
 
 /// One way a decision can go. The id names the branch: the edges that leave the decision for this
@@ -439,6 +414,8 @@ pub enum PlanError {
     InvalidMessage(&'static str),
     #[error("message refers to unknown node {0}")]
     MessageNode(PlanNodeId),
+    #[error("there is no message {0} to reply to")]
+    UnknownMessage(u64),
     #[error("node {0} is a decision: take it with the decide op")]
     DecideRequired(PlanNodeId),
     #[error("node {0} is not a decision")]
@@ -816,65 +793,6 @@ impl Plan {
         self.nodes.iter().filter(|node| node.status == PlanStatus::Blocked).collect()
     }
 
-    /// The plan with one more chat line from `author` at `at` (unix milliseconds). Fails when the
-    /// text is empty, too long or has a control character, when `node` is not in the plan, or
-    /// when the chat is full.
-    pub fn post(&self, author: Author, node: Option<PlanNodeId>, text: &str, at: u64) -> Result<Plan, PlanError> {
-        if text.trim().is_empty() {
-            return Err(PlanError::InvalidMessage("must not be empty"));
-        }
-        check_text("message", text, MAX_MESSAGE_CHARS, true)?;
-        if let Some(node) = &node
-            && self.node(node).is_none()
-        {
-            return Err(PlanError::MessageNode(node.clone()));
-        }
-        if self.messages.len() >= MAX_MESSAGES {
-            return Err(PlanError::TooMany { what: "messages", limit: MAX_MESSAGES });
-        }
-        let id = self.messages.last().map_or(1, |last| last.id + 1);
-        let mut next = self.clone();
-        next.messages.push(PlanMessage { id, author, node, text: text.to_owned(), question: None, at });
-        Ok(next)
-    }
-
-    /// The plan with a chat line from the person. A line about a blocked node answers its
-    /// question: the node goes back to `proposed`. A blocked decision stays blocked, because only
-    /// an option takes it. A line that names no node is about the one blocked node when there is
-    /// exactly one. Fails like `post`.
-    pub fn reply(&self, node: Option<PlanNodeId>, text: &str, at: u64) -> Result<Plan, PlanError> {
-        let blocked = self.blocked();
-        let node = node.or_else(|| match blocked.as_slice() {
-            [only] => Some(only.id.clone()),
-            _ => None,
-        });
-        let asked = blocked.into_iter().find(|open| Some(&open.id) == node.as_ref());
-        let mut next = self.post(Author::User, node.clone(), text, at)?;
-        if let Some(asked) = asked {
-            if let Some(line) = next.messages.last_mut() {
-                line.question = asked.blocker.clone();
-            }
-            if asked.kind != PlanNodeKind::Decision {
-                next.set_status(&asked.id, PlanStatus::Proposed)?;
-            }
-        }
-        Ok(next)
-    }
-
-    /// The user's messages the agent has not read yet, oldest first.
-    pub fn unread_for_agent(&self) -> Vec<&PlanMessage> {
-        self.messages.iter().filter(|m| m.author == Author::User && m.id > self.agent_read).collect()
-    }
-
-    /// The plan with every message up to id `up_to` counted as read by the agent. The mark never
-    /// moves back, nor past the newest message, so a message still to come cannot be marked.
-    pub fn read_by_agent(&self, up_to: u64) -> Plan {
-        let newest = self.messages.last().map_or(0, |last| last.id);
-        let mut next = self.clone();
-        next.agent_read = self.agent_read.max(up_to.min(newest));
-        next
-    }
-
     /// Checks every invariant of a plan. `new` and `apply` call it; call it on a plan read from
     /// storage.
     pub fn validate(&self) -> Result<(), PlanError> {
@@ -894,19 +812,6 @@ impl Plan {
         self.validate_graph()?;
         self.validate_statuses()?;
         self.validate_messages()
-    }
-
-    fn validate_messages(&self) -> Result<(), PlanError> {
-        if self.messages.len() > MAX_MESSAGES {
-            return Err(PlanError::TooMany { what: "messages", limit: MAX_MESSAGES });
-        }
-        for (index, message) in self.messages.iter().enumerate() {
-            if message.id != index as u64 + 1 {
-                return Err(PlanError::InvalidMessage("ids must count up from 1"));
-            }
-            check_text("message", &message.text, MAX_MESSAGE_CHARS, true)?;
-        }
-        Ok(())
     }
 
     /// A node that is in progress or done needs every predecessor done.
@@ -1294,60 +1199,6 @@ mod tests {
         let mut plan = chain();
         plan.nodes[1].blocker = Some("q".to_owned());
         assert!(matches!(plan.validate(), Err(PlanError::StrayBlocker(_))));
-    }
-
-    #[test]
-    fn test_a_reply_answers_the_open_question_it_is_about() {
-        let block = |id: &str| PlanOp::Block { id: nid(id), question: format!("{id}?") };
-        let one = step(&chain(), &[block("a")]);
-        for node in [Some(nid("a")), None] {
-            let answered = one.reply(node, "postgres", 1).expect("reply");
-            assert_eq!(status_of(&answered, "a"), PlanStatus::Proposed);
-            let line = &answered.messages[0];
-            assert_eq!((line.node.clone(), line.question.as_deref()), (Some(nid("a")), Some("a?")));
-            answered.validate().expect("valid");
-        }
-
-        let two = step(&chain(), &[block("a"), block("b")]);
-        let vague = two.reply(None, "yes", 1).expect("reply");
-        assert_eq!((vague.blocked().len(), vague.messages[0].node.clone()), (2, None), "which one is not guessed");
-
-        let decision = step(&forked(), &[block("d")]).reply(None, "the first, I think", 1).expect("reply");
-        assert_eq!(status_of(&decision, "d"), PlanStatus::Blocked, "only an option takes a decision");
-        assert_eq!(decision.messages[0].question.as_deref(), Some("d?"));
-    }
-
-    #[test]
-    fn test_chat_posts_number_up_and_the_agent_reads_only_the_users_unread() {
-        let plan = chain();
-        let said = plan.post(Author::User, Some(nid("a")), "use postgres", 10).expect("post");
-        let said = said.post(Author::Agent, None, "ok", 11).expect("post");
-        let said = said.post(Author::User, None, "and add an index", 12).expect("post");
-        assert_eq!(said.messages.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 2, 3]);
-        assert_eq!(said.unread_for_agent().iter().map(|m| m.id).collect::<Vec<_>>(), [1, 3]);
-        assert_eq!(said.read_by_agent(1).unread_for_agent().len(), 1, "only what the agent names is read");
-        assert_eq!(said.read_by_agent(99).agent_read, 3, "a message still to come stays unread");
-        let read = said.read_by_agent(3);
-        assert_eq!(read.read_by_agent(1).agent_read, 3, "the mark never moves back");
-        assert!(read.unread_for_agent().is_empty());
-        let more = read.post(Author::User, None, "one more", 13).expect("post");
-        assert_eq!(more.unread_for_agent().len(), 1);
-        more.validate().expect("a chatted plan stays valid");
-    }
-
-    #[test]
-    fn test_chat_refuses_bad_messages() {
-        let plan = chain();
-        assert!(matches!(plan.post(Author::User, None, " ", 1), Err(PlanError::InvalidMessage(_))));
-        assert!(matches!(plan.post(Author::User, None, "bell\u{7}", 1), Err(PlanError::InvalidText { .. })));
-        let long = "x".repeat(MAX_MESSAGE_CHARS + 1);
-        assert!(matches!(plan.post(Author::User, None, &long, 1), Err(PlanError::TextTooLong { .. })));
-        assert!(matches!(plan.post(Author::User, Some(nid("nope")), "hi", 1), Err(PlanError::MessageNode(_))));
-        let mut full = plan;
-        for _ in 0..MAX_MESSAGES {
-            full = full.post(Author::User, None, "hi", 1).expect("post");
-        }
-        assert!(matches!(full.post(Author::User, None, "hi", 1), Err(PlanError::TooMany { .. })));
     }
 
     fn opt(id: &str) -> DecisionOption {

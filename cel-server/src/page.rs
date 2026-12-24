@@ -403,6 +403,8 @@ pub const IMPACT_ROUTE: &str = "/impact";
 pub const STREAM_ROUTE: &str = "/stream";
 /// The query parameter naming one active layer, repeated in composition order.
 pub const LAYER_PARAM: &str = "layer";
+/// The query parameter naming the diagram element to pick out.
+pub const SELECT_PARAM: &str = "select";
 
 /// Run by every navigation (a drill, Back, a layer toggle) before it changes the view: it opens a
 /// new history entry, a copy of the current one, which `URL_SYNC` then rewrites to the new view.
@@ -682,6 +684,8 @@ pub struct Initial {
     pub focus: String,
     /// The active layers, in composition order.
     pub layers: Vec<String>,
+    /// The element to pick out, as its `Ref` prints; empty for none.
+    pub selected: String,
     /// The levels above `focus`, top first, as the Back button walks them (`""` is the top).
     pub trail: Vec<String>,
 }
@@ -708,7 +712,7 @@ pub fn page(
         "layers": initial.layers,
         "focus": initial.focus,
         "rules": true,
-        "selected": "",
+        "selected": initial.selected,
         "sidebarLimit": SIDEBAR_ROW_CAP,
         "_trail": initial.trail,
         "_sidebarLayer": "",
@@ -848,8 +852,12 @@ mod tests {
 
     #[test]
     fn test_page_opens_on_the_view_its_url_names() {
-        let initial =
-            Initial { focus: "b".to_owned(), layers: vec!["b".to_owned(), "a".to_owned()], trail: vec![String::new()] };
+        let initial = Initial {
+            focus: "b".to_owned(),
+            layers: vec!["b".to_owned(), "a".to_owned()],
+            selected: String::new(),
+            trail: vec![String::new()],
+        };
         let html = page(&Base::root(), &layers(&["b", "a"]), &BTreeMap::new(), None, &initial);
         for signal in [
             "&quot;layers&quot;:[&quot;b&quot;,&quot;a&quot;]",

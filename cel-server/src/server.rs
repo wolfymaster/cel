@@ -39,11 +39,11 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 
 use cel_app::{CodeChange, Error as AppError, GitRepo, LayerInfo, LiveApp, NarrationView, ReleaseView, WorktreeMark};
-use cel_core::{Error as CoreError, Id, Layer, PlanNodeKind, PlanStatus, Ref};
+use cel_core::{Author, Error as CoreError, Id, Layer, NewMessage, PlanNodeKind, PlanStatus, Ref, Topic};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -54,6 +54,7 @@ use tokio_util::sync::CancellationToken;
 use crate::adr_page::{self, ADRS_ROUTE, Listed};
 use crate::badge::StoreBadge;
 use crate::base::Base;
+use crate::chat_panel::{self, ChatView};
 use crate::config::StreamConfig;
 use crate::error::Error;
 use crate::impact::{ImpactSignals, ImpactState, files_by_node, results_html, touches};
@@ -191,6 +192,9 @@ impl Error {
                 | cel_core::PlanError::UnknownOption { .. }
                 | cel_core::PlanError::UnknownNode(_),
             )) => (StatusCode::BAD_REQUEST, "invalid_decision"),
+            Self::App(AppError::InvalidPlan(cel_core::PlanError::UnknownMessage(_))) => {
+                (StatusCode::NOT_FOUND, "unknown_message")
+            }
             Self::App(AppError::InvalidPlan(_)) => (StatusCode::BAD_REQUEST, "invalid_plan_name"),
             Self::App(AppError::UnknownRelease(_)) => (StatusCode::NOT_FOUND, "unknown_release"),
             Self::App(AppError::InvalidRelease(cel_core::ReleaseError::Shipped) | AppError::ReleaseShipped(_)) => {
@@ -554,10 +558,16 @@ impl ServerState {
     /// repeated layers are dropped, and a focus that is not a node of the composed model falls back
     /// to the top level. The page then rewrites its URL to what it actually shows, so a stale link
     /// lands somewhere sensible instead of on an error.
-    pub fn initial_view(&self, focus: Option<&str>, requested: &[String]) -> Result<page::Initial, Error> {
+    pub fn initial_view(
+        &self,
+        focus: Option<&str>,
+        requested: &[String],
+        select: Option<&str>,
+    ) -> Result<page::Initial, Error> {
         let layers = self.known_layers(requested)?;
+        let selected = select.and_then(|raw| Id::new(raw).ok()).map(|id| Ref::Node(id).to_string()).unwrap_or_default();
         let Some(focus) = focus.and_then(|raw| Id::new(raw).ok()) else {
-            return Ok(page::Initial { focus: String::new(), layers, trail: Vec::new() });
+            return Ok(page::Initial { layers, selected, ..page::Initial::default() });
         };
         let named: Vec<Layer> = layers
             .iter()
@@ -565,14 +575,39 @@ impl ServerState {
             .collect::<Result<_, AppError>>()?;
         let world = World::compose(&self.app.base(), &named);
         if !world.nodes.contains_key(&focus) {
-            return Ok(page::Initial { focus: String::new(), layers, trail: Vec::new() });
+            return Ok(page::Initial { layers, selected, ..page::Initial::default() });
         }
         let trail = view_world_ancestors(&world, &focus)
             .into_iter()
             .rev()
             .map(|level| level.map(|id| id.as_str().to_owned()).unwrap_or_default())
             .collect();
-        Ok(page::Initial { focus: focus.as_str().to_owned(), layers, trail })
+        Ok(page::Initial { focus: focus.as_str().to_owned(), layers, selected, trail })
+    }
+
+    /// Where the element `raw` is shown now: its entry among the decisions when it is a decision
+    /// record, else the level of the diagram its box is on, with the box picked out and the layer
+    /// on that has it. `layer` is the one to prefer. The diagram's top for what no longer exists.
+    fn locate(&self, raw: &str, layer: Option<&str>) -> Result<String, Error> {
+        let found = match Id::new(raw) {
+            Ok(id) => self.app.locate_node(&id, layer)?,
+            Err(_) => None,
+        };
+        let Some(found) = found else {
+            return Ok(self.base().url("/"));
+        };
+        if found.node.kind.as_str() == cel_core::ADR_KIND {
+            return Ok(adr_page::adr_href(self.base(), &found.node.id));
+        }
+        let level = found.node.parent_id.as_ref().map_or_else(
+            || "/".to_owned(),
+            |parent| format!("{}{}", page::NODE_ROUTE, plan_page::percent_encode(parent.as_str())),
+        );
+        let layer = found
+            .layer
+            .map_or_else(String::new, |layer| format!("{}={}&", page::LAYER_PARAM, plan_page::percent_encode(&layer)));
+        let select = plan_page::percent_encode(found.node.id.as_str());
+        Ok(self.base().url(&format!("{level}?{layer}{}={select}", page::SELECT_PARAM)))
     }
 
     pub(crate) fn layers_panel(&self) -> Result<String, AppError> {
@@ -580,13 +615,14 @@ impl ServerState {
         Ok(page::layers_panel(&self.app.layers()?, &marks))
     }
 
-    /// The plan `name` and where it sits among the other plans, read on a blocking thread.
-    pub(crate) async fn plan_view(&self, name: String) -> Result<(cel_core::Plan, plan_page::Nesting), Error> {
+    /// The plan `name` with what its page shows around it, read on a blocking thread.
+    pub(crate) async fn plan_view(&self, name: String) -> Result<plan_page::PlanView, Error> {
         let app = self.app.clone();
         let view = tokio::task::spawn_blocking(move || {
             let plan = app.get_plan(&name)?;
             let nesting = plan_page::Nesting::of(&name, app.list_plans()?);
-            Ok::<_, AppError>((plan, nesting))
+            let chat = ChatView { references: app.chat_references(&name)?, agent: app.agent_presence(&name) };
+            Ok::<_, AppError>(plan_page::PlanView { plan, nesting, chat })
         })
         .await
         .map_err(Error::RenderTask)??;
@@ -633,6 +669,7 @@ pub fn router(state: ServerState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/node/{focus}", get(node_index))
+        .route("/open/{id}", get(open_node))
         .route("/plans", get(plans_index))
         .route("/plans/stream", get(plans_index_stream))
         .route("/plans/{name}", get(plan_index))
@@ -696,17 +733,38 @@ async fn node_index(
     page_response(&state, Some(focus), query).await
 }
 
+#[derive(Deserialize)]
+struct OpenQuery {
+    layer: Option<String>,
+}
+
+/// Leads to a diagram element. A link holds only the id, so it still works after the element's
+/// layer is merged or its box is moved.
+async fn open_node(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+    query: Result<Query<OpenQuery>, QueryRejection>,
+) -> Result<Redirect, Error> {
+    let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let target = tokio::task::spawn_blocking(move || state.locate(&id, query.layer.as_deref()))
+        .await
+        .map_err(Error::RenderTask)??;
+    Ok(Redirect::to(&target))
+}
+
 async fn page_response(
     state: &ServerState,
     focus: Option<String>,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Result<Html<String>, Error> {
     let Query(pairs) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let select = pairs.iter().find(|(k, _)| k == page::SELECT_PARAM).map(|(_, v)| v.clone());
     let layers: Vec<String> = pairs.into_iter().filter(|(k, _)| k == page::LAYER_PARAM).map(|(_, v)| v).collect();
     let worker = state.clone();
-    let initial = tokio::task::spawn_blocking(move || worker.initial_view(focus.as_deref(), &layers))
-        .await
-        .map_err(Error::RenderTask)??;
+    let initial =
+        tokio::task::spawn_blocking(move || worker.initial_view(focus.as_deref(), &layers, select.as_deref()))
+            .await
+            .map_err(Error::RenderTask)??;
     let marks = state.worktree_marks.borrow().clone();
     Ok(Html(page::page(state.base(), &state.app.layers()?, &marks, state.store_badge().as_ref(), &initial)))
 }
@@ -828,8 +886,22 @@ async fn release_ship(State(state): State<ServerState>, Path(name): Path<String>
 #[serde(rename_all = "camelCase")]
 struct ChatSignals {
     chat_text: String,
+    /// The step the message is about; empty for none.
     #[serde(default)]
     chat_node: String,
+    /// The message it answers; 0 for none, and absent from a client that does not say.
+    chat_reply: Option<u64>,
+}
+
+impl ChatSignals {
+    fn topic(&self) -> Result<Topic, Error> {
+        Ok(match (self.chat_reply, self.chat_node.as_str()) {
+            (Some(id), _) if id > 0 => Topic::Message(id),
+            (Some(_), "") => Topic::General,
+            (None, "") => Topic::Unstated,
+            (_, raw) => Topic::Step(cel_core::PlanNodeId::new(raw).map_err(|e| Error::BadSignals(e.to_string()))?),
+        })
+    }
 }
 
 /// The person writing to the agent: the message joins the plan's chat, and every open page of the
@@ -840,15 +912,12 @@ async fn plan_message(
     body: Result<Json<ChatSignals>, JsonRejection>,
 ) -> Result<Response, Error> {
     let Json(signals) = body.map_err(|e| Error::BadSignals(e.to_string()))?;
-    let node = match signals.chat_node.as_str() {
-        "" => None,
-        raw => Some(cel_core::PlanNodeId::new(raw).map_err(|e| Error::BadSignals(e.to_string()))?),
-    };
+    let message = NewMessage::new(Author::User, signals.topic()?, signals.chat_text);
     let app = state.app.clone();
-    tokio::task::spawn_blocking(move || app.post_plan_message(&name, cel_core::Author::User, node, &signals.chat_text))
+    let plan = tokio::task::spawn_blocking(move || app.post_plan_message(&name, &message))
         .await
         .map_err(Error::RenderTask)??;
-    Ok(chat_sent())
+    Ok(chat_sent(&plan))
 }
 
 /// The person picking an option of a decision: it is taken, and the agent finds a chat line saying
@@ -864,26 +933,37 @@ async fn plan_decide(
     Ok(no_events())
 }
 
-/// Tells the page its message is stored: the chat box and the step it was aimed at are emptied.
-fn chat_sent() -> Response {
-    let cleared = json!({ plan_page::CHAT_TEXT_SIGNAL: "", plan_page::CHAT_NODE_SIGNAL: "" });
-    let event = datastar::prelude::PatchSignals::new(cleared.to_string()).write_as_axum_sse_event();
+/// Tells the page its message is stored. The page does not empty the box itself: that would race
+/// the request, which reads the box when it is sent.
+fn chat_sent(plan: &cel_core::Plan) -> Response {
+    let signals = chat_panel::sent_signals(plan);
+    let event = datastar::prelude::PatchSignals::new(signals.to_string()).write_as_axum_sse_event();
     Sse::new(tokio_stream::iter([Ok::<_, Infallible>(event)])).into_response()
 }
 
-async fn plan_index(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Html<String>, Error> {
-    let (plan, nesting) = state.plan_view(name).await?;
-    Ok(Html(plan_page::plan_page(state.base(), &plan, &nesting)))
+#[derive(Deserialize)]
+struct PlanQuery {
+    step: Option<String>,
 }
 
-/// The follow-up of a plan page: its canvas now, then again each time the plan changes.
+async fn plan_index(
+    State(state): State<ServerState>,
+    Path(name): Path<String>,
+    query: Result<Query<PlanQuery>, QueryRejection>,
+) -> Result<Html<String>, Error> {
+    let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let view = state.plan_view(name).await?;
+    Ok(Html(plan_page::plan_page(state.base(), &view, query.step.as_deref())))
+}
+
+/// The follow-up of a plan page: its canvas and chat now, then again each time either changes.
 async fn plan_stream(State(state): State<ServerState>, Path(name): Path<String>) -> Result<Response, Error> {
     // Subscribe before the first render so no event between the two is missed.
     let events = state.app.subscribe();
-    let (first, nesting) = state.plan_view(name.clone()).await?;
+    let first = state.plan_view(name.clone()).await?;
     let (tx, rx) = mpsc::channel::<Event>(state.stream_queue());
     let keep_alive = KeepAlive::new().interval(state.stream.keep_alive);
-    let html = plan_page::plan_fragment(state.base(), &first, &nesting);
+    let html = plan_page::plan_live(state.base(), &first);
     tokio::spawn(stream::run_plan(state, name, events, html, tx));
     Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).keep_alive(keep_alive).into_response())
 }
@@ -1076,20 +1156,43 @@ mod tests {
     fn test_initial_view_keeps_what_renders_and_drops_the_rest() {
         let state = state(layered_app());
         let strings = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-        let top = |layers: &[&str]| page::Initial { focus: String::new(), layers: strings(layers), trail: Vec::new() };
+        let top = |layers: &[&str]| page::Initial {
+            focus: String::new(),
+            layers: strings(layers),
+            selected: String::new(),
+            trail: Vec::new(),
+        };
         let cases: [(Option<&str>, &[&str], page::Initial); 5] = [
             (None, &["nope", "rel", "rel"], top(&["rel"])),
             (Some("b"), &[], top(&[])),
             (Some("../x"), &["rel"], top(&["rel"])),
-            (Some("a"), &[], page::Initial { focus: "a".to_owned(), layers: Vec::new(), trail: strings(&[""]) }),
+            (
+                Some("a"),
+                &[],
+                page::Initial {
+                    focus: "a".to_owned(),
+                    layers: Vec::new(),
+                    selected: String::new(),
+                    trail: strings(&[""]),
+                },
+            ),
             (
                 Some("b"),
                 &["rel"],
-                page::Initial { focus: "b".to_owned(), layers: strings(&["rel"]), trail: strings(&["", "a"]) },
+                page::Initial {
+                    focus: "b".to_owned(),
+                    layers: strings(&["rel"]),
+                    selected: String::new(),
+                    trail: strings(&["", "a"]),
+                },
             ),
         ];
         for (focus, layers, expected) in cases {
-            assert_eq!(state.initial_view(focus, &strings(layers)).expect("view"), expected, "{focus:?} {layers:?}");
+            assert_eq!(
+                state.initial_view(focus, &strings(layers), None).expect("view"),
+                expected,
+                "{focus:?} {layers:?}"
+            );
         }
     }
 

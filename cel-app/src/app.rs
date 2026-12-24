@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use cel_core::{
-    ApplyError, Author, Cel, Clock, Composed, Conventions, Diff, Entropy, Facts, Id, IdGenerator, Layer,
-    LifecycleEvent, LifecycleState, Merged, Model, Op, Plan, PlanNodeId, PlanOp, Ref, RuleDef, RuleName, apply_ops,
+    ApplyError, Cel, Clock, Composed, Conventions, Diff, Entropy, Facts, Id, IdGenerator, Layer, LifecycleEvent,
+    LifecycleState, Merged, Model, NewMessage, Op, Plan, PlanNodeId, PlanOp, Ref, RuleDef, RuleName, apply_ops,
     apply_raw_ops, compose, diff, materialize, merge, serialize_cel,
 };
 use cel_extract::{Decision, IdMap, IdSource, Reconciled, ReviewItem, ReviewQueue, apply_decision};
@@ -23,9 +23,11 @@ use crate::narration::{
 };
 mod adrs;
 mod chat;
+mod references;
 mod releases;
 pub use adrs::AdrView;
-pub use chat::{ChatInbox, ChatScope, InboxMessage};
+pub use chat::{AgentPresence, ChatInbox, ChatScope, InboxMessage, MessageContext};
+pub use references::{Located, Resolved, Target};
 pub use releases::ReleaseView;
 
 use crate::plan_tree::{self, MAX_PLAN_TREE_DEPTH, PlanMap, PlanParent, PlanTree};
@@ -168,6 +170,8 @@ pub struct App<C: Clock + Clone, E: Entropy> {
     /// What agents wrote about recent code changes, per node.
     summaries: RwLock<ChangeSummaries>,
     plans: PlanStore,
+    /// When an agent last looked at each plan's chat.
+    agents: Mutex<BTreeMap<String, AgentPresence>>,
 }
 
 /// What code extraction has established: which id each code element holds, and the proposals a
@@ -226,6 +230,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             config,
             summaries: RwLock::new(ChangeSummaries::default()),
             plans: PlanStore::in_memory(),
+            agents: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -363,8 +368,9 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     ///
     /// A link to a child plan is refused with `UnknownPlan` (no such plan), `PlanHasParent` or
     /// `PlanCycle`, and a node with a child plan cannot become done until that plan is complete
-    /// (`ChildPlanIncomplete`). The plans a change reaches (the plan, its ancestors, the children
-    /// linked or unlinked) each get an event.
+    /// (`ChildPlanIncomplete`). A `block` also puts its question in the chat, where a reference that
+    /// leads nowhere is refused with `UnknownReference`. The plans a change reaches (the plan, its
+    /// ancestors, the children linked or unlinked) each get an event.
     pub fn apply_plan_ops(&self, name: &str, ops: &[PlanOp]) -> Result<Plan, Error> {
         let before = self.plans.get(name)?.and_then(|plan| plan.release);
         let (plan, affected) = self.apply_plan_ops_quietly(name, ops)?;
@@ -390,30 +396,40 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         self.check_release_move(&before, &next)?;
         plans.insert(name.to_owned(), next.clone());
         plan_tree::check_links(&plans, &before, &next)?;
+        let asked: Vec<(&PlanNodeId, &str)> = ops
+            .iter()
+            .filter_map(|op| match op {
+                PlanOp::Block { id, question } => Some((id, question.as_str())),
+                _ => None,
+            })
+            .collect();
+        for (_, question) in &asked {
+            self.check_references(&plans, name, question)?;
+        }
         let affected = plan_tree::affected(&plans, &before, &next);
+        let at = self.clock.now_millis();
         // The store's lock covers only this write: a link checked above can go stale if another
         // plan changes in between, which one server owning the store does not allow.
-        let stored = self.plans.modify(name, |plan| Ok(plan.apply(ops)?))?;
+        let stored = self.plans.modify(name, |plan| {
+            let mut edited = plan.apply(ops)?;
+            for (node, _) in &asked {
+                edited = edited.post_question(node, at)?;
+            }
+            Ok(edited)
+        })?;
         Ok((stored, affected))
     }
 
-    /// Adds a chat line to the plan, stamped with the app's clock. A line from the person also
-    /// answers the question it is about (see `Plan::reply`). Fails with `UnknownPlan` and
-    /// with `InvalidPlan` for text or a node the plan refuses.
-    pub fn post_plan_message(
-        &self,
-        name: &str,
-        author: Author,
-        node: Option<PlanNodeId>,
-        text: &str,
-    ) -> Result<Plan, Error> {
+    /// Adds a chat line to the plan, stamped with the app's clock, and returns the plan with it as
+    /// its last message. A line from the person also answers the question it is about (see
+    /// `Plan::post`). Fails with `UnknownPlan`, with `InvalidPlan` for text or a topic the plan
+    /// refuses, and with `UnknownReference` when an agent refers to something that is not there.
+    pub fn post_plan_message(&self, name: &str, new: &NewMessage) -> Result<Plan, Error> {
+        if new.author == cel_core::Author::Agent {
+            self.check_references(&self.plan_snapshot()?, name, &new.text)?;
+        }
         let at = self.clock.now_millis();
-        let plan = self.plans.modify(name, |plan| {
-            Ok(match author {
-                Author::User => plan.reply(node, text, at)?,
-                Author::Agent => plan.post(author, node, text, at)?,
-            })
-        })?;
+        let plan = self.plans.modify(name, |plan| Ok(plan.post(new, at)?))?;
         self.emit_plan(name);
         Ok(plan)
     }
@@ -424,13 +440,9 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     pub fn decide_plan(&self, name: &str, node: &PlanNodeId, option: &PlanNodeId) -> Result<Plan, Error> {
         let at = self.clock.now_millis();
         let plan = self.plans.modify(name, |plan| {
+            let asked = plan.node(node).and_then(|open| plan.open_question(open));
             let decided = plan.apply(&[PlanOp::Decide { id: node.clone(), option: option.clone() }])?;
-            let taken = decided.node(node).filter(|n| n.options.iter().any(|o| &o.id == option));
-            let text = taken.map_or_else(String::new, |n| {
-                let label = n.options.iter().find(|o| &o.id == option).map_or("", |o| o.label.as_str());
-                format!("I chose \"{label}\" for: {}", n.title)
-            });
-            Ok(decided.post(Author::User, Some(node.clone()), &text, at)?)
+            Ok(decided.post_pick(node, option, asked, at)?)
         })?;
         self.emit_plan(name);
         Ok(plan)

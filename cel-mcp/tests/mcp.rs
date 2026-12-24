@@ -1042,18 +1042,28 @@ async fn test_a_reply_survives_an_abandoned_wait_and_repeats_until_confirmed() {
     let abandoned =
         tokio::time::timeout(Duration::from_millis(100), s.call("plan_chat", json!({"name": "p", "wait_seconds": 1})));
     assert!(abandoned.await.is_err(), "the client gave up while the server waits");
-    app.post_plan_message("p", cel_core::Author::User, None, "postgres").expect("reply");
+    app.post_plan_message(
+        "p",
+        &cel_core::NewMessage::new(cel_core::Author::User, cel_core::Topic::Unstated, "postgres"),
+    )
+    .expect("reply");
     tokio::time::sleep(Duration::from_millis(1200)).await;
 
     let heard = json_of(&s.ok("plan_chat", json!({})).await);
     let line = &heard["messages"][0];
     assert_eq!((&line["plan"], &line["node"], &line["text"]), (&json!("p"), &json!("a"), &json!("postgres")));
     assert_eq!(line["question"], "which database?");
-    assert_eq!(heard["confirm"], json!({"p": 1}));
+    assert_eq!(heard["confirm"], json!({"p": 2}));
+    assert_eq!((&line["reply_to"], &line["context"]["thread"][0]["text"]), (&json!(1), &json!("which database?")));
+    assert_eq!(line["context"]["step"]["id"], "a");
     assert_eq!(json_of(&s.ok("plan_chat", json!({"name": "p"})).await), heard, "unconfirmed, so sent again");
     let after = json_of(&s.ok("plan_chat", json!({"name": "p", "confirm": heard["confirm"]})).await);
     assert_eq!(after, json!({"messages": [], "confirm": {}, "complete": false}));
     s.ok("plan_start", json!({"name": "p", "node": "a"})).await;
+    let said = json_of(&s.ok("plan_chat", json!({"name": "p", "say": "on it: [[step:a]]", "reply_to": 2})).await);
+    let answer = app.get_plan("p").expect("plan").message(said["said"].as_u64().expect("id")).cloned().expect("line");
+    assert_eq!((answer.reply_to, answer.node.as_ref().map(cel_core::PlanNodeId::as_str)), (Some(2), Some("a")));
+    assert_eq!(s.error_code("plan_chat", json!({"name": "p", "say": "[[step:ghost]]"})).await, "unknown_reference");
 
     assert!(
         s.client
