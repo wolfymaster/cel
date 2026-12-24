@@ -502,7 +502,7 @@ fn test_a_project_that_lists_codebases_is_never_read_as_one_repository() {
     assert!(!run.stdout.contains("code-ref-unresolved") && !run.stdout.contains("unowned-module"), "{}", run.stdout);
     let sync = repo.cel(&["sync"]);
     assert_ne!(sync.code, 0);
-    assert!(sync.stderr.contains("lists codebases"), "{}", sync.stderr);
+    assert!(sync.stderr.contains("backend, frontend"), "{}", sync.stderr);
 
     repo.git(&["remote", "add", "origin", "https://h/web.git"]);
     let run = repo.cel(&["check", "--json"]);
@@ -514,4 +514,33 @@ fn test_a_project_that_lists_codebases_is_never_read_as_one_repository() {
     let run = repo.cel(&["check", "--json"]);
     assert_eq!(run.code, 1);
     assert!(rules(&run).contains(&"unknown-codebase".to_string()), "{}", run.stdout);
+}
+
+#[test]
+fn test_check_reads_the_codebases_this_repository_holds() {
+    let repo = Fixture::new();
+    repo.write("server/main.ts", "export function serve(): void {}\n")
+        .write("server/extra/jobs.ts", "export const J = 1;\n")
+        .write("apps/web/main.ts", "export function page(): void {}\n")
+        .write("tools/build.ts", "export const B = 1;\n");
+    repo.commit("code");
+    repo.init_cel();
+    repo.node("api", "module", None, &[("main.ts", "serve")]).node("web", "module", None, &[("main.ts", "serve")]);
+    repo.list_two_folders(&[("api", "api"), ("web", "web")]);
+    repo.commit("model");
+
+    let run = repo.cel(&["check", "--json"]);
+    let found = run.json()["issues"].as_array().unwrap().clone();
+    let of = |rule: &str| -> Vec<String> {
+        let of_rule = found.iter().filter(|i| i["rule"] == rule);
+        of_rule.map(|i| i["subject"].as_str().unwrap_or_default().to_string()).collect()
+    };
+    assert_eq!(of("code-ref-unresolved"), ["node:web"], "{}", run.stdout);
+    assert!(run.stdout.contains("web: main.ts#serve"), "{}", run.stdout);
+    assert_eq!(of("unowned-module"), Vec::<String>::new(), "tools/ is in no codebase: {}", run.stdout);
+    assert_eq!(of("code-refs-unchecked"), Vec::<String>::new(), "{}", run.stdout);
+
+    std::fs::remove_file(repo.path().join(".cel/nodes/web.json")).unwrap();
+    let run = repo.cel(&["check", "--json"]);
+    assert!(run.stdout.contains("cover apps/web/main.ts"), "{}", run.stdout);
 }

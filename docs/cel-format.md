@@ -112,9 +112,17 @@ Codebases in several repositories need a model kept outside all of them; see
 A project that does not list codebases stays on version 1 and its files do not change. A build that
 knows only version 1 refuses version 2 with `UnsupportedFormatVersion`.
 
-A server keeps a clone of each (see [live-page.md](live-page.md#codebases)), but `cel check` does not read the listed repositories yet: it says so with a `code-refs-unchecked`
-warning and skips code references and the rules that read source files. `cel sync` and `cel curate`
-refuse such a project, and change impact leaves out references that name a codebase.
+A server keeps a clone of each (see [live-page.md](live-page.md#codebases)). The command line reads
+the codebases in the repository it runs in, found by its `origin`:
+
+- `cel check` resolves code references into those, and names the codebases it did not check in a
+  `code-refs-unchecked` warning. Run it in each repository to cover them all. Rules that read source
+  files are not checked yet, which it also says.
+- `cel sync` follows moves in those, also from one codebase of the repository to another.
+- `cel impact` compares one, chosen with `--codebase` when the repository holds several.
+- `cel curate` refuses a project that lists codebases.
+
+The `extract` globs match paths of the repository, not of a codebase's folder.
 
 ## Nodes
 

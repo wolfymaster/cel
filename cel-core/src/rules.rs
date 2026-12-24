@@ -344,6 +344,11 @@ impl RuleDef {
         &self.message
     }
 
+    /// Whether the rule looks at source files, not only at the model.
+    pub fn reads_source(&self) -> bool {
+        !self.spec.required_globs().is_empty()
+    }
+
     pub fn codebase(&self) -> Option<&str> {
         self.codebase.as_deref()
     }

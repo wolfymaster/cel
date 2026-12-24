@@ -264,3 +264,46 @@ fn test_sync_go_file_rename_in_package_keeps_a_file_ref() {
     let after = std::fs::read_to_string(repo.path().join(".cel/nodes/n1.json")).unwrap();
     assert!(after.contains("store/limit.go") && !after.contains("store/limits.go"), "{after}");
 }
+
+#[test]
+fn test_sync_rewrites_a_ref_as_its_codebase_spells_it() {
+    let repo = Fixture::new();
+    repo.write("server/auth.ts", LOGIN).write("server/other.ts", OTHER);
+    repo.write(
+        "server/lost.ts",
+        "export function lost(s: string): string {\n  return s.split(\"\").reverse().join(\"-\");\n}\n",
+    );
+    repo.commit("code");
+    repo.init_cel();
+    repo.node("auth", "module", None, &[("auth.ts", "login")])
+        .node("lost", "module", None, &[("lost.ts", "lost")])
+        .node("other", "module", None, &[("other.ts", "other")]);
+    repo.list_two_folders(&[("auth", "api"), ("lost", "api"), ("other", "api")]);
+    repo.commit("model");
+    assert_eq!(repo.cel(&["sync"]).code, 0);
+
+    std::fs::create_dir_all(repo.path().join("server/lib")).unwrap();
+    std::fs::create_dir_all(repo.path().join("apps/web")).unwrap();
+    std::fs::create_dir_all(repo.path().join("tools")).unwrap();
+    repo.git(&["mv", "server/auth.ts", "server/lib/auth.ts"]);
+    repo.git(&["mv", "server/other.ts", "apps/web/other.ts"]);
+    repo.git(&["mv", "server/lost.ts", "tools/lost.ts"]);
+    repo.commit("move");
+    let run = repo.cel(&["sync", "--apply", "--json"]);
+    assert_eq!(
+        entries(&run),
+        [row("node:auth", "moved", true), row("node:lost", "moved", false), row("node:other", "moved", true)]
+    );
+    let lost = &run.json()["entries"][1];
+    assert_eq!(lost["targets"][0]["path"], "tools/lost.ts");
+    assert!(lost["detail"].as_str().unwrap().contains("moved out of every listed codebase"));
+    assert_eq!(run.json()["baseline_advanced"], false);
+
+    let code_ref = |node: &str| {
+        let text = std::fs::read_to_string(repo.path().join(format!(".cel/nodes/{node}.json"))).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["code_refs"][0].clone()
+    };
+    assert_eq!(code_ref("auth"), json!({"codebase": "api", "path": "lib/auth.ts", "symbol": "login"}));
+    assert_eq!(code_ref("other"), json!({"codebase": "web", "path": "other.ts", "symbol": "other"}));
+    assert_eq!(code_ref("lost"), json!({"codebase": "api", "path": "lost.ts", "symbol": "lost"}));
+}

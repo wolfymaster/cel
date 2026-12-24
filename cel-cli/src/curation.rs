@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cel_core::{
-    ChangeKind, Edge, Id, IdRules, Layer, Manifest, Model, Node, Op, PROP_SOURCE, Ref, RuleDef, RuleName, RuleSeverity,
-    Severity, apply_ops, diff, slug_id,
+    ChangeKind, CodeScope, Edge, Id, IdRules, Layer, Manifest, Model, Node, Op, PROP_SOURCE, Ref, RuleDef, RuleName,
+    RuleSeverity, Severity, apply_ops, diff, slug_id,
 };
 use cel_rules::{EngineRegistry, RuleSet, merge_checked};
 use serde::Serialize;
@@ -469,7 +469,7 @@ fn model_issues(
             touched.nodes.insert(id, node.clone());
         }
     }
-    for issue in code_ref_issues(ctx.repo, &touched, reporter)? {
+    for issue in code_ref_issues(ctx.repo, &touched, &[CodeScope::whole_project()], reporter)? {
         let line = match &issue.subject {
             Some(subject) => format!("{subject}: {}", issue.message),
             None => issue.message.clone(),

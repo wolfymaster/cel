@@ -28,6 +28,28 @@ impl Run {
 }
 
 impl Fixture {
+    /// Makes this the repository of a project whose codebases `api` and `web` are its folders `server`
+    /// and `apps/web`, and names a codebase in the first code ref of each of `refs`.
+    #[allow(dead_code)]
+    pub fn list_two_folders(&self, refs: &[(&str, &str)]) {
+        const REPO: &str = "https://h/shop";
+        let edit = |path: &str, change: &dyn Fn(&mut serde_json::Value)| {
+            let mut value = serde_json::from_str(&std::fs::read_to_string(self.path().join(path)).unwrap()).unwrap();
+            change(&mut value);
+            self.write(path, &format!("{}\n", serde_json::to_string_pretty(&value).unwrap()));
+        };
+        self.git(&["remote", "add", "origin", REPO]);
+        edit(".cel/cel.json", &|v| {
+            v["format_version"] = 2.into();
+            v["codebases"] = serde_json::json!([
+                {"name": "api", "repo": REPO, "folder": "server"},
+                {"name": "web", "repo": REPO, "folder": "apps/web"},
+            ]);
+        });
+        for (node, codebase) in refs {
+            edit(&format!(".cel/nodes/{node}.json"), &|v| v["code_refs"][0]["codebase"] = (*codebase).into());
+        }
+    }
     pub fn new() -> Self {
         let fixture = Self { dir: tempfile::tempdir().expect("temp dir") };
         fixture.git(&["init", "-q", "-b", "main"]);

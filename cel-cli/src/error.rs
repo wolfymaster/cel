@@ -36,6 +36,10 @@ pub enum Error {
     PackRuleUnlisted { pack: cel_core::PackName, rule: cel_core::RuleName },
     #[error("cel {0} does not work yet on a project that lists codebases: it reads one repository")]
     ListsCodebases(&'static str),
+    #[error("this repository holds no code of the project: its codebases are {}", .0.join(", "))]
+    NoCodebaseHere(Vec<String>),
+    #[error("name the codebase with --codebase: {}", .0.join(", "))]
+    WhichCodebase(Vec<String>),
     #[error("{0} is not inside a git repository")]
     NotARepo(PathBuf),
     #[error("{path}: {source}")]

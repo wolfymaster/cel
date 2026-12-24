@@ -257,7 +257,7 @@ pub fn run(
                 [base, head] => (Some(base.as_str()), head.as_str()),
                 _ => return Err(Error::InvalidConfig("impact takes one or two revisions".into())),
             };
-            let report = impact::impact_revisions(&repo, base, head, reporter)?;
+            let report = impact::impact_revisions(&repo, base, head, args.codebase.as_deref(), reporter)?;
             if args.json {
                 print_json(out, &report)?;
             } else {

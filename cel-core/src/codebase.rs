@@ -84,8 +84,15 @@ impl CodeScope {
 
     /// Whether the file at `path` of the repository belongs to the codebase.
     pub fn holds(&self, path: &str) -> bool {
-        let below = |folder: &String| path.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'));
-        self.folder.as_ref().is_none_or(below)
+        self.path_of(path).is_some()
+    }
+
+    /// How a reference spells the file at `path` of the repository; `None` for one of another codebase.
+    pub fn path_of<'a>(&self, path: &'a str) -> Option<&'a str> {
+        match &self.folder {
+            Some(folder) => path.strip_prefix(folder.as_str())?.strip_prefix('/'),
+            None => Some(path),
+        }
     }
 
     /// `code_ref` with its path as the repository has it; `None` when it means another codebase.
