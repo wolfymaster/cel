@@ -441,7 +441,7 @@ async fn drive(
     let mut shown = decorations.badge.borrow_and_update().clone();
     let mut initial = to_events(snapshot(&first));
     initial.push(PatchElements::new(panel.clone()).write_as_axum_sse_event());
-    initial.extend(shown.iter().map(|shown| PatchElements::new(shown.html()).write_as_axum_sse_event()));
+    initial.extend(shown.iter().map(|shown| PatchElements::new(shown.html(state.base())).write_as_axum_sse_event()));
     if let Some(stop) = send_all(state, tx, initial).await {
         return stop;
     }
@@ -452,8 +452,10 @@ async fn drive(
             Ok(Change::BadgeOnly) => {
                 let fresh = decorations.badge.borrow_and_update().clone();
                 if fresh != shown {
-                    let patch: Vec<Event> =
-                        fresh.iter().map(|fresh| PatchElements::new(fresh.html()).write_as_axum_sse_event()).collect();
+                    let patch: Vec<Event> = fresh
+                        .iter()
+                        .map(|fresh| PatchElements::new(fresh.html(state.base())).write_as_axum_sse_event())
+                        .collect();
                     if let Some(stop) = send_all(state, tx, patch).await {
                         return stop;
                     }
@@ -496,7 +498,9 @@ async fn drive(
         }
         let fresh = decorations.badge.borrow_and_update().clone();
         if fresh != shown {
-            out.extend(fresh.iter().map(|fresh| PatchElements::new(fresh.html()).write_as_axum_sse_event()));
+            out.extend(
+                fresh.iter().map(|fresh| PatchElements::new(fresh.html(state.base())).write_as_axum_sse_event()),
+            );
             shown = fresh;
         }
         prev = next;
@@ -723,9 +727,8 @@ mod tests {
         use cel_app::{StoreStanding, SyncState};
 
         let state = state(app(AppConfig::default()));
-        let badge = |sync| {
-            StoreBadge::new("sidecar", "", StoreStanding { sync: Some(sync), freshness: None, problem: None }, None)
-        };
+        let badge =
+            |sync| StoreBadge::new("sidecar", "", StoreStanding { sync: Some(sync), ..StoreStanding::default() }, None);
         state.set_store_badge(Some(badge(SyncState::InSync)));
         let view = View::new(None, vec![], true);
         let first = state.render_view_blocking(&view).await.expect("render");

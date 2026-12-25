@@ -22,7 +22,7 @@ use crate::repo::{LoadedCel, load_cel};
 
 /// Which side's value survives where the two disagree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Keep {
+pub enum Keep {
     Ours,
     Theirs,
 }

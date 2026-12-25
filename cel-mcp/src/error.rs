@@ -183,6 +183,9 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::StalePush { .. }
         | AppError::PushRejected { .. }
         | AppError::UnresolvedConflicts { .. }
+        | AppError::ConflictNotOpen { .. }
+        | AppError::ConflictMoved { .. }
+        | AppError::ConflictStillNeeded { .. }
         | AppError::WorkingStateChanged { .. }
         | AppError::LineageMismatch { .. }
         | AppError::BranchNameClash { .. } => "model_conflict",

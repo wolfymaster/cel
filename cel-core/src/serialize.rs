@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::error::Error;
 use crate::manifest::Manifest;
 use crate::rules::{RuleDef, RuleName};
-use crate::schema::{Edge, Id, Model, Node};
+use crate::schema::{Edge, Id, Model, Node, Ref};
 use crate::statechart::Statechart;
 
 const ROOT: &str = ".cel";
@@ -54,18 +54,31 @@ pub fn canonical<T: Serialize>(value: &T) -> Result<String, Error> {
     Ok(text)
 }
 
+fn path_of(dir: &str, id: &Id) -> String {
+    format!("{ROOT}/{dir}/{id}{EXTENSION}")
+}
+
+/// Repo-relative path of the file `serialize` keeps `element` in.
+pub fn element_path(element: &Ref) -> String {
+    match element {
+        Ref::Node(id) => path_of(NODES_DIR, id),
+        Ref::Edge(id) => path_of(EDGES_DIR, id),
+        Ref::Machine(id) => path_of(MACHINES_DIR, id),
+    }
+}
+
 /// One file per element, keyed by repo-relative path. Moving a node never rewrites a sibling. A
 /// machine's file is named after its owning node.
 pub fn serialize(model: &Model) -> Result<BTreeMap<String, String>, Error> {
     let mut files = BTreeMap::new();
     for node in model.nodes.values() {
-        files.insert(format!("{ROOT}/{NODES_DIR}/{}{EXTENSION}", node.id), canonical(node)?);
+        files.insert(path_of(NODES_DIR, &node.id), canonical(node)?);
     }
     for edge in model.edges.values() {
-        files.insert(format!("{ROOT}/{EDGES_DIR}/{}{EXTENSION}", edge.id), canonical(edge)?);
+        files.insert(path_of(EDGES_DIR, &edge.id), canonical(edge)?);
     }
     for (node, chart) in &model.machines {
-        files.insert(format!("{ROOT}/{MACHINES_DIR}/{node}{EXTENSION}"), canonical(chart)?);
+        files.insert(path_of(MACHINES_DIR, node), canonical(chart)?);
     }
     Ok(files)
 }

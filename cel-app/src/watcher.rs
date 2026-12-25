@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -14,9 +15,9 @@ use crate::facts::GitFacts;
 use crate::repo::{Branch, GitRepo, LoadedCel, REMOTE_LAYER_NAME_PREFIX, load_cel};
 use crate::source::{CelStamp, cel_stamp};
 use crate::store::{
-    BranchName, ContentId, DivergedReason, Freshness, LayerBranch, LayerSeed, LayerVerdict, ModelAt, ModelStore,
-    Services, StoredModel, SyncRound, SyncState, Syncer, WorkingState, check_store_place, freshness, layer_branches,
-    record_label, strip_userinfo, validate_layer_name,
+    BranchConflicts, BranchName, ConflictTarget, ContentId, DivergedReason, Freshness, Keep, LayerBranch, LayerSeed,
+    LayerVerdict, ModelAt, ModelStore, Services, StoredModel, SyncRound, SyncState, Syncer, WorkingState,
+    check_store_place, freshness, layer_branches, record_label, strip_userinfo, validate_layer_name,
 };
 
 /// Name of the layer holding the uncommitted `.cel/` of the working tree. `HEAD` passes
@@ -211,7 +212,7 @@ struct BaseRead {
 pub struct RepoWatcher<C: Clock> {
     repo: GitRepo,
     store: Arc<dyn ModelStore>,
-    sync: Option<SyncContext>,
+    sync: Option<Arc<SyncContext>>,
     standing: StoreStanding,
     standing_key: Option<StandingKey>,
     config: RepoConfig,
@@ -227,6 +228,8 @@ pub struct RepoWatcher<C: Clock> {
     last_fetch_ms: Option<u64>,
     /// Why the last fast-forward of the store failed; `None` once one succeeds.
     pull_problem: Option<String>,
+    /// The last sync held a branch back over its conflicts.
+    held_back: bool,
     /// The problem last put in a report, so a repeating one is reported once.
     pull_warned: Option<String>,
     /// How many syncs of the store in a row failed, wholly or in part.
@@ -274,6 +277,41 @@ pub struct SyncSettings {
 struct SyncContext {
     settings: SyncSettings,
     engines: EngineRegistry,
+    /// A conflict was settled since the last sync, so its branch can be sent.
+    settled: AtomicBool,
+}
+
+/// Lists and settles the conflicts of the watcher's store, from any thread and without the network.
+#[derive(Clone)]
+pub struct ConflictDesk {
+    store: Arc<dyn ModelStore>,
+    repo: GitRepo,
+    sync: Arc<SyncContext>,
+}
+
+impl ConflictDesk {
+    /// See `Syncer::open_conflicts`.
+    pub fn open(&self) -> Result<Vec<BranchConflicts>, Error> {
+        self.syncer().open_conflicts()
+    }
+
+    /// See `Syncer::settle`. With `RepoConfig::auto_sync` the next refresh sends the branch once its
+    /// last conflict is settled.
+    pub fn settle(
+        &self,
+        branch: &BranchName,
+        target: &ConflictTarget,
+        keep: Keep,
+        seen: Option<&ContentId>,
+    ) -> Result<(), Error> {
+        self.syncer().settle(branch, target, keep, seen)?;
+        self.sync.settled.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn syncer(&self) -> Syncer<'_> {
+        syncer(&*self.store, &self.repo, &self.sync)
+    }
 }
 
 /// How the store's model of one branch stands, as of the last refresh. Texts are redacted: no
@@ -287,6 +325,21 @@ pub struct StoreStanding {
     pub freshness: Option<Freshness>,
     /// The last background pull that failed, until one succeeds, or why the standing is unknown.
     pub problem: Option<String>,
+    /// The watched branch, or one the last sync held back, has conflicts to settle.
+    pub conflicts: bool,
+}
+
+fn syncer<'a>(store: &'a dyn ModelStore, project: &'a GitRepo, sync: &'a SyncContext) -> Syncer<'a> {
+    let settings = &sync.settings;
+    Syncer::new(
+        store,
+        project,
+        &settings.services,
+        &settings.config,
+        &sync.engines,
+        &settings.narration,
+        &settings.owner,
+    )
 }
 
 /// What `stand` last worked a standing out from; the standing holds while this does.
@@ -365,6 +418,7 @@ impl<C: Clock> RepoWatcher<C> {
             failed: BTreeMap::new(),
             last_fetch_ms: None,
             pull_problem: None,
+            held_back: false,
             pull_warned: None,
             sync_failures: 0,
             sync_retry_ms: None,
@@ -385,13 +439,21 @@ impl<C: Clock> RepoWatcher<C> {
     /// Makes a due fetch also fast-forward the store from its remote, and `refresh` report how the
     /// store stands. Fails with `Rules` when the rule engines cannot be built.
     pub fn with_sync(mut self, settings: SyncSettings) -> Result<Self, Error> {
-        self.sync = Some(SyncContext { settings, engines: EngineRegistry::with_defaults()? });
+        let engines = EngineRegistry::with_defaults()?;
+        self.sync = Some(Arc::new(SyncContext { settings, engines, settled: AtomicBool::new(false) }));
         Ok(self)
     }
 
     /// The store the models are read through.
     pub fn store(&self) -> &dyn ModelStore {
         &*self.store
+    }
+
+    /// Where conflicts with the store's remote are settled; `None` without `with_sync` or a remote.
+    pub fn conflicts(&self) -> Option<ConflictDesk> {
+        self.store.remote()?;
+        let sync = Arc::clone(self.sync.as_ref()?);
+        Some(ConflictDesk { store: Arc::clone(&self.store), repo: self.repo.clone(), sync })
     }
 
     /// How the store's model of the watched branch stands, as of the last refresh.
@@ -1325,7 +1387,7 @@ impl<C: Clock> RepoWatcher<C> {
             return;
         }
         self.standing_key = None;
-        let syncer = Self::syncer(&*self.store, &self.repo, sync);
+        let syncer = syncer(&*self.store, &self.repo, sync);
         let (what, round) = if self.config.auto_sync.is_some() {
             ("sync", syncer.sync_all())
         } else {
@@ -1336,6 +1398,7 @@ impl<C: Clock> RepoWatcher<C> {
             Err(e) => (vec![redact(&e.to_string())], Vec::new()),
         };
         self.schedule_retry(!failures.is_empty());
+        self.held_back = !held.is_empty();
         let failed = (!failures.is_empty()).then(|| format!("{what} failed: {}", failures.join("; ")));
         let problems: Vec<String> = failed.into_iter().chain(held).collect();
         self.pull_problem = (!problems.is_empty()).then(|| problems.join("; "));
@@ -1401,8 +1464,14 @@ impl<C: Clock> RepoWatcher<C> {
     fn sync_due(&mut self, now: u64, fetch_was_due: bool) -> bool {
         match self.sync_retry_ms {
             Some(at) => now >= at,
-            None => fetch_was_due || self.push_due(now),
+            None => fetch_was_due || self.settled() || self.push_due(now),
         }
+    }
+
+    /// Whether a conflict was settled since this was last asked, with `RepoConfig::auto_sync` on.
+    fn settled(&self) -> bool {
+        let settled = |sync: &Arc<SyncContext>| sync.settled.swap(false, Ordering::SeqCst);
+        self.config.auto_sync.is_some() && self.sync.as_ref().is_some_and(settled)
     }
 
     /// Whether `AutoSync::push_check_interval` has passed and changes made here wait to be sent.
@@ -1423,7 +1492,7 @@ impl<C: Clock> RepoWatcher<C> {
             return false;
         };
         // A store that cannot be read is synced, which reports why.
-        self.store.remote().is_some() && Self::syncer(&*self.store, &self.repo, sync).has_unsent().unwrap_or(true)
+        self.store.remote().is_some() && syncer(&*self.store, &self.repo, sync).has_unsent().unwrap_or(true)
     }
 
     /// How long a caller that is about to stop should give `push_unsent`; `None` when
@@ -1443,19 +1512,6 @@ impl<C: Clock> RepoWatcher<C> {
         self.pull_warned = None;
         self.sync_store(&mut report);
         Some(report)
-    }
-
-    fn syncer<'a>(store: &'a dyn ModelStore, project: &'a GitRepo, sync: &'a SyncContext) -> Syncer<'a> {
-        let settings = &sync.settings;
-        Syncer::new(
-            store,
-            project,
-            &settings.services,
-            &settings.config,
-            &sync.engines,
-            &settings.narration,
-            &settings.owner,
-        )
     }
 
     /// How the store's model of the watched branch (the default branch unless the settings name
@@ -1487,7 +1543,7 @@ impl<C: Clock> RepoWatcher<C> {
             }
             let found = match self.store.remote() {
                 Some(_) => {
-                    let syncer = Self::syncer(&*self.store, &self.repo, sync);
+                    let syncer = syncer(&*self.store, &self.repo, sync);
                     let (state, fresh) = syncer.standing(&branch, head.as_deref())?;
                     (Some(state), fresh)
                 }
@@ -1514,6 +1570,8 @@ impl<C: Clock> RepoWatcher<C> {
                     StoreStanding { problem: self.pull_problem.clone().or(Some(problem)), ..StoreStanding::default() };
             }
         }
+        let open = |key: &StandingKey| key.bookkeeping.as_ref().is_some_and(|state| !state.conflicts.is_empty());
+        standing.conflicts = self.held_back || self.standing_key.as_ref().is_some_and(open);
         standing
     }
 

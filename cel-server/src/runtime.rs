@@ -257,6 +257,9 @@ pub(crate) async fn load_project(
     if let Some(code) = &code {
         state = state.with_code(code.clone());
     }
+    if let Some(desk) = watcher.as_ref().and_then(RepoWatcher::conflicts) {
+        state = state.with_conflicts(desk);
+    }
     if let Some(parent) = parent {
         state = state.under(parent);
     }

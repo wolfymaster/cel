@@ -84,7 +84,12 @@ impl Served {
 
 /// Serves the real router for `app` on 127.0.0.1:0; the server stops when `shutdown` is cancelled.
 pub async fn serve(app: Arc<LiveApp>) -> Served {
-    let state = ServerState::new(app.clone(), LayoutConfig::default(), StreamConfig::default()).expect("state");
+    serve_state(ServerState::new(app, LayoutConfig::default(), StreamConfig::default()).expect("state")).await
+}
+
+/// Like `serve`, for a state the test set up itself.
+pub async fn serve_state(state: ServerState) -> Served {
+    let app = Arc::clone(state.app());
     let shutdown = state.shutdown_token();
     let listener = cel_server::bind("127.0.0.1:0".parse().expect("addr")).await.expect("bind");
     let addr = listener.local_addr().expect("local addr");
