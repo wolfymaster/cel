@@ -163,6 +163,27 @@ impl FastForward {
     }
 }
 
+/// What `Syncer::sync_all` did, both ways.
+#[derive(Debug, Default)]
+pub struct SyncRound {
+    /// What came in. `failed` also names the branches that could not be merged or sent.
+    pub pulled: FastForward,
+    /// Branches both sides had changed, merged here.
+    pub merged: Vec<BranchName>,
+    /// Branches whose model, or deletion, was sent.
+    pub pushed: Vec<BranchName>,
+    /// Layer records, plans and releases that were sent.
+    pub records_pushed: Vec<String>,
+    /// Branches that are not sent until their conflicts are settled, with how many are open.
+    pub conflicted: Vec<(BranchName, usize)>,
+    /// Rule violations a merge introduced, and what went wrong after something was sent.
+    pub warnings: Vec<String>,
+}
+
+/// How often `Syncer::sync_all` tries a branch that keeps changing under it, here or on the remote,
+/// before it leaves the branch for the next round.
+const SYNC_ATTEMPTS: usize = 3;
+
 /// Everything a sync command needs, borrowed for the length of one command.
 pub struct Syncer<'a> {
     store: &'a dyn ModelStore,
@@ -307,23 +328,35 @@ impl<'a> Syncer<'a> {
         })
     }
 
+    /// How `branch` stands against the last fetch, and against the code at `code_head` as
+    /// `Status::freshness` says it. Offline.
+    pub fn standing(
+        &self,
+        branch: &BranchName,
+        code_head: Option<&str>,
+    ) -> Result<(SyncState, Option<Freshness>), Error> {
+        let remote = self.remote()?;
+        let state = remote.working_state(branch)?;
+        let local = self.local(branch)?;
+        let theirs = remote.read_remote(branch)?;
+        let describes = local.as_ref().and_then(|l| l.meta.as_ref()).and_then(|m| m.describes.as_ref());
+        let freshness = match (describes, code_head) {
+            (Some(describes), Some(head)) => Some(freshness(self.project, describes, head, self.config)?),
+            _ => None,
+        };
+        Ok((classify(local.as_ref(), theirs.as_ref(), &state), freshness))
+    }
+
     /// How `branch` stands against the remote. Offline unless `fetch`: then the remote is
     /// fetched first. `code_head` (a full commit id) is the head of the code the model describes,
     /// for `Status::freshness`.
     pub fn status(&self, branch: &BranchName, fetch: bool, code_head: Option<&str>) -> Result<Status, Error> {
         let remote = self.remote()?;
         let fetched = if fetch { remote.fetch()? } else { Fetched::default() };
+        let (sync, freshness) = self.standing(branch, code_head)?;
         let state = remote.working_state(branch)?;
-        let local = self.local(branch)?;
-        let theirs = remote.read_remote(branch)?;
-        let sync = classify(local.as_ref(), theirs.as_ref(), &state);
         let now = self.services.now_millis();
         let lock = remote.current_lock(branch)?.filter(|lock| lock.expires_ms > now);
-        let describes = local.as_ref().and_then(|l| l.meta.as_ref()).and_then(|m| m.describes.as_ref());
-        let freshness = match (describes, code_head) {
-            (Some(describes), Some(head)) => Some(freshness(self.project, describes, head, self.config)?),
-            _ => None,
-        };
         Ok(Status {
             sync,
             freshness,
@@ -350,7 +383,8 @@ impl<'a> Syncer<'a> {
     /// Fetches, then brings in the remote's model of every branch where nothing local needs
     /// merging: the local model is exactly what was last pulled (or absent), and the remote's moved
     /// on. Never merges models, never records conflicts, never pushes; a branch both sides changed
-    /// is left as it is for `pull`. Layer records are brought in too, merged where they can be.
+    /// is left as it is for `pull`, and so is one the remote no longer has: a remote that was emptied
+    /// by accident looks the same as a deletion. Layer records are brought in too, merged where they can be.
     /// One branch failing does not stop the others (`FastForward::failed`), nor does the records
     /// failing as a whole (`FastForward::records_failed`); `pull` and `push` treat records the same way. Fails when the remote cannot be fetched.
     pub fn fast_forward_all(&self) -> Result<FastForward, Error> {
@@ -373,8 +407,123 @@ impl<'a> Syncer<'a> {
         Ok(done)
     }
 
+    /// Every branch with a model here or, as of the last fetch, on the remote.
+    fn all_branches(&self, remote: &dyn RemoteState) -> Result<BTreeSet<BranchName>, Error> {
+        let mut branches: BTreeSet<BranchName> = self.store.branches()?.into_iter().collect();
+        branches.extend(remote.remote_branches()?);
+        Ok(branches)
+    }
+
+    /// Whether the model of `branch` was changed or deleted here since it last matched the remote's.
+    fn changed_here(&self, branch: &BranchName, state: &WorkingState) -> Result<bool, Error> {
+        Ok(match self.store.content_at(&ModelAt::Working { branch })? {
+            Some(content) => state.pulled.as_ref().is_none_or(|pulled| pulled.content != content),
+            None => state.tombstone,
+        })
+    }
+
+    /// Whether anything here waits to be sent: a model, a deletion, a layer record, a plan or a
+    /// release. A branch with open conflicts does not count, because it cannot be sent. Offline.
+    pub fn has_unsent(&self) -> Result<bool, Error> {
+        let remote = self.remote()?;
+        if !remote.record_standing()?.ahead.is_empty() {
+            return Ok(true);
+        }
+        for branch in self.all_branches(remote)? {
+            let state = remote.working_state(&branch)?;
+            if state.conflicts.is_empty() && self.changed_here(&branch, &state)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Fetches, brings in what the remote changed, merges what both sides changed and sends what
+    /// changed here, for every branch and every record. A conflict keeps the local value, is
+    /// recorded, and holds back its own branch only. A model the remote no longer has stays here, as
+    /// for `fast_forward_all`, and is sent again only once it changes here. One branch or record failing does not stop the
+    /// others. Fails when the remote cannot be fetched.
+    pub fn sync_all(&self) -> Result<SyncRound, Error> {
+        let remote = self.remote()?;
+        let mut round = SyncRound { pulled: self.fast_forward_all()?, ..SyncRound::default() };
+        for branch in self.all_branches(remote)? {
+            if let Err(failed) = self.sync_branch(remote, &branch, &mut round) {
+                round.pulled.failed.push((branch, failed));
+            }
+        }
+        let sent = remote
+            .record_standing()
+            .and_then(|standing| if standing.ahead.is_empty() { Ok(None) } else { remote.push_records().map(Some) });
+        match sent {
+            Ok(None) => {}
+            Ok(Some(sent)) => {
+                round.records_pushed.extend(sent.pushed);
+                round.warnings.extend(sent.warnings);
+            }
+            Err(failed) => round.pulled.records_failed = Some(failed.to_string()),
+        }
+        Ok(round)
+    }
+
+    /// Merges and sends `branch` if it changed here. A teammate who sends first, or an edit made here
+    /// meanwhile, makes it fetch and start over.
+    fn sync_branch(&self, remote: &dyn RemoteState, branch: &BranchName, round: &mut SyncRound) -> Result<(), Error> {
+        for _ in 1..SYNC_ATTEMPTS {
+            match self.merge_and_send(remote, branch, round) {
+                Err(Error::StalePush { .. } | Error::StaleModel { .. } | Error::WorkingStateChanged { .. }) => {
+                    round.pulled.records_moved.extend(remote.fetch()?.records_moved);
+                }
+                done => return done,
+            }
+        }
+        self.merge_and_send(remote, branch, round)
+    }
+
+    /// One attempt of `sync_branch`, going by the last fetch.
+    fn merge_and_send(
+        &self,
+        remote: &dyn RemoteState,
+        branch: &BranchName,
+        round: &mut SyncRound,
+    ) -> Result<(), Error> {
+        let mut state = remote.working_state(branch)?;
+        if !self.changed_here(branch, &state)? {
+            return Ok(());
+        }
+        let (local, theirs) = (self.local(branch)?, remote.read_remote(branch)?);
+        if classify(local.as_ref(), theirs.as_ref(), &state) == SyncState::Diverged {
+            let pull = || self.pull_model(remote, branch, Keep::Ours);
+            let pulled = self.locked(remote, branch, LockOperation::Pull, pull)?;
+            if pulled.outcome == PullOutcome::Merged && !round.merged.contains(branch) {
+                round.merged.push(branch.clone());
+            }
+            round.warnings.extend(pulled.new_violations.iter().map(|violation| {
+                format!("{branch}: the merge broke a rule: {} {}", violation.rule, violation.message)
+            }));
+            state = remote.working_state(branch)?;
+        }
+        if !state.conflicts.is_empty() {
+            round.conflicted.push((branch.clone(), state.conflicts.len()));
+            return Ok(());
+        }
+        if !self.changed_here(branch, &state)? {
+            return Ok(());
+        }
+        let push = || self.push_fetched(remote, branch, Fetched::default());
+        let sent = self.locked(remote, branch, LockOperation::Push, push)?;
+        if sent.outcome != PushOutcome::UpToDate {
+            round.pushed.push(branch.clone());
+        }
+        round.records_pushed.extend(sent.records_pushed);
+        round.warnings.extend(sent.warnings);
+        round.pulled.records.advanced.extend(sent.records.advanced);
+        round.pulled.records.merged.extend(sent.records.merged);
+        round.pulled.records.notes.extend(sent.records.notes);
+        Ok(())
+    }
+
     /// Acts only on what it saw: the local model it read, the remote's it read. If a local edit lands
-    /// in between, the adopt or delete finds the local revision moved and the branch is skipped
+    /// in between, the adopt finds the local revision moved and the branch is skipped
     /// until the next tick; nothing is merged here, whatever happens.
     fn fast_forward(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<bool, Error> {
         let state = remote.working_state(branch)?;
@@ -382,18 +531,15 @@ impl<'a> Syncer<'a> {
         let theirs = remote.read_remote(branch)?;
         let sync = classify(local.as_ref(), theirs.as_ref(), &state);
         let adopted = match (sync, local.as_ref(), theirs.as_ref()) {
-            (SyncState::RemoteOnly, None, Some(theirs)) => remote.adopt(branch, None).map(|_| Some(theirs)),
+            (SyncState::RemoteOnly, None, Some(theirs)) => remote.adopt(branch, None).map(|_| theirs),
             (SyncState::Behind, Some(local), Some(theirs)) => {
-                remote.adopt(branch, Some(&local.revision)).map(|_| Some(theirs))
-            }
-            (SyncState::Behind, Some(local), None) => {
-                self.store.delete(branch, &local.revision, self.services.now_millis()).map(|()| None)
+                remote.adopt(branch, Some(&local.revision)).map(|_| theirs)
             }
             _ => return Ok(false),
         };
         let settled = adopted.and_then(|theirs| {
-            let pulled = theirs.map(|theirs| pulled_of(theirs, "the remote model")).transpose()?;
-            remote.set_working_state(branch, &state, &WorkingState { pulled, ..state.clone() })
+            let pulled = pulled_of(theirs, "the remote model")?;
+            remote.set_working_state(branch, &state, &WorkingState { pulled: Some(pulled), ..state.clone() })
         });
         match settled {
             Ok(()) => Ok(true),
@@ -618,6 +764,17 @@ impl<'a> Syncer<'a> {
 
     fn push_locked(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<PushReport, Error> {
         let fetched = remote.fetch()?;
+        self.push_fetched(remote, branch, fetched)
+    }
+
+    /// `push` going by the last fetch, whose problems `fetched` holds. The remote refuses the push
+    /// if it moved since.
+    fn push_fetched(
+        &self,
+        remote: &dyn RemoteState,
+        branch: &BranchName,
+        fetched: Fetched,
+    ) -> Result<PushReport, Error> {
         // Records are brought in only once the push is known not to be refused as stale, so a
         // refused push merges nothing and the pull that follows reports the merges. A push that
         // passes this check but loses the lease to a teammate after the merge leaves the merged

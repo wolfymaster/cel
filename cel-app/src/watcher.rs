@@ -15,8 +15,8 @@ use crate::repo::{Branch, GitRepo, LoadedCel, REMOTE_LAYER_NAME_PREFIX, load_cel
 use crate::source::{CelStamp, cel_stamp};
 use crate::store::{
     BranchName, ContentId, DivergedReason, Freshness, LayerBranch, LayerSeed, LayerVerdict, ModelAt, ModelStore,
-    Services, StoredModel, SyncState, Syncer, WorkingState, check_store_place, freshness, layer_branches, record_label,
-    strip_userinfo, validate_layer_name,
+    Services, StoredModel, SyncRound, SyncState, Syncer, WorkingState, check_store_place, freshness, layer_branches,
+    record_label, strip_userinfo, validate_layer_name,
 };
 
 /// Name of the layer holding the uncommitted `.cel/` of the working tree. `HEAD` passes
@@ -85,6 +85,11 @@ pub struct RefreshReport {
     pub fetched: bool,
     /// Branches whose model was fast-forwarded from the store's remote in this refresh.
     pub fast_forwarded: Vec<String>,
+    /// Branches whose model both sides had changed, merged in this refresh.
+    pub merged: Vec<String>,
+    /// What was sent to the store's remote in this refresh: branches by name, layer records, plans
+    /// and releases by what they are called.
+    pub pushed: Vec<String>,
     /// Layers whose record was brought in from the store's remote in this refresh, fast-forwarded
     /// or merged, so anything about them may have changed.
     pub records_arrived: Vec<String>,
@@ -224,6 +229,9 @@ pub struct RepoWatcher<C: Clock> {
     pull_problem: Option<String>,
     /// The problem last put in a report, so a repeating one is reported once.
     pull_warned: Option<String>,
+    /// The last sync of the store failed, wholly or in part.
+    push_failed: bool,
+    last_push_check_ms: Option<u64>,
     /// Records left diverged as the last tick reported them, so a reason is warned about once.
     diverged_warned: Vec<(String, DivergedReason)>,
     /// The message of the last fetch failure, so a repeating failure is reported once.
@@ -356,6 +364,8 @@ impl<C: Clock> RepoWatcher<C> {
             last_fetch_ms: None,
             pull_problem: None,
             pull_warned: None,
+            push_failed: false,
+            last_push_check_ms: None,
             diverged_warned: Vec::new(),
             fetch_failure: None,
             follow_failure: None,
@@ -506,6 +516,8 @@ impl<C: Clock> RepoWatcher<C> {
     ///
     /// When `RepoConfig::fetch_interval` has passed, `origin` is fetched first (with `--prune`, so
     /// branches deleted upstream disappear). A failed fetch is a warning, never a failed refresh.
+    /// The store is then brought level with its remote, and with `RepoConfig::auto_sync` that also
+    /// happens shortly after a change here.
     /// With `RepoConfig::follow_origin` the checkout is then fast-forwarded, so what was merged
     /// upstream becomes the base.
     /// A remote-tracking branch `origin/x` is not a layer when local `x` holds the same commit or
@@ -543,7 +555,11 @@ impl<C: Clock> RepoWatcher<C> {
         self.last_refresh_ms = Some(now);
         self.change_seen_ms = None;
         let mut report = RefreshReport::default();
-        self.fetch_if_due(now, &mut report);
+        if self.fetch_if_due(now, &mut report) || self.push_due(now) {
+            self.sync_store(&mut report);
+            // That sent everything there was to send.
+            self.last_push_check_ms = Some(now);
+        }
         self.repo.check_cancelled()?;
         if self.config.include_worktrees {
             self.sync_worktrees(&mut report)?;
@@ -1240,19 +1256,18 @@ impl<C: Clock> RepoWatcher<C> {
         report.skipped.push((name.to_owned(), reason.to_owned()));
     }
 
-    /// Fetches `origin` when the interval has passed, and notes the outcome in `report`; a store
-    /// with a remote is then fast-forwarded from it. A failure is a warning, repeated only when its
-    /// message changes.
-    fn fetch_if_due(&mut self, now: u64, report: &mut RefreshReport) {
+    /// Fetches `origin` when the interval has passed, and notes the outcome in `report`. A failure is
+    /// a warning, repeated only when its message changes. Returns whether the interval had passed.
+    fn fetch_if_due(&mut self, now: u64, report: &mut RefreshReport) -> bool {
         let Some(interval) = self.config.fetch_interval else {
-            return;
+            return false;
         };
         let interval = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX);
         if self.last_fetch_ms.is_some_and(|last| now.saturating_sub(last) < interval) {
-            return;
+            return false;
         }
         self.last_fetch_ms = Some(now);
-        // A project with no `origin` has no code to fetch; the store's own remote is still fetched below.
+        // A project with no `origin` has no code to fetch, but its store's own remote is still due.
         let fetched = match self.repo.origin_url() {
             Ok(None) => None,
             Ok(Some(_)) => Some(self.repo.fetch(true)),
@@ -1273,7 +1288,7 @@ impl<C: Clock> RepoWatcher<C> {
                 self.fetch_failure = Some(reason);
             }
         }
-        self.fast_forward_store(report);
+        true
     }
 
     /// Fast-forwards the checkout to what was just fetched, when `RepoConfig::follow_origin` says so.
@@ -1292,10 +1307,10 @@ impl<C: Clock> RepoWatcher<C> {
         self.follow_failure = problem;
     }
 
-    /// Brings in what the store's remote changed where that needs no model merge: never merges a
-    /// model, never writes conflicts, never pushes. Whatever it cannot do (a diverged branch) is left for
-    /// `cel pull`, and shows in `sync_status`.
-    fn fast_forward_store(&mut self, report: &mut RefreshReport) {
+    /// Brings the store level with its remote. Without `RepoConfig::auto_sync` that is only what
+    /// needs no model merge: it never merges a model, never writes conflicts, never pushes, and
+    /// whatever it cannot do (a diverged branch) is left for `cel pull` and shows in `sync_status`.
+    fn sync_store(&mut self, report: &mut RefreshReport) {
         let Some(sync) = &self.sync else {
             return;
         };
@@ -1304,38 +1319,96 @@ impl<C: Clock> RepoWatcher<C> {
         }
         self.standing_key = None;
         let syncer = Self::syncer(&*self.store, &self.repo, sync);
-        self.pull_problem = match syncer.fast_forward_all() {
-            Ok(done) => {
-                report.fast_forwarded.extend(done.adopted.iter().map(ToString::to_string));
-                report.records_arrived.extend(done.arrived_layers().into_iter().map(str::to_owned));
-                report.plans_arrived.extend(done.records.arrived_plans().map(str::to_owned));
-                report.releases_arrived.extend(done.records.arrived_releases().map(str::to_owned));
-                report.warnings.extend(done.records.notes.iter().map(ToString::to_string));
-                for (record, reason) in &done.records.diverged {
-                    if !self.diverged_warned.contains(&(record.clone(), reason.clone())) {
-                        report.warnings.push(format!("{} is left as each side has it: {reason}", record_label(record)));
-                    }
-                }
-                self.diverged_warned = done.records.diverged;
-                let mut failures: Vec<String> =
-                    done.failed.iter().map(|(branch, e)| format!("{branch}: {}", redact(&e.to_string()))).collect();
-                failures.extend(
-                    done.branches_unfetched.iter().map(|(branch, why)| format!("fetch {branch}: {}", redact(why))),
-                );
-                failures.extend(
-                    done.records_unfetched.iter().map(|(record, why)| format!("fetch {record}: {}", redact(why))),
-                );
-                failures.extend(done.records_failed.iter().map(|e| format!("layer records: {}", redact(e))));
-                (!failures.is_empty()).then(|| format!("pull failed: {}", failures.join("; ")))
-            }
-            Err(e) => Some(format!("pull failed: {}", redact(&e.to_string()))),
+        let (what, round) = if self.config.auto_sync.is_some() {
+            ("sync", syncer.sync_all())
+        } else {
+            ("pull", syncer.fast_forward_all().map(|pulled| SyncRound { pulled, ..SyncRound::default() }))
         };
+        let (failures, held) = match round {
+            Ok(round) => self.note_round(round, report),
+            Err(e) => (vec![redact(&e.to_string())], Vec::new()),
+        };
+        self.push_failed = !failures.is_empty();
+        let failed = (!failures.is_empty()).then(|| format!("{what} failed: {}", failures.join("; ")));
+        let problems: Vec<String> = failed.into_iter().chain(held).collect();
+        self.pull_problem = (!problems.is_empty()).then(|| problems.join("; "));
         if let Some(problem) = &self.pull_problem
             && self.pull_warned.as_ref() != Some(problem)
         {
             report.warnings.push(problem.clone());
         }
         self.pull_warned.clone_from(&self.pull_problem);
+    }
+
+    /// Puts what `round` did in `report`. Returns what failed, and what waits for a person.
+    fn note_round(&mut self, round: SyncRound, report: &mut RefreshReport) -> (Vec<String>, Vec<String>) {
+        let done = round.pulled;
+        report.fast_forwarded.extend(done.adopted.iter().map(ToString::to_string));
+        report.merged.extend(round.merged.iter().map(ToString::to_string));
+        report.pushed.extend(round.pushed.iter().map(ToString::to_string));
+        report.pushed.extend(round.records_pushed.iter().map(|record| record_label(record)));
+        report.records_arrived.extend(done.arrived_layers().into_iter().map(str::to_owned));
+        report.plans_arrived.extend(done.records.arrived_plans().map(str::to_owned));
+        report.releases_arrived.extend(done.records.arrived_releases().map(str::to_owned));
+        report.warnings.extend(done.records.notes.iter().map(ToString::to_string));
+        report.warnings.extend(round.warnings.iter().map(|warning| redact(warning)));
+        for (record, reason) in &done.records.diverged {
+            if !self.diverged_warned.contains(&(record.clone(), reason.clone())) {
+                report.warnings.push(format!("{} is left as each side has it: {reason}", record_label(record)));
+            }
+        }
+        self.diverged_warned = done.records.diverged;
+        let mut failures: Vec<String> =
+            done.failed.iter().map(|(branch, e)| format!("{branch}: {}", redact(&e.to_string()))).collect();
+        failures.extend(done.branches_unfetched.iter().map(|(branch, why)| format!("fetch {branch}: {}", redact(why))));
+        failures.extend(done.records_unfetched.iter().map(|(record, why)| format!("fetch {record}: {}", redact(why))));
+        failures.extend(done.records_failed.iter().map(|e| format!("layer records: {}", redact(e))));
+        let held = round
+            .conflicted
+            .iter()
+            .map(|(branch, count)| format!("{branch} is not sent until its {count} conflict(s) are resolved"));
+        (failures, held.collect())
+    }
+
+    /// Whether changes made here should be sent now: `AutoSync::push_check_interval` has passed and
+    /// the last sync did not fail. After a failure only the next fetch tries again.
+    fn push_due(&mut self, now: u64) -> bool {
+        let Some(auto) = &self.config.auto_sync else {
+            return false;
+        };
+        let interval = millis(auto.push_check_interval);
+        if self.push_failed || self.last_push_check_ms.is_some_and(|last| now.saturating_sub(last) < interval) {
+            return false;
+        }
+        self.last_push_check_ms = Some(now);
+        self.has_unsent()
+    }
+
+    fn has_unsent(&self) -> bool {
+        let Some(sync) = &self.sync else {
+            return false;
+        };
+        // A store that cannot be read is synced, which reports why.
+        self.store.remote().is_some() && Self::syncer(&*self.store, &self.repo, sync).has_unsent().unwrap_or(true)
+    }
+
+    /// How long a caller that is about to stop should give `push_unsent`; `None` when
+    /// `RepoConfig::auto_sync` is off.
+    pub fn final_push_timeout(&self) -> Option<Duration> {
+        self.config.auto_sync.as_ref().map(|auto| auto.final_push_timeout)
+    }
+
+    /// Sends what waits to be sent, for a caller that is about to stop. `None` when there is nothing
+    /// to send or `RepoConfig::auto_sync` is off. A failure is a warning in the report.
+    pub fn push_unsent(&mut self) -> Option<RefreshReport> {
+        if self.config.auto_sync.is_none() || !self.has_unsent() {
+            return None;
+        }
+        let mut report = RefreshReport::default();
+        // A problem already reported is said again: it is why these changes stay behind.
+        self.pull_warned = None;
+        self.sync_store(&mut report);
+        Some(report)
     }
 
     fn syncer<'a>(store: &'a dyn ModelStore, project: &'a GitRepo, sync: &'a SyncContext) -> Syncer<'a> {
@@ -1380,9 +1453,9 @@ impl<C: Clock> RepoWatcher<C> {
             }
             let found = match self.store.remote() {
                 Some(_) => {
-                    let status =
-                        Self::syncer(&*self.store, &self.repo, sync).status(&branch, false, head.as_deref())?;
-                    (Some(status.sync), status.freshness)
+                    let syncer = Self::syncer(&*self.store, &self.repo, sync);
+                    let (state, fresh) = syncer.standing(&branch, head.as_deref())?;
+                    (Some(state), fresh)
                 }
                 None => (None, self.local_freshness(sync, &branch, head.as_deref())?),
             };

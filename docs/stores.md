@@ -893,14 +893,30 @@ cel serve --project ~/code/app --store sidecar:git@host:team/models.git --fetch-
   fetches): the project's `origin` (skipped without a warning when the project has none) and, for a
   store with a remote, the store's remote. A fetch only downloads. After it, the server
   fast-forwards each branch whose local model is exactly what was last pulled (or is missing) and
-  where the remote moved on, including a deletion on the remote of a model you did not change. It
-  never merges a model, never records a conflict, never pushes and never overwrites a local edit: if an edit
+  where the remote moved on. A model the remote no longer has stays here until you run `cel pull`,
+  because a bucket or repository emptied by accident looks the same as a deletion. Without
+  `--sync` it never merges a model, never records a conflict, never pushes and never overwrites a local edit: if an edit
   lands while it works, that branch is left for the next tick. Layer records are the exception:
   records the remote advanced are brought in, and a record both sides advanced is merged (see
   [Layer records on pull and push](#layer-records-on-pull-and-push)); the open page is refreshed for
   each and what the merge decided is logged as a warning once. Where a merge is needed, the header
   says `diverged` and `cel pull` does the merge. A fetch or a pull that fails is logged as a
   warning once per message and the server carries on; each fast-forward is logged at info.
+- `--sync` keeps the store and its remote level in both directions, so nobody has to run `cel pull`
+  and `cel push`:
+  - What changes here is sent within about five seconds, and once more when the server stops: models,
+    model deletions, layer records, plans and releases.
+  - The remote is fetched every 60 seconds, or as often as `--fetch-interval` says. What both sides
+    changed is merged as `cel pull` does, and then sent.
+  - A conflict keeps the version here, shows in the header, and holds that branch back until you
+    resolve it (see [Conflicts](#conflicts)). Other branches, layers and
+    plans go on syncing.
+  - When the remote cannot be reached, changes stay on disk and are tried again at the next fetch.
+    Changes that could not be sent before the server stopped are sent after it starts again.
+  - Layer state is kept in the store unless you pass `--layer-store memory`, which is never sent. For
+    a project whose model is in its own `.cel/` there is nothing to sync, but its layer state is then
+    kept in the project repository's refs.
+  - The server needs write access to the remote.
 - The header has an indicator. It names the backend and the location (shortened: a path under a home
   directory shows its last two segments and a URL shows no user name or query string), then, when the
   store has a remote, how the model stands against it: `in sync`, `ahead`, `behind`, `diverged`,

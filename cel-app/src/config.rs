@@ -41,6 +41,10 @@ const DEFAULT_OBJECT_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// Far longer than writing one small file takes, so a staging file this old was left by a crash.
 const DEFAULT_OBJECT_STAGING_TTL: Duration = Duration::from_secs(3600);
 /// A fetch over a slow link may take a while, but one that takes this long is stuck.
+const DEFAULT_PUSH_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// Shorter than the server's shutdown timeout, so a remote that does not answer cannot make a
+/// clean stop look like a stuck one.
+const DEFAULT_FINAL_PUSH_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Short enough that a write shows on the page well within a second, long enough that stat-ing a
 /// few dozen `.cel/` directories stays a negligible load.
@@ -385,9 +389,13 @@ pub struct RepoConfig {
     pub read_cache_entries: usize,
     /// Minimum time between two fetches of `origin`, as `RepoWatcher::refresh` measures it on its
     /// injected clock; `None` never fetches. Fetching (and, for a store with a remote,
-    /// fast-forwarding it) is the only network access the watcher makes, and it never pushes.
+    /// fast-forwarding it) is the only network access the watcher makes unless `auto_sync` is set,
+    /// and it never pushes.
     /// Each fetch prunes remote-tracking branches that vanished upstream.
     pub fetch_interval: Option<Duration>,
+    /// Keep a store with a remote level with it both ways: each fetch also merges and pushes, and
+    /// changes made here are sent shortly after. Needs `fetch_interval`.
+    pub auto_sync: Option<AutoSync>,
     /// After each fetch, fast-forward the checked-out branch and its files to `origin`. Only for a
     /// clone nobody works in, such as one the server made: it changes the working tree.
     pub follow_origin: bool,
@@ -400,6 +408,23 @@ pub struct RepoConfig {
     /// one is that worktree's `.cel/`, uncommitted edits included.
     pub include_worktrees: bool,
     pub worktree_watch: WorktreeWatch,
+}
+
+/// How changes made here are sent when `RepoConfig::auto_sync` is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoSync {
+    /// Minimum time between two looks for changes to send, so also the longest a change waits. A
+    /// look reads the local store only.
+    pub push_check_interval: Duration,
+    /// How long shutdown waits for the last changes to be sent. What does not make it stays on disk
+    /// and is sent after the next start.
+    pub final_push_timeout: Duration,
+}
+
+impl Default for AutoSync {
+    fn default() -> Self {
+        Self { push_check_interval: DEFAULT_PUSH_CHECK_INTERVAL, final_push_timeout: DEFAULT_FINAL_PUSH_TIMEOUT }
+    }
 }
 
 /// How linked worktrees are watched when `RepoConfig::include_worktrees` is on.
@@ -452,6 +477,7 @@ impl Default for RepoConfig {
             default_branch: None,
             read_cache_entries: DEFAULT_READ_CACHE_ENTRIES,
             fetch_interval: None,
+            auto_sync: None,
             follow_origin: false,
             fetch_timeout: DEFAULT_FETCH_TIMEOUT,
             layer_store: LayerStoreKind::default(),
@@ -471,6 +497,9 @@ impl RepoConfig {
         }
         if self.fetch_interval.is_some_and(|interval| interval.is_zero()) {
             return Err(Error::InvalidConfig("fetch_interval must be greater than zero, or None to never fetch"));
+        }
+        if self.auto_sync.is_some() && self.fetch_interval.is_none() {
+            return Err(Error::InvalidConfig("automatic sync needs a fetch interval greater than zero"));
         }
         if self.fetch_timeout.is_zero() {
             return Err(Error::InvalidConfig("fetch_timeout must be greater than zero"));

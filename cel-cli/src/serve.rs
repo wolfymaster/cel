@@ -57,6 +57,7 @@ fn parse_server_args(mut argv: Vec<String>, args: &ServeArgs, env: &StoreEnv) ->
         ("--include-remote", args.include_remote),
         ("--include-working-tree", args.include_working_tree),
         ("--include-worktrees", args.include_worktrees),
+        ("--sync", args.sync),
     ] {
         if on {
             argv.push(flag.to_string());

@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use cel_app::{
-    BranchName, LayerStoreKind, NamedSource, ProjectRegistry, RepoConfig, SourceSpec, StoreEnv, StoreSpec, check_unique,
+    AutoSync, BranchName, LayerStoreKind, NamedSource, ProjectRegistry, RepoConfig, SourceSpec, StoreEnv, StoreSpec,
+    check_unique,
 };
 use clap::{ArgGroup, Parser};
 
@@ -114,7 +115,7 @@ pub struct Cli {
     /// Seconds between two fetches of `origin`, so branches pushed by others show up as layers;
     /// 0 to 86400, default 0, which never fetches. For a store with a remote each fetch also
     /// fast-forwards the stored models: it adopts what the remote changed on a branch you did not
-    /// change, and never merges, records a conflict or pushes. Only with --repo or --project.
+    /// change, and without --sync never merges, records a conflict or pushes. Only with --repo or --project.
     #[arg(
         long,
         value_name = "SECS",
@@ -122,6 +123,15 @@ pub struct Cli {
         value_parser = clap::value_parser!(u64).range(0..=MAX_FETCH_INTERVAL_SECS),
     )]
     pub fetch_interval: Option<u64>,
+
+    /// Keep each stored model level with the store's remote (a bucket, a sidecar, hidden refs) in
+    /// both directions: every fetch also merges what both sides changed, and what is changed here,
+    /// plans and layers included, is sent within seconds and once more on shutdown. A conflict
+    /// keeps the version here and holds that branch back until it is resolved. Fetches every 60
+    /// seconds and keeps layer state in the store unless --fetch-interval and --layer-store say
+    /// otherwise. A store without a remote, such as a project's own .cel/, has nothing to sync.
+    #[arg(long, conflicts_with = "base")]
+    pub sync: bool,
 
     /// Where layer state (lifecycle, specs, drafted changes) is kept: `memory`, lost on restart
     /// (default), or `store`, in the chosen model store's own place (refs of the project
@@ -216,6 +226,8 @@ impl Default for HubConfig {
     }
 }
 
+/// How often `--sync` fetches when `--fetch-interval` does not say.
+const DEFAULT_SYNC_FETCH_INTERVAL: Duration = Duration::from_secs(60);
 const DEFAULT_REGISTRY_POLL: Duration = Duration::from_secs(2);
 const DEFAULT_PROJECT_RETRY: Duration = Duration::from_secs(30);
 /// A large repository over a home network; longer than this is more likely stuck than slow.
@@ -347,8 +359,13 @@ fn repo_config(cli: &Cli) -> Result<RepoConfig, Error> {
         include_worktrees: cli.include_worktrees,
         default_branch: cli.default_branch.clone(),
         // 0 turns fetching off.
-        fetch_interval: cli.fetch_interval.filter(|secs| *secs > 0).map(Duration::from_secs),
-        layer_store: cli.layer_store.unwrap_or(defaults.layer_store),
+        fetch_interval: match cli.fetch_interval {
+            None if cli.sync => Some(DEFAULT_SYNC_FETCH_INTERVAL),
+            secs => secs.filter(|secs| *secs > 0).map(Duration::from_secs),
+        },
+        auto_sync: cli.sync.then(AutoSync::default),
+        // Layers kept in memory would never be sent.
+        layer_store: cli.layer_store.unwrap_or(if cli.sync { LayerStoreKind::Store } else { defaults.layer_store }),
         ..defaults
     };
     config.validate().map_err(|e| Error::Repo(Box::new(e)))?;

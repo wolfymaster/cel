@@ -218,6 +218,16 @@ fn test_config_fetch_and_layer_store_options_reach_the_repo_config() {
     let set = repo_config(&["--fetch-interval", "300", "--layer-store", "git"]);
     assert_eq!(set.fetch_interval, Some(std::time::Duration::from_secs(300)));
     assert_eq!(set.layer_store, LayerStoreKind::Store);
+
+    let minute = std::time::Duration::from_secs(60);
+    assert!(defaults.auto_sync.is_none());
+    let sync = repo_config(&["--sync"]);
+    assert!(sync.auto_sync.is_some());
+    assert_eq!((sync.fetch_interval, sync.layer_store), (Some(minute), LayerStoreKind::Store));
+    let own = repo_config(&["--sync", "--fetch-interval", "300", "--layer-store", "memory"]);
+    assert_eq!((own.fetch_interval, own.layer_store), (Some(minute * 5), LayerStoreKind::Memory));
+    let refused = parse(&["--repo", d, "--sync", "--fetch-interval", "0"]).expect_err("nothing would sync");
+    assert!(refused.to_string().contains("fetch interval"), "{refused}");
 }
 
 #[test]

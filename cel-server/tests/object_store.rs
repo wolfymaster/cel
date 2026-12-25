@@ -159,6 +159,40 @@ impl ServerProcess {
         reqwest::get(format!("http://127.0.0.1:{}/", self.port)).await.ok()?.text().await.ok()
     }
 
+    /// Sends `call` to the MCP endpoint in a session of its own; returns the answer's text.
+    async fn mcp(&self, call: &serde_json::Value) -> String {
+        let client = reqwest::Client::new();
+        let post = |body: &serde_json::Value, session: Option<&str>| {
+            let request = client
+                .post(format!("http://127.0.0.1:{}/mcp", self.port))
+                .header("accept", "application/json, text/event-stream")
+                .json(body);
+            session.map_or_else(
+                || request.try_clone().expect("clone"),
+                |id| request.try_clone().expect("clone").header("mcp-session-id", id),
+            )
+        };
+        let hello = serde_json::json!({
+            "jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        });
+        let opened = post(&hello, None).send().await.expect("initialize");
+        let session = opened.headers()["mcp-session-id"].to_str().expect("ascii").to_owned();
+        let ready = serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        post(&ready, Some(&session)).send().await.expect("initialized");
+        post(call, Some(&session)).send().await.expect("call").text().await.expect("text")
+    }
+
+    /// Asks the server to stop, as a service manager does, and waits until it has.
+    fn stop(&mut self) {
+        let pid = self.child.id().to_string();
+        assert!(Command::new("kill").args(["-TERM", &pid]).status().expect("kill runs").success());
+        assert!(self.child.wait().expect("wait").success(), "a clean stop");
+    }
+
     /// Polls the page until `done` accepts it, for at most `WAIT`; returns that page.
     async fn page_when(&mut self, what: &str, done: impl Fn(&str) -> bool) -> String {
         let deadline = tokio::time::Instant::now() + WAIT * 4;
@@ -218,6 +252,27 @@ async fn test_object_store_server_header_names_the_store_and_a_fetch_brings_in_a
         .filter(|request| ["probe/", "locks/"].iter().all(|dir| !request.contains(&format!("/{BUCKET}/models/{dir}"))))
         .collect();
     assert!(unexpected.is_empty(), "the server pushed nothing: {unexpected:?}");
+}
+
+#[tokio::test]
+async fn test_object_store_server_with_sync_sends_the_last_changes_when_it_stops() {
+    let bucket = S3Server::start(BUCKET).expect("s3 server");
+    let spec = spec_for(&bucket);
+    Publisher::new(&spec).publish("main", base_model());
+    let served = project("https://example.com/served.git");
+    let mut server = ServerProcess::start(served.path(), &spec, &["--sync", "--fetch-interval", "3600"]);
+    server.page_when("the store in the header", |page| page.contains("in sync")).await;
+
+    let call = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "create_plan", "arguments": {"name": "work", "title": "Work"}},
+    });
+    let made = server.mcp(&call).await;
+    assert!(made.contains("work"), "{made}");
+    let plan = "models/plans/work.json";
+    server.stop();
+    let sent = bucket.object(plan).unwrap_or_else(|| panic!("the plan was sent: {:?}", bucket.keys()));
+    assert!(String::from_utf8_lossy(&sent).contains("Work"));
 }
 
 #[tokio::test]

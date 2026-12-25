@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use cel_app::{
-    App, AppChange, AppConfig, Describes, Error, Expected, Freshness, InMemoryLayerStore, LayerStore, ModelAt,
-    NarrationLimits, PlanStore, ProjectIdentity, RefreshReport, RepoConfig, RepoWatcher, RetireReason, Serial,
+    App, AppChange, AppConfig, AutoSync, Describes, Error, Expected, Freshness, InMemoryLayerStore, LayerStore,
+    ModelAt, NarrationLimits, PlanStore, ProjectIdentity, RefreshReport, RepoConfig, RepoWatcher, RetireReason, Serial,
     StateMeta, StoreStanding, SyncSettings, SyncState, Syncer, WriteRequest,
 };
 use cel_core::{LifecycleState, Plan, Release, deserialize_cel, serialize_cel};
@@ -566,4 +566,117 @@ fn test_store_watcher_announces_the_plans_a_teammate_changed() {
     }
     assert!(changes.contains(&AppChange::PlanChanged { name: "work".to_owned() }), "{changes:?}");
     assert!(changes.contains(&AppChange::ReleaseChanged { name: "v2".to_owned() }), "{changes:?}");
+}
+
+/// `shared`, with the second developer's watcher keeping both sides level by itself.
+fn auto_synced(kind: WorldKind) -> (World, Peer, Rig) {
+    let (world, a, b) = shared(kind);
+    let config =
+        RepoConfig { fetch_interval: Some(FETCH_EVERY), auto_sync: Some(AutoSync::default()), ..RepoConfig::default() };
+    let mut b = Rig::over_records(b.peer, config);
+    b.refresh();
+    (world, a, b)
+}
+
+/// The guide of `main` as the remote has it.
+fn shared_guide(peer: &Peer) -> String {
+    let remote = peer.store.remote().expect("remote");
+    remote.fetch().expect("fetch");
+    let model = remote.read_remote(&branch("main")).expect("read").expect("model");
+    deserialize_cel(&model.files).expect("load").cel.guide.expect("guide")
+}
+
+#[test]
+fn test_store_watcher_auto_sync_sends_a_change_before_the_next_fetch() {
+    for kind in RECORD_KINDS {
+        let name = kind.name();
+        let (_world, a, mut b) = auto_synced(kind);
+        put_model(&b.peer, "main", "guide by b", None);
+        b.peer.edit_draft("idea", |_| {});
+        b.clock.set(2_000);
+        assert!(b.refresh().pushed.is_empty(), "{name}: a change waits, so a burst is sent once");
+
+        b.clock.set(6_000);
+        let report = b.refresh();
+        assert!(report.pushed.contains(&"main".to_owned()), "{name}: {report:?}");
+        assert!(report.pushed.iter().any(|sent| sent.contains("idea")), "{name}: {report:?}");
+        assert_eq!(shared_guide(&a), "guide by b", "{name}");
+        assert_eq!(b.watcher.sync_status().sync, Some(SyncState::InSync), "{name}");
+        b.clock.set(100_000);
+        assert!(b.refresh().pushed.is_empty(), "{name}: sent once");
+    }
+}
+
+#[test]
+fn test_store_watcher_auto_sync_merges_and_shows_a_conflict_until_it_is_resolved() {
+    let (_world, a, mut b) = auto_synced(WorldKind::ObjectStore);
+    put_model(&a, "main", "guide", Some("extra"));
+    sync(&a).push(&branch("main")).expect("push");
+    put_model(&b.peer, "main", "guide by b", None);
+    b.clock.set(100_000);
+    let report = b.refresh();
+    assert_eq!((report.merged, report.pushed), (vec!["main".to_owned()], vec!["main".to_owned()]));
+
+    sync(&a).pull(&branch("main"), false).expect("pull");
+    put_model(&a, "main", "guide by a", Some("extra"));
+    sync(&a).push(&branch("main")).expect("push");
+    put_model(&b.peer, "main", "another by b", Some("extra"));
+    b.clock.set(200_000);
+    let report = b.refresh();
+    assert!(report.pushed.is_empty(), "{report:?}");
+    let problem = b.watcher.sync_status().problem.clone().expect("a problem");
+    assert!(problem.contains("main is not sent until its 1 conflict(s) are resolved"), "{problem}");
+    assert_eq!(remote_guide_of(&b.peer, "main"), "another by b");
+    assert_eq!(shared_guide(&a), "guide by a");
+
+    b.clock.set(300_000);
+    let quiet = b.refresh();
+    assert!(quiet.warnings.is_empty(), "said once: {quiet:?}");
+    b.peer.edit_draft("idea", |_| {});
+    b.clock.set(306_000);
+    assert_eq!(b.refresh().pushed.len(), 1, "a conflict does not slow down the rest");
+}
+
+#[test]
+fn test_store_watcher_auto_sync_waits_for_the_next_fetch_after_a_failure_and_then_sends() {
+    let (world, a, mut b) = auto_synced(WorldKind::ObjectStore);
+    put_model(&b.peer, "main", "guide by b", None);
+    world.s3().fail_prefix("", 403);
+    b.clock.set(6_000);
+    let report = b.refresh();
+    assert!(report.pushed.is_empty() && report.warnings.len() == 1, "{report:?}");
+    assert_eq!(b.watcher.sync_status().sync, Some(SyncState::Ahead), "how it stands needs no bucket");
+    assert!(b.watcher.sync_status().problem.as_ref().is_some_and(|p| p.starts_with("sync failed")));
+
+    let asked = world.s3().request_count();
+    b.clock.set(11_500);
+    b.refresh();
+    b.clock.set(17_000);
+    assert!(b.refresh().warnings.is_empty(), "the same problem is said once");
+    let retried = world.s3().request_count();
+    assert!(retried > asked, "the next fetch tries again");
+    b.clock.set(20_000);
+    b.refresh();
+    assert_eq!(world.s3().request_count(), retried, "nothing is asked in between");
+
+    world.s3().clear_faults();
+    b.clock.set(100_000);
+    assert_eq!(b.refresh().pushed, ["main"]);
+    assert_eq!(shared_guide(&a), "guide by b");
+    assert_eq!(b.watcher.sync_status().problem, None);
+}
+
+#[test]
+fn test_store_watcher_push_unsent_sends_the_last_changes_only_with_auto_sync() {
+    let (_world, a, mut b) = auto_synced(WorldKind::ObjectStore);
+    assert!(b.watcher.push_unsent().is_none(), "nothing waits");
+    put_model(&b.peer, "main", "guide by b", None);
+    assert_eq!(b.watcher.push_unsent().expect("something waited").pushed, ["main"]);
+    assert_eq!(shared_guide(&a), "guide by b");
+
+    let (_world, a, mut b) = shared(WorldKind::ObjectStore);
+    b.refresh();
+    put_model(&b.peer, "main", "guide by b", None);
+    assert!(b.watcher.push_unsent().is_none());
+    assert_eq!(shared_guide(&a), "guide");
 }

@@ -151,7 +151,7 @@ Exit codes: 0 done; 1 refused (a name taken, no such project); 2 could not run.
 ## Serving
 
 - `serve [--bind ADDR] [--include-worktrees] [--include-working-tree] [--include-remote]
-  [--default-branch NAME] [--poll-interval SECS] [--fetch-interval SECS] [--layer-store
+  [--default-branch NAME] [--poll-interval SECS] [--fetch-interval SECS] [--sync] [--layer-store
   memory|store]`: the live page and MCP for this project, over the store in use. Default bind
   `127.0.0.1:7878`. See [live-page.md](live-page.md).
 - `serve --all [--bind ADDR] [--poll-interval SECS]`: serves every project in the registry from one

@@ -66,6 +66,12 @@ pub fn log_report(report: &RefreshReport) {
     if !report.fast_forwarded.is_empty() {
         tracing::info!(fast_forwarded = ?report.fast_forwarded, "models brought in from the store's remote");
     }
+    if !report.merged.is_empty() {
+        tracing::info!(merged = ?report.merged, "models merged with the store's remote");
+    }
+    if !report.pushed.is_empty() {
+        tracing::info!(pushed = ?report.pushed, "sent to the store's remote");
+    }
     if !report.records_arrived.is_empty() {
         tracing::info!(layers = ?report.records_arrived, "layer records brought in from the store's remote");
     }
@@ -90,6 +96,7 @@ pub fn log_report(report: &RefreshReport) {
 /// back. Cancelling `shutdown` while a refresh is in flight trips the watcher's cancel handle,
 /// which kills the git command it is running (a fetch stuck on a slow remote, say) and stops it
 /// starting more, so the refresh ends within moments instead of at its fetch deadline.
+/// Before it returns on `shutdown`, changes that wait to be sent to the store's remote are sent.
 ///
 /// Fails when a refresh panics: the watcher is lost with it, and a server that kept serving a
 /// frozen model would look healthy.
@@ -107,7 +114,10 @@ pub async fn poll(
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            () = shutdown.cancelled() => return Ok(()),
+            () = shutdown.cancelled() => {
+                push_before_exit(watcher).await;
+                return Ok(());
+            }
             _ = ticker.tick() => {}
         }
         let refreshed = {
@@ -141,6 +151,22 @@ pub async fn poll(
             Err(error) => tracing::error!(%error, "repository refresh failed; keeping the previous state"),
         }
         state.set_worktree_marks(watcher.worktree_marks());
+    }
+}
+
+/// Sends what the watcher still has to send, for as long as its configuration allows. What is not
+/// sent stays in the local store, where the next start finds it.
+async fn push_before_exit(mut watcher: RepoWatcher<SystemClock>) {
+    let Some(limit) = watcher.final_push_timeout() else {
+        return;
+    };
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(move || watcher.push_unsent())).await {
+        Ok(Ok(Some(report))) => log_report(&report),
+        Ok(Ok(None)) => {}
+        Ok(Err(error)) => {
+            tracing::error!(%error, "sending the last changes failed; they are sent after the next start")
+        }
+        Err(_) => tracing::warn!(?limit, "the last changes were not sent in time; they are sent after the next start"),
     }
 }
 
