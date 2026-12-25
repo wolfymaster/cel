@@ -926,6 +926,9 @@ cel serve --project ~/code/app --store sidecar:git@host:team/models.git --fetch-
     a project whose model is in its own `.cel/` there is nothing to sync, but its layer state is then
     kept in the project repository's refs.
   - The server needs write access to the remote.
+  - To move to another machine, or to come back after losing a disk, start the server there with the
+    same project and `--store`. It gets back the diagram, rules, layers, plans, releases and chat as
+    they were last sent.
 - The header has an indicator. It names the backend and the location (shortened: a path under a home
   directory shows its last two segments and a URL shows no user name or query string), then, when the
   store has a remote, how the model stands against it: `in sync`, `ahead`, `behind`, `diverged`,
