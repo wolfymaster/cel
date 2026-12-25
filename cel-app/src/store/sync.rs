@@ -294,6 +294,37 @@ impl<'a> Syncer<'a> {
         self.store.read(&ModelAt::Working { branch })
     }
 
+    /// Whether the remote lost the version of `branch` that `state` says was last pulled.
+    fn lost(
+        remote: &dyn RemoteState,
+        branch: &BranchName,
+        state: &WorkingState,
+        local: Option<&StoredModel>,
+    ) -> Result<bool, Error> {
+        match (&state.pulled, local.and_then(|model| model.meta.as_ref())) {
+            (Some(pulled), Some(meta)) => remote.lost(branch, &meta.lineage, pulled.serial),
+            _ => Ok(false),
+        }
+    }
+
+    /// The working state of `branch` as of the last fetch. A pulled version the remote lost is
+    /// forgotten: it would make the loss look like a teammate's change, to be brought in over the
+    /// `local` model.
+    fn current_state(
+        &self,
+        remote: &dyn RemoteState,
+        branch: &BranchName,
+        local: Option<&StoredModel>,
+    ) -> Result<WorkingState, Error> {
+        let state = remote.working_state(branch)?;
+        if !Self::lost(remote, branch, &state, local)? {
+            return Ok(state);
+        }
+        let forgotten = WorkingState { pulled: None, ..state.clone() };
+        remote.set_working_state(branch, &state, &forgotten)?;
+        Ok(forgotten)
+    }
+
     /// Runs `work` holding the lock on `branch` when the remote has explicit locks, and releases it
     /// afterwards, whatever `work` did. When `work` failed, a failure to release is not reported
     /// over it: the lock runs out by itself.
@@ -363,8 +394,11 @@ impl<'a> Syncer<'a> {
         code_head: Option<&str>,
     ) -> Result<(SyncState, Option<Freshness>), Error> {
         let remote = self.remote()?;
-        let state = remote.working_state(branch)?;
+        let mut state = remote.working_state(branch)?;
         let local = self.local(branch)?;
+        if Self::lost(remote, branch, &state, local.as_ref())? {
+            state.pulled = None;
+        }
         let theirs = remote.read_remote(branch)?;
         let freshness = model_freshness(self.project, local.as_ref(), code_head, self.config)?;
         Ok((classify(local.as_ref(), theirs.as_ref(), &state), freshness))
@@ -406,8 +440,7 @@ impl<'a> Syncer<'a> {
     /// Fetches, then brings in the remote's model of every branch where nothing local needs
     /// merging: the local model is exactly what was last pulled (or absent), and the remote's moved
     /// on. Never merges models, never records conflicts, never pushes; a branch both sides changed
-    /// is left as it is for `pull`, and so is one the remote no longer has: a remote that was emptied
-    /// by accident looks the same as a deletion. Layer records are brought in too, merged where they can be.
+    /// is left as it is for `pull`, and so is one the remote no longer has. Layer records are brought in too, merged where they can be.
     /// One branch failing does not stop the others (`FastForward::failed`), nor does the records
     /// failing as a whole (`FastForward::records_failed`); `pull` and `push` treat records the same way. Fails when the remote cannot be fetched.
     pub fn fast_forward_all(&self) -> Result<FastForward, Error> {
@@ -463,8 +496,9 @@ impl<'a> Syncer<'a> {
 
     /// Fetches, brings in what the remote changed, merges what both sides changed and sends what
     /// changed here, for every branch and every record. A conflict keeps the local value, is
-    /// recorded, and holds back its own branch only. A model the remote no longer has stays here, as
-    /// for `fast_forward_all`, and is sent again only once it changes here. One branch or record failing does not stop the
+    /// recorded, and holds back its own branch only. A model deleted on the remote stays here, as
+    /// for `fast_forward_all`, and is sent again only once it changes here; one the remote lost
+    /// (`RemoteState::lost`) is sent again at once. One branch or record failing does not stop the
     /// others. Fails when the remote cannot be fetched.
     pub fn sync_all(&self) -> Result<SyncRound, Error> {
         let remote = self.remote()?;
@@ -509,11 +543,12 @@ impl<'a> Syncer<'a> {
         branch: &BranchName,
         round: &mut SyncRound,
     ) -> Result<(), Error> {
-        let mut state = remote.working_state(branch)?;
+        let local = self.local(branch)?;
+        let mut state = self.current_state(remote, branch, local.as_ref())?;
         if !self.changed_here(branch, &state)? {
             return Ok(());
         }
-        let (local, theirs) = (self.local(branch)?, remote.read_remote(branch)?);
+        let theirs = remote.read_remote(branch)?;
         if classify(local.as_ref(), theirs.as_ref(), &state) == SyncState::Diverged {
             let pull = || self.pull_model(remote, branch, Keep::Ours);
             let pulled = self.locked(remote, branch, LockOperation::Pull, pull)?;
@@ -549,8 +584,8 @@ impl<'a> Syncer<'a> {
     /// in between, the adopt finds the local revision moved and the branch is skipped
     /// until the next tick; nothing is merged here, whatever happens.
     fn fast_forward(&self, remote: &dyn RemoteState, branch: &BranchName) -> Result<bool, Error> {
-        let state = remote.working_state(branch)?;
         let local = self.local(branch)?;
+        let state = self.current_state(remote, branch, local.as_ref())?;
         let theirs = remote.read_remote(branch)?;
         let sync = classify(local.as_ref(), theirs.as_ref(), &state);
         let adopted = match (sync, local.as_ref(), theirs.as_ref()) {
@@ -600,7 +635,8 @@ impl<'a> Syncer<'a> {
     }
 
     fn pull_model(&self, remote: &dyn RemoteState, branch: &BranchName, keep: Keep) -> Result<PullReport, Error> {
-        let state = remote.working_state(branch)?;
+        let local = self.local(branch)?;
+        let state = self.current_state(remote, branch, local.as_ref())?;
         let report = |outcome| PullReport {
             outcome,
             conflicts: state.conflicts.clone(),
@@ -610,7 +646,7 @@ impl<'a> Syncer<'a> {
             branches_unfetched: Vec::new(),
             records_unfetched: Vec::new(),
         };
-        match (self.local(branch)?, remote.read_remote(branch)?) {
+        match (local, remote.read_remote(branch)?) {
             (None, None) if state.tombstone => {
                 remote.set_working_state(branch, &state, &WorkingState::default())?;
                 Ok(report(PullOutcome::StaysDeleted))
@@ -815,12 +851,13 @@ impl<'a> Syncer<'a> {
             branches_unfetched: fetched.branches_unfetched.clone(),
             records_unfetched: fetched.records_unfetched.clone(),
         };
-        let state = remote.working_state(branch)?;
+        let local = self.local(branch)?;
+        let state = self.current_state(remote, branch, local.as_ref())?;
         if !state.conflicts.is_empty() {
             return Err(Error::UnresolvedConflicts { branch: branch.to_string(), count: state.conflicts.len() });
         }
         let theirs = remote.read_remote(branch)?;
-        let Some(local) = self.local(branch)? else {
+        let Some(local) = local else {
             let done = self.push_deletion(remote, branch, &state, theirs.as_ref())?;
             return Ok(outcome(done, self.bring_in_records(remote)));
         };

@@ -134,6 +134,11 @@ lineage and a serial below the marker's; any other lineage, or a serial equal to
 marker's, is accepted. Equal is allowed because a model edited while a teammate deleted it is one
 serial past the common version, exactly like the marker.
 
+Because of the marker, and because a pointer only moves forward, a client can tell that the bucket
+lost a model it had pulled: the pointer is missing, or has the same lineage and a lower serial. It
+then forgets the version it pulled, so the local model counts as never sent: it is pushed again, or
+merged without a base when another client put an older version back first.
+
 ### State history
 
 `states/<branch>.json` is the pointer: while the branch has a model it holds the same bytes as the
