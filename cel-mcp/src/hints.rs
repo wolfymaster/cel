@@ -111,7 +111,7 @@ pub fn plan_hints(
         hints.push(format!("no task started: plan_start one of the ready nodes: {}", ready_tasks.join(", ")));
     }
     if plan.ready().iter().any(|n| n.kind == PlanNodeKind::Complete) {
-        hints.push("every predecessor of complete is done: plan_done complete".to_owned());
+        hints.push("plan has no steps: add them with update_plan".to_owned());
     }
     hints
 }
@@ -205,7 +205,7 @@ mod tests {
                 "empty plan",
                 released(Plan::new("p", "P").expect("plan")),
                 None,
-                vec!["every predecessor of complete is done: plan_done complete"],
+                vec!["plan has no steps: add them with update_plan"],
             ),
             (
                 "no release",
@@ -213,7 +213,7 @@ mod tests {
                 None,
                 vec![
                     "plan has no release: create_release, then update_plan set_release",
-                    "every predecessor of complete is done: plan_done complete",
+                    "plan has no steps: add them with update_plan",
                 ],
             ),
             (
@@ -252,7 +252,6 @@ mod tests {
                 vec![
                     "node a is done but has no layer link: its work is missing from the diagrams; model it with apply_ops and link_layer",
                     "node b is done but has no layer link: its work is missing from the diagrams; model it with apply_ops and link_layer",
-                    "every predecessor of complete is done: plan_done complete",
                 ],
             ),
             (
@@ -329,7 +328,7 @@ mod tests {
         let plan = Plan::new("p", "P").expect("plan");
         assert_eq!(
             plan_hints(&plan, None, &[], false, &BTreeMap::new()),
-            ["every predecessor of complete is done: plan_done complete"]
+            ["plan has no steps: add them with update_plan"]
         );
     }
 

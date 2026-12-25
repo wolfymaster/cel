@@ -338,6 +338,8 @@ fn parse_plan(name: &str, json: &str) -> Result<Plan, String> {
     if plan.name != name {
         return Err(format!("holds the plan {:?}", plan.name));
     }
+    // Settled as it is read, so a plan written before `complete` followed the steps is not stuck.
+    let plan = plan.settled();
     plan.validate().map_err(|e| e.to_string())?;
     Ok(plan)
 }

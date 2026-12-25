@@ -36,7 +36,8 @@ pub(crate) const STYLE: &str = r#"
   #plan-tabs button, #plan-chat button, .write-about { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   #plan-tabs .tab { display: none; }
   .count { color: var(--ask-fg); font-weight: 600; margin-left: 6px; }
-  .write-about { margin-top: 12px; }
+  .step-actions { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .write-about:hover, .write-about:focus-visible { border-color: var(--accent); color: var(--accent); }
   #plan-chat { position: sticky; top: 16px; flex: none; width: min(400px, 40vw); height: calc(100dvh - 32px); display: flex; flex-direction: column; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   #chat-live { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
   #chat-head { padding: 10px 12px; border-bottom: 1px solid var(--line); }
@@ -309,10 +310,10 @@ fn form(base: &Base, plan_name: &str) -> String {
     )
 }
 
-/// Aims the chat box at a step and brings the chat into view, from the step's details.
+/// Aims the chat box at a step and brings the chat into view, from the foot of the step's details.
 pub(crate) fn write_about_button(node: &PlanNode) -> String {
     format!(
-        r#"<button type="button" class="write-about" data-quote="{}" data-on:click="$chatNode = '{}'; $chatReply = 0; {TAKE_AIM}">Write about this step</button>"#,
+        r#"<div class="step-actions"><button type="button" class="write-about" data-quote="{}" data-on:click="$chatNode = '{}'; $chatReply = 0; {TAKE_AIM}">Ask the agent about this step</button></div>"#,
         esc(&excerpt(&node.title)),
         esc(node.id.as_str())
     )

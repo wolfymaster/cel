@@ -498,3 +498,36 @@ fn test_the_page_learns_when_an_agent_starts_and_stops_listening() {
     h.app.agent_looked(&scope, false).expect("look");
     assert!(events.try_recv().is_err(), "looking again at once is no news");
 }
+
+#[test]
+fn test_a_finished_plan_takes_new_work_only_while_nothing_rests_on_it() {
+    let h = nested();
+    let finish = |id: &str| [set(id, PlanStatus::InProgress), set(id, PlanStatus::Done)];
+    let after = |from: &str, id: &str| {
+        vec![
+            PlanOp::AddNode { id: nid(id), title: id.to_owned(), notes: String::new() },
+            PlanOp::AddEdge { from: nid(from), to: nid(id) },
+            PlanOp::AddEdge { from: nid(id), to: nid("complete") },
+        ]
+    };
+    let complete = |name: &str| h.app.get_plan(name).expect("get").is_complete();
+    h.app.create_release("r", "R", "").expect("release");
+    h.app.apply_plan_ops("root", &[PlanOp::SetRelease { release: Some("r".into()) }]).expect("release");
+    h.app.apply_plan_ops("kid", &task("k")).expect("add");
+    h.app.apply_plan_ops("kid", &finish("k")).expect("finish");
+    assert!(complete("kid"));
+    h.app.apply_plan_ops("kid", &after("k", "more")).expect("nothing rests on it yet");
+    assert!(!complete("kid"));
+    h.app.apply_plan_ops("kid", &finish("more")).expect("finish");
+
+    h.app.apply_plan_ops("root", &finish("a")).expect("the child is complete");
+    let error = h.app.apply_plan_ops("kid", &after("more", "late")).expect_err("its step is done");
+    assert!(matches!(error, Error::ChildPlanIncomplete { ref child, .. } if child == "kid"), "{error:?}");
+    h.app.apply_plan_ops("root", &after("a", "b")).expect("the release is open");
+    h.app.apply_plan_ops("root", &finish("b")).expect("finish");
+
+    h.app.ship_release("r").expect("ship");
+    let error = h.app.apply_plan_ops("root", &after("b", "late")).expect_err("shipped");
+    assert!(matches!(error, Error::ReleaseShipped(ref r) if r == "r"), "{error:?}");
+    assert!(complete("root") && complete("kid"));
+}

@@ -323,7 +323,8 @@ diagrams. The header of the diagram page has a **Plans** link, and the plan page
   steps that can begin now. A box shows how many files it names and, when it is tied to a box of
   a layer, which one. Click (or press Enter on) a step to read its notes, files and layer link in
   the panel beside the flow (below it on phones); the layer link opens the diagram on that box
-  with its layer toggled on. A progress bar above the flow shows done out of total.
+  with its layer toggled on. A progress bar above the flow shows done out of total. The plan is
+  complete as soon as its last step is done; there is nothing to mark.
 - The flow moves like the diagram: drag to pan, scroll or pinch to zoom, and it opens fitted to
   the window. On a phone, buttons at the corner of the flow zoom in, zoom out and fit it again.
   There are no scrollbars.
@@ -340,7 +341,7 @@ diagrams. The header of the diagram page has a **Plans** link, and the plan page
   settled says how: the option you chose, or a link to your answer.
 - **Reply** works on every message, so several conversations can run at once: the agent gets your
   reply together with the conversation it belongs to, the step it is about and what it links to.
-  **Write about this step**, in a step's panel, starts a conversation about that step.
+  **Ask the agent about this step**, in a step's panel, starts a conversation about that step.
 - Names in the agent's messages are links: a step opens in the plan, another plan or a release opens
   its page, and a box opens the diagram with the box picked out. You can write links too:
   `[[step:build]]`, `[[step:other-plan/build]]`, `[[plan:name]]`, `[[release:name]]` and

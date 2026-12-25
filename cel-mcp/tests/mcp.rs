@@ -876,7 +876,7 @@ async fn test_plan_flow_from_create_to_complete() {
         created["hints"],
         json!([
             "plan has no release: create_release, then update_plan set_release",
-            "every predecessor of complete is done: plan_done complete"
+            "plan has no steps: add them with update_plan"
         ])
     );
     s.ok("create_release", json!({"name": "r", "title": "R"})).await;
@@ -907,8 +907,10 @@ async fn test_plan_flow_from_create_to_complete() {
     let after_a = json_of(&s.ok("plan_done", json!({"name": "p", "node": "a"})).await);
     assert_eq!(after_a["ready"], json!(["b"]));
     s.ok("plan_start", json!({"name": "p", "node": "b"})).await;
-    s.ok("plan_done", json!({"name": "p", "node": "b"})).await;
-    let finished = json_of(&s.ok("plan_done", json!({"name": "p", "node": "complete"})).await);
+    let finished = json_of(&s.ok("plan_done", json!({"name": "p", "node": "b"})).await);
+    assert_eq!(json_of(&s.ok("list_plans", json!({})).await)["plans"][0]["complete"], true);
+    // What agents were told to do before `complete` marked itself.
+    assert_eq!(json_of(&s.ok("plan_done", json!({"name": "p", "node": "complete"})).await), finished);
     assert_eq!(finished["progress"], json!({"done": 2, "total": 2}));
     assert_eq!(finished["hints"].as_array().expect("hints").len(), 2, "two done tasks have no layer link");
     assert_eq!(json_of(&s.ok("get_plan", json!({"name": "p"})).await), finished);
