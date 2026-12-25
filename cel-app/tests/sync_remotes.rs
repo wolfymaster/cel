@@ -1854,13 +1854,63 @@ fn test_sync_all_sends_a_deletion_and_leaves_a_teammates_deletion_to_a_pull() {
 }
 
 #[test]
-fn test_sync_all_an_emptied_bucket_deletes_nothing_here() {
-    let (world, a, _b) = synced(WorldKind::ObjectStore);
+fn test_sync_all_refills_an_emptied_bucket() {
+    let (world, a, b) = synced(WorldKind::ObjectStore);
+    let before = a.model().expect("model").content;
     assert!(world.s3().remove_prefix(BUCKET_PREFIX) > 0);
-    a.sync().sync_all().expect("a syncs");
+
+    assert_eq!(a.sync().sync_all().expect("a syncs").pushed, from_ref(&a.main));
+    let quiet = a.sync().sync_all().expect("a again");
+    assert!(quiet.pushed.is_empty(), "{quiet:?}");
+    let level = b.sync().sync_all().expect("b syncs");
+    assert!(level.pushed.is_empty() && level.conflicted.is_empty(), "{level:?}");
+
+    let new = Dev::new(world.peer(), "c", "main");
+    assert_eq!(new.sync().sync_all().expect("c syncs").pulled.adopted, from_ref(&new.main));
+    for dev in [&a, &b, &new] {
+        assert_eq!(dev.model().expect("model").content, before);
+    }
+}
+
+#[test]
+fn test_remote_a_pull_from_an_emptied_bucket_keeps_the_model_and_a_push_sends_it() {
+    let (world, a, _b) = synced(WorldKind::ObjectStore);
+    world.s3().remove_prefix(BUCKET_PREFIX);
+    assert_eq!(a.state(true), SyncState::LocalOnly);
+    assert_eq!(a.sync().pull(&a.main, false).expect("pull").outcome, PullOutcome::UpToDate);
     assert!(a.model().is_some());
+    assert_eq!(a.sync().push(&a.main).expect("push").outcome, PushOutcome::Pushed);
+    assert_eq!(a.state(true), SyncState::InSync);
+}
+
+#[test]
+fn test_sync_all_an_older_model_that_refilled_the_bucket_does_not_replace_a_newer_one() {
+    let (world, a, b) = synced(WorldKind::ObjectStore);
     a.rename("api", "api by a");
-    assert_eq!(a.sync().sync_all().expect("a syncs").pushed, from_ref(&a.main), "a change sends the model again");
+    a.sync().sync_all().expect("a syncs");
+    world.s3().remove_prefix(BUCKET_PREFIX);
+    assert_eq!(b.sync().sync_all().expect("b syncs").pushed, from_ref(&b.main));
+
+    let forwarded = a.sync().fast_forward_all().expect("a fetches");
+    assert!(forwarded.adopted.is_empty() && forwarded.failed.is_empty(), "{forwarded:?}");
+    let round = a.sync().sync_all().expect("a syncs");
+    assert_eq!(round.conflicted, [(a.main.clone(), 1)], "{round:?}");
+    assert_eq!(a.node_name("api"), "api by a");
+}
+
+#[test]
+fn test_sync_all_a_model_deleted_and_created_again_is_still_brought_in() {
+    let (_world, a, b) = synced_on(WorldKind::ObjectStore, "topic");
+    a.rename("api", "api by a");
+    a.sync().sync_all().expect("a syncs");
+    b.sync().sync_all().expect("b syncs");
+    b.sync().delete(&b.main).expect("delete");
+    b.sync().sync_all().expect("b sends the deletion");
+    b.init("another guide");
+    b.sync().sync_all().expect("b sends the new model");
+
+    assert_eq!(a.sync().sync_all().expect("a syncs").pulled.adopted, from_ref(&a.main));
+    assert_eq!(a.model().expect("a").content, b.model().expect("b").content);
 }
 
 #[test]

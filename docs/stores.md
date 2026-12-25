@@ -650,6 +650,13 @@ the other side has not seen. So:
   what is on the remote.
 - The other direction: when the remote deleted a model you did not change, a pull deletes yours. If you
   changed it, a pull keeps it as a `local-only` model.
+- A model that a bucket **lost** is not a deleted one. cel leaves a marker when it deletes a model
+  from a bucket, so a model that is missing without a marker was lost, for example because the bucket
+  was emptied. A pull keeps yours, and the next push, or a server with `--sync`, sends it again. To
+  remove a model from a bucket for good, use `cel delete-model` and push: one removed by hand comes
+  back. If a teammate with an older copy sends theirs first, yours is not replaced: the two are
+  merged, and what differs is a conflict for you to settle. A git remote keeps no marker, so there a
+  missing model counts as deleted.
 
 ```text
 cel delete-model [--branch <BRANCH>]
@@ -907,9 +914,9 @@ cel serve --project ~/code/app --store sidecar:git@host:team/models.git --fetch-
   fetches): the project's `origin` (skipped without a warning when the project has none) and, for a
   store with a remote, the store's remote. A fetch only downloads. After it, the server
   fast-forwards each branch whose local model is exactly what was last pulled (or is missing) and
-  where the remote moved on. A model the remote no longer has stays here until you run `cel pull`,
-  because a bucket or repository emptied by accident looks the same as a deletion. Without
-  `--sync` it never merges a model, never records a conflict, never pushes and never overwrites a local edit: if an edit
+  where the remote moved on. A model the remote no longer has stays here until you run `cel pull`.
+  Without `--sync` it never merges a model, never records a conflict, never pushes and never
+  overwrites a local edit: if an edit
   lands while it works, that branch is left for the next tick. Layer records are the exception:
   records the remote advanced are brought in, and a record both sides advanced is merged (see
   [Layer records on pull and push](#layer-records-on-pull-and-push)); the open page is refreshed for
@@ -922,6 +929,8 @@ cel serve --project ~/code/app --store sidecar:git@host:team/models.git --fetch-
     model deletions, layer records, plans and releases.
   - The remote is fetched every 60 seconds, or as often as `--fetch-interval` says. What both sides
     changed is merged as `cel pull` does, and then sent.
+  - A bucket that lost models, layer drafts, plans or releases gets them back from the server's copy
+    at the next fetch (see [Deletes](#deletes)).
   - A conflict keeps the version here, shows in the header, and holds that branch back until you
     settle it, on the page the header links to or in another way (see [Conflicts](#conflicts)).
     Other branches, layers and plans go on syncing.

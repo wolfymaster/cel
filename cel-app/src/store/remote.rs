@@ -2,7 +2,9 @@
 //! locks, and the local bookkeeping that tells a pull what changed where.
 
 use super::layer_merge::Unmergeable;
-use super::types::{BranchName, LockId, LockInfo, LockMode, LockRequest, Revision, StoredModel, WorkingState};
+use super::types::{
+    BranchName, Lineage, LockId, LockInfo, LockMode, LockRequest, Revision, Serial, StoredModel, WorkingState,
+};
 use crate::config::NarrationLimits;
 use crate::error::Error;
 use crate::narration::MergeNote;
@@ -227,6 +229,13 @@ pub trait RemoteState: Send + Sync {
     /// Fails with `NoStoredModel` when the remote has none, `StaleModel` when the local model
     /// moved and `ModelExists` when `expected` is `None` and one appeared.
     fn adopt(&self, branch: &BranchName, expected: Option<&Revision>) -> Result<Revision, Error>;
+
+    /// Whether the last fetch shows that the remote lost the model of `branch` it held at `serial`
+    /// of `lineage`: it is missing without having been deleted by a client, or is back at an older
+    /// serial. Always `false` for a remote that cannot tell a loss from a deletion.
+    fn lost(&self, _branch: &BranchName, _lineage: &Lineage, _serial: Serial) -> Result<bool, Error> {
+        Ok(false)
+    }
 
     /// Branches the last fetch saw a model for, sorted.
     fn remote_branches(&self) -> Result<Vec<BranchName>, Error>;

@@ -29,9 +29,9 @@ use crate::error::{Error, StoreOperation};
 use crate::repo::GitRepo;
 use crate::store::branch_key::{decode_branch, encode_branch};
 use crate::store::{
-    BackendId, BranchName, CelFiles, ContentId, Expected, Fetched, LayerGcConfig, LayerGcReport, LayerStore,
+    BackendId, BranchName, CelFiles, ContentId, Expected, Fetched, LayerGcConfig, LayerGcReport, LayerStore, Lineage,
     LocalDirStore, LockId, LockInfo, LockMode, LockRequest, ModelAt, ModelStore, PushReceipt, RecordStanding,
-    RecordsAdvance, RecordsReceipt, RemoteState, Revision, Services, StateMeta, StoredModel, WorkingState,
+    RecordsAdvance, RecordsReceipt, RemoteState, Revision, Serial, Services, StateMeta, StoredModel, WorkingState,
     WriteRequest, check_cel_files,
 };
 
@@ -483,6 +483,16 @@ impl RemoteState for BucketStore {
             expected: &expected,
             merged_from: None,
             when_ms: self.services.now_millis(),
+        })
+    }
+
+    /// A client deletes by writing a marker and only ever moves a pointer forward, so a pointer that
+    /// is gone, or is behind in the same lineage, was lost.
+    fn lost(&self, branch: &BranchName, lineage: &Lineage, serial: Serial) -> Result<bool, Error> {
+        Ok(match self.cached_pointer(branch)?.map(|cached| cached.pointer) {
+            None => true,
+            Some(Pointer::Model(state)) => state.lineage == *lineage && state.serial < serial,
+            Some(Pointer::Deleted(_)) => false,
         })
     }
 
