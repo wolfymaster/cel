@@ -11,6 +11,7 @@ mod base;
 mod chat_panel;
 mod codebases;
 mod config;
+mod conflicts_page;
 mod error;
 mod hub;
 mod hub_mcp;

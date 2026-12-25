@@ -8,14 +8,15 @@
 
 use std::collections::BTreeSet;
 
+use cel_core::element_path;
 use cel_rules::{EngineRegistry, Violation};
 
 use super::model_merge::{Keep, merge_models, take_theirs};
 use super::remote::{Fetched, RecordStanding, RecordsAdvance, RemoteState, layer_of};
 use super::staleness::{Freshness, freshness};
 use super::types::{
-    BranchName, CelFiles, ElementConflict, Expected, LockId, LockInfo, LockMode, LockOperation, LockRequest, ModelAt,
-    Pulled, Revision, StateMeta, StoredModel, WorkingState, WriteRequest,
+    BranchName, CelFiles, ConflictTarget, ContentId, ElementConflict, Expected, LockId, LockInfo, LockMode,
+    LockOperation, LockRequest, ModelAt, Pulled, Revision, StateMeta, StoredModel, WorkingState, WriteRequest,
 };
 use crate::config::{NarrationLimits, StoreConfig};
 use crate::error::Error;
@@ -39,6 +40,23 @@ pub enum SyncState {
     /// Neither side has a model of the branch, as far as the last fetch saw: nothing was pulled or
     /// written yet, or the remote was never fetched.
     NotStored,
+}
+
+/// A conflict with what each side has now, as the text of its file; `None` where a side has none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenConflict {
+    pub conflict: ElementConflict,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+}
+
+/// The open conflicts of one branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchConflicts {
+    pub branch: BranchName,
+    /// The remote's model `OpenConflict::theirs` was read from; `None` when the remote has none.
+    pub remote: Option<ContentId>,
+    pub conflicts: Vec<OpenConflict>,
 }
 
 #[derive(Clone, Debug)]
@@ -215,6 +233,14 @@ fn lost_race(error: Error, pulled_serial: Option<u64>) -> Error {
     match error {
         Error::StalePush { .. } => Error::StalePush { pulled_serial, remote_serial: None },
         other => other,
+    }
+}
+
+/// The model file that holds `target`.
+fn file_of(target: &ConflictTarget) -> String {
+    match target {
+        ConflictTarget::File(path) => path.clone(),
+        ConflictTarget::Element(reference) => element_path(reference),
     }
 }
 
@@ -906,6 +932,77 @@ impl<'a> Syncer<'a> {
         let count = before.conflicts.len();
         remote.set_working_state(branch, &before, &WorkingState { conflicts: Vec::new(), ..before.clone() })?;
         Ok(count)
+    }
+
+    /// Every open conflict, by branch. Offline: the remote's side is as of the last fetch.
+    pub fn open_conflicts(&self) -> Result<Vec<BranchConflicts>, Error> {
+        let remote = self.remote()?;
+        let mut open = Vec::new();
+        for branch in self.all_branches(remote)? {
+            let state = remote.working_state(&branch)?;
+            if state.conflicts.is_empty() {
+                continue;
+            }
+            let (ours, theirs) = (self.local(&branch)?, remote.read_remote(&branch)?);
+            let text = |model: &Option<StoredModel>, target: &ConflictTarget| {
+                model.as_ref().and_then(|model| model.files.get(&file_of(target)).cloned())
+            };
+            let conflicts = state.conflicts.into_iter().map(|conflict| OpenConflict {
+                ours: text(&ours, &conflict.target),
+                theirs: text(&theirs, &conflict.target),
+                conflict,
+            });
+            let conflicts = conflicts.collect();
+            open.push(BranchConflicts { branch, remote: theirs.map(|model| model.content), conflicts });
+        }
+        Ok(open)
+    }
+
+    /// Settles one open conflict of `branch` with the value of the side `keep` names; the others stay
+    /// open. Offline. `seen` is the remote's model the choice was made from
+    /// (`BranchConflicts::remote`): fails with `ConflictMoved` when a fetch brought another since.
+    /// Also fails with `ConflictNotOpen`, with `ConflictStillNeeded` when the remote's side cannot be
+    /// taken by itself, and like any write when the model or the bookkeeping changed meanwhile;
+    /// settling again is safe then.
+    pub fn settle(
+        &self,
+        branch: &BranchName,
+        target: &ConflictTarget,
+        keep: Keep,
+        seen: Option<&ContentId>,
+    ) -> Result<(), Error> {
+        let remote = self.remote()?;
+        let state = remote.working_state(branch)?;
+        let mut settled = state.clone();
+        settled.conflicts.retain(|open| open.target != *target);
+        let Some(conflict) = state.conflicts.iter().find(|open| open.target == *target) else {
+            return Err(Error::ConflictNotOpen { branch: branch.to_string(), target: target.to_string() });
+        };
+        let theirs = remote.read_remote(branch)?;
+        if theirs.as_ref().map(|model| &model.content) != seen {
+            return Err(Error::ConflictMoved { branch: branch.to_string() });
+        }
+        if keep == Keep::Theirs {
+            let (Some(local), Some(theirs)) = (self.local(branch)?, theirs) else {
+                return Err(Error::NoStoredModel { branch: branch.to_string() });
+            };
+            let taken = take_theirs(&local.files, &theirs.files, std::slice::from_ref(conflict))?;
+            if !taken.unresolved.is_empty() {
+                return Err(Error::ConflictStillNeeded { target: target.to_string() });
+            }
+            if taken.files == *theirs.files {
+                // Both sides now name the same version, as after a pull that ends up there.
+                remote.adopt(branch, Some(&local.revision))?;
+                settled =
+                    WorkingState { pulled: Some(pulled_of(&theirs, "the remote model")?), ..WorkingState::default() };
+            } else if taken.files != *local.files {
+                let ours = meta_of(&local, "the local model")?;
+                let serial = ours.serial.max(meta_of(&theirs, "the remote model")?.serial).next()?;
+                self.write_local(branch, &local, &taken.files, &StateMeta { serial, ..ours }, None)?;
+            }
+        }
+        // Last, so that a model that could not be written leaves its conflict open.
+        remote.set_working_state(branch, &state, &settled)
     }
 
     /// Clears the lock `id` whoever holds it. Fails with `LocksAtomic` for a store whose updates

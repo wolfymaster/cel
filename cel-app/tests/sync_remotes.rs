@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cel_app::{
-    AnnotationStatus, BranchName, CelFiles, ConflictChange, DivergedReason, Error, Expected, LayerOrigin, LayerRecord,
-    LockId, LockOperation, LockRequest, MergeNote, ModelAt, NarrationLimits, PullOutcome, PushOutcome, RecordNote,
-    StateMeta, StoredModel, SyncState, Syncer, Unmergeable, WorkingState, WriteRequest,
+    AnnotationStatus, BranchConflicts, BranchName, CelFiles, ConflictChange, ConflictTarget, DivergedReason, Error,
+    Expected, Keep, LayerOrigin, LayerRecord, LockId, LockOperation, LockRequest, MergeNote, ModelAt, NarrationLimits,
+    PullOutcome, PushOutcome, RecordNote, StateMeta, StoredModel, SyncState, Syncer, Unmergeable, WorkingState,
+    WriteRequest,
 };
 use cel_core::{LifecycleState, deserialize_cel, serialize_cel};
 use cel_rules::EngineRegistry;
@@ -1747,6 +1748,92 @@ fn test_sync_all_keeps_a_conflict_here_and_sends_the_other_branches() {
 
         b.sync().resolve(&b.main).expect("resolve");
         assert_eq!(b.sync().sync_all().expect("resolved").pushed, [branch("main")], "{name}");
+    }
+}
+
+/// The conflicts of the one branch that has some.
+fn open_conflicts(dev: &Dev) -> BranchConflicts {
+    let mut open = dev.sync().open_conflicts().expect("list");
+    assert_eq!(open.len(), 1, "{open:?}");
+    open.remove(0)
+}
+
+fn element(target: &str) -> ConflictTarget {
+    target.parse().expect("target")
+}
+
+#[test]
+fn test_settle_takes_each_conflict_by_itself() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        for (dev, by) in [(&a, "by a"), (&b, "by b")] {
+            dev.rename("api", by);
+            dev.rename("db", by);
+        }
+        a.sync().sync_all().expect("a syncs");
+        assert!(a.sync().open_conflicts().expect("list").is_empty(), "{name}");
+        b.sync().sync_all().expect("b syncs");
+
+        let open = open_conflicts(&b);
+        assert_eq!((open.branch.clone(), open.conflicts.len()), (b.main.clone(), 2), "{name}");
+        for conflict in &open.conflicts {
+            let texts = (conflict.ours.as_deref().expect("ours"), conflict.theirs.as_deref().expect("theirs"));
+            assert!(texts.0.contains("by b") && texts.1.contains("by a"), "{name}: {conflict:?}");
+        }
+        let seen = open.remote.as_ref();
+        let (api, db) = (element("node:api"), element("node:db"));
+        let moved = b.sync().settle(&b.main, &api, Keep::Theirs, None);
+        assert!(matches!(moved, Err(Error::ConflictMoved { .. })), "{name}: {moved:?}");
+        b.sync().settle(&b.main, &api, Keep::Theirs, seen).expect("take theirs");
+        assert_eq!((b.node_name("api"), b.node_name("db")), ("by a".into(), "by b".into()), "{name}");
+        assert_eq!(open_conflicts(&b).conflicts.len(), 1, "{name}: the other stays open");
+        assert!(matches!(b.sync().push(&b.main), Err(Error::UnresolvedConflicts { .. })), "{name}");
+        let again = b.sync().settle(&b.main, &api, Keep::Ours, seen);
+        assert!(matches!(again, Err(Error::ConflictNotOpen { .. })), "{name}: {again:?}");
+
+        b.sync().settle(&b.main, &db, Keep::Ours, seen).expect("keep ours");
+        assert_eq!(b.sync().sync_all().expect("b sends").pushed, from_ref(&b.main), "{name}");
+        a.sync().sync_all().expect("a receives");
+        assert_eq!((a.node_name("api"), a.node_name("db")), ("by a".into(), "by b".into()), "{name}");
+    }
+}
+
+#[test]
+fn test_settle_with_every_remote_version_leaves_nothing_to_send() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced(kind);
+        let name = kind.name();
+        a.rename("api", "by a");
+        a.sync().sync_all().expect("a syncs");
+        b.rename("api", "by b");
+        b.sync().sync_all().expect("b syncs");
+        let open = open_conflicts(&b);
+        b.sync().settle(&b.main, &element("node:api"), Keep::Theirs, open.remote.as_ref()).expect("take theirs");
+        assert_eq!(b.state(false), SyncState::InSync, "{name}");
+        assert!(!b.sync().has_unsent().expect("look"), "{name}");
+    }
+}
+
+#[test]
+fn test_settle_refuses_a_removal_something_kept_still_needs() {
+    for kind in WorldKind::ALL {
+        let (_world, a, b) = synced_with_cache(kind);
+        let name = kind.name();
+        remove_cache(&a);
+        a.sync().push(&a.main).expect("push");
+        add_edge_to_cache(&b);
+        b.sync().sync_all().expect("b syncs");
+        let open = open_conflicts(&b);
+        assert_eq!(open.conflicts[0].theirs, None, "{name}");
+        let (cache, seen) = (element("node:cache"), open.remote.as_ref());
+        let refused = b.sync().settle(&b.main, &cache, Keep::Theirs, seen);
+        assert!(matches!(refused, Err(Error::ConflictStillNeeded { .. })), "{name}: {refused:?}");
+        assert!(b.has_node("cache") && open_conflicts(&b).conflicts.len() == 1, "{name}: nothing changed");
+        b.sync().settle(&b.main, &cache, Keep::Ours, seen).expect("keep ours");
+        assert_eq!(b.sync().sync_all().expect("b sends").pushed, from_ref(&b.main), "{name}");
+        a.sync().sync_all().expect("a receives");
+        assert!(a.has_node("cache"), "{name}");
     }
 }
 

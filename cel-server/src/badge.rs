@@ -5,6 +5,8 @@ use std::path::Path;
 
 use cel_app::{Freshness, StoreStanding, SyncState, display_location};
 
+use crate::base::Base;
+use crate::conflicts_page::CONFLICTS_ROUTE;
 use crate::render::esc;
 
 /// What the header says about the model store. Every text in it is untrusted (a backend id and a
@@ -25,7 +27,7 @@ impl StoreBadge {
     }
 
     /// The element patched into the header, always with `id="store"`.
-    pub fn html(&self) -> String {
+    pub fn html(&self, base: &Base) -> String {
         let mut text = esc(&self.backend);
         if !self.location.is_empty() {
             text.push(' ');
@@ -45,6 +47,9 @@ impl StoreBadge {
             }
             None => String::new(),
         };
+        if self.standing.conflicts {
+            text.push_str(&format!(r#" &middot; <a href="{}">Settle conflicts</a>"#, base.url(CONFLICTS_ROUTE)));
+        }
         format!(r#"<span id="store" class="store"{title}>{text}</span>"#)
     }
 }
@@ -73,7 +78,7 @@ mod tests {
     use super::*;
 
     fn standing(sync: Option<SyncState>, freshness: Option<Freshness>, problem: Option<&str>) -> StoreStanding {
-        StoreStanding { sync, freshness, problem: problem.map(str::to_owned) }
+        StoreStanding { sync, freshness, problem: problem.map(str::to_owned), conflicts: false }
     }
 
     #[test]
@@ -88,7 +93,7 @@ mod tests {
             (SyncState::NotStored, "no model yet"),
         ];
         for (state, label) in table {
-            let html = StoreBadge::new("sidecar", "", standing(Some(state), None, None), None).html();
+            let html = StoreBadge::new("sidecar", "", standing(Some(state), None, None), None).html(&Base::root());
             assert!(html.contains(&format!("&middot; {label}<")), "{label}: {html}");
             assert!(html.starts_with(r#"<span id="store""#), "{html}");
         }
@@ -103,19 +108,29 @@ mod tests {
             ("missing", standing(None, Some(Freshness::CommitMissing), None), true),
         ];
         for (name, standing, stale) in table {
-            let html = StoreBadge::new("local-dir", "", standing, None).html();
+            let html = StoreBadge::new("local-dir", "", standing, None).html(&Base::root());
             assert_eq!(html.contains("stale vs code"), stale, "{name}: {html}");
         }
         let failed =
             StoreBadge::new("sidecar", "", standing(Some(SyncState::Behind), None, Some("pull failed: x")), None);
-        let html = failed.html();
+        let html = failed.html(&Base::root());
         assert!(html.contains("<b>error</b>") && html.contains(r#"title="pull failed: x""#), "{html}");
         assert!(html.contains("<small>pull failed: x</small>"), "the text shows without hovering: {html}");
     }
 
     #[test]
+    fn test_badge_links_to_the_conflicts_page_only_while_there_are_some() {
+        let base = Base::project("api");
+        let quiet = standing(Some(SyncState::Ahead), None, None);
+        let badge = |standing| StoreBadge::new("sidecar", "", standing, None).html(&base);
+        assert!(!badge(quiet.clone()).contains("<a "));
+        let open = badge(StoreStanding { conflicts: true, ..quiet });
+        assert!(open.contains(r#"<a href="/p/api/conflicts">Settle conflicts</a>"#), "{open}");
+    }
+
+    #[test]
     fn test_badge_without_a_remote_shows_only_the_store() {
-        let html = StoreBadge::new("in-repo", ".cel", standing(None, None, None), None).html();
+        let html = StoreBadge::new("in-repo", ".cel", standing(None, None, None), None).html(&Base::root());
         assert_eq!(html, r#"<span id="store" class="store">in-repo .cel</span>"#);
     }
 
@@ -123,7 +138,7 @@ mod tests {
     fn test_badge_escapes_every_field() {
         let hostile = r#"<script>alert("x")</script>'&"#;
         let badge = StoreBadge::new(hostile, hostile, standing(None, None, Some(hostile)), None);
-        let html = badge.html();
+        let html = badge.html(&Base::root());
         assert!(!html.contains("<script"), "{html}");
         assert!(!html.contains("alert(\"x\")"), "{html}");
         assert!(html.contains("&lt;script&gt;"), "{html}");
@@ -155,7 +170,8 @@ mod tests {
             ),
         ];
         for (name, location, shown, hidden) in table {
-            let html = StoreBadge::new("sidecar", location, standing(None, None, None), Some(&home)).html();
+            let html =
+                StoreBadge::new("sidecar", location, standing(None, None, None), Some(&home)).html(&Base::root());
             assert!(html.contains(shown), "{name}: {html}");
             for text in hidden {
                 assert!(!html.contains(text), "{name}: {text} in {html}");

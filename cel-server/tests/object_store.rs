@@ -17,13 +17,15 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use cel_app::{
-    AppConfig, BranchName, Expected, GitRepo, RepoConfig, Serial, Services, StateMeta, StoreConfig, StoreEnv,
-    StoreRegistry, StoreSpec, WriteRequest, load_store_choice,
+    AppConfig, BranchName, ConflictDesk, Expected, GitRepo, NarrationLimits, RepoConfig, RepoWatcher, Serial, Services,
+    StateMeta, StoreConfig, StoreEnv, StoreRegistry, StoreSpec, SyncSettings, Syncer, SystemClock, WriteRequest,
+    load_store_choice,
 };
 use cel_core::{Cel, Conventions, ExtractSettings, Manifest, Model, Project, Vocabulary, serialize_cel};
-use cel_server::{Cli, ServerConfig};
+use cel_rules::EngineRegistry;
+use cel_server::{Cli, LayoutConfig, ServerConfig, ServerState, StreamConfig};
 use clap::Parser;
-use common::{WAIT, base_model, node};
+use common::{WAIT, base_model, node, serve_state};
 use s3_server::S3Server;
 
 const BUCKET: &str = "cel-models";
@@ -71,6 +73,7 @@ fn files_of(model: Model) -> cel_app::CelFiles {
 struct Publisher {
     store: std::sync::Arc<dyn cel_app::ModelStore>,
     services: Services,
+    repo: GitRepo,
     _home: tempfile::TempDir,
     _project: tempfile::TempDir,
 }
@@ -94,9 +97,9 @@ impl Publisher {
         let spec: StoreSpec = spec.parse().expect("spec");
         let resolved = load_store_choice(Some(&spec), &repo, &env).expect("choice");
         let store = StoreRegistry::builtin()
-            .open(&resolved.spec, repo, resolved.working_copy, StoreConfig::default(), services.clone())
+            .open(&resolved.spec, repo.clone(), resolved.working_copy, StoreConfig::default(), services.clone())
             .expect("store");
-        Self { store, services, _home: home, _project: project }
+        Self { store, services, repo, _home: home, _project: project }
     }
 
     /// Stores `model` as the first model of `branch` and pushes it.
@@ -118,6 +121,47 @@ impl Publisher {
         let stored =
             self.store.read(&cel_app::ModelAt::Working { branch: &branch }).expect("read").expect("a stored model");
         self.store.remote().expect("a remote").push(&branch, &stored, None).expect("push");
+    }
+
+    /// Renames `api` in the stored model of `main`.
+    fn rename_api(&self, name: &str) {
+        let main = BranchName::new("main").expect("branch");
+        let stored = self.store.read(&cel_app::ModelAt::Working { branch: &main }).expect("read").expect("a model");
+        let mut cel = cel_core::deserialize_cel(&stored.files).expect("load").cel;
+        cel.model.nodes.get_mut(&common::id("api")).expect("node").name = name.to_owned();
+        let mut meta = stored.meta.expect("meta");
+        meta.serial = meta.serial.next().expect("serial");
+        self.store
+            .write(&WriteRequest {
+                branch: &main,
+                files: &serialize_cel(&cel).expect("serialize"),
+                meta: Some(&meta),
+                expected: &Expected::At(stored.revision),
+                merged_from: None,
+                when_ms: self.services.now_millis(),
+            })
+            .expect("write");
+    }
+
+    fn sync(&self) {
+        let (config, engines) = (StoreConfig::default(), EngineRegistry::with_defaults().expect("engines"));
+        let limits = NarrationLimits::default();
+        Syncer::new(&*self.store, &self.repo, &self.services, &config, &engines, &limits, "test")
+            .sync_all()
+            .expect("sync");
+    }
+
+    fn conflicts(&self) -> ConflictDesk {
+        let settings = SyncSettings {
+            services: self.services.clone(),
+            config: StoreConfig::default(),
+            narration: NarrationLimits::default(),
+            owner: "test".to_owned(),
+            branch: None,
+        };
+        let clock = SystemClock::new().expect("clock");
+        let watcher = RepoWatcher::new(self.repo.clone(), self.store.clone(), RepoConfig::default(), clock);
+        watcher.expect("watcher").with_sync(settings).expect("sync").conflicts().expect("a remote")
     }
 }
 
@@ -252,6 +296,51 @@ async fn test_object_store_server_header_names_the_store_and_a_fetch_brings_in_a
         .filter(|request| ["probe/", "locks/"].iter().all(|dir| !request.contains(&format!("/{BUCKET}/models/{dir}"))))
         .collect();
     assert!(unexpected.is_empty(), "the server pushed nothing: {unexpected:?}");
+}
+
+#[tokio::test]
+async fn test_conflicts_page_shows_both_versions_and_settles_with_the_one_picked() {
+    let bucket = S3Server::start(BUCKET).expect("s3 server");
+    let spec = spec_for(&bucket);
+    let (teammate, here) = (Publisher::new(&spec), Publisher::new(&spec));
+    teammate.publish("main", base_model());
+    teammate.sync();
+    here.sync();
+    teammate.rename_api("api <b>by a teammate</b>");
+    teammate.sync();
+    here.rename_api("api from here");
+    here.sync();
+
+    let desk = here.conflicts();
+    let state = ServerState::new(common::app_with_base(), LayoutConfig::default(), StreamConfig::default())
+        .expect("state")
+        .with_conflicts(desk.clone());
+    let served = serve_state(state).await;
+    let page = reqwest::get(served.url("/conflicts")).await.expect("page").text().await.expect("text");
+    assert!(
+        page.contains("node:api") && page.contains("<mark>  &quot;name&quot;: &quot;api from here&quot;"),
+        "{page}"
+    );
+    assert!(page.contains("api &lt;b&gt;by a teammate&lt;/b&gt;") && !page.contains("<b>by a"), "{page}");
+
+    // The address the page's own button posts to.
+    let theirs = page.split("@post(&#39;").find(|rest| rest.contains("keep=theirs")).expect("a button");
+    let url = served.url(&theirs[..theirs.find("&#39;").expect("end")].replace("&amp;", "&"));
+    let client = reqwest::Client::new();
+    let bare = client.post(&url).send().await.expect("post");
+    assert_eq!(bare.status(), 400, "a form of another site cannot settle");
+    assert_eq!(desk.open().expect("list").len(), 1);
+
+    let stale = url.replace("&seen=", "&seen=0");
+    let refused =
+        client.post(stale).json(&serde_json::json!({})).send().await.expect("post").text().await.expect("text");
+    assert!(refused.contains("look again") && refused.contains("node:api"), "{refused}");
+    let settled =
+        client.post(&url).json(&serde_json::json!({})).send().await.expect("post").text().await.expect("text");
+    assert!(settled.contains("No conflicts"), "{settled}");
+    assert!(desk.open().expect("list").is_empty());
+    let unknown = url.replace("keep=theirs", "keep=both");
+    assert_eq!(client.post(unknown).json(&serde_json::json!({})).send().await.expect("post").status(), 400);
 }
 
 #[tokio::test]

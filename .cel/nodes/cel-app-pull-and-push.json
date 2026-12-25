@@ -13,7 +13,7 @@
       "symbol": ""
     }
   ],
-  "contract": "Keeps a branch's model and its remote in step: status, pull with a three-way merge, push under a lease, and the fast-forward a server does on a fetch. The server never merges a model or pushes.",
+  "contract": "Keeps a branch's model and its remote in step: status, pull with a three-way merge, push under a lease, settling one conflict, and what a server does on a fetch. A server only fast-forwards, unless it syncs by itself: then it also merges and pushes.",
   "id": "cel-app-pull-and-push",
   "kind": "module",
   "name": "Pull and push",

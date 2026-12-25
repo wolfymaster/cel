@@ -260,6 +260,8 @@ A layer counts as merged only when every linked branch is:
   **Open / Resolved / All** filters; clicking a node or edge row navigates to it.
 - **Store badge.** With a store that has a remote, the header shows how the model stands (in sync,
   ahead, behind, diverged, local only, remote only).
+- **Conflicts page.** When you and a teammate changed the same thing, the header has a **Settle
+  conflicts** link. The page shows both versions side by side, and you pick the one to keep.
 - **Phones.** Below 720px wide the canvas gets the screen. The layer buttons become one bar that
   scrolls sideways, the legend folds behind **Key**, and **Back** grows to thumb size. Drag with one
   finger to pan, pinch to zoom, and use the **+**, **−** and fit buttons in the corner; tap a box

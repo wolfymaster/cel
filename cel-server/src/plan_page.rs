@@ -102,6 +102,9 @@ const STYLE: &str = r#"
   .badge.ready { border-color: var(--ok); color: var(--ok); font-weight: 600; }
   .release-cards { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 12px; }
   .release-card { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  .sides { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); }
+  .sides h3 { margin: 8px 0 4px; }
+  .sides pre { margin: 0; padding: 8px; max-height: 24rem; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
   .release-head { display: grid; gap: 4px; color: inherit; text-decoration: none; margin-bottom: 8px; }
   .release-head:hover strong, .release-head:focus-visible strong { text-decoration: underline; }
   .strip { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }

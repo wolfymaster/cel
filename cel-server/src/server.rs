@@ -43,8 +43,8 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 
 use cel_app::{
-    CodeChange, CodebaseCheckouts, CodebaseState, Error as AppError, LayerInfo, LiveApp, NarrationView, ReleaseView,
-    WorktreeMark,
+    BranchConflicts, BranchName, CodeChange, CodebaseCheckouts, CodebaseState, ConflictDesk, ConflictTarget, ContentId,
+    Error as AppError, Keep, LayerInfo, LiveApp, NarrationView, ReleaseView, WorktreeMark,
 };
 use cel_core::{Author, Codebase, Error as CoreError, Id, Layer, NewMessage, PlanNodeKind, PlanStatus, Ref, Topic};
 use serde::Deserialize;
@@ -59,6 +59,7 @@ use crate::badge::StoreBadge;
 use crate::base::Base;
 use crate::chat_panel::{self, ChatView};
 use crate::config::StreamConfig;
+use crate::conflicts_page::{self, CONFLICTS_ROUTE, SETTLE_ROUTE};
 use crate::error::Error;
 use crate::impact::{ImpactSignals, ImpactState, files_by_node, results_html, touches};
 use crate::layered::LayeredEngine;
@@ -214,6 +215,13 @@ impl Error {
             Self::App(AppError::CodebaseNotCloned(_) | AppError::NoCloneDir) => {
                 (StatusCode::CONFLICT, "codebase_not_cloned")
             }
+            Self::App(
+                AppError::ConflictNotOpen { .. }
+                | AppError::ConflictMoved { .. }
+                | AppError::ConflictStillNeeded { .. }
+                | AppError::StaleModel { .. }
+                | AppError::WorkingStateChanged { .. },
+            ) => (StatusCode::CONFLICT, "model_conflict"),
             _ if self.is_bad_revision() => (StatusCode::BAD_REQUEST, "invalid_revision"),
             _ if self.is_bad_view() => (StatusCode::BAD_REQUEST, "invalid_view"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
@@ -268,6 +276,8 @@ pub struct ServerState {
     codebase_branches: Arc<watch::Sender<CodebaseBranches>>,
     /// Where the app's code is; `None` for a server over fixed sources.
     code: Option<CodebaseCheckouts>,
+    /// Where conflicts with the store's remote are settled; `None` without a remote.
+    conflicts: Option<ConflictDesk>,
     base: Base,
     shutdown: CancellationToken,
 }
@@ -300,6 +310,7 @@ impl ServerState {
             codebase_states: Arc::new(watch::Sender::new(CodebaseStates::new())),
             codebase_branches: Arc::new(watch::Sender::new(CodebaseBranches::new())),
             code: None,
+            conflicts: None,
             base: Base::root(),
             shutdown: CancellationToken::new(),
         })
@@ -309,6 +320,12 @@ impl ServerState {
     /// revisions touches.
     pub fn with_code(mut self, code: CodebaseCheckouts) -> Self {
         self.code = Some(code);
+        self
+    }
+
+    /// Conflicts with the store's remote are listed and settled through `desk`.
+    pub fn with_conflicts(mut self, desk: ConflictDesk) -> Self {
+        self.conflicts = Some(desk);
         self
     }
 
@@ -762,6 +779,8 @@ pub fn router(state: ServerState) -> Router {
         .route("/plans/{name}/messages", post(plan_message))
         .route("/plans/{name}/nodes/{node}/decide/{option}", post(plan_decide))
         .route(ADRS_ROUTE, get(adrs_index))
+        .route(CONFLICTS_ROUTE, get(conflicts_index))
+        .route(SETTLE_ROUTE, post(conflict_settle))
         .route("/releases", get(releases_board))
         .route("/releases/stream", get(releases_stream))
         .route("/releases/{name}", get(release_index))
@@ -893,6 +912,73 @@ async fn adrs_index(State(state): State<ServerState>) -> Result<Html<String>, Er
     .await
     .map_err(Error::RenderTask)??;
     Ok(Html(adr_page::page(state.base(), &records)))
+}
+
+/// What this store and its remote changed differently.
+async fn conflicts_index(State(state): State<ServerState>) -> Result<Html<String>, Error> {
+    let open = open_conflicts(&state).await?;
+    Ok(Html(conflicts_page::page(state.base(), open.as_deref())))
+}
+
+async fn open_conflicts(state: &ServerState) -> Result<Option<Vec<BranchConflicts>>, Error> {
+    let Some(desk) = state.conflicts.clone() else {
+        return Ok(None);
+    };
+    Ok(Some(tokio::task::spawn_blocking(move || desk.open()).await.map_err(Error::RenderTask)??))
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum KeepParam {
+    Ours,
+    Theirs,
+}
+
+#[derive(Deserialize)]
+struct SettleQuery {
+    branch: String,
+    target: String,
+    keep: KeepParam,
+    /// The remote's model the page showed; absent when the remote had none.
+    seen: Option<String>,
+}
+
+/// The person choosing a version of one conflict. The list is patched either way, with the reason
+/// when the choice could not be made. The JSON body goes unread: requiring it keeps other sites'
+/// forms from posting here.
+async fn conflict_settle(
+    State(state): State<ServerState>,
+    query: Result<Query<SettleQuery>, QueryRejection>,
+    body: Result<Json<serde::de::IgnoredAny>, JsonRejection>,
+) -> Result<Response, Error> {
+    let Json(serde::de::IgnoredAny) = body.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let bad = |e: AppError| Error::BadSignals(e.to_string());
+    let branch = BranchName::new(&query.branch).map_err(bad)?;
+    let target: ConflictTarget = query.target.parse().map_err(bad)?;
+    let seen = query.seen.map(|seen| seen.parse::<ContentId>()).transpose().map_err(bad)?;
+    let keep = match query.keep {
+        KeepParam::Ours => Keep::Ours,
+        KeepParam::Theirs => Keep::Theirs,
+    };
+    let notice = match state.conflicts.clone() {
+        None => None,
+        Some(desk) => tokio::task::spawn_blocking(move || desk.settle(&branch, &target, keep, seen.as_ref()))
+            .await
+            .map_err(Error::RenderTask)?
+            .err()
+            .map(|refused| {
+                let refused = Error::from(refused);
+                if refused.status_and_code().0.is_server_error() {
+                    tracing::error!(error = %refused, "a conflict could not be settled");
+                }
+                refused.for_viewers()
+            }),
+    };
+    let open = open_conflicts(&state).await?;
+    let html = conflicts_page::fragment(state.base(), open.as_deref(), notice.as_deref());
+    let event = datastar::prelude::PatchElements::new(html).write_as_axum_sse_event();
+    Ok(Sse::new(tokio_stream::iter([Ok::<_, Infallible>(event)])).into_response())
 }
 
 /// The list of plans with their progress, the questions waiting on the person first.

@@ -40,6 +40,7 @@ pub use layers::{
     validate_layer_name,
 };
 pub use local_dir::LocalDirStore;
+pub use model_merge::Keep;
 pub use model_store::{ModelStore, check_cel_files, check_store_place};
 pub use registry::{StoreContext, StoreFactory, StoreRegistry};
 pub use remote::{
@@ -53,7 +54,8 @@ pub use resolve::{
 pub use services::Services;
 pub use staleness::{Freshness, freshness};
 pub use sync::{
-    Deletion, FastForward, PullOutcome, PullReport, PushOutcome, PushReport, Status, SyncRound, SyncState, Syncer,
+    BranchConflicts, Deletion, FastForward, OpenConflict, PullOutcome, PullReport, PushOutcome, PushReport, Status,
+    SyncRound, SyncState, Syncer,
 };
 pub(crate) use types::strip_userinfo;
 pub use types::{

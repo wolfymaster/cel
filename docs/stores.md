@@ -534,8 +534,13 @@ Nothing is lost: the other side's version still exists in the version it came fr
 always loads: an element one side removed and the other still depends on (an edge into a removed
 node) stays, as a conflict.
 
-Resolve in one of two ways:
+Resolve in one of three ways:
 
+- Open the served page. While there are conflicts the header has a **Settle conflicts** link to a page
+  that shows both versions of each one side by side. **Keep yours** or **Use the remote's** settles
+  that one and leaves the others open. With `--sync` the branch is sent once the last one is settled;
+  otherwise run `cel push`. A choice is refused, and says why, when a newer version was fetched since
+  the page was opened, or when you would take a removal of something your model still uses.
 - `cel pull --theirs` takes the remote's version of every conflicted element, including conflicts
   an earlier pull left open. It does not choose per element.
 - Export the model, edit the files, and import them with `--replace`:
@@ -909,8 +914,8 @@ cel serve --project ~/code/app --store sidecar:git@host:team/models.git --fetch-
   - The remote is fetched every 60 seconds, or as often as `--fetch-interval` says. What both sides
     changed is merged as `cel pull` does, and then sent.
   - A conflict keeps the version here, shows in the header, and holds that branch back until you
-    resolve it (see [Conflicts](#conflicts)). Other branches, layers and
-    plans go on syncing.
+    settle it, on the page the header links to or in another way (see [Conflicts](#conflicts)).
+    Other branches, layers and plans go on syncing.
   - When the remote cannot be reached, you can go on working. Changes stay on disk and the header
     shows the error. cel tries again after about five seconds, then waits twice as long after each
     further failure, up to the fetch interval. Changes that could not be sent before the server

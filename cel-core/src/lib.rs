@@ -67,8 +67,8 @@ pub use schema::{
 };
 pub use schemas::format_schemas;
 pub use serialize::{
-    Cel, GUIDE_PATH, Loaded, MANIFEST_PATH, RULES_PATH, Warning, canonical, deserialize, deserialize_cel, serialize,
-    serialize_cel,
+    Cel, GUIDE_PATH, Loaded, MANIFEST_PATH, RULES_PATH, Warning, canonical, deserialize, deserialize_cel, element_path,
+    serialize, serialize_cel,
 };
 pub use statechart::{
     Canonical, ChartDiff, Delta, FlatState, FlatTransition, Modified, State, StateField, StateKind, Statechart,

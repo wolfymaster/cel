@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use cel_app::{
-    App, AppChange, AppConfig, AutoSync, Describes, Error, Expected, Freshness, InMemoryLayerStore, LayerStore,
+    App, AppChange, AppConfig, AutoSync, Describes, Error, Expected, Freshness, InMemoryLayerStore, Keep, LayerStore,
     ModelAt, NarrationLimits, PlanStore, ProjectIdentity, RefreshReport, RepoConfig, RepoWatcher, RetireReason, Serial,
     StateMeta, StoreStanding, SyncSettings, SyncState, Syncer, WriteRequest,
 };
@@ -637,6 +637,17 @@ fn test_store_watcher_auto_sync_merges_and_shows_a_conflict_until_it_is_resolved
     b.peer.edit_draft("idea", |_| {});
     b.clock.set(306_000);
     assert_eq!(b.refresh().pushed.len(), 1, "a conflict does not slow down the rest");
+
+    assert!(b.watcher.sync_status().conflicts);
+    let desk = b.watcher.conflicts().expect("a store with a remote");
+    let open = desk.open().expect("list").remove(0);
+    let target = &open.conflicts[0].conflict.target;
+    desk.settle(&open.branch, target, Keep::Theirs, open.remote.as_ref()).expect("settle");
+    b.clock.set(306_500);
+    b.refresh();
+    let standing = b.watcher.sync_status();
+    assert_eq!((standing.conflicts, &standing.problem), (false, &None), "the header follows at once");
+    assert_eq!(remote_guide_of(&b.peer, "main"), "guide by a");
 }
 
 #[test]

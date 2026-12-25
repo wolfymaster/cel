@@ -774,7 +774,7 @@ pub fn page(
         signals = esc(&signals.to_string()),
         effect = esc(&stream_effect(base)),
         panel = layers_panel(layers, marks),
-        store = store.map(StoreBadge::html).unwrap_or_default(),
+        store = store.map(|store| store.html(base)).unwrap_or_default(),
         back = esc(&back_handler()),
         url_sync = esc(&url_sync_effect(base)),
         popstate = esc(&popstate_handler(base)),

@@ -76,22 +76,24 @@ pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};
 pub use start_model::{Started, start_model};
 pub use store::{
-    BackendId, BranchName, Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject, BucketReplace, BucketStore,
-    CelFiles, ChoiceFile, ConfigOrigin, ConfigText, ConflictChange, ConflictTarget, ContentId, CredentialSource,
-    DEFAULT_ABANDONED_LAYER_TTL, Deletion, Describes, DivergedReason, ETag, ElementConflict, EnvLookup, Expected,
-    FastForward, Fetched, FileLayerStore, Freshness, GcLayer, GitLayerStore, GitModelStore, InMemoryLayerStore,
-    InRepoStore, LayerBranch, LayerGcConfig, LayerGcReport, LayerListing, LayerOrigin, LayerRecord, LayerSeed,
-    LayerStore, LayerVerdict, Lineage, LocalDirStore, LockId, LockInfo, LockMode, LockOperation, LockRequest,
-    LockVersion, ModelAt, ModelStore, Pause, ProjectIdentity, Pruned, PullOutcome, PullReport, Pulled, PushOutcome,
-    PushReceipt, PushReport, RecordNote, RecordStanding, RecordsAdvance, RecordsReceipt, RemoteState, ResolvedStore,
-    Revision, S3Location, Serial, Services, StateMeta, Status, StoreContext, StoreEnv, StoreFactory, StoreRegistry,
-    StoreSpec, StoredModel, SyncRound, SyncState, Syncer, ThreadPause, Unmergeable, WorkingState, WriteRequest,
-    check_cel_files, check_store_place, display_location, freshness, layer_branches, layer_of, load_store_choice,
-    record_label, resolve_store, set_store_choice, validate_layer_name,
+    BackendId, BranchConflicts, BranchName, Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject,
+    BucketReplace, BucketStore, CelFiles, ChoiceFile, ConfigOrigin, ConfigText, ConflictChange, ConflictTarget,
+    ContentId, CredentialSource, DEFAULT_ABANDONED_LAYER_TTL, Deletion, Describes, DivergedReason, ETag,
+    ElementConflict, EnvLookup, Expected, FastForward, Fetched, FileLayerStore, Freshness, GcLayer, GitLayerStore,
+    GitModelStore, InMemoryLayerStore, InRepoStore, Keep, LayerBranch, LayerGcConfig, LayerGcReport, LayerListing,
+    LayerOrigin, LayerRecord, LayerSeed, LayerStore, LayerVerdict, Lineage, LocalDirStore, LockId, LockInfo, LockMode,
+    LockOperation, LockRequest, LockVersion, ModelAt, ModelStore, OpenConflict, Pause, ProjectIdentity, Pruned,
+    PullOutcome, PullReport, Pulled, PushOutcome, PushReceipt, PushReport, RecordNote, RecordStanding, RecordsAdvance,
+    RecordsReceipt, RemoteState, ResolvedStore, Revision, S3Location, Serial, Services, StateMeta, Status,
+    StoreContext, StoreEnv, StoreFactory, StoreRegistry, StoreSpec, StoredModel, SyncRound, SyncState, Syncer,
+    ThreadPause, Unmergeable, WorkingState, WriteRequest, check_cel_files, check_store_place, display_location,
+    freshness, layer_branches, layer_of, load_store_choice, record_label, resolve_store, set_store_choice,
+    validate_layer_name,
 };
 pub use summary::{CommitPair, MAX_CHANGE_SUMMARY_CHARS, MAX_SUMMARISED_CHANGES};
 pub use system::{LiveApp, LiveRepo, OsEntropy, StoreWiring, SystemClock, live_app, live_repo_app};
 pub use watcher::{
-    RefreshReport, RepoWatcher, RetireReason, StoreStanding, SyncSettings, WORKING_TREE_LAYER, WorktreeMark,
+    ConflictDesk, RefreshReport, RepoWatcher, RetireReason, StoreStanding, SyncSettings, WORKING_TREE_LAYER,
+    WorktreeMark,
 };
 pub use worktree::{Worktree, WorktreeCheckout, WorktreeListing};

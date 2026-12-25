@@ -222,6 +222,12 @@ pub enum Error {
     PushRejected { reference: String, reason: String },
     #[error("working state of {branch} is unusable: {reason}")]
     InvalidWorkingState { branch: String, reason: String },
+    #[error("{target} is not in conflict on branch {branch} any more")]
+    ConflictNotOpen { branch: String, target: String },
+    #[error("the remote's model of {branch} changed since you looked at the conflict: look again")]
+    ConflictMoved { branch: String },
+    #[error("{target} cannot be taken from the remote: something you keep still depends on your version of it")]
+    ConflictStillNeeded { target: String },
     #[error("working state of {branch} changed while it was being saved: run the command again")]
     WorkingStateChanged { branch: String },
     #[error("commit {commit} carries unusable model metadata: {reason}")]
