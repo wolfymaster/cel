@@ -7,9 +7,13 @@
     {
       "path": "cel-rules/src/engine.rs",
       "symbol": "RuleEngine"
+    },
+    {
+      "path": "cel-rules/src/imports.rs",
+      "symbol": "ImportEngine"
     }
   ],
-  "contract": "Rule engines keyed by name; a rule naming an unknown engine is an error.",
+  "contract": "Rule engines keyed by name; a rule naming an unknown engine is an error. Rules about source files read each codebase of the repository on its own, or the one the rule names.",
   "id": "cel-rules-engine-registry",
   "kind": "module",
   "name": "Engine registry",

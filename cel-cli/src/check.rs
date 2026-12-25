@@ -7,8 +7,8 @@ use std::path::Path;
 
 use cel_app::{Describes, Freshness, TreeEntry, TreeListing, check_store_place, freshness, scopes_in};
 use cel_core::{
-    Cel, CodeRef, CodeScope, Codebase, Id, Layer, Loaded, Manifest, Model, RULES_PATH, Rule, RuleDef, RuleName,
-    Warning, deserialize_cel, serialize_cel,
+    Cel, CodeRef, CodeScope, Codebase, Id, Layer, Loaded, Manifest, Model, RULES_PATH, Rule, RuleName, Warning,
+    deserialize_cel, serialize_cel,
 };
 use cel_extract::{Extraction, Ownership, Registry, Symbol, normalize_source};
 use cel_rules::{EngineRegistry, Violation, merge_checked_against};
@@ -245,37 +245,24 @@ struct Checked {
     cel: Option<Cel>,
     /// Names of the files under `.cel/rules/`, known even when the cel fails to load.
     rule_files: Vec<RuleName>,
-}
-
-/// Whether the model points into repositories by name. `repo` need not be one of them.
-fn lists_codebases(cel: &Cel) -> bool {
-    cel.manifest.as_ref().is_some_and(|manifest| !manifest.codebases().is_empty())
+    /// The code of the project that this repository holds.
+    scopes: Vec<CodeScope>,
 }
 
 /// What `check` leaves out of a project that lists codebases, of which only those of `scopes` are in
 /// this repository.
-fn unchecked_issues(cel: &Cel, listed: &[Codebase], scopes: &[CodeScope]) -> Vec<Issue> {
-    let unchecked = |message| issue(RuleId::CodeRefsUnchecked, Severity::Warning, None, message);
+fn unchecked_issue(listed: &[Codebase], scopes: &[CodeScope]) -> Option<Issue> {
     let here = |codebase: &Codebase| scopes.iter().any(|scope| scope.codebase() == Some(&codebase.name));
     let elsewhere: Vec<&str> = listed.iter().filter(|c| !here(c)).map(|c| c.name.as_str()).collect();
-    let mut issues = Vec::new();
-    if !elsewhere.is_empty() {
-        issues.push(unchecked(format!(
-            "code refs into {} were not checked: this repository does not hold that code, so run check in the one that does",
-            elsewhere.join(", ")
-        )));
-    }
-    let packs = cel.manifest.as_ref().is_some_and(|manifest| !manifest.rule_packs().is_empty());
-    if lists_codebases(cel) && (packs || cel.rules.values().any(RuleDef::reads_source)) {
-        issues.push(unchecked(
-            "rules about source files were not checked: check cannot read them per codebase yet".to_owned(),
-        ));
-    }
-    issues
+    let message = format!(
+        "code refs into {0} and rules about the source of {0} were not checked: this repository does not hold that code, so run check in the one that does",
+        elsewhere.join(", ")
+    );
+    (!elsewhere.is_empty()).then(|| issue(RuleId::CodeRefsUnchecked, Severity::Warning, None, message))
 }
 
 fn check_cel(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checked, Error> {
-    let unloaded = |report| Checked { report, cel: None, rule_files: Vec::new() };
+    let unloaded = |report| Checked { report, cel: None, rule_files: Vec::new(), scopes: Vec::new() };
     let (files, meta) = match repo.working_model() {
         Ok(Some(model)) => (model.files, model.meta),
         Ok(None) => return Err(Error::NoCel(repo.toplevel().display().to_string())),
@@ -294,7 +281,9 @@ fn check_cel(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checke
         .collect();
     let Loaded { cel, warnings } = match deserialize_cel(&files) {
         Ok(loaded) => loaded,
-        Err(e) => return Ok(Checked { report: format_failure(e.to_string()), cel: None, rule_files }),
+        Err(e) => {
+            return Ok(Checked { report: format_failure(e.to_string()), cel: None, rule_files, scopes: Vec::new() });
+        }
     };
     let mut issues = Vec::new();
     for warning in &warnings {
@@ -320,7 +309,7 @@ fn check_cel(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checke
     }
     let listed = cel.manifest.as_ref().map(Manifest::codebases).unwrap_or_default();
     let scopes = scopes_in(repo.cel_repo(), listed)?;
-    issues.extend(unchecked_issues(&cel, listed, &scopes));
+    issues.extend(unchecked_issue(listed, &scopes));
     issues.extend(code_ref_issues(repo, &cel.model, &scopes, reporter)?);
     issues.extend(unowned_module_issues(repo, &cel.model, cel.manifest.as_ref(), &scopes, reporter)?);
     if let Some(describes) = meta.and_then(|meta| meta.describes) {
@@ -329,7 +318,7 @@ fn check_cel(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checke
     if mode == CheckMode::Ci {
         issues.extend(canonical_issues(&files, &cel)?);
     }
-    Ok(Checked { report: CheckReport::new(issues), cel: Some(cel), rule_files })
+    Ok(Checked { report: CheckReport::new(issues), cel: Some(cel), rule_files, scopes })
 }
 
 /// `check` and the architecture rules in one report.
@@ -379,11 +368,14 @@ pub fn check_rules(
     mode: CheckMode,
 ) -> Result<RulesReport, Error> {
     let mut extra = rules_dir.map(rules::load_rule_dir).transpose()?.unwrap_or_default();
-    let Checked { report: findings, cel, rule_files } = check_cel(repo, reporter, mode)?;
+    let Checked { report: mut findings, cel, rule_files, scopes } = check_cel(repo, reporter, mode)?;
     if let Some(manifest) = cel.as_ref().and_then(|cel| cel.manifest.as_ref()) {
         let default_dir = repo.toplevel().join(rules::DEFAULT_PACKS_DIR);
         let packs = rules::resolve_packs(manifest.rule_packs(), packs_dir.unwrap_or(&default_dir))?;
         extra = rules::overlay(extra, packs)?;
+        // Those of the model itself are checked with it.
+        let unlisted = cel_core::check_rule_codebases(manifest, &extra).into_iter().map(finding_issue);
+        findings = CheckReport::new(findings.issues.into_iter().chain(unlisted).collect());
     }
     if let RuleSelection::Named(names) = selection {
         let missing = names.iter().find(|name| !rule_files.contains(name) && !extra.contains_key(*name));
@@ -394,11 +386,7 @@ pub fn check_rules(
     let Some(cel) = cel else {
         return Ok(RulesReport { findings, violations: Vec::new() });
     };
-    let registry = if lists_codebases(&cel) {
-        EngineRegistry::with_defaults()?
-    } else {
-        EngineRegistry::with_source_root(repo.toplevel().to_path_buf())?
-    };
+    let registry = EngineRegistry::with_source_root(repo.toplevel().to_path_buf(), scopes)?;
     let all_rules = rules::overlay(cel.rules, extra)?;
     let conventions = cel.manifest.map(|m| m.conventions().clone()).unwrap_or_default();
     let violations = rules::rule_set(&all_rules, &conventions, &registry, selection)?.run(&cel.model)?;
@@ -473,7 +461,7 @@ pub fn check_layers(
 ) -> Result<LayersReport, Error> {
     let extra = rules_dir.map(rules::load_rule_dir).transpose()?.unwrap_or_default();
     let overlays = load_layers(repo, layers)?;
-    let Checked { report: findings, cel, rule_files } = check_cel(repo, reporter, mode)?;
+    let Checked { report: findings, cel, rule_files, .. } = check_cel(repo, reporter, mode)?;
     if let RuleSelection::Named(names) = selection {
         let missing = names.iter().find(|name| !rule_files.contains(name) && !extra.contains_key(*name));
         if let Some(name) = missing {

@@ -2,12 +2,15 @@
 //! TypeScript files (`.ts`, `.tsx`; `node_modules` skipped) from a source root and checks which
 //! imports and string literals appear where. Globs use `globset` syntax, where `*` also crosses
 //! `/`, so `@nestjs/*` covers `@nestjs/core/testing` and `src/domain/**` covers every file below it.
+//! In a project that lists codebases each is checked on its own, with paths that start at it.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use cel_core::{Conventions, EngineId, Id, Model, Ref, RuleDef, RuleName, RuleSpec};
-use cel_extract::{ImportEdge, Language, Registry, SourceScan, read_snapshot, scan_typescript};
+use cel_core::{CodeScope, Conventions, EngineId, Id, Model, Ref, RuleDef, RuleName, RuleSpec};
+use cel_extract::{
+    ImportEdge, Language, LanguageSpec, Registry, Snapshot, SnapshotRead, SourceScan, read_snapshot, scan_typescript,
+};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 
 use crate::engine::{Hit, RuleEngine};
@@ -21,17 +24,23 @@ pub struct ImportEngine {
     /// `None` when no source tree is at hand (merging layers in a store): rules then report
     /// nothing instead of failing, and `cel check --rules` is where they are enforced.
     root: Option<PathBuf>,
+    /// The code under `root` that rules read.
+    scopes: Vec<CodeScope>,
 }
 
 impl ImportEngine {
     /// An engine with no source tree; every rule yields no hits.
     pub fn detached() -> Result<Self, Error> {
-        Ok(Self { id: EngineId::new(IMPORTS_ENGINE).map_err(Error::InvalidBuiltinName)?, root: None })
+        Ok(Self {
+            id: EngineId::new(IMPORTS_ENGINE).map_err(Error::InvalidBuiltinName)?,
+            root: None,
+            scopes: Vec::new(),
+        })
     }
 
-    /// An engine reading the source files under `root`.
-    pub fn at(root: PathBuf) -> Result<Self, Error> {
-        Ok(Self { root: Some(root), ..Self::detached()? })
+    /// An engine reading the source files of `scopes` in the repository at `root`.
+    pub fn at(root: PathBuf, scopes: Vec<CodeScope>) -> Result<Self, Error> {
+        Ok(Self { root: Some(root), scopes, ..Self::detached()? })
     }
 }
 
@@ -44,26 +53,53 @@ impl RuleEngine for ImportEngine {
         let Some(root) = &self.root else {
             return Ok(Vec::new());
         };
-        let tree = SourceTree::read(root)?;
-        let owners = file_owners(model);
+        let source_error =
+            |e: cel_extract::Error| Error::SourceRead { root: root.display().to_string(), reason: e.to_string() };
+        let registry = Registry::standard();
+        let spec = registry.spec(Language::Typescript).map_err(source_error)?;
+        let read = read_snapshot(root, &[spec]).map_err(source_error)?;
         let mut hits = Vec::new();
+        for scope in &self.scopes {
+            let limits_to = |rule: &RuleDef| rule.codebase().is_none_or(|name| scope.codebase() == Some(name));
+            let rules: Vec<&RuleDef> = rules.iter().copied().filter(|rule| limits_to(rule)).collect();
+            if !rules.is_empty() {
+                let tree = SourceTree::of(&read, scope, &registry, spec).map_err(source_error)?;
+                self.run_in(scope, &tree, model, &rules, &mut hits)?;
+            }
+        }
+        Ok(hits)
+    }
+}
+
+impl ImportEngine {
+    /// Evaluates `rules` over `tree`, the source files of `scope`.
+    fn run_in(
+        &self,
+        scope: &CodeScope,
+        tree: &SourceTree,
+        model: &Model,
+        rules: &[&RuleDef],
+        hits: &mut Vec<Hit>,
+    ) -> Result<(), Error> {
+        let owners = file_owners(model, scope);
+        let label = scope.codebase().map_or_else(String::new, |name| format!("{name}: "));
         for rule in rules {
             let mut flag = |file: &str, detail: String| {
                 let element = owners.get(file).map(|id| Ref::Node((*id).clone()));
-                hits.push(Hit { rule: rule.name().clone(), element, detail: Some(detail) });
+                hits.push(Hit { rule: rule.name().clone(), element, detail: Some(format!("{label}{detail}")) });
             };
             match rule.spec() {
                 RuleSpec::ForbidImports { paths, specifiers } => {
                     let (paths, specifiers) = (globs(rule.name(), paths)?, globs(rule.name(), specifiers)?);
-                    forbid_imports(&tree, &paths, &specifiers, &mut flag);
+                    forbid_imports(tree, &paths, &specifiers, &mut flag);
                 }
                 RuleSpec::ForbidCrossImports { from, into } => {
                     let (from, into) = (globs(rule.name(), from)?, globs(rule.name(), into)?);
-                    forbid_cross_imports(&tree, &from, &into, &mut flag);
+                    forbid_cross_imports(tree, &from, &into, &mut flag);
                 }
                 RuleSpec::ForbidStringLiterals { patterns, allowed_in } => {
                     let (patterns, allowed_in) = (globs(rule.name(), patterns)?, globs(rule.name(), allowed_in)?);
-                    forbid_string_literals(&tree, &patterns, &allowed_in, &mut flag);
+                    forbid_string_literals(tree, &patterns, &allowed_in, &mut flag);
                 }
                 _ => return Err(Error::UnsupportedSpec { engine: self.id.clone(), rule: rule.name().clone() }),
             }
@@ -71,11 +107,11 @@ impl RuleEngine for ImportEngine {
                 flag(path, format!("could not be read, so its imports are unchecked: {reason}"));
             }
         }
-        Ok(hits)
+        Ok(())
     }
 }
 
-/// The TypeScript files under a source root, with what the rules need from each.
+/// The TypeScript files of one codebase, with what the rules need from each.
 struct SourceTree {
     scans: BTreeMap<String, SourceScan>,
     /// Imports of project files that resolved to another project file.
@@ -84,30 +120,31 @@ struct SourceTree {
 }
 
 impl SourceTree {
-    fn read(root: &Path) -> Result<Self, Error> {
-        let source_error = |reason: String| Error::SourceRead { root: root.display().to_string(), reason };
-        let registry = Registry::standard();
-        let spec = registry.spec(Language::Typescript).map_err(|e| source_error(e.to_string()))?;
-        let read = read_snapshot(root, &[spec]).map_err(|e| source_error(e.to_string()))?;
+    /// The files of `read` that `scope` holds, by their path in it.
+    fn of(
+        read: &SnapshotRead,
+        scope: &CodeScope,
+        registry: &Registry,
+        spec: &LanguageSpec,
+    ) -> Result<Self, cel_extract::Error> {
+        let held = |(path, text): (&String, &String)| Some((scope.path_of(path)?.to_owned(), text.clone()));
+        let snapshot: Snapshot = read.snapshot.iter().filter_map(held).collect();
         let mut scans = BTreeMap::new();
-        for (path, text) in &read.snapshot {
-            if spec.reads_source(path) {
-                scans.insert(path.clone(), scan_typescript(path, text).map_err(|e| source_error(e.to_string()))?);
-            }
+        for (path, text) in snapshot.iter().filter(|(path, _)| spec.reads_source(path)) {
+            scans.insert(path.clone(), scan_typescript(path, text)?);
         }
-        let extracted = registry.extract_each(&read.snapshot).map_err(|e| source_error(e.to_string()))?;
-        let edges = extracted.into_values().flat_map(|e| e.extraction.imports).collect();
-        let unreadable = read.skipped.into_iter().map(|s| (s.path, s.reason)).collect();
-        Ok(Self { scans, edges, unreadable })
+        let edges = registry.extract_each(&snapshot)?.into_values().flat_map(|e| e.extraction.imports).collect();
+        let skipped = read.skipped.iter().filter_map(|s| Some((scope.path_of(&s.path)?.to_owned(), s.reason.clone())));
+        Ok(Self { scans, edges, unreadable: skipped.collect() })
     }
 }
 
-/// The first node (by id) that has a code ref into each file, so a violation lands on the model
-/// element that describes the file when there is one.
-fn file_owners(model: &Model) -> BTreeMap<&str, &Id> {
+/// The first node (by id) that has a code ref into each file of `scope`, so a violation lands on the
+/// model element that describes the file when there is one.
+fn file_owners<'a>(model: &'a Model, scope: &CodeScope) -> BTreeMap<&'a str, &'a Id> {
     let mut owners = BTreeMap::new();
     for node in model.nodes.values() {
-        for code_ref in &node.code_refs {
+        for code_ref in node.code_refs.iter().filter(|code_ref| scope.in_repository(code_ref).is_some()) {
             owners.entry(code_ref.path.as_str()).or_insert(&node.id);
         }
     }

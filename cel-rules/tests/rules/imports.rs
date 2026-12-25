@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cel_core::{CodeRef, Conventions, EngineId, RuleSeverity};
+use cel_core::{CodeRef, CodeScope, Conventions, EngineId, RuleSeverity};
 use cel_rules::{EngineRegistry, Error, RuleSet, Violation};
 use serde_json::{Value, json};
 
@@ -27,7 +27,8 @@ fn run_with(registry: &EngineRegistry, model: &cel_core::Model, text: &str) -> R
 }
 
 fn run(spec: Value) -> Vec<Violation> {
-    let registry = EngineRegistry::with_source_root(fixture_root()).expect("registry");
+    let registry =
+        EngineRegistry::with_source_root(fixture_root(), vec![CodeScope::whole_project()]).expect("registry");
     run_with(&registry, &model(Vec::new(), Vec::new()), &rule_json("probe", "imports", "must", spec)).expect("runs")
 }
 
@@ -83,7 +84,8 @@ fn test_imports_engine_flags_table() {
 
 #[test]
 fn test_imports_engine_severity_comes_from_the_rule() {
-    let registry = EngineRegistry::with_source_root(fixture_root()).expect("registry");
+    let registry =
+        EngineRegistry::with_source_root(fixture_root(), vec![CodeScope::whole_project()]).expect("registry");
     let spec = json!({"kind": "forbid-cross-imports", "from": ["src/auth/**"], "into": ["src/edge/**"]});
     let got = run_with(&registry, &model(Vec::new(), Vec::new()), &rule_json("probe", "imports", "should", spec))
         .expect("runs");
@@ -96,7 +98,8 @@ fn test_imports_engine_severity_comes_from_the_rule() {
 fn test_imports_engine_flags_the_node_that_owns_the_file() {
     let mut owner = node("auth-login", "module", None, None);
     owner.code_refs.push(CodeRef { codebase: None, path: "src/auth/login.ts".to_owned(), symbol: "login".to_owned() });
-    let registry = EngineRegistry::with_source_root(fixture_root()).expect("registry");
+    let registry =
+        EngineRegistry::with_source_root(fixture_root(), vec![CodeScope::whole_project()]).expect("registry");
     let spec = json!({"kind": "forbid-cross-imports", "from": ["src/auth/**"], "into": ["src/edge/**"]});
     let got = run_with(&registry, &model(vec![owner], Vec::new()), &rule_json("probe", "imports", "must", spec))
         .expect("runs");
@@ -114,7 +117,8 @@ fn test_imports_engine_without_a_source_tree_reports_nothing() {
 
 #[test]
 fn test_imports_engine_failures_are_loud() {
-    let registry = EngineRegistry::with_source_root(fixture_root()).expect("registry");
+    let registry =
+        EngineRegistry::with_source_root(fixture_root(), vec![CodeScope::whole_project()]).expect("registry");
     let empty = model(Vec::new(), Vec::new());
     let unsupported = rule_json("probe", "imports", "must", json!({"kind": "service-has-area"}));
     assert!(matches!(run_with(&registry, &empty, &unsupported), Err(Error::UnsupportedSpec { .. })));
@@ -135,7 +139,8 @@ fn test_imports_engine_failures_are_loud() {
 
 #[test]
 fn test_imports_engine_missing_source_root_is_an_error() {
-    let registry = EngineRegistry::with_source_root(fixture_root().join("nope")).expect("registry");
+    let registry = EngineRegistry::with_source_root(fixture_root().join("nope"), vec![CodeScope::whole_project()])
+        .expect("registry");
     let spec = json!({"kind": "forbid-imports", "paths": ["**"], "specifiers": ["*"]});
     let got = run_with(&registry, &model(Vec::new(), Vec::new()), &rule_json("probe", "imports", "must", spec));
     assert!(matches!(got, Err(Error::SourceRead { .. })));

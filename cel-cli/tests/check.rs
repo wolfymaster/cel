@@ -544,3 +544,59 @@ fn test_check_reads_the_codebases_this_repository_holds() {
     let run = repo.cel(&["check", "--json"]);
     assert!(run.stdout.contains("cover apps/web/main.ts"), "{}", run.stdout);
 }
+
+#[test]
+fn test_rules_hold_in_each_codebase_in_one_of_them_or_between_them() {
+    let repo = Fixture::new();
+    repo.write("server/main.ts", "import x from \"lodash\";\n")
+        .write("apps/web/main.ts", "import x from \"lodash\";\n")
+        .write("tools/build.ts", "import x from \"lodash\";\n");
+    repo.commit("code");
+    repo.init_cel();
+    repo.node("api", "module", None, &[("main.ts", "")]).node("web", "module", None, &[("main.ts", "")]);
+    let edge = serde_json::json!({"from": "web", "id": "web-api", "kind": "calls", "label": "", "to": "api"});
+    repo.write(".cel/edges/web-api.json", &format!("{}\n", serde_json::to_string_pretty(&edge).unwrap()));
+    repo.list_two_folders(&[("api", "api"), ("web", "web")]);
+    let rule = |name: &str, codebase: Option<&str>, engine: &str, spec: serde_json::Value| {
+        let mut rule = serde_json::json!({
+            "format": 1, "name": name, "engine": engine, "severity": "must", "message": "no", "spec": spec
+        });
+        if let Some(codebase) = codebase {
+            rule["codebase"] = codebase.into();
+        }
+        format!("{}\n", serde_json::to_string_pretty(&rule).unwrap())
+    };
+    let lodash = serde_json::json!({"kind": "forbid-imports", "paths": ["*"], "specifiers": ["lodash"]});
+    let between =
+        serde_json::json!({"kind": "edge-filter", "when": [{"src_under": "web", "dst_under": "api"}], "unless": []});
+    repo.write(".cel/rules/everywhere.json", &rule("everywhere", None, "imports", lodash.clone()))
+        .write(".cel/rules/only-web.json", &rule("only-web", Some("web"), "imports", lodash.clone()))
+        .write(".cel/rules/web-to-api.json", &rule("web-to-api", None, "predicate", between));
+    repo.commit("model");
+
+    let run = repo.cel(&["check", "--json", "--rules"]);
+    let found: Vec<(String, String, String)> = run.json()["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+            (text(&v["rule"]), text(&v["element_refs"][0]), text(&v["message"]))
+        })
+        .collect();
+    let of = |rule: &str| -> Vec<(&str, &str)> {
+        found.iter().filter(|v| v.0 == rule).map(|v| (v.1.as_str(), v.2.as_str())).collect()
+    };
+    let api = "no: api: main.ts:1 imports \"lodash\"";
+    let web = "no: web: main.ts:1 imports \"lodash\"";
+    assert_eq!(of("everywhere").iter().map(|v| v.1).collect::<Vec<_>>(), [api, web], "{}", run.stdout);
+    assert_ne!(of("everywhere")[0].0, of("everywhere")[1].0, "each lands on its codebase's own node: {}", run.stdout);
+    assert_eq!(of("only-web").iter().map(|v| v.1).collect::<Vec<_>>(), [web], "{}", run.stdout);
+    assert_eq!(of("web-to-api").len(), 1, "{}", run.stdout);
+    assert!(!run.stdout.contains("not checked"), "{}", run.stdout);
+
+    let more = tempfile::tempdir().expect("temp dir");
+    std::fs::write(more.path().join("lost.json"), rule("lost", Some("ios"), "imports", lodash)).unwrap();
+    let run = repo.cel(&["check", "--json", "--rules", "--rules-dir", more.path().to_str().unwrap()]);
+    assert!(run.stdout.contains("rule lost names codebase"), "{}", run.stdout);
+}

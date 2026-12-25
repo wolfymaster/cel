@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use cel_core::{Conventions, EngineId, Model, Ref, RuleDef, RuleName};
+use cel_core::{CodeScope, Conventions, EngineId, Model, Ref, RuleDef, RuleName};
 
 use crate::error::Error;
 use crate::imports::ImportEngine;
@@ -51,9 +51,10 @@ impl EngineRegistry {
         Self::with_import_engine(ImportEngine::detached()?)
     }
 
-    /// `with_defaults`, with the import engine reading the source files under `root`.
-    pub fn with_source_root(root: PathBuf) -> Result<Self, Error> {
-        Self::with_import_engine(ImportEngine::at(root)?)
+    /// `with_defaults`, with the import engine reading the source files of `scopes` in the
+    /// repository at `root`.
+    pub fn with_source_root(root: PathBuf, scopes: Vec<CodeScope>) -> Result<Self, Error> {
+        Self::with_import_engine(ImportEngine::at(root, scopes)?)
     }
 
     fn with_import_engine(imports: ImportEngine) -> Result<Self, Error> {
