@@ -149,7 +149,10 @@ each repository to `DIR/codebases/<project>/`, without writing its files out, an
 `--fetch-interval` seconds (never by default). A codebase in the same repository as the project's
 own checkout is read there instead. Two codebases in one repository share a clone.
 
-The Projects page and `list_projects` show the branch and commit each codebase is at. Each repository
+The Projects page and `list_projects` show the branch and commit each codebase is at, and how many
+commits that is ahead of the diagram: those since the model was last
+[saved](stores.md#staleness-against-the-code) in that repository. For a codebase in a folder only
+commits that change the folder count. Each repository
 is handled on its own, so one that is slow or cannot be reached holds up nothing else:
 
 - one that cannot be cloned is `unavailable`, with the reason, and is tried again every minute;

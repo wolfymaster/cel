@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use cel_app::{AppChange, CodebaseState, PlanSummary, ReleaseView};
+use cel_app::{AppChange, CodebaseState, Freshness, PlanSummary, ReleaseView};
 use cel_core::ReleaseStatus;
 
 use crate::base::Base;
@@ -200,6 +200,20 @@ fn card(card: &ProjectCard) -> String {
 /// Characters of a commit id shown, as git abbreviates them.
 const SHORT_COMMIT: usize = 7;
 
+/// How a codebase's code stands to the diagram, for a person.
+fn diagram_text(diagram: Option<&Freshness>) -> String {
+    match diagram {
+        None => "diagram not saved from this code yet".to_owned(),
+        Some(Freshness::Current | Freshness::Rebased { .. }) => "diagram up to date".to_owned(),
+        Some(Freshness::Behind { commits: 1 }) => "1 commit ahead of the diagram".to_owned(),
+        Some(Freshness::Behind { commits }) => format!("{commits} commits ahead of the diagram"),
+        Some(Freshness::CommitMissing | Freshness::NotInHistory | Freshness::ForeignProject) => {
+            "diagram saved from a commit that is not on this branch".to_owned()
+        }
+        Some(Freshness::Shallow) => "history too short to compare with the diagram".to_owned(),
+    }
+}
+
 fn codebases(states: &CodebaseStates) -> String {
     if states.is_empty() {
         return String::new();
@@ -209,10 +223,11 @@ fn codebases(states: &CodebaseStates) -> String {
         .map(|(name, state)| {
             let detail = match state {
                 CodebaseState::Pending => r#"<span class="muted">getting the code</span>"#.to_owned(),
-                CodebaseState::Ready { branch, commit, .. } => format!(
-                    r#"<span class="muted">{} at <code>{}</code></span>"#,
+                CodebaseState::Ready { branch, commit, diagram, .. } => format!(
+                    r#"<span class="muted">{} at <code>{}</code>, {}</span>"#,
                     esc(branch),
-                    esc(commit.get(..SHORT_COMMIT).unwrap_or(commit))
+                    esc(commit.get(..SHORT_COMMIT).unwrap_or(commit)),
+                    esc(&diagram_text(diagram.as_ref()))
                 ),
                 CodebaseState::Unavailable { .. } => r#"<span class="badge blocked">unavailable</span>"#.to_owned(),
             };
@@ -300,20 +315,22 @@ mod tests {
     fn test_a_card_shows_where_each_codebase_stands() {
         let mut running = card_of("shop", Vec::new());
         assert!(!fragment(std::slice::from_ref(&running), None).contains("project-codebases"));
-        let ready = |problem: Option<&str>| CodebaseState::Ready {
+        let ready = |diagram: Option<Freshness>, problem: Option<&str>| CodebaseState::Ready {
             branch: "main".into(),
             commit: "0123456789".into(),
+            diagram,
             problem: problem.map(str::to_owned),
         };
         running.codebases = CodebaseStates::from([
-            ("api".into(), ready(None)),
+            ("api".into(), ready(Some(Freshness::Behind { commits: 12 }), None)),
             ("docs".into(), CodebaseState::Pending),
             ("ios".into(), CodebaseState::Unavailable { problem: HOSTILE.into() }),
-            ("web".into(), ready(Some("fetch failed: no route"))),
+            ("web".into(), ready(None, Some("fetch failed: no route"))),
         ]);
         let html = fragment(&[running], None);
         for needle in [
-            r#"<li>api <span class="muted">main at <code>0123456</code></span></li>"#,
+            r#"<li>api <span class="muted">main at <code>0123456</code>, 12 commits ahead of the diagram</span></li>"#,
+            "diagram not saved from this code yet",
             "docs <span class=\"muted\">getting the code",
             "ios <span class=\"badge blocked\">unavailable</span>",
             "fetch failed: no route",

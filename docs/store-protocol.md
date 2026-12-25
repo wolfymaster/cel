@@ -100,10 +100,10 @@ newline.
 | Field | Rule |
 | --- | --- |
 | `schema` | exactly `cel.store-state` |
-| `version` | exactly `1`; a client refuses a state with another version |
+| `version` | `1`, or `2` when `describes` is a list; a client refuses a state with another version |
 | `lineage` | 32 lowercase hex digits, the same for every version of a branch's model |
 | `serial` | an integer from 1, one above the previous state's serial for an ordinary save, and above both sides' for a merge |
-| `describes` | `{commit, project}` or `null`: the project commit the model describes and the project's identity |
+| `describes` | `{commit, project}` or `null`: the project commit the model describes and the project's identity. For a model of several repositories a list of two or more, sorted by `project` with each once |
 | `files` | path to SHA-256 of the file's bytes. Every key is a safe `.cel/...` path with `/` separators, and the set must load as a model |
 
 Clients treat the state as untrusted, like any stored model: they refuse unknown keys, a model over

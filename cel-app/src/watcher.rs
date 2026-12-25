@@ -15,9 +15,9 @@ use crate::facts::GitFacts;
 use crate::repo::{Branch, GitRepo, LoadedCel, REMOTE_LAYER_NAME_PREFIX, load_cel};
 use crate::source::{CelStamp, cel_stamp};
 use crate::store::{
-    BranchConflicts, BranchName, ConflictTarget, ContentId, DivergedReason, Freshness, Keep, LayerBranch, LayerSeed,
-    LayerVerdict, ModelAt, ModelStore, Services, StoredModel, SyncRound, SyncState, Syncer, WorkingState,
-    check_store_place, freshness, layer_branches, record_label, strip_userinfo, validate_layer_name,
+    BranchConflicts, BranchName, ConflictTarget, ContentId, Describes, DivergedReason, Freshness, Keep, LayerBranch,
+    LayerSeed, LayerVerdict, ModelAt, ModelStore, Services, StoredModel, SyncRound, SyncState, Syncer, WorkingState,
+    check_store_place, layer_branches, model_freshness, record_label, strip_userinfo, validate_layer_name,
 };
 
 /// Name of the layer holding the uncommitted `.cel/` of the working tree. `HEAD` passes
@@ -184,6 +184,7 @@ struct BaseState {
     /// `None` when the default branch has no `.cel/`, which makes the base empty.
     tree: Option<ContentId>,
     manifest: Option<Manifest>,
+    describes: Vec<Describes>,
 }
 
 /// What a branch is, judged against the base.
@@ -199,6 +200,7 @@ struct BaseRead {
     commit: String,
     tree: Option<ContentId>,
     manifest: Option<Manifest>,
+    describes: Vec<Describes>,
     /// `Some` when the base differs from the one last installed.
     new_base: Option<Cel>,
     warnings: Vec<String>,
@@ -568,6 +570,12 @@ impl<C: Clock> RepoWatcher<C> {
         self.base.as_ref().and_then(|base| base.manifest.as_ref())
     }
 
+    /// The commits the base describes, as of the last refresh that brought another base; see
+    /// `StateMeta::describes`.
+    pub fn describes(&self) -> &[Describes] {
+        self.base.as_ref().map_or(&[], |base| &base.describes)
+    }
+
     /// The report of the last refresh that succeeded, for logging the startup state.
     pub fn last_report(&self) -> Option<&RefreshReport> {
         self.last_report.as_ref()
@@ -647,8 +655,12 @@ impl<C: Clock> RepoWatcher<C> {
         }
         report.warnings.extend(base.warnings.iter().map(|w| format!("{default}: {w}")));
         *self.default_branch.write().unwrap_or_else(PoisonError::into_inner) = Some(default.clone());
-        self.base =
-            Some(BaseState { default_branch: default.clone(), tree: base.tree.clone(), manifest: base.manifest });
+        self.base = Some(BaseState {
+            default_branch: default.clone(),
+            tree: base.tree.clone(),
+            manifest: base.manifest,
+            describes: base.describes,
+        });
 
         let rediff = report.base_changed;
         let base_ref = BaseRef { commit: &base.commit, tree: base.tree.as_ref() };
@@ -862,19 +874,17 @@ impl<C: Clock> RepoWatcher<C> {
         let commit =
             self.repo.local_branch_commit(default)?.ok_or_else(|| Error::BranchNotFound(default.to_owned()))?;
         let tree = self.content_of(default, &commit)?;
-        let (known_manifest, known) = match &self.base {
-            Some(known) if known.tree == tree && known.default_branch == default => (known.manifest.clone(), true),
-            _ => (None, false),
-        };
+        let known = self.base.as_ref().filter(|known| known.tree == tree && known.default_branch == default);
         let mut base = BaseRead {
             default_branch: default.to_owned(),
             commit,
             tree: tree.clone(),
-            manifest: known_manifest,
+            manifest: known.and_then(|known| known.manifest.clone()),
+            describes: known.map(|known| known.describes.clone()).unwrap_or_default(),
             new_base: None,
             warnings: Vec::new(),
         };
-        if known {
+        if known.is_some() {
             return Ok(base);
         }
         let stored = match tree {
@@ -892,6 +902,7 @@ impl<C: Clock> RepoWatcher<C> {
             check_store_place(&*self.store, manifest)?;
         }
         base.manifest = loaded.manifest.clone();
+        base.describes = stored.meta.map(|meta| meta.describes).unwrap_or_default();
         base.new_base = Some(Cel { manifest: loaded.manifest, guide: None, model: loaded.model, rules: loaded.rules });
         base.warnings = loaded.warnings;
         Ok(base)
@@ -1583,11 +1594,7 @@ impl<C: Clock> RepoWatcher<C> {
         head: Option<&str>,
     ) -> Result<Option<Freshness>, Error> {
         let model = self.store.read(&ModelAt::Working { branch })?;
-        let describes = model.as_ref().and_then(|m| m.meta.as_ref()).and_then(|m| m.describes.as_ref());
-        match (describes, head) {
-            (Some(describes), Some(head)) => Ok(Some(freshness(&self.repo, describes, head, &sync.settings.config)?)),
-            _ => Ok(None),
-        }
+        model_freshness(&self.repo, model.as_ref(), head, &sync.settings.config)
     }
 
     /// Whether a remote-tracking branch at `commit` adds nothing over the local branch of the same

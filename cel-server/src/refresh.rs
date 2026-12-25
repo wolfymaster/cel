@@ -163,6 +163,7 @@ pub async fn poll(
         match result {
             Ok(Some(report)) => {
                 apply_manifest(&state, watcher.manifest());
+                state.set_describes(watcher.describes());
                 publish_store_badge(&state, &watcher, home.as_deref());
                 log_report(&report);
             }

@@ -58,7 +58,11 @@ fn put_model(peer: &Peer, on: &str, guide: &str, extra_node: Option<&str>) {
             )
         }
         None => (
-            StateMeta { lineage: peer.services.lineage().expect("lineage"), serial: Serial::FIRST, describes: None },
+            StateMeta {
+                lineage: peer.services.lineage().expect("lineage"),
+                serial: Serial::FIRST,
+                describes: Vec::new(),
+            },
             Expected::Absent,
         ),
     };
@@ -360,7 +364,7 @@ fn test_store_watcher_standing_says_when_the_model_is_stale_against_the_code() {
     let identity = ProjectIdentity::of_project(None, &b.peer.project_dir).expect("identity");
     let current = b.peer.store.read(&ModelAt::Working { branch: &branch("main") }).expect("read").expect("model");
     let meta = StateMeta {
-        describes: Some(Describes::new(identity, &old_head).expect("describes")),
+        describes: vec![Describes::new(identity, &old_head).expect("describes")],
         serial: current.meta.as_ref().expect("meta").serial.next().expect("serial"),
         ..current.meta.clone().expect("meta")
     };

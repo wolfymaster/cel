@@ -9,7 +9,7 @@ use std::sync::Arc;
 use cel_app::{
     AppConfig, BranchName, CelFiles, Describes, Expected, GitRepo, InRepoStore, ModelAt, ModelStore, NarrationLimits,
     ProjectIdentity, RepoConfig, Serial, Services, StateMeta, StoreConfig, StoreEnv, StoreRegistry, StoreSpec,
-    WriteRequest, load_store_choice,
+    WriteRequest, describes_after, load_store_choice,
 };
 use cel_core::{Model, serialize};
 use cel_extract::{GitConfig, run_git};
@@ -289,7 +289,7 @@ impl Repo {
             return Ok(Written { touched, model: base.clone() });
         }
         let meta = match (&base.meta, self.store.keeps_meta()) {
-            (Some(previous), true) => Some(self.meta_after(previous)?),
+            (Some(previous), true) => Some(self.meta_after(previous, &files)?),
             _ => None,
         };
         let req = WriteRequest {
@@ -311,7 +311,8 @@ impl Repo {
     pub fn create_cel(&self, files: &CelFiles) -> Result<(), Error> {
         let branch = self.working_branch()?;
         let meta = if self.store.keeps_meta() {
-            Some(StateMeta { lineage: self.services.lineage()?, serial: Serial::FIRST, describes: self.describes()? })
+            let describes = describes_after(files, &[], self.describes()?)?;
+            Some(StateMeta { lineage: self.services.lineage()?, serial: Serial::FIRST, describes })
         } else {
             None
         };
@@ -329,11 +330,11 @@ impl Repo {
         }
     }
 
-    fn meta_after(&self, previous: &StateMeta) -> Result<StateMeta, Error> {
+    fn meta_after(&self, previous: &StateMeta, files: &CelFiles) -> Result<StateMeta, Error> {
         Ok(StateMeta {
             lineage: previous.lineage.clone(),
             serial: previous.serial.next()?,
-            describes: self.describes()?,
+            describes: describes_after(files, &previous.describes, self.describes()?)?,
         })
     }
 

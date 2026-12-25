@@ -339,7 +339,7 @@ fn local_dir_models(repo: &Path, dir: &Path) {
         .expect("manifest");
         let files = serialize_cel(&Cel { model, manifest: Some(manifest), guide: None, rules: Default::default() })
             .expect("serialize");
-        let meta = StateMeta { lineage: lineage.clone(), serial: Serial::FIRST, describes: None };
+        let meta = StateMeta { lineage: lineage.clone(), serial: Serial::FIRST, describes: Vec::new() };
         store
             .write(&WriteRequest {
                 branch: &BranchName::new(name).expect("branch"),

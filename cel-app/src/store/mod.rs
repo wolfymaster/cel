@@ -2,6 +2,7 @@
 
 mod branch_key;
 mod bucket;
+mod describes;
 mod discovery;
 mod file_layers;
 mod git_models;
@@ -29,6 +30,7 @@ pub use bucket::{
     Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject, BucketReplace, BucketStore, CredentialSource, ETag,
     EnvLookup, Pause, S3Location, ThreadPause,
 };
+pub use describes::{described_in, describes_after};
 pub use discovery::{LayerBranch, LayerVerdict, layer_branches};
 pub use file_layers::FileLayerStore;
 pub use git_models::GitModelStore;
@@ -52,7 +54,8 @@ pub use resolve::{
     set_store_choice,
 };
 pub use services::Services;
-pub use staleness::{Freshness, freshness};
+pub(crate) use staleness::model_freshness;
+pub use staleness::{Freshness, code_relation, freshness};
 pub use sync::{
     BranchConflicts, Deletion, FastForward, OpenConflict, PullOutcome, PullReport, PushOutcome, PushReport, Status,
     SyncRound, SyncState, Syncer,

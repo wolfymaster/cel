@@ -411,6 +411,14 @@ fn test_layer_promote_waits_for_the_branches_of_every_codebase() {
     see(true);
     assert_eq!(cel_in(repo.path(), &["layer", "promote", "pr-1", "--format", "json"]).json()["action"], "promoted");
     assert_eq!(repo.stored_node("m").name, "m");
+
+    let stale = || cel_in(repo.path(), &["check", "--json"]).stdout.matches("stale-model").count();
+    assert_eq!(stale(), 0, "saved from this very commit");
+    repo.write("c.ts", "3\n");
+    repo.commit("three");
+    assert_eq!(stale(), 1);
+    repo.git(&["remote", "set-url", "origin", "https://h/api"]);
+    assert_eq!(stale(), 0, "no save was made in the other repository yet");
 }
 
 #[test]

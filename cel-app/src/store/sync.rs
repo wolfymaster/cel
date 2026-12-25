@@ -11,9 +11,10 @@ use std::collections::BTreeSet;
 use cel_core::element_path;
 use cel_rules::{EngineRegistry, Violation};
 
+use super::describes::merge_describes;
 use super::model_merge::{Keep, merge_models, take_theirs};
 use super::remote::{Fetched, RecordStanding, RecordsAdvance, RemoteState, layer_of};
-use super::staleness::{Freshness, freshness};
+use super::staleness::{Freshness, model_freshness};
 use super::types::{
     BranchName, CelFiles, ConflictTarget, ContentId, ElementConflict, Expected, LockId, LockInfo, LockMode,
     LockOperation, LockRequest, ModelAt, Pulled, Revision, StateMeta, StoredModel, WorkingState, WriteRequest,
@@ -365,11 +366,7 @@ impl<'a> Syncer<'a> {
         let state = remote.working_state(branch)?;
         let local = self.local(branch)?;
         let theirs = remote.read_remote(branch)?;
-        let describes = local.as_ref().and_then(|l| l.meta.as_ref()).and_then(|m| m.describes.as_ref());
-        let freshness = match (describes, code_head) {
-            (Some(describes), Some(head)) => Some(freshness(self.project, describes, head, self.config)?),
-            _ => None,
-        };
+        let freshness = model_freshness(self.project, local.as_ref(), code_head, self.config)?;
         Ok((classify(local.as_ref(), theirs.as_ref(), &state), freshness))
     }
 
@@ -716,6 +713,7 @@ impl<'a> Syncer<'a> {
         // A merge ran: its result has to outrank both sides' serials, even when it changed nothing
         // here, or the next push would be refused as stale forever.
         let mut merged = false;
+        let mut describes = ours_meta.describes.clone();
 
         if remote_changed && local.content != theirs.content {
             if local_changed {
@@ -726,6 +724,8 @@ impl<'a> Syncer<'a> {
                 let merge =
                     merge_models(base.as_ref().map(|b| &*b.files), &local.files, &theirs.files, keep, self.engines)?;
                 files = merge.files;
+                let base = base.as_ref().and_then(|b| b.meta.as_ref()).map_or(&[][..], |meta| &meta.describes);
+                describes = merge_describes(base, &describes, &theirs_meta.describes);
                 conflicts.retain(|old| merge.conflicts.iter().all(|new| new.target != old.target));
                 conflicts.extend(merge.conflicts);
                 new_violations = merge.new_violations;
@@ -754,7 +754,7 @@ impl<'a> Syncer<'a> {
             }
         } else if merged && (files != *local.files || remote_changed) {
             let serial = ours_meta.serial.max(theirs_meta.serial).next()?;
-            let meta = StateMeta { serial, ..ours_meta.clone() };
+            let meta = StateMeta { serial, describes, ..ours_meta.clone() };
             let merged_from = remote_changed.then_some(&theirs.revision);
             self.write_local(branch, local, &files, &meta, merged_from)?;
         }
@@ -1025,7 +1025,7 @@ mod tests {
             meta: Some(StateMeta {
                 lineage: "0123456789abcdef0123456789abcdef".parse::<Lineage>().expect("lineage"),
                 serial: Serial::FIRST,
-                describes: None,
+                describes: Vec::new(),
             }),
         }
     }
