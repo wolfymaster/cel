@@ -42,7 +42,8 @@ impl StoreBadge {
         let title = match &self.standing.problem {
             Some(problem) => {
                 let problem = esc(problem);
-                text.push_str(&format!(" &middot; <b>error</b> <small>{problem}</small>"));
+                let label = if self.standing.conflicts { "conflicts" } else { "error" };
+                text.push_str(&format!(" &middot; <b>{label}</b> <small>{problem}</small>"));
                 format!(r#" title="{problem}""#)
             }
             None => String::new(),
@@ -126,6 +127,8 @@ mod tests {
         assert!(!badge(quiet.clone()).contains("<a "));
         let open = badge(StoreStanding { conflicts: true, ..quiet });
         assert!(open.contains(r#"<a href="/p/api/conflicts">Settle conflicts</a>"#), "{open}");
+        let held = badge(StoreStanding { conflicts: true, ..standing(None, None, Some("not sent")) });
+        assert!(held.contains("<b>conflicts</b> <small>not sent") && !held.contains("error"), "{held}");
     }
 
     #[test]
