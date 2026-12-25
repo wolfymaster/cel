@@ -141,12 +141,12 @@ word outside an `enum`, a malformed id) are protocol errors (`-32602 invalid par
 | `plan_exists` | `create_plan` with a name already in use |
 | `plan_cycle` | a plan link would make a plan its own descendant |
 | `plan_has_parent` | a plan link names a plan that is already the child of another node |
-| `child_plan_incomplete` | a node was marked `done` while its child plan is not complete |
+| `child_plan_incomplete` | a node was marked `done` while its child plan is not complete, or the finished child plan of a `done` node would open again |
 | `plan_in_use` | `delete_plan` of a plan that is the child of a node; unlink it there first |
 | `unknown_release` | no release has that name |
 | `release_exists` | `create_release` with a name already in use |
 | `invalid_release` | a release name or text is invalid, or an edit was refused (a need that names itself, repeats or loops, a size limit, any edit of a shipped release) |
-| `release_shipped` | a plan tried to join or leave a release that has shipped |
+| `release_shipped` | a plan tried to join or leave a release that has shipped, or a finished plan of one would open again |
 | `release_not_ready` | shipping a release whose plans are not all complete, or that has a blocked node |
 | `release_in_use` | deleting a release that still holds plans |
 | `need_not_in_release` | `add_need` names a plan that is not one of the release's plans |
@@ -300,8 +300,8 @@ hints}`: the plan as
 title, done, total, complete}` each; empty when there are none), `parent` the `{plan, node}` this
 plan hangs from (`null` for a top-level plan), and `hints` a list of short suggested next steps (empty
 when there are none). Hints say, for example, that a started node has no layer yet (create one,
-then `link_layer`), that no task is started and which ones are ready, or that every predecessor
-of `complete` is done and `plan_done complete` is next. A started node with a child plan gets a
+then `link_layer`), that no task is started and which ones are ready, or that a plan has no
+steps yet. A started node with a child plan gets a
 hint to work that plan, and once the child plan is complete a hint that `plan_done` on the node is
 now allowed.
 
@@ -360,8 +360,11 @@ now allowed.
   `plan_chat`; one that was taken and has no decision record suggests making one. A step linked to a
   superseded record gets a hint naming the current one.
 - `plan_start` and `plan_done` are `set_status` shortcuts for the common case. A task starts only
-  when every predecessor is `done` and is `done` only after it was started; `complete` is marked
-  `done` once every predecessor is. A violation is refused with `invalid_plan` and changes nothing.
+  when every predecessor is `done` and is `done` only after it was started; `complete` marks
+  itself `done` once every step before it is done or skipped (marking it again is accepted), unless
+  it is blocked on a question. Adding a task to a finished plan opens it again; that is refused
+  once its parent step is done (`child_plan_incomplete`) or its release has shipped
+  (`release_shipped`). A violation is refused with `invalid_plan` and changes nothing.
 - Node ids are 1 to 64 characters of `a-z`, `0-9` and `-`; `start` and `complete` are reserved.
 - A `layer_link` to a layer or node that does not exist is accepted: plans are drafts.
 - Nested plans: when a task has several steps of its own, give it a child plan (`create_plan` with

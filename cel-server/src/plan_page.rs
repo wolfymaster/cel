@@ -263,6 +263,12 @@ pub(crate) fn percent_encode(text: &str) -> String {
     out
 }
 
+/// How far a plan is, in words: "3 of 5 done", with a badge once it is complete.
+fn progress_text(done: usize, total: usize, complete: bool) -> String {
+    let badge = if complete { r#" <span class="badge done">complete</span>"# } else { "" };
+    format!("{done} of {total} done{badge}")
+}
+
 pub(crate) fn progress_bar(done: usize, total: usize) -> String {
     let percent = (done * 100).checked_div(total).unwrap_or(0);
     format!(
@@ -446,7 +452,7 @@ pub(crate) fn cards(
                 format!("<ul>{}</ul>", cards(base, &children, all, filter, depth + 1))
             };
             format!(
-                r#"<li><a href="{href}"><strong>{title}</strong><span class="muted">{name_text}</span>{nested_in}{release}{waiting}{bar}<span class="muted">{done} of {total} done</span></a>{nested}</li>"#,
+                r#"<li><a href="{href}"><strong>{title}</strong><span class="muted">{name_text}</span>{nested_in}{release}{waiting}{bar}<span class="muted">{progress}</span></a>{nested}</li>"#,
                 href = esc(&plan_href(base, &p.name)),
                 name_text = esc(&p.name),
                 release = match (&p.release, &p.parent) {
@@ -456,8 +462,7 @@ pub(crate) fn cards(
                 title = esc(&p.title),
                 waiting = if p.blocked.is_empty() { String::new() } else { format!(r#"<span class="badge blocked">{} waiting on you</span>"#, p.blocked.len()) },
                 bar = progress_bar(p.done, p.total),
-                done = p.done,
-                total = p.total,
+                progress = progress_text(p.done, p.total, p.complete),
             )
         })
         .collect()
@@ -564,12 +569,13 @@ pub(crate) fn plan_fragment(base: &Base, plan: &Plan, nesting: &Nesting) -> Stri
     let (done, total) = plan.progress();
     let placed = layout(plan);
     format!(
-        r#"<div id="{PLAN_ROOT_ID}">{crumb}<h1>{title}</h1><div class="muted">{name}</div><p class="description">{description}</p><div class="progress">{bar}<span>{done} of {total} done</span></div><div id="plan-body"><div id="plan-canvas">{canvas}{zoom}</div><aside id="plan-inspector" aria-live="polite" data-class="{open_class}">{close}{panels}</aside></div></div>"#,
+        r#"<div id="{PLAN_ROOT_ID}">{crumb}<h1>{title}</h1><div class="muted">{name}</div><p class="description">{description}</p><div class="progress">{bar}<span>{progress}</span></div><div id="plan-body"><div id="plan-canvas">{canvas}{zoom}</div><aside id="plan-inspector" aria-live="polite" data-class="{open_class}">{close}{panels}</aside></div></div>"#,
         crumb = crumb(base, nesting),
         title = esc(&plan.title),
         name = esc(&plan.name),
         description = esc(&plan.description),
         bar = progress_bar(done, total),
+        progress = progress_text(done, total, plan.is_complete()),
         canvas = canvas(plan, &placed, nesting),
         open_class = esc(&format!("{{open: ${SELECTED_SIGNAL} !== ''}}")),
         zoom = zoom_controls(),
@@ -826,12 +832,11 @@ fn panel(base: &Base, plan: &Plan, node: &PlanNode, nesting: &Nesting) -> String
     };
     let child = nesting.children.get(node.id.as_str()).map_or_else(String::new, |child| {
         format!(
-            r#"<h3>Child plan</h3><a href="{}">{}</a>{}<span class="muted">{} of {} done</span>"#,
+            r#"<h3>Child plan</h3><a href="{}">{}</a>{}<span class="muted">{}</span>"#,
             esc(&plan_href(base, &child.name)),
             esc(&child.title),
             progress_bar(child.done, child.total),
-            child.done,
-            child.total
+            progress_text(child.done, child.total, child.complete)
         )
     });
     format!(

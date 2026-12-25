@@ -567,16 +567,34 @@ impl Plan {
     ///
     /// Status guards: a task goes `proposed -> in_progress` (and `blocked -> in_progress`) only
     /// when every predecessor is done; `in_progress -> done` is the only way to `done` for a
-    /// task; `complete` goes `proposed -> done` when every predecessor is done; `proposed` and
-    /// `in_progress` may become `blocked`, and `blocked` goes back to `proposed`. `done` is final
-    /// and `start` is always done.
+    /// task; `proposed` and `in_progress` may become `blocked`, and `blocked` goes back to
+    /// `proposed`. `done` is final and `start` is always done. `complete` follows from the steps
+    /// (see [`Plan::settled`]), so marking it done by hand is only needed on a plan without any.
     pub fn apply(&self, ops: &[PlanOp]) -> Result<Plan, PlanError> {
         let mut next = self.clone();
         for op in ops {
             next.apply_one(op)?;
         }
+        let next = next.settled();
         next.validate()?;
         Ok(next)
+    }
+
+    /// The plan with `complete` matching its steps: done once every step before it is done or
+    /// skipped, and open again when unfinished work was added. A `complete` that is blocked waits
+    /// for its answer, and a plan without steps has nothing to finish.
+    #[must_use]
+    pub fn settled(mut self) -> Self {
+        let has_steps = self.nodes.iter().any(|n| !matches!(n.kind, PlanNodeKind::Start | PlanNodeKind::Complete));
+        let pending = self.first_pending_predecessor(&PlanNodeId::fixed(COMPLETE_ID)).is_some();
+        for node in self.nodes.iter_mut().filter(|n| n.kind == PlanNodeKind::Complete) {
+            node.status = match node.status {
+                PlanStatus::Proposed if has_steps && !pending => PlanStatus::Done,
+                PlanStatus::Done if pending => PlanStatus::Proposed,
+                status => status,
+            };
+        }
+        self
     }
 
     fn apply_one(&mut self, op: &PlanOp) -> Result<(), PlanError> {
@@ -771,7 +789,7 @@ impl Plan {
                 PlanStatus::Proposed | PlanStatus::Blocked,
                 PlanStatus::InProgress,
             )
-            | (PlanNodeKind::Complete, PlanStatus::Proposed, PlanStatus::Done) => true,
+            | (PlanNodeKind::Complete, PlanStatus::Proposed | PlanStatus::Done, PlanStatus::Done) => true,
             (PlanNodeKind::Task, PlanStatus::InProgress, PlanStatus::Done)
             | (_, PlanStatus::Proposed | PlanStatus::InProgress, PlanStatus::Blocked)
             | (_, PlanStatus::Blocked, PlanStatus::Proposed) => false,
@@ -1173,10 +1191,33 @@ mod tests {
         assert!(matches!(refused(&b_blocked, "b", PlanStatus::Done), PlanError::InvalidTransition { .. }));
 
         let b_done = step(&b_back, &[status("b", PlanStatus::InProgress), status("b", PlanStatus::Done)]);
-        assert!(!b_done.is_complete());
-        let finished = step(&b_done, &[status("complete", PlanStatus::Done)]);
-        assert!(finished.is_complete());
-        assert_eq!(finished.progress(), (2, 2));
+        assert!(b_done.is_complete(), "the last step finishes the plan");
+        assert_eq!(b_done.progress(), (2, 2));
+        assert_eq!(step(&b_done, &[status("complete", PlanStatus::Done)]), b_done, "marking it by hand still works");
+    }
+
+    #[test]
+    fn test_complete_follows_the_steps() {
+        let finish = |id: &str| [status(id, PlanStatus::InProgress), status(id, PlanStatus::Done)];
+        let done = step(&step(&chain(), &finish("a")), &finish("b"));
+
+        let mut stuck = done.clone();
+        stuck.node_mut(&nid("complete")).unwrap().status = PlanStatus::Proposed;
+        assert_eq!(stuck.settled(), done, "a plan stored before this rule");
+
+        let reopened = step(&done, &[add("c"), edge("b", "c"), edge("c", "complete")]);
+        assert!(!reopened.is_complete());
+        assert!(step(&reopened, &finish("c")).is_complete());
+
+        let empty = Plan::new("p", "P").unwrap();
+        assert!(!step(&empty, &[PlanOp::SetDescription { description: "d".into() }]).is_complete());
+        assert!(step(&empty, &[status("complete", PlanStatus::Done)]).is_complete());
+
+        let ask = PlanOp::Block { id: nid("complete"), question: "ship it?".to_owned() };
+        let asked = step(&step(&step(&chain(), &finish("a")), &[ask]), &finish("b"));
+        assert!(!asked.is_complete(), "an open question holds it up");
+        let answer = NewMessage { author: Author::User, topic: Topic::Unstated, text: "yes".to_owned() };
+        assert!(asked.post(&answer, 1).unwrap().is_complete());
     }
 
     #[test]

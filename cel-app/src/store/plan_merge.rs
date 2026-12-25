@@ -29,7 +29,8 @@ pub(crate) fn merge_plans(base: &Plan, ours: &Plan, theirs: &Plan) -> Result<Pla
         messages,
         release: pick(&mut clashes, "the release", &base.release, &ours.release, &theirs.release),
         agent_read,
-    };
+    }
+    .settled();
     settle(clashes, merged, |plan| plan.validate().map_err(|e| e.to_string()))
 }
 
@@ -435,5 +436,17 @@ mod tests {
         assert!(merge_releases(&base, &shipped, &theirs).expect_err("shipped").contains("shipped"));
         let renamed = base.apply(&[ReleaseOp::SetTitle { title: "Other".to_owned() }]).expect("apply");
         assert!(merge_releases(&base, &renamed, &theirs).expect_err("titles").contains("the title"));
+    }
+
+    #[test]
+    fn test_complete_follows_the_merged_steps() {
+        let finish = |id: &str| [status(id, PlanStatus::InProgress), status(id, PlanStatus::Done)];
+        let base = with(&Plan::new("p", "P").expect("plan"), &[add("a"), add("b")].concat());
+        let both = merge_plans(&base, &with(&base, &finish("a")), &with(&base, &finish("b"))).expect("merge");
+        assert!(both.is_complete(), "each side finished one of the last two steps");
+
+        let added = with(&base, &add("c"));
+        let open = merge_plans(&base, &with(&with(&base, &finish("a")), &finish("b")), &added).expect("merge");
+        assert!(!open.is_complete(), "one side finished the plan, the other added a step");
     }
 }

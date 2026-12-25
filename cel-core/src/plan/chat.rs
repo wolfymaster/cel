@@ -132,7 +132,7 @@ impl Plan {
         {
             next.set_status(&open.id, PlanStatus::Proposed)?;
         }
-        Ok(next)
+        Ok(next.settled())
     }
 
     /// The plan with the question that blocks `node` put to the person. Fails with `UnknownNode`,

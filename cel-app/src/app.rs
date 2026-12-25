@@ -405,6 +405,9 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         self.check_release_move(&before, &next)?;
         plans.insert(name.to_owned(), next.clone());
         plan_tree::check_links(&plans, &before, &next)?;
+        if before.is_complete() && !next.is_complete() {
+            self.check_reopen(&plans, name)?;
+        }
         let asked: Vec<(&PlanNodeId, &str)> = ops
             .iter()
             .filter_map(|op| match op {
@@ -429,6 +432,33 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         Ok((stored, affected))
     }
 
+    /// Whether the finished plan `name` may take new work: not once the step it hangs from is done,
+    /// or its release has shipped.
+    fn check_reopen(&self, plans: &PlanMap, name: &str) -> Result<(), Error> {
+        let parents = plan_tree::parents(plans);
+        if let Some(parent) = parents.get(name)
+            && plans
+                .get(&parent.plan)
+                .and_then(|plan| plan.node(&parent.node))
+                .is_some_and(|n| n.status == cel_core::PlanStatus::Done)
+        {
+            return Err(Error::ChildPlanIncomplete { node: parent.node.clone(), child: name.to_owned() });
+        }
+        if let Some(release) = plan_tree::release_of(plans, &parents, name)
+            && self.plans.get_release(&release)?.is_some_and(|r| r.shipped_at.is_some())
+        {
+            return Err(Error::ReleaseShipped(release));
+        }
+        Ok(())
+    }
+
+    /// Announces `plan` and the plans above it, which show whether it is complete.
+    fn emit_plan_and_ancestors(&self, plan: &Plan) {
+        // The edit is already stored, so an unreadable neighbour must not make it look refused.
+        let names = self.plan_snapshot().map(|plans| plan_tree::affected(&plans, plan, plan));
+        self.emit_plans(&names.unwrap_or_else(|_| vec![plan.name.clone()]));
+    }
+
     /// Adds a chat line to the plan, stamped with the app's clock, and returns the plan with it as
     /// its last message. A line from the person also answers the question it is about (see
     /// `Plan::post`). Fails with `UnknownPlan`, with `InvalidPlan` for text or a topic the plan
@@ -439,7 +469,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         }
         let at = self.clock.now_millis();
         let plan = self.plans.modify(name, |plan| Ok(plan.post(new, at)?))?;
-        self.emit_plan(name);
+        self.emit_plan_and_ancestors(&plan);
         Ok(plan)
     }
 
@@ -453,7 +483,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             let decided = plan.apply(&[PlanOp::Decide { id: node.clone(), option: option.clone() }])?;
             Ok(decided.post_pick(node, option, asked, at)?)
         })?;
-        self.emit_plan(name);
+        self.emit_plan_and_ancestors(&plan);
         Ok(plan)
     }
 

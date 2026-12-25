@@ -616,7 +616,7 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
         },
         ToolSpec {
             name: TOOL_PLAN_DONE,
-            description: "Mark a plan node done (shortcut for `set_status`). A task must be in progress first; `complete` may be marked once every predecessor is done. Refused with `invalid_plan` otherwise. Returns `{plan, ready, progress}`.",
+            description: "Mark a plan node done (shortcut for `set_status`). A task must be in progress first; `complete` marks itself once every step before it is done or skipped, and opens again when you add a task. Refused with `invalid_plan` otherwise. Returns `{plan, ready, progress}`.",
             schema: schema::<PlanNodeArgs>,
             handler: plan_done,
             shows: Shows::Always,

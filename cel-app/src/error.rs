@@ -51,7 +51,7 @@ pub enum Error {
     PlanCycle { plan: String, child: String },
     #[error("plan {plan} is already the child plan of {parent}")]
     PlanHasParent { plan: String, parent: String },
-    #[error("plan node {node} cannot be done: its child plan {child} is not complete")]
+    #[error("plan node {node} cannot be done while its child plan {child} is not complete")]
     ChildPlanIncomplete { node: cel_core::PlanNodeId, child: String },
     #[error("plan {plan} is the child plan of {parent}: unlink it there first")]
     PlanInUse { plan: String, parent: String },
@@ -63,7 +63,7 @@ pub enum Error {
     ReleaseExists(String),
     #[error("invalid release: {0}")]
     InvalidRelease(#[from] cel_core::ReleaseError),
-    #[error("release {0} has shipped: plans can no longer join or leave it")]
+    #[error("release {0} has shipped: its plans can no longer be reopened, and none can join or leave it")]
     ReleaseShipped(String),
     #[error("release {release} is {status}, not ready: it ships when every plan is complete and nothing is blocked")]
     ReleaseNotReady { release: String, status: cel_core::ReleaseStatus },
