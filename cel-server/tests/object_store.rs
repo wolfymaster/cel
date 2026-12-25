@@ -18,15 +18,16 @@ use std::time::Duration;
 
 use cel_app::{
     AppConfig, BranchName, ConflictDesk, Expected, GitRepo, NarrationLimits, RepoConfig, RepoWatcher, Serial, Services,
-    StateMeta, StoreConfig, StoreEnv, StoreRegistry, StoreSpec, SyncSettings, Syncer, SystemClock, WriteRequest,
-    load_store_choice,
+    StateMeta, StoreConfig, StoreEnv, StoreRegistry, StoreSpec, StoredModel, SyncSettings, Syncer, SystemClock,
+    WriteRequest, load_store_choice,
 };
-use cel_core::{Cel, Conventions, ExtractSettings, Manifest, Model, Project, Vocabulary, serialize_cel};
+use cel_core::{Cel, Conventions, ExtractSettings, Manifest, Model, Project, RuleDef, Vocabulary, serialize_cel};
 use cel_rules::EngineRegistry;
 use cel_server::{Cli, LayoutConfig, ServerConfig, ServerState, StreamConfig};
 use clap::Parser;
 use common::{WAIT, base_model, node, serve_state};
 use s3_server::S3Server;
+use serde_json::{Value, json};
 
 const BUCKET: &str = "cel-models";
 const KEY_ID: &str = "AKIADISTINCTIVEKEYID";
@@ -123,17 +124,21 @@ impl Publisher {
         self.store.remote().expect("a remote").push(&branch, &stored, None).expect("push");
     }
 
-    /// Renames `api` in the stored model of `main`.
-    fn rename_api(&self, name: &str) {
+    /// The stored model of `main`.
+    fn model(&self) -> StoredModel {
         let main = BranchName::new("main").expect("branch");
-        let stored = self.store.read(&cel_app::ModelAt::Working { branch: &main }).expect("read").expect("a model");
+        self.store.read(&cel_app::ModelAt::Working { branch: &main }).expect("read").expect("a model")
+    }
+
+    fn edit(&self, change: impl FnOnce(&mut Cel)) {
+        let stored = self.model();
         let mut cel = cel_core::deserialize_cel(&stored.files).expect("load").cel;
-        cel.model.nodes.get_mut(&common::id("api")).expect("node").name = name.to_owned();
+        change(&mut cel);
         let mut meta = stored.meta.expect("meta");
         meta.serial = meta.serial.next().expect("serial");
         self.store
             .write(&WriteRequest {
-                branch: &main,
+                branch: &BranchName::new("main").expect("branch"),
                 files: &serialize_cel(&cel).expect("serialize"),
                 meta: Some(&meta),
                 expected: &Expected::At(stored.revision),
@@ -141,6 +146,10 @@ impl Publisher {
                 when_ms: self.services.now_millis(),
             })
             .expect("write");
+    }
+
+    fn rename_api(&self, name: &str) {
+        self.edit(|cel| cel.model.nodes.get_mut(&common::id("api")).expect("node").name = name.to_owned());
     }
 
     fn sync(&self) {
@@ -203,31 +212,46 @@ impl ServerProcess {
         reqwest::get(format!("http://127.0.0.1:{}/", self.port)).await.ok()?.text().await.ok()
     }
 
-    /// Sends `call` to the MCP endpoint in a session of its own; returns the answer's text.
-    async fn mcp(&self, call: &serde_json::Value) -> String {
+    /// Calls the MCP tools `calls` names, in one session of their own; returns what each answered.
+    async fn mcp(&self, calls: &[(&str, Value)]) -> Vec<Value> {
         let client = reqwest::Client::new();
-        let post = |body: &serde_json::Value, session: Option<&str>| {
+        let post = |body: Value, session: Option<&str>| {
             let request = client
                 .post(format!("http://127.0.0.1:{}/mcp", self.port))
                 .header("accept", "application/json, text/event-stream")
-                .json(body);
-            session.map_or_else(
-                || request.try_clone().expect("clone"),
-                |id| request.try_clone().expect("clone").header("mcp-session-id", id),
-            )
+                .json(&body);
+            match session {
+                Some(id) => request.header("mcp-session-id", id),
+                None => request,
+            }
         };
-        let hello = serde_json::json!({
+        let hello = json!({
             "jsonrpc": "2.0", "id": 0, "method": "initialize",
             "params": {
                 "protocolVersion": "2025-03-26", "capabilities": {},
                 "clientInfo": {"name": "test", "version": "0"},
             },
         });
-        let opened = post(&hello, None).send().await.expect("initialize");
+        let opened = post(hello, None).send().await.expect("initialize");
         let session = opened.headers()["mcp-session-id"].to_str().expect("ascii").to_owned();
-        let ready = serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-        post(&ready, Some(&session)).send().await.expect("initialized");
-        post(call, Some(&session)).send().await.expect("call").text().await.expect("text")
+        let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        post(ready, Some(&session)).send().await.expect("initialized");
+        let mut answers = Vec::new();
+        for (tool, arguments) in calls {
+            let call = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments},
+            });
+            let answer = post(call, Some(&session)).send().await.expect("call").text().await.expect("text");
+            let message = answer.lines().filter_map(|line| line.strip_prefix("data: ")).next_back();
+            let message: Value = serde_json::from_str(message.unwrap_or_default())
+                .unwrap_or_else(|_| panic!("{tool} was answered with: {answer}"));
+            let result = &message["result"];
+            assert!(result["isError"] != true && !result.is_null(), "{tool}: {answer}");
+            let text = result["content"][0]["text"].as_str().expect("text content");
+            answers.push(serde_json::from_str(text).unwrap_or_else(|_| Value::from(text)));
+        }
+        answers
     }
 
     /// Asks the server to stop, as a service manager does, and waits until it has.
@@ -332,15 +356,13 @@ async fn test_conflicts_page_shows_both_versions_and_settles_with_the_one_picked
     assert_eq!(desk.open().expect("list").len(), 1);
 
     let stale = url.replace("&seen=", "&seen=0");
-    let refused =
-        client.post(stale).json(&serde_json::json!({})).send().await.expect("post").text().await.expect("text");
+    let refused = client.post(stale).json(&json!({})).send().await.expect("post").text().await.expect("text");
     assert!(refused.contains("look again") && refused.contains("node:api"), "{refused}");
-    let settled =
-        client.post(&url).json(&serde_json::json!({})).send().await.expect("post").text().await.expect("text");
+    let settled = client.post(&url).json(&json!({})).send().await.expect("post").text().await.expect("text");
     assert!(settled.contains("No conflicts"), "{settled}");
     assert!(desk.open().expect("list").is_empty());
     let unknown = url.replace("keep=theirs", "keep=both");
-    assert_eq!(client.post(unknown).json(&serde_json::json!({})).send().await.expect("post").status(), 400);
+    assert_eq!(client.post(unknown).json(&json!({})).send().await.expect("post").status(), 400);
 }
 
 #[tokio::test]
@@ -352,16 +374,98 @@ async fn test_object_store_server_with_sync_sends_the_last_changes_when_it_stops
     let mut server = ServerProcess::start(served.path(), &spec, &["--sync", "--fetch-interval", "3600"]);
     server.page_when("the store in the header", |page| page.contains("in sync")).await;
 
-    let call = serde_json::json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "create_plan", "arguments": {"name": "work", "title": "Work"}},
-    });
-    let made = server.mcp(&call).await;
-    assert!(made.contains("work"), "{made}");
+    server.mcp(&[("create_plan", json!({"name": "work", "title": "Work"}))]).await;
     let plan = "models/plans/work.json";
     server.stop();
     let sent = bucket.object(plan).unwrap_or_else(|| panic!("the plan was sent: {:?}", bucket.keys()));
     assert!(String::from_utf8_lossy(&sent).contains("Work"));
+}
+
+/// Everything a project keeps, as an agent reads it, without what a server counts for itself.
+async fn whole_project(server: &ServerProcess) -> Vec<Value> {
+    let reads = [
+        ("diagram", json!({})),
+        ("diagram", json!({"layers": ["idea"]})),
+        ("check_rules", json!({})),
+        ("list_layers", json!({})),
+        ("list_annotations", json!({"layer": "idea"})),
+        ("list_plans", json!({})),
+        ("get_plan", json!({"name": "work"})),
+        ("list_releases", json!({})),
+        ("get_release", json!({"name": "v1"})),
+    ];
+    let mut answers = server.mcp(&reads).await;
+    for layer in answers[3]["layers"].as_array_mut().expect("layers") {
+        layer.as_object_mut().expect("a layer").remove("version").expect("a version");
+    }
+    answers
+}
+
+#[tokio::test]
+async fn test_an_empty_server_gets_the_whole_project_back_from_the_bucket() {
+    let bucket = S3Server::start(BUCKET).expect("s3 server");
+    let spec = spec_for(&bucket);
+    let author = Publisher::new(&spec);
+    author.publish("main", base_model());
+    author.sync();
+    let rule = json!({
+        "format": 1, "name": "db-is-private", "engine": "predicate", "severity": "must",
+        "message": "only the handler may call the database",
+        "spec": {"kind": "edge-filter", "unless": [], "when": [{"edge_kind": "calls", "dst_under": "db"}]},
+    });
+    let rule = RuleDef::from_json("db-is-private.json", &rule.to_string()).expect("rule");
+    author.edit(|cel| {
+        cel.guide = Some("Read me first".to_owned());
+        cel.rules.insert(rule.name().clone(), rule);
+    });
+    author.sync();
+
+    let origin = "https://example.com/served.git";
+    let first = project(origin);
+    let mut server = ServerProcess::start(first.path(), &spec, &["--sync"]);
+    server.page_when("the model", |page| page.contains("in sync")).await;
+    let cache = serde_json::to_value(node("cache", None, &[])).expect("node");
+    let task = json!([
+        {"op": "add_node", "id": "build", "title": "Build it"},
+        {"op": "remove_edge", "from": "start", "to": "complete"},
+        {"op": "add_edge", "from": "start", "to": "build"},
+        {"op": "add_edge", "from": "build", "to": "complete"},
+    ]);
+    let made = [
+        ("create_or_select", json!({"name": "idea"})),
+        ("apply_ops", json!({"ops": [{"op": "add_node", "node": cache}]})),
+        ("set_layer_description", json!({"text": "Adds a cache", "author": "a"})),
+        (
+            "annotate",
+            json!({"anchor": {"type": "node", "id": "cache"}, "kind": "note", "severity": "info", "text": "Keep it small"}),
+        ),
+        ("create_release", json!({"name": "v1", "title": "First"})),
+        ("create_plan", json!({"name": "work", "title": "Work", "release": "v1"})),
+        ("update_plan", json!({"name": "work", "ops": task})),
+        ("plan_chat", json!({"name": "work", "say": "Shall I start?"})),
+    ];
+    server.mcp(&made).await;
+    let before = whole_project(&server).await;
+    server.stop();
+    drop((server, first));
+
+    let second = project(origin);
+    let mut server = ServerProcess::start(second.path(), &spec, &["--sync"]);
+    server.page_when("the model", |page| page.contains("in sync")).await;
+    let after = whole_project(&server).await;
+    assert_eq!(after, before);
+    let told = Value::from(after).to_string();
+    for text in ["db-is-private", "cache name", "Keep it small", "Adds a cache", "Build it", "First"] {
+        assert!(told.contains(text), "{text} is missing from {told}");
+    }
+    let chat = reqwest::get(format!("http://127.0.0.1:{}/plans/work", server.port)).await.expect("the plan's page");
+    assert!(chat.text().await.expect("text").contains("Shall I start?"), "the chat came back");
+    server.stop();
+
+    // The guide and the rule files are in the model itself, which no tool prints whole.
+    let reader = Publisher::new(&spec);
+    reader.sync();
+    assert_eq!(reader.model().content, author.model().content);
 }
 
 #[tokio::test]
