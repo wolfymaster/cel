@@ -85,7 +85,7 @@ impl Dev {
         let meta = StateMeta {
             lineage: self.peer.services.lineage().expect("lineage"),
             serial: cel_app::Serial::FIRST,
-            describes: None,
+            describes: Vec::new(),
         };
         self.write(&model_files_with_elements(guide), &meta, &Expected::Absent);
     }
@@ -524,7 +524,7 @@ fn test_remote_a_branch_name_that_clashes_is_refused_clearly_on_pull() {
         let meta = StateMeta {
             lineage: a.peer.services.lineage().expect("lineage"),
             serial: cel_app::Serial::FIRST,
-            describes: None,
+            describes: Vec::new(),
         };
         let write = |dev: &Dev, on: &BranchName| {
             dev.peer

@@ -460,7 +460,9 @@ impl Describes {
 pub struct StateMeta {
     pub lineage: Lineage,
     pub serial: Serial,
-    pub describes: Option<Describes>,
+    /// One commit for each repository the model's code is in, sorted by project; see
+    /// `describes_after`. Empty when the store does not know.
+    pub describes: Vec<Describes>,
 }
 
 /// One stored version of a branch's model.

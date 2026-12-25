@@ -39,7 +39,7 @@ pub fn start_model(path: &Path, spec: &StoreSpec, name: &str, codebases: &[Codeb
         .with_codebases(codebases.to_vec())?;
     let files =
         serialize_cel(&Cel { manifest: Some(manifest), guide: None, model: Model::new(), rules: BTreeMap::new() })?;
-    let meta = StateMeta { lineage: services.lineage()?, serial: Serial::FIRST, describes: None };
+    let meta = StateMeta { lineage: services.lineage()?, serial: Serial::FIRST, describes: Vec::new() };
     store.write(&WriteRequest {
         branch: &branch,
         files: &files,

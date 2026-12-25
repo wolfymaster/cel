@@ -1104,12 +1104,16 @@ impl GitRepo {
         self.git_probe(&["merge-base", "--end-of-options", a, b])
     }
 
-    /// How many commits are reachable from `head` and not from `base`.
-    pub fn count_commits(&self, base: &str, head: &str) -> Result<usize, Error> {
+    /// How many commits are reachable from `head` and not from `base`; with `folder`, only those that
+    /// change something in it.
+    pub fn count_commits(&self, base: &str, head: &str, folder: Option<&str>) -> Result<usize, Error> {
         check_rev(base)?;
         check_rev(head)?;
         let range = format!("{base}..{head}");
-        let text = self.git_text(&["rev-list", "--count", "--end-of-options", &range])?;
+        // A folder is literal, never a pattern: `is_folder` refused those when the manifest was read.
+        let mut args = vec!["rev-list", "--count", "--end-of-options", &range, "--"];
+        args.extend(folder);
+        let text = self.git_text(&args)?;
         text.trim().parse().map_err(|_| Error::GitOutput {
             command: "rev-list --count".to_owned(),
             reason: format!("{:?} is not a number", text.trim()),

@@ -15,8 +15,8 @@ use cel_app::{
     BackendId, BranchName, ChoiceFile, ConfigOrigin, Deletion, ElementConflict, Expected, Freshness, LayerListing,
     LayerRecord, LocalDirStore, LockId, LockInfo, LockMode, ModelAt, ModelStore, PlanDocument, PlanDocuments,
     PlanStore, PullOutcome, PullReport, PushOutcome, RecordStanding, RecordsAdvance, ResolvedStore, Serial, StateMeta,
-    Status, StoreEnv, StoreRegistry, StoreSpec, StoredModel, SyncState, Syncer, WriteRequest, display_location,
-    layer_of, load_store_choice, record_label, set_store_choice,
+    Status, StoreEnv, StoreRegistry, StoreSpec, StoredModel, SyncState, Syncer, WriteRequest, describes_after,
+    display_location, layer_of, load_store_choice, record_label, set_store_choice,
 };
 use cel_rules::EngineRegistry;
 use serde_json::{Value, json};
@@ -320,18 +320,6 @@ fn sync_meaning(state: SyncState) -> &'static str {
     }
 }
 
-fn freshness_json(freshness: &Freshness) -> Value {
-    match freshness {
-        Freshness::Current => json!({"state": "current"}),
-        Freshness::Behind { commits } => json!({"state": "behind", "commits": commits}),
-        Freshness::Rebased { equivalent } => json!({"state": "rebased", "equivalent": equivalent}),
-        Freshness::ForeignProject => json!({"state": "foreign-project"}),
-        Freshness::CommitMissing => json!({"state": "commit-missing"}),
-        Freshness::NotInHistory => json!({"state": "not-in-history"}),
-        Freshness::Shallow => json!({"state": "shallow"}),
-    }
-}
-
 fn freshness_text(freshness: &Freshness) -> String {
     match freshness {
         Freshness::Current => "the model describes the code at HEAD".to_owned(),
@@ -370,7 +358,7 @@ fn status_json(branch: &BranchName, status: &Status) -> Value {
     json!({
         "branch": branch.as_str(),
         "sync": sync_name(status.sync),
-        "freshness": status.freshness.as_ref().map(freshness_json),
+        "freshness": status.freshness,
         "lock": status.lock.as_ref().map(lock_json),
         "lock_mode": lock_mode_name(status.lock_mode),
         "conflicts": status.conflicts.iter().map(|c| json!({
@@ -591,7 +579,8 @@ fn write_export(repo: &Repo, staging: &Path, reporter: &Reporter) -> Result<Expo
         let meta = match &model.meta {
             Some(meta) => meta.clone(),
             None => {
-                StateMeta { lineage: lineage.clone(), serial: Serial::FIRST, describes: repo.describes_of(branch)? }
+                let describes = describes_after(&model.files, &[], repo.describes_of(branch)?)?;
+                StateMeta { lineage: lineage.clone(), serial: Serial::FIRST, describes }
             }
         };
         target.write(&WriteRequest {
@@ -834,7 +823,9 @@ fn write_imported(
             kept.or(incoming.meta.as_ref()).map_or_else(|| repo.services().lineage(), |m| Ok(m.lineage.clone()))?;
         let serial = [kept, incoming.meta.as_ref()].into_iter().flatten().map(|m| m.serial).max();
         let serial = serial.map_or(Ok(Serial::FIRST), Serial::next)?;
-        Some(StateMeta { lineage, serial, describes: repo.describes_of(branch)? })
+        let described = incoming.meta.as_ref().map_or(&[][..], |meta| &meta.describes);
+        let describes = describes_after(&incoming.files, described, repo.describes_of(branch)?)?;
+        Some(StateMeta { lineage, serial, describes })
     } else {
         None
     };

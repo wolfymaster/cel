@@ -36,7 +36,7 @@ fn meta(lineage: &str, serial: u64) -> StateMeta {
     StateMeta {
         lineage: lineage.parse().expect("lineage"),
         serial: cel_app::Serial::new(serial).expect("serial"),
-        describes: None,
+        describes: Vec::new(),
     }
 }
 

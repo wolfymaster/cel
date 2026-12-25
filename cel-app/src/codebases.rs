@@ -1,10 +1,11 @@
 //! The code of a project that lists several codebases: a checkout per repository, cloned once,
 //! fetched after that, and read at the commit `origin` was last seen at.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cel_core::{CodeScope, Codebase};
@@ -13,9 +14,10 @@ use sha2::{Digest as _, Sha256};
 
 use crate::branches::LinkedBranch;
 use crate::checkout::clone_codebase;
+use crate::config::StoreConfig;
 use crate::error::Error;
 use crate::repo::GitRepo;
-use crate::store::ProjectIdentity;
+use crate::store::{Describes, Freshness, ProjectIdentity, code_relation};
 use crate::watcher::redact;
 
 /// Where a project's codebases are cloned.
@@ -37,6 +39,9 @@ pub enum CodebaseState {
     Ready {
         branch: String,
         commit: String,
+        /// How `commit` stands to the one the model was last saved from; `None` when no save was
+        /// recorded for this repository.
+        diagram: Option<Freshness>,
         /// Why the last fetch failed, which makes `commit` older than it should be.
         problem: Option<String>,
     },
@@ -178,11 +183,20 @@ pub struct CodebaseCheckouts {
     /// `None` on a server that makes no clones.
     clones: Option<CloneSettings>,
     cancel: CancelFlag,
+    /// By codebase, the last commits compared and what came of it. The search for a rebased copy reads
+    /// many commits, and nothing changes between most looks.
+    compared: Arc<Mutex<BTreeMap<String, Compared>>>,
+}
+
+struct Compared {
+    described: String,
+    head: String,
+    found: Freshness,
 }
 
 impl CodebaseCheckouts {
     pub fn new(project: GitRepo, clones: Option<CloneSettings>) -> Self {
-        Self { project, clones, cancel: CancelFlag::new() }
+        Self { project, clones, cancel: CancelFlag::new(), compared: Arc::default() }
     }
 
     /// The same checkouts with a new cancel switch, so stopping the work of one leaves the other's.
@@ -195,10 +209,11 @@ impl CodebaseCheckouts {
         self.cancel.cancel();
     }
 
-    /// How `codebases`, all in the repository at `url`, stand, in their order. Clones the
+    /// How `codebases`, all in the repository at `url`, stand, in their order, to their branches and to
+    /// `describes`, the commits the model describes. Clones the
     /// repository when it is not here yet; otherwise fetches it first when `fetch` says so. Blocks on
     /// git and the network.
-    pub fn look(&self, url: &str, codebases: &[Codebase], fetch: bool) -> Vec<CodebaseState> {
+    pub fn look(&self, url: &str, codebases: &[Codebase], describes: &[Describes], fetch: bool) -> Vec<CodebaseState> {
         let (repo, stale) = match self.open(url, fetch) {
             Ok((repo, fetched)) => (repo, fetched.err().map(|e| format!("fetch failed: {}", problem(&e)))),
             Err(e) => {
@@ -206,6 +221,8 @@ impl CodebaseCheckouts {
                 return vec![unavailable; codebases.len()];
             }
         };
+        let identity = ProjectIdentity::from_remote_url(url).ok();
+        let described = describes.iter().find(|describes| Some(&describes.project) == identity.as_ref());
         let read = |codebase: &Codebase| {
             let (branch, commit) = repo.origin_branch(codebase.default_branch.as_deref())?;
             if let Some(folder) = &codebase.folder
@@ -213,7 +230,9 @@ impl CodebaseCheckouts {
             {
                 return Err(Error::CodebaseFolder { folder: folder.clone(), branch });
             }
-            Ok(CodebaseState::Ready { branch, commit, problem: stale.clone() })
+            let diagram =
+                described.map(|describes| self.compare(&repo, codebase, describes.commit(), &commit)).transpose()?;
+            Ok(CodebaseState::Ready { branch, commit, diagram, problem: stale.clone() })
         };
         codebases
             .iter()
@@ -224,6 +243,25 @@ impl CodebaseCheckouts {
                 })
             })
             .collect()
+    }
+
+    /// How `head` stands to the commit `described`, counting only what changed the codebase's folder.
+    fn compare(&self, repo: &GitRepo, codebase: &Codebase, described: &str, head: &str) -> Result<Freshness, Error> {
+        let known = |compared: &&Compared| compared.described == described && compared.head == head;
+        let compared = || self.compared.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(compared) = compared().get(&codebase.name).filter(known) {
+            return Ok(compared.found.clone());
+        }
+        let found = match (code_relation(repo, described, head, &StoreConfig::default())?, &codebase.folder) {
+            (Freshness::Behind { .. }, Some(folder)) => match repo.count_commits(described, head, Some(folder))? {
+                0 => Freshness::Current,
+                commits => Freshness::Behind { commits },
+            },
+            (found, _) => found,
+        };
+        let entry = Compared { described: described.to_owned(), head: head.to_owned(), found: found.clone() };
+        compared().insert(codebase.name.clone(), entry);
+        Ok(found)
     }
 
     /// The code of the codebase `name`, or without a name of the only one, among `listed`, the
@@ -295,8 +333,6 @@ impl CodebaseCheckouts {
 mod tests {
     use std::path::Path;
     use std::process::Command;
-
-    use std::collections::BTreeMap;
 
     use cel_core::{CodeRef, Id, Kind, Node};
 
@@ -372,7 +408,7 @@ mod tests {
     }
 
     fn ready(branch: &str, commit: &str) -> CodebaseState {
-        CodebaseState::Ready { branch: branch.to_owned(), commit: commit.to_owned(), problem: None }
+        CodebaseState::Ready { branch: branch.to_owned(), commit: commit.to_owned(), diagram: None, problem: None }
     }
 
     #[test]
@@ -388,7 +424,7 @@ mod tests {
             codebase(None, Some("apps/ios")),
             codebase(None, Some("apps/web/main.ts")),
         ];
-        let states = rig.checkouts.look(URL, &asked, false);
+        let states = rig.checkouts.look(URL, &asked, &[], false);
         assert_eq!(states[0], ready("trunk", &trunk));
         assert_eq!(states[1], ready("next", &trunk));
         for (state, reason) in states[2..].iter().zip(["branch gone", "folder apps/ios", "folder apps/web/main.ts"]) {
@@ -400,17 +436,46 @@ mod tests {
     }
 
     #[test]
+    fn test_look_says_how_far_the_code_is_ahead_of_the_diagram() {
+        let rig = Rig::new();
+        let described = commit(&rig.api(), "apps/web/a.ts");
+        commit(&rig.api(), "apps/ios/a.swift");
+        commit(&rig.api(), "apps/web/b.ts");
+        commit(&rig.api(), "apps/web/c.ts");
+        rig.place_clone();
+        let named = |name: &str, folder: Option<&str>| Codebase { name: name.to_owned(), ..codebase(None, folder) };
+        let asked = [named("all", None), named("web", Some("apps/web")), named("ios", Some("apps/ios"))];
+        let found = |describes: &[Describes]| -> Vec<Option<Freshness>> {
+            let states = rig.checkouts.look(URL, &asked, describes, false);
+            let diagram = |state| match state {
+                CodebaseState::Ready { diagram, .. } => diagram,
+                other => panic!("{other:?}"),
+            };
+            states.into_iter().map(diagram).collect()
+        };
+        let at = |url: &str, commit: &str| {
+            Describes::new(ProjectIdentity::from_remote_url(url).expect("identity"), commit).expect("describes")
+        };
+        let behind = |commits| Some(Freshness::Behind { commits });
+        assert_eq!(found(&[at("https://h/o/web", &described)]), [None, None, None], "of another repository");
+        assert_eq!(found(&[at(URL, &described)]), [behind(3), behind(2), behind(1)]);
+        let ios = git(&rig.api(), &["rev-parse", "HEAD~2"]);
+        assert_eq!(found(&[at(URL, &ios)]), [behind(2), behind(2), Some(Freshness::Current)], "saved since");
+        assert_eq!(found(&[at(URL, &"a".repeat(40))])[0], Some(Freshness::CommitMissing));
+    }
+
+    #[test]
     fn test_look_fetches_only_when_asked_and_keeps_the_last_commit_when_that_fails() {
         let rig = Rig::new();
         let first = commit(&rig.api(), "a");
         rig.place_clone();
         let second = commit(&rig.api(), "b");
         let asked = [codebase(None, None)];
-        assert_eq!(rig.checkouts.look(URL, &asked, false), [ready("trunk", &first)]);
-        assert_eq!(rig.checkouts.look(URL, &asked, true), [ready("trunk", &second)]);
+        assert_eq!(rig.checkouts.look(URL, &asked, &[], false), [ready("trunk", &first)]);
+        assert_eq!(rig.checkouts.look(URL, &asked, &[], true), [ready("trunk", &second)]);
 
         fs::remove_dir_all(rig.api()).expect("remove");
-        let states = rig.checkouts.look(URL, &asked, true);
+        let states = rig.checkouts.look(URL, &asked, &[], true);
         assert!(
             matches!(&states[0], CodebaseState::Ready { commit, problem: Some(problem), .. }
                 if *commit == second && problem.starts_with("fetch failed")),
@@ -421,7 +486,7 @@ mod tests {
     #[test]
     fn test_look_says_why_a_repository_cannot_be_cloned_and_leaves_no_clone() {
         let rig = Rig::new();
-        let states = rig.checkouts.look(URL, &[codebase(None, None), codebase(Some("next"), None)], true);
+        let states = rig.checkouts.look(URL, &[codebase(None, None), codebase(Some("next"), None)], &[], true);
         assert_eq!(states.len(), 2);
         for state in &states {
             assert!(
@@ -434,7 +499,7 @@ mod tests {
         assert_eq!(left, 0);
 
         let without = CodebaseCheckouts { clones: None, ..rig.checkouts };
-        let states = without.look(URL, &[codebase(None, None)], true);
+        let states = without.look(URL, &[codebase(None, None)], &[], true);
         assert!(
             matches!(&states[0], CodebaseState::Unavailable { problem } if problem.contains("--data-dir")),
             "{states:?}"
@@ -448,7 +513,7 @@ mod tests {
         let head = commit(&project, "a");
         git(&project, &["remote", "add", "origin", "git@127.0.0.1:acme/api"]);
         git(&project, &["update-ref", "refs/remotes/origin/main", &head]);
-        assert_eq!(rig.checkouts.look(URL, &[codebase(None, None)], true), [ready("main", &head)]);
+        assert_eq!(rig.checkouts.look(URL, &[codebase(None, None)], &[], true), [ready("main", &head)]);
         assert!(!rig.dir.path().join("clones").exists());
     }
 
@@ -460,8 +525,8 @@ mod tests {
         let restarted = rig.checkouts.restarted();
         rig.checkouts.cancel();
         let asked = [codebase(None, None)];
-        assert!(matches!(rig.checkouts.look(URL, &asked, false)[0], CodebaseState::Unavailable { .. }));
-        assert_eq!(restarted.look(URL, &asked, false), [ready("trunk", &head)]);
+        assert!(matches!(rig.checkouts.look(URL, &asked, &[], false)[0], CodebaseState::Unavailable { .. }));
+        assert_eq!(restarted.look(URL, &asked, &[], false), [ready("trunk", &head)]);
         rig.checkouts.project.check_cancelled().expect("the project goes on");
     }
 
@@ -475,7 +540,7 @@ mod tests {
         rig.place_clone();
         git(&rig.api(), &["checkout", "-q", "-b", "feat"]);
         let feat = commit(&rig.api(), "c");
-        rig.checkouts.look(URL, &listed, true);
+        rig.checkouts.look(URL, &listed, &[], true);
 
         let code = rig.checkouts.code_of(&listed, None).expect("code");
         for (base, head, want) in [

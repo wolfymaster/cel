@@ -44,7 +44,7 @@ use axum::routing::{get, post};
 
 use cel_app::{
     BranchConflicts, BranchName, CodeChange, CodebaseCheckouts, CodebaseState, ConflictDesk, ConflictTarget, ContentId,
-    Decisions, Error as AppError, Keep, LayerInfo, LiveApp, NarrationView, ReleaseView, WorktreeMark,
+    Decisions, Describes, Error as AppError, Keep, LayerInfo, LiveApp, NarrationView, ReleaseView, WorktreeMark,
 };
 use cel_core::{Author, Codebase, Error as CoreError, Id, Layer, NewMessage, PlanNodeKind, PlanStatus, Ref, Topic};
 use serde::Deserialize;
@@ -274,6 +274,7 @@ pub struct ServerState {
     /// The codebases the base manifest lists.
     codebases: Arc<watch::Sender<Vec<Codebase>>>,
     codebase_states: Arc<watch::Sender<CodebaseStates>>,
+    describes: Arc<watch::Sender<Vec<Describes>>>,
     codebase_branches: Arc<watch::Sender<CodebaseBranches>>,
     /// Where the app's code is; `None` for a server over fixed sources.
     code: Option<CodebaseCheckouts>,
@@ -309,6 +310,7 @@ impl ServerState {
             impact: Arc::new(watch::Sender::new(ImpactState::default())),
             codebases: Arc::new(watch::Sender::new(Vec::new())),
             codebase_states: Arc::new(watch::Sender::new(CodebaseStates::new())),
+            describes: Arc::new(watch::Sender::new(Vec::new())),
             codebase_branches: Arc::new(watch::Sender::new(CodebaseBranches::new())),
             code: None,
             conflicts: None,
@@ -446,6 +448,21 @@ impl ServerState {
 
     pub(crate) fn codebases(&self) -> watch::Receiver<Vec<Codebase>> {
         self.codebases.subscribe()
+    }
+
+    /// Sets the commits the base model describes.
+    pub(crate) fn set_describes(&self, describes: &[Describes]) {
+        self.describes.send_if_modified(|current| {
+            let changed = *current != describes;
+            if changed {
+                *current = describes.to_vec();
+            }
+            changed
+        });
+    }
+
+    pub(crate) fn describes(&self) -> watch::Receiver<Vec<Describes>> {
+        self.describes.subscribe()
     }
 
     /// Changes how the codebases stand and returns whether that made a difference.

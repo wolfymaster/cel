@@ -9,13 +9,16 @@
 //! Cel-Project: <project identity>
 //! ```
 //!
+//! The last two are repeated, in pairs sorted by project, for a model of several repositories.
+//!
 //! The described project commit is text, never a parent: a parent would pin the project's
 //! history in the model's, and rewriting the project's history (a rebase) would then rewrite the
 //! model's.
 //!
 //! A commit message is untrusted input (anyone who can write the ref wrote it). Parsing accepts
-//! each key at most once, validates every value, and refuses a `Cel-` key it does not know.
+//! each other key at most once, validates every value, and refuses a `Cel-` key it does not know.
 
+use super::describes::check_several;
 use super::types::{Describes, Lineage, ProjectIdentity, Serial, StateMeta};
 use crate::error::Error;
 
@@ -33,7 +36,7 @@ pub(crate) fn render(branch: &str, meta: Option<&StateMeta>) -> Result<String, E
     };
     let mut message =
         format!("cel model {branch}: serial {}\n\n{LINEAGE}: {}\n{SERIAL}: {}", meta.serial, meta.lineage, meta.serial);
-    if let Some(describes) = &meta.describes {
+    for describes in &meta.describes {
         let project = describes.project.as_str();
         if project != project.trim() {
             return Err(Error::InvalidStoreValue {
@@ -52,7 +55,8 @@ pub(crate) fn render(branch: &str, meta: Option<&StateMeta>) -> Result<String, E
 /// (or the reverse) and a describes without a project (or the reverse).
 pub(crate) fn parse(commit: &str, message: &str) -> Result<Option<StateMeta>, Error> {
     let bad = |reason: String| Error::InvalidTrailer { commit: commit.to_owned(), reason };
-    let (mut lineage, mut serial, mut describes, mut project) = (None, None, None, None);
+    let (mut lineage, mut serial) = (None, None);
+    let (mut commits, mut projects) = (Vec::new(), Vec::new());
     // Trailers are the last paragraph, after a subject paragraph, as git reads them.
     let mut lines: Vec<&str> = message.lines().collect();
     while lines.last().is_some_and(|line| line.trim().is_empty()) {
@@ -70,8 +74,11 @@ pub(crate) fn parse(commit: &str, message: &str) -> Result<Option<StateMeta>, Er
         let slot = match key {
             LINEAGE => &mut lineage,
             SERIAL => &mut serial,
-            DESCRIBES => &mut describes,
-            PROJECT => &mut project,
+            DESCRIBES | PROJECT => {
+                let pairs = if key == DESCRIBES { &mut commits } else { &mut projects };
+                pairs.push(value.to_owned());
+                continue;
+            }
             other => return Err(bad(format!("unknown trailer {other}"))),
         };
         if slot.replace(value.to_owned()).is_some() {
@@ -81,9 +88,10 @@ pub(crate) fn parse(commit: &str, message: &str) -> Result<Option<StateMeta>, Er
     let invalid = |key: &str, e: Error| bad(format!("{key}: {e}"));
     let meta = match (lineage, serial) {
         (None, None) => {
-            return match (describes, project) {
-                (None, None) => Ok(None),
-                _ => Err(bad(format!("{DESCRIBES} and {PROJECT} without {LINEAGE} and {SERIAL}"))),
+            return if commits.is_empty() && projects.is_empty() {
+                Ok(None)
+            } else {
+                Err(bad(format!("{DESCRIBES} and {PROJECT} without {LINEAGE} and {SERIAL}")))
             };
         }
         (Some(lineage), Some(serial)) => {
@@ -95,19 +103,22 @@ pub(crate) fn parse(commit: &str, message: &str) -> Result<Option<StateMeta>, Er
             StateMeta {
                 lineage: lineage.parse::<Lineage>().map_err(|e| invalid(LINEAGE, e))?,
                 serial: Serial::new(number).map_err(|e| invalid(SERIAL, e))?,
-                describes: None,
+                describes: Vec::new(),
             }
         }
         _ => return Err(bad(format!("{LINEAGE} and {SERIAL} must come together"))),
     };
-    let describes = match (describes, project) {
-        (None, None) => None,
-        (Some(commit_id), Some(project)) => {
-            let project = project.parse::<ProjectIdentity>().map_err(|e| invalid(PROJECT, e))?;
-            Some(Describes::new(project, &commit_id).map_err(|e| invalid(DESCRIBES, e))?)
-        }
-        _ => return Err(bad(format!("{DESCRIBES} and {PROJECT} must come together"))),
-    };
+    if commits.len() != projects.len() {
+        return Err(bad(format!("{DESCRIBES} and {PROJECT} must come together")));
+    }
+    let mut describes = Vec::new();
+    for (commit_id, project) in commits.iter().zip(&projects) {
+        let project = project.parse::<ProjectIdentity>().map_err(|e| invalid(PROJECT, e))?;
+        describes.push(Describes::new(project, commit_id).map_err(|e| invalid(DESCRIBES, e))?);
+    }
+    if describes.len() > 1 {
+        check_several(&describes).map_err(|e| invalid(PROJECT, e))?;
+    }
     Ok(Some(StateMeta { describes, ..meta }))
 }
 
@@ -125,7 +136,10 @@ mod tests {
         StateMeta {
             lineage: LINEAGE_HEX.parse().unwrap(),
             serial: Serial::new(serial).unwrap(),
-            describes: describes.then(|| Describes::new("example.com/o/r".parse().unwrap(), &sha()).unwrap()),
+            describes: describes
+                .then(|| Describes::new("example.com/o/r".parse().unwrap(), &sha()).unwrap())
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -152,7 +166,7 @@ mod tests {
     #[test]
     fn test_render_refuses_an_identity_that_would_not_read_back() {
         let mut state = meta(1, true);
-        state.describes = Some(Describes::new(" padded".parse().unwrap_or_else(|_| unreachable!()), &sha()).unwrap());
+        state.describes = vec![Describes::new(" padded".parse().unwrap_or_else(|_| unreachable!()), &sha()).unwrap()];
         assert!(matches!(render("main", Some(&state)), Err(Error::InvalidStoreValue { .. })));
     }
 
@@ -194,6 +208,11 @@ mod tests {
             ("serial alone", vec![s.clone()]),
             ("describes without project", vec![l.clone(), s.clone(), d.clone()]),
             ("project without describes", vec![l.clone(), s.clone(), p.clone()]),
+            (
+                "projects out of order",
+                vec![l.clone(), s.clone(), d.clone(), p.clone(), d.clone(), "Cel-Project: example.com/o/a".to_owned()],
+            ),
+            ("one project twice", vec![l.clone(), s.clone(), d.clone(), p.clone(), d.clone(), p.clone()]),
             ("short describes", vec![l.clone(), s.clone(), "Cel-Describes: abc".to_owned(), p.clone()]),
             (
                 "uppercase describes",

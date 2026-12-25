@@ -3,5 +3,5 @@ resolver = "3"
 members = ["cel-*"]
 
 [workspace.package]
-version = "0.32.0"
+version = "0.33.0"
 license = "MIT"

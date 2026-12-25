@@ -153,7 +153,8 @@ fn tools() -> Vec<Tool> {
         Tool::new(
             TOOL_LIST,
             "List the projects this server hosts, whether each started, where its pages and MCP endpoint are, and, for \
-             a project that lists codebases, the branch and commit each is read at or why it cannot be read.",
+             a project that lists codebases, the branch and commit each is read at, how that stands to the commit the diagram was last \
+             saved from (diagram), or why it cannot be read.",
             object(json!({"type": "object", "properties": {}, "additionalProperties": false})),
         ),
     ]
@@ -225,12 +226,15 @@ fn status_json(status: &ProjectStatus) -> Value {
 }
 
 fn codebase_json(name: &str, state: &CodebaseState) -> Value {
-    let (word, branch, commit) = match state {
-        CodebaseState::Pending => ("pending", None, None),
-        CodebaseState::Ready { branch, commit, .. } => ("ready", Some(branch), Some(commit)),
-        CodebaseState::Unavailable { .. } => ("unavailable", None, None),
+    let (word, branch, commit, diagram) = match state {
+        CodebaseState::Pending => ("pending", None, None, None),
+        CodebaseState::Ready { branch, commit, diagram, .. } => ("ready", Some(branch), Some(commit), diagram.as_ref()),
+        CodebaseState::Unavailable { .. } => ("unavailable", None, None, None),
     };
-    json!({"name": name, "state": word, "branch": branch, "commit": commit, "problem": state.problem()})
+    json!({
+        "name": name, "state": word, "branch": branch, "commit": commit, "diagram": diagram,
+        "problem": state.problem(),
+    })
 }
 
 impl ServerHandler for HubMcp {

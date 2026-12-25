@@ -86,9 +86,9 @@ pub use store::{
     PullOutcome, PullReport, Pulled, PushOutcome, PushReceipt, PushReport, RecordNote, RecordStanding, RecordsAdvance,
     RecordsReceipt, RemoteState, ResolvedStore, Revision, S3Location, Serial, Services, StateMeta, Status,
     StoreContext, StoreEnv, StoreFactory, StoreRegistry, StoreSpec, StoredModel, SyncRound, SyncState, Syncer,
-    ThreadPause, Unmergeable, WorkingState, WriteRequest, check_cel_files, check_store_place, display_location,
-    freshness, layer_branches, layer_of, load_store_choice, record_label, resolve_store, set_store_choice,
-    validate_layer_name,
+    ThreadPause, Unmergeable, WorkingState, WriteRequest, check_cel_files, check_store_place, code_relation,
+    described_in, describes_after, display_location, freshness, layer_branches, layer_of, load_store_choice,
+    record_label, resolve_store, set_store_choice, validate_layer_name,
 };
 pub use summary::{CommitPair, MAX_CHANGE_SUMMARY_CHARS, MAX_SUMMARISED_CHANGES};
 pub use system::{LiveApp, LiveRepo, OsEntropy, StoreWiring, SystemClock, live_app, live_repo_app};
