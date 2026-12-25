@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use cel_app::{PlanParent, PlanSummary};
-use cel_core::{DecisionOption, Plan, PlanEdge, PlanNode, PlanNodeKind, PlanRef, PlanStatus};
+use cel_core::{DecisionOption, Id, Plan, PlanEdge, PlanNode, PlanNodeKind, PlanRef, PlanStatus};
 use serde::Deserialize;
 
 use crate::adr_page::{ADRS_ROUTE, adr_href};
@@ -104,7 +104,19 @@ const STYLE: &str = r#"
   .release-card { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
   .sides { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); }
   .sides h3 { margin: 8px 0 4px; }
-  .sides pre { margin: 0; padding: 8px; max-height: 24rem; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+  .sides pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 8px; max-height: 24rem; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+  .adr-search { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .adr-search input { flex: 0 1 28rem; min-width: 0; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  .adr-search button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  .adr-table { width: 100%; border-collapse: collapse; }
+  .adr-table th { text-align: left; font-size: 11px; text-transform: uppercase; color: var(--muted); }
+  .adr-table th, .adr-table td { padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .adr-table td { overflow-wrap: anywhere; }
+  .adr-table .fixed { white-space: nowrap; overflow-wrap: normal; }
+  .adr-table a { font-weight: 600; }
+  .adr-table .retired a { font-weight: 400; color: var(--muted); }
+  .adr-record { max-width: 56rem; }
+  .adr-record h2 { margin: 20px 0 4px; font-size: 15px; }
   .release-head { display: grid; gap: 4px; color: inherit; text-decoration: none; margin-bottom: 8px; }
   .release-head:hover strong, .release-head:focus-visible strong { text-decoration: underline; }
   .strip { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
@@ -154,6 +166,7 @@ const STYLE: &str = r#"
     header { gap: 6px 8px; padding: 6px 8px; }
     header a { display: inline-flex; align-items: center; min-height: 36px; box-sizing: border-box; }
     main { padding: 12px; }
+    .adr-table .governs { display: none; }
     #plan-body { flex-direction: column; align-items: stretch; }
     #plan-canvas { width: 100%; box-sizing: border-box; }
     #plan-svg { height: 55vh; }
@@ -468,6 +481,8 @@ pub(crate) struct Nesting {
     release: Option<String>,
     /// Keyed by the id of the node the child plan hangs from.
     children: BTreeMap<String, PlanSummary>,
+    /// Titles of the decision records the steps follow, as far as the project has them.
+    pub adr_titles: BTreeMap<Id, String>,
 }
 
 impl Nesting {
@@ -772,12 +787,12 @@ pub(crate) fn inspector(base: &Base, plan: &Plan, nesting: &Nesting) -> String {
         r#"<p class="empty" data-show="${SELECTED_SIGNAL} === ''">Select a step to see its notes, files and link to the diagram.</p>"#
     );
     for node in &plan.nodes {
-        out.push_str(&panel(base, plan, node, nesting.children.get(node.id.as_str())));
+        out.push_str(&panel(base, plan, node, nesting));
     }
     out
 }
 
-fn panel(base: &Base, plan: &Plan, node: &PlanNode, child: Option<&PlanSummary>) -> String {
+fn panel(base: &Base, plan: &Plan, node: &PlanNode, nesting: &Nesting) -> String {
     let notes = if node.notes.is_empty() {
         String::new()
     } else {
@@ -802,11 +817,14 @@ fn panel(base: &Base, plan: &Plan, node: &PlanNode, child: Option<&PlanSummary>)
         let items: String = node
             .adrs
             .iter()
-            .map(|id| format!(r#"<li><a href="{}">{}</a></li>"#, esc(&adr_href(base, id)), esc(id.as_str())))
+            .map(|id| match nesting.adr_titles.get(id) {
+                Some(title) => format!(r#"<li><a href="{}">{}</a></li>"#, esc(&adr_href(base, id)), esc(title)),
+                None => format!(r#"<li>{} <span class="muted">(not recorded)</span></li>"#, esc(id.as_str())),
+            })
             .collect();
         format!("<h3>Decisions</h3><ul>{items}</ul>")
     };
-    let child = child.map_or_else(String::new, |child| {
+    let child = nesting.children.get(node.id.as_str()).map_or_else(String::new, |child| {
         format!(
             r#"<h3>Child plan</h3><a href="{}">{}</a>{}<span class="muted">{} of {} done</span>"#,
             esc(&plan_href(base, &child.name)),

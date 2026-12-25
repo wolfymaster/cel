@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use cel_core::{Adr, Clock, Entropy, Id, NewAdr, adr_history, adrs, current_adrs};
+use cel_core::{Adr, Clock, Entropy, Id, Model, NewAdr, adr_history, adrs, current_adrs};
 use serde::Serialize;
 
 use super::App;
@@ -29,7 +29,78 @@ impl AdrView {
     }
 }
 
+/// One record of a project, wherever it is held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldAdr {
+    pub adr: Adr,
+    /// The live layers that add it; empty for a record of the base.
+    pub layers: Vec<String>,
+}
+
+/// Every decision record of the base and of the live layers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Decisions {
+    // shortcut: two layers adding different records under one id show the first; key by layer once that happens.
+    pub records: BTreeMap<Id, HeldAdr>,
+    /// Names of the nodes the records govern.
+    pub governed: BTreeMap<Id, String>,
+}
+
+impl Decisions {
+    /// The record `id` with its chain; `None` when there is no such record.
+    pub fn view(&self, id: &Id) -> Option<AdrView> {
+        let records = self.records.iter().map(|(id, held)| (id.clone(), held.adr.clone())).collect();
+        AdrView::of(&records, id)
+    }
+
+    /// The records on a layer that supersede `id` once the layer merges or they are accepted.
+    pub fn replacing_soon(&self, id: &Id) -> Vec<&Adr> {
+        let replaced = self.records.get(id).map(|held| held.adr.superseded_by.as_slice()).unwrap_or_default();
+        self.adrs()
+            .filter(|adr| adr.supersedes.contains(id) && !adr.status.is_retired() && !replaced.contains(&adr.id))
+            .collect()
+    }
+
+    /// The records related to `id`, whichever of the two a layer adds.
+    pub fn related(&self, id: &Id) -> Vec<&Adr> {
+        let own = self.records.get(id).map(|held| held.adr.relates.as_slice()).unwrap_or_default();
+        self.adrs().filter(|adr| own.contains(&adr.id) || adr.relates.contains(id)).collect()
+    }
+
+    fn adrs(&self) -> impl Iterator<Item = &Adr> {
+        self.records.values().map(|held| &held.adr)
+    }
+
+    fn add(&mut self, model: &Model, layer: Option<&str>) {
+        for (id, adr) in adrs(&model.nodes, &model.edges) {
+            for node in &adr.governs {
+                if let Some(node) = model.nodes.get(node) {
+                    self.governed.entry(node.id.clone()).or_insert_with(|| node.name.clone());
+                }
+            }
+            match (self.records.get_mut(&id), layer) {
+                (Some(held), Some(layer)) if !held.layers.is_empty() => held.layers.push(layer.to_owned()),
+                (Some(_), _) => {}
+                (None, layer) => {
+                    let layers = layer.map(str::to_owned).into_iter().collect();
+                    self.records.insert(id, HeldAdr { adr, layers });
+                }
+            }
+        }
+    }
+}
+
 impl<C: Clock + Clone, E: Entropy> App<C, E> {
+    /// The records of the base, then those the live layers add. Fails like `layers`.
+    pub fn decisions(&self) -> Result<Decisions, Error> {
+        let mut decisions = Decisions::default();
+        decisions.add(&self.base(), None);
+        for layer in self.layers()?.into_iter().filter(|layer| !layer.terminal) {
+            decisions.add(&self.composed_model(std::slice::from_ref(&layer.name))?, Some(&layer.name));
+        }
+        Ok(decisions)
+    }
+
     /// Every decision record of the base with `layers` merged over it; with `node`, only those that
     /// apply to it. Fails like `composed_model`, and with `Core(UnknownNode)`.
     pub fn adrs(&self, layers: &[String], node: Option<&Id>) -> Result<BTreeMap<Id, Adr>, Error> {

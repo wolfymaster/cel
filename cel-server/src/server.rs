@@ -44,7 +44,7 @@ use axum::routing::{get, post};
 
 use cel_app::{
     BranchConflicts, BranchName, CodeChange, CodebaseCheckouts, CodebaseState, ConflictDesk, ConflictTarget, ContentId,
-    Describes, Error as AppError, Keep, LayerInfo, LiveApp, NarrationView, ReleaseView, WorktreeMark,
+    Decisions, Describes, Error as AppError, Keep, LayerInfo, LiveApp, NarrationView, ReleaseView, WorktreeMark,
 };
 use cel_core::{Author, Codebase, Error as CoreError, Id, Layer, NewMessage, PlanNodeKind, PlanStatus, Ref, Topic};
 use serde::Deserialize;
@@ -54,7 +54,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
-use crate::adr_page::{self, ADRS_ROUTE, Listed};
+use crate::adr_page::{self, ADR_ROWS_ROUTE, ADRS_ROUTE};
 use crate::badge::StoreBadge;
 use crate::base::Base;
 use crate::chat_panel::{self, ChatView};
@@ -186,6 +186,7 @@ impl Error {
     fn status_and_code(&self) -> (StatusCode, &'static str) {
         match self {
             Self::BadSignals(_) => (StatusCode::BAD_REQUEST, "invalid_signals"),
+            Self::Core(CoreError::UnknownAdr(_)) => (StatusCode::NOT_FOUND, "unknown_adr"),
             Self::NoRepository => (StatusCode::CONFLICT, "no_repository"),
             Self::App(AppError::UnknownPlan(_)) => (StatusCode::NOT_FOUND, "unknown_plan"),
             Self::App(AppError::InvalidPlan(cel_core::PlanError::DecisionTaken(_))) => {
@@ -740,7 +741,11 @@ impl ServerState {
         let app = self.app.clone();
         let view = tokio::task::spawn_blocking(move || {
             let plan = app.get_plan(&name)?;
-            let nesting = plan_page::Nesting::of(&name, app.list_plans()?);
+            let mut nesting = plan_page::Nesting::of(&name, app.list_plans()?);
+            if plan.nodes.iter().any(|node| !node.adrs.is_empty()) {
+                let titled = app.decisions()?.records.into_iter().map(|(id, held)| (id, held.adr.title));
+                nesting.adr_titles = titled.collect();
+            }
             let chat = ChatView { references: app.chat_references(&name)?, agent: app.agent_presence(&name) };
             Ok::<_, AppError>(plan_page::PlanView { plan, nesting, chat })
         })
@@ -796,6 +801,8 @@ pub fn router(state: ServerState) -> Router {
         .route("/plans/{name}/messages", post(plan_message))
         .route("/plans/{name}/nodes/{node}/decide/{option}", post(plan_decide))
         .route(ADRS_ROUTE, get(adrs_index))
+        .route(ADR_ROWS_ROUTE, get(adr_rows))
+        .route("/adrs/{id}", get(adr_index))
         .route(CONFLICTS_ROUTE, get(conflicts_index))
         .route(SETTLE_ROUTE, post(conflict_settle))
         .route("/releases", get(releases_board))
@@ -912,23 +919,41 @@ impl ServerState {
     }
 }
 
-/// The decision records of the base, then those a live layer adds, each marked with its layer.
-async fn adrs_index(State(state): State<ServerState>) -> Result<Html<String>, Error> {
+#[derive(Deserialize, Default)]
+struct AdrQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn decisions(state: &ServerState) -> Result<Decisions, Error> {
     let app = state.app.clone();
-    let records = tokio::task::spawn_blocking(move || {
-        let base = app.adrs(&[], None)?;
-        let mut added = Vec::new();
-        for layer in app.layers()?.into_iter().filter(|layer| !layer.terminal) {
-            let on_layer = app.adrs(std::slice::from_ref(&layer.name), None)?;
-            let new = on_layer.into_values().filter(|adr| !base.contains_key(&adr.id));
-            added.extend(new.map(|adr| Listed { adr, layer: Some(layer.name.clone()) }));
-        }
-        let held = base.into_values().map(|adr| Listed { adr, layer: None });
-        Ok::<_, AppError>(held.chain(added).collect::<Vec<_>>())
-    })
-    .await
-    .map_err(Error::RenderTask)??;
-    Ok(Html(adr_page::page(state.base(), &records)))
+    Ok(tokio::task::spawn_blocking(move || app.decisions()).await.map_err(Error::RenderTask)??)
+}
+
+/// The table of decision records, narrowed to a search.
+async fn adrs_index(
+    State(state): State<ServerState>,
+    query: Result<Query<AdrQuery>, QueryRejection>,
+) -> Result<Html<String>, Error> {
+    let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    Ok(Html(adr_page::page(state.base(), &decisions(&state).await?, &query.q)))
+}
+
+/// Only the table, for the search box to swap in while the person types.
+async fn adr_rows(
+    State(state): State<ServerState>,
+    query: Result<Query<AdrQuery>, QueryRejection>,
+) -> Result<Html<String>, Error> {
+    let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    Ok(Html(adr_page::table(state.base(), &decisions(&state).await?, &query.q)))
+}
+
+/// One decision record with the records before, after and beside it.
+async fn adr_index(State(state): State<ServerState>, Path(raw): Path<String>) -> Result<Html<String>, Error> {
+    let id = Id::new(&raw)?;
+    let decisions = decisions(&state).await?;
+    let html = adr_page::record_page(state.base(), &decisions, &id).ok_or(CoreError::UnknownAdr(id))?;
+    Ok(Html(html))
 }
 
 /// What this store and its remote changed differently.
