@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-use cel_app::{Describes, Freshness, TreeEntry, TreeListing, check_store_place, freshness, scopes_in};
+use cel_app::{Describes, Freshness, TreeEntry, TreeListing, check_store_place, described_in, freshness, scopes_in};
 use cel_core::{
     Cel, CodeRef, CodeScope, Codebase, Id, Layer, Loaded, Manifest, Model, RULES_PATH, Rule, RuleName, Warning,
     deserialize_cel, serialize_cel,
@@ -312,8 +312,9 @@ fn check_cel(repo: &Repo, reporter: &Reporter, mode: CheckMode) -> Result<Checke
     issues.extend(unchecked_issue(listed, &scopes));
     issues.extend(code_ref_issues(repo, &cel.model, &scopes, reporter)?);
     issues.extend(unowned_module_issues(repo, &cel.model, cel.manifest.as_ref(), &scopes, reporter)?);
-    if let Some(describes) = meta.and_then(|meta| meta.describes) {
-        issues.extend(stale_model_issue(repo, &describes)?);
+    let describes = meta.map(|meta| meta.describes).unwrap_or_default();
+    if let Some(describes) = described_in(&files, &describes, &repo.identity()?)? {
+        issues.extend(stale_model_issue(repo, describes)?);
     }
     if mode == CheckMode::Ci {
         issues.extend(canonical_issues(&files, &cel)?);

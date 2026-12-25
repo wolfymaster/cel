@@ -1,13 +1,17 @@
 //! How a stored model relates to the code it describes: current, behind, or describing a commit
 //! that history was rewritten away from.
 
-use super::types::{Describes, ProjectIdentity};
+use serde::Serialize;
+
+use super::describes::described_in;
+use super::types::{Describes, ProjectIdentity, StoredModel};
 use crate::config::StoreConfig;
 use crate::error::Error;
 use crate::repo::GitRepo;
 
 /// A stored model's `Cel-Describes` commit judged against the project branch's head.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
 pub enum Freshness {
     /// The model describes the head.
     Current,
@@ -30,6 +34,23 @@ pub enum Freshness {
     Shallow,
 }
 
+/// `freshness` of `model` for the repository `project`; `None` when the model says nothing about its
+/// code, or there is no `head`.
+pub(crate) fn model_freshness(
+    project: &GitRepo,
+    model: Option<&StoredModel>,
+    head: Option<&str>,
+    config: &StoreConfig,
+) -> Result<Option<Freshness>, Error> {
+    let (Some(model), Some(head)) = (model, head) else { return Ok(None) };
+    let Some(meta) = &model.meta else { return Ok(None) };
+    let identity = ProjectIdentity::of_project(project.origin_url()?.as_deref(), project.toplevel())?;
+    match described_in(&model.files, &meta.describes, &identity)? {
+        Some(describes) => Ok(Some(freshness(project, describes, head, config)?)),
+        None => Ok(None),
+    }
+}
+
 /// Judges `describes` against `head` (a full commit id). Compares patch ids of at most
 /// `config.max_rebase_scan` commits, the newest of the range from the merge base to `head`.
 pub fn freshness(
@@ -38,12 +59,18 @@ pub fn freshness(
     head: &str,
     config: &StoreConfig,
 ) -> Result<Freshness, Error> {
-    let described = describes.commit();
+    if describes.commit() != head
+        && ProjectIdentity::of_project(project.origin_url()?.as_deref(), project.toplevel())? != describes.project
+    {
+        return Ok(Freshness::ForeignProject);
+    }
+    code_relation(project, describes.commit(), head, config)
+}
+
+/// `freshness` of the commit `described`, known to be one of `project`.
+pub fn code_relation(project: &GitRepo, described: &str, head: &str, config: &StoreConfig) -> Result<Freshness, Error> {
     if described == head {
         return Ok(Freshness::Current);
-    }
-    if ProjectIdentity::of_project(project.origin_url()?.as_deref(), project.toplevel())? != describes.project {
-        return Ok(Freshness::ForeignProject);
     }
     if project.is_shallow()? {
         return Ok(Freshness::Shallow);
@@ -52,7 +79,7 @@ pub fn freshness(
         return Ok(Freshness::CommitMissing);
     }
     if project.is_ancestor(described, head)? {
-        return Ok(Freshness::Behind { commits: project.count_commits(described, head)? });
+        return Ok(Freshness::Behind { commits: project.count_commits(described, head, None)? });
     }
     let Some(base) = project.merge_base(described, head)? else {
         return Ok(Freshness::NotInHistory);

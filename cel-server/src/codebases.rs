@@ -78,6 +78,7 @@ async fn follow_repository(
     round: CancellationToken,
 ) {
     let mut fetched_at: Option<Instant> = None;
+    let mut describes = state.describes();
     loop {
         let fetch =
             fetch_interval.is_some_and(|interval| fetched_at.is_none_or(|fetched| fetched.elapsed() >= interval));
@@ -87,7 +88,8 @@ async fn follow_repository(
                 turn = at_once.acquire() => turn,
             };
             let (checkouts, url, codebases) = (checkouts.clone(), url.clone(), Arc::clone(&codebases));
-            tokio::task::spawn_blocking(move || checkouts.look(&url, &codebases, fetch)).await
+            let describes = describes.borrow_and_update().clone();
+            tokio::task::spawn_blocking(move || checkouts.look(&url, &codebases, &describes, fetch)).await
         };
         if round.is_cancelled() {
             return;
@@ -120,6 +122,8 @@ async fn follow_repository(
         }
         tokio::select! {
             () = round.cancelled() => return,
+            // It cannot close: `state` holds the sender. A save shows at once.
+            Ok(()) = describes.changed() => {}
             () = tokio::time::sleep(fetch_interval.map_or(LOOK_INTERVAL, |interval| interval.min(LOOK_INTERVAL))) => {}
         }
     }

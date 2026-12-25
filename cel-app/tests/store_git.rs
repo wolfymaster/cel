@@ -125,10 +125,10 @@ fn state(serial: u64, described: &str) -> StateMeta {
     StateMeta {
         lineage: "0123456789abcdef0123456789abcdef".parse::<Lineage>().expect("lineage"),
         serial: Serial::new(serial).expect("serial"),
-        describes: Some(
+        describes: vec![
             Describes::new("example.com/o/r".parse::<ProjectIdentity>().expect("identity"), described)
                 .expect("describes"),
-        ),
+        ],
     }
 }
 
@@ -380,10 +380,10 @@ fn test_freshness_of_a_stored_model_follows_the_project_branch() {
     let described = commit_file(rig.project_path(), "a.txt");
     let mut meta = state(1, &described);
     let identity = ProjectIdentity::of_project(None, rig.project.toplevel()).expect("identity");
-    meta.describes = Some(Describes::new(identity, &described).expect("describes"));
+    meta.describes = vec![Describes::new(identity, &described).expect("describes")];
     put(&rig, "main", "one", &Expected::Absent, Some(&meta)).expect("write");
     let stored = rig.store.read(&ModelAt::Working { branch: &branch("main") }).expect("read").expect("stored");
-    let describes = stored.meta.expect("meta").describes.expect("describes");
+    let describes = stored.meta.expect("meta").describes.remove(0);
     let head = commit_file(rig.project_path(), "b.txt");
     let found = cel_app::freshness(&rig.project, &describes, &head, &StoreConfig::default()).expect("freshness");
     assert_eq!(found, cel_app::Freshness::Behind { commits: 1 });

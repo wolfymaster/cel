@@ -193,7 +193,8 @@ Deleting a branch keeps `floor.json`, so a model created again continues the num
 is never issued twice.
 
 `current.json` is `{"version": <n>, "meta": {"lineage": "...", "serial": <n>, "describes":
-{"project": "...", "commit": "..."}}}`; `meta` and `describes` may be `null`. The directory must be
+{"commit": "...", "project": "..."}}}`, with a list of such objects in `describes` when the model
+covers several repositories; `meta` and `describes` may be `null`. The directory must be
 empty or already hold the marker when cel first opens it; anything else is refused. It has no
 remote: nothing to pull or push.
 
@@ -338,9 +339,10 @@ Cel-Project: <project identity>
 ```
 
 `Cel-Lineage` and `Cel-Serial` come together, as do `Cel-Describes` and `Cel-Project`
-(the latter pair may be absent, for example in a repository with no commits yet). The commit is
+(the latter pair may be absent, for example in a repository with no commits yet). For a model of
+several repositories that pair is repeated, sorted by project. The commit is
 named in text and never as a git parent, so rewriting the project's history cannot rewrite the
-model's. A commit message is untrusted: each key may appear once, values are validated (the serial
+model's. A commit message is untrusted: every other key may appear once, values are validated (the serial
 is a plain decimal number from 1, the commit id is 40 or 64 lowercase hex digits), and a `Cel-`
 key cel does not know is an error naming the commit. In local-dir the same values are in
 `current.json`.
@@ -682,6 +684,13 @@ store never has this to say, because the model is committed with its code.
 
 Every save by cel records the code head at that moment as the `describes` commit. With `--branch`,
 that is the head of the named branch.
+
+In a project that lists [codebases](cel-format.md#codebases) `describes` holds one commit for each
+repository. A save moves the commit of the repository it runs in and leaves the others, and a save
+from a repository that is no codebase moves none. `cel status` and `cel check` judge the repository
+they run in, and say nothing before the first save there. When both sides of a pull saved, each
+repository keeps the commit of the side that moved it, and yours when both did. The server compares
+them all: see [live-page.md](live-page.md#codebases).
 
 ## Editing the model by hand
 

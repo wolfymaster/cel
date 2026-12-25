@@ -20,7 +20,7 @@ fn meta(serial: u64) -> StateMeta {
     StateMeta {
         lineage: "0123456789abcdef0123456789abcdef".parse::<Lineage>().expect("lineage"),
         serial: Serial::new(serial).expect("serial"),
-        describes: None,
+        describes: Vec::new(),
     }
 }
 

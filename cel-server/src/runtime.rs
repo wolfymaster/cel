@@ -269,6 +269,7 @@ pub(crate) async fn load_project(
             refresh::log_report(report);
         }
         apply_manifest(&state, watcher.manifest());
+        state.set_describes(watcher.describes());
         refresh::publish_store_badge(&state, &watcher, home.as_deref());
         state.set_worktree_marks(watcher.worktree_marks());
         let period = watcher.tick_interval();

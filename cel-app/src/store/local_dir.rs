@@ -27,13 +27,14 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::branch_key::{decode_branch, encode_branch};
+use super::describes::DescribesWire;
 use super::file_layers::FileLayerStore;
 use super::layers::LayerStore;
 use super::model_store::{ModelStore, check_cel_files};
 use super::services::Services;
 use super::types::{
-    BackendId, BranchName, ContentId, Describes, Expected, Lineage, ModelAt, ProjectIdentity, Revision, Serial,
-    StateMeta, StoredModel, WriteRequest,
+    BackendId, BranchName, ContentId, Expected, Lineage, ModelAt, Revision, Serial, StateMeta, StoredModel,
+    WriteRequest,
 };
 use crate::config::StoreConfig;
 use crate::error::Error;
@@ -81,13 +82,6 @@ struct MetaWire {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DescribesWire {
-    project: String,
-    commit: String,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct LockWire {
     expires_ms: u64,
     /// Drawn by the holder; only the holder that drew it releases the lock.
@@ -109,18 +103,12 @@ fn meta_to_wire(meta: &StateMeta) -> MetaWire {
     MetaWire {
         lineage: meta.lineage.to_string(),
         serial: meta.serial.get(),
-        describes: meta
-            .describes
-            .as_ref()
-            .map(|d| DescribesWire { project: d.project.to_string(), commit: d.commit().to_owned() }),
+        describes: DescribesWire::of(&meta.describes),
     }
 }
 
 fn meta_from_wire(wire: MetaWire) -> Result<StateMeta, Error> {
-    let describes = match wire.describes {
-        Some(d) => Some(Describes::new(d.project.parse::<ProjectIdentity>()?, &d.commit)?),
-        None => None,
-    };
+    let describes = wire.describes.map_or_else(|| Ok(Vec::new()), DescribesWire::read)?;
     Ok(StateMeta { lineage: wire.lineage.parse::<Lineage>()?, serial: Serial::new(wire.serial)?, describes })
 }
 

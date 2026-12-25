@@ -19,14 +19,16 @@ use super::client::ETag;
 use crate::config::ModelLimits;
 use crate::error::Error;
 use crate::repo::check_repo_path;
+use crate::store::describes::DescribesWire;
 use crate::store::model_store::CEL_PREFIX;
 use crate::store::{
-    CelFiles, Describes, LayerOrigin, Lineage, LockId, LockOperation, LockVersion, ProjectIdentity, Revision, Serial,
-    StateMeta,
+    CelFiles, Describes, LayerOrigin, Lineage, LockId, LockOperation, LockVersion, Revision, Serial, StateMeta,
 };
 
 const STATE_SCHEMA: &str = "cel.store-state";
 const STATE_VERSION: u32 = 1;
+/// Of a state that describes the code of several repositories.
+const STATE_VERSION_SEVERAL: u32 = 2;
 const RECORD_SCHEMA: &str = "cel.store-record";
 const RECORD_VERSION: u32 = 1;
 const DIGEST_HEX_LEN: usize = 64;
@@ -110,7 +112,7 @@ impl FromStr for Digest {
 pub(super) struct StoreState {
     pub(super) lineage: Lineage,
     pub(super) serial: Serial,
-    pub(super) describes: Option<Describes>,
+    pub(super) describes: Vec<Describes>,
     pub(super) files: BTreeMap<String, Digest>,
 }
 
@@ -138,13 +140,6 @@ pub(super) struct LockBody {
     /// Untrusted text.
     pub(super) owner: String,
     pub(super) released: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DescribesWire {
-    commit: String,
-    project: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -249,14 +244,19 @@ fn encode<T: Serialize>(wire: &T) -> Result<String, WireError> {
     serde_json::to_string_pretty(wire).map(|text| text + "\n").map_err(|_| WireError::Malformed)
 }
 
-fn check_header(schema: &str, version: u32) -> Result<(), WireError> {
+fn check_header(schema: &str, version: u32, expected: u32) -> Result<(), WireError> {
     if schema != STATE_SCHEMA {
         return Err(WireError::WrongSchema);
     }
-    if version != STATE_VERSION {
+    if version != expected {
         return Err(WireError::UnsupportedVersion);
     }
     Ok(())
+}
+
+/// Version 2 only when a client that knows version 1 could not read the state.
+fn state_version(describes: Option<&DescribesWire>) -> u32 {
+    if describes.is_some_and(DescribesWire::is_several) { STATE_VERSION_SEVERAL } else { STATE_VERSION }
 }
 
 fn lineage_and_serial(lineage: &str, serial: u64) -> Result<(Lineage, Serial), WireError> {
@@ -280,31 +280,24 @@ impl StoreState {
     }
 
     pub(super) fn encode(&self) -> Result<String, WireError> {
+        let describes = DescribesWire::of(&self.describes);
         encode(&StateWire {
-            describes: self
-                .describes
-                .as_ref()
-                .map(|d| DescribesWire { commit: d.commit().to_owned(), project: d.project.to_string() }),
+            version: state_version(describes.as_ref()),
+            describes,
             files: self.files.iter().map(|(path, digest)| (path.clone(), digest.0.clone())).collect(),
             lineage: self.lineage.to_string(),
             schema: STATE_SCHEMA.to_owned(),
             serial: self.serial.get(),
-            version: STATE_VERSION,
         })
     }
 
     /// Reads a state, which is what a history object holds. A deletion marker is refused.
     pub(super) fn parse(bytes: &[u8], limits: &ModelLimits) -> Result<Self, WireError> {
         let wire: StateWire = serde_json::from_slice(bytes).map_err(|_| WireError::Malformed)?;
-        check_header(&wire.schema, wire.version)?;
+        check_header(&wire.schema, wire.version, state_version(wire.describes.as_ref()))?;
         let (lineage, serial) = lineage_and_serial(&wire.lineage, wire.serial)?;
-        let describes = wire
-            .describes
-            .map(|d| {
-                let project = d.project.parse::<ProjectIdentity>().map_err(|_| WireError::BadDescribes)?;
-                Describes::new(project, &d.commit).map_err(|_| WireError::BadDescribes)
-            })
-            .transpose()?;
+        let describes =
+            wire.describes.map_or_else(|| Ok(Vec::new()), DescribesWire::read).map_err(|_| WireError::BadDescribes)?;
         limits.check_count(wire.files.len()).map_err(|_| WireError::TooManyFiles)?;
         let mut files = BTreeMap::new();
         for (path, digest) in wire.files {
@@ -337,7 +330,7 @@ impl Pointer {
     /// Reads the bytes of a `states/<branch>.json` pointer: a state, or the marker a deletion left.
     pub(super) fn parse(bytes: &[u8], limits: &ModelLimits) -> Result<Self, WireError> {
         if let Ok(marker) = serde_json::from_slice::<MarkerWire>(bytes) {
-            check_header(&marker.schema, marker.version)?;
+            check_header(&marker.schema, marker.version, STATE_VERSION)?;
             if !marker.deleted {
                 return Err(WireError::BadMarker);
             }
@@ -472,11 +465,11 @@ mod tests {
     #[test]
     fn test_wire_state_encodes_canonically_and_round_trips() {
         let files: CelFiles = [(".cel/guide.md".to_owned(), "hello".to_owned())].into();
-        let project: ProjectIdentity = "example.com/o/r".parse().unwrap();
+        let project = "example.com/o/r".parse().unwrap();
         let meta = StateMeta {
             lineage: LINEAGE.parse().unwrap(),
             serial: Serial::new(7).unwrap(),
-            describes: Some(Describes::new(project, COMMIT).unwrap()),
+            describes: vec![Describes::new(project, COMMIT).unwrap()],
         };
         let state = StoreState::of_model(&files, &meta);
         let text = state.encode().unwrap();
@@ -489,6 +482,25 @@ mod tests {
         assert_eq!(StoreState::parse(text.as_bytes(), &limits()).unwrap(), state);
         assert_eq!(state.meta(), meta);
         assert_eq!(Pointer::parse(text.as_bytes(), &limits()).unwrap(), Pointer::Model(state));
+    }
+
+    #[test]
+    fn test_wire_state_of_several_repositories_is_version_2() {
+        let at = |project: &str| Describes::new(project.parse().unwrap(), COMMIT).unwrap();
+        let meta = StateMeta {
+            lineage: LINEAGE.parse().unwrap(),
+            serial: Serial::new(7).unwrap(),
+            describes: vec![at("h/o/api"), at("h/o/web")],
+        };
+        let text = StoreState::of_model(&CelFiles::new(), &meta).encode().unwrap();
+        assert!(text.contains("\"version\": 2"), "{text}");
+        assert_eq!(StoreState::parse(text.as_bytes(), &limits()).unwrap().meta(), meta);
+        for (what, bad, want) in [
+            ("a list in version 1", text.replace("\"version\": 2", "\"version\": 1"), WireError::UnsupportedVersion),
+            ("out of order", text.replace("h/o/api", "h/o/zoo"), WireError::BadDescribes),
+        ] {
+            assert_eq!(StoreState::parse(bad.as_bytes(), &limits()), Err(want), "{what}");
+        }
     }
 
     #[test]
