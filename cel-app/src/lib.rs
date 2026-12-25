@@ -39,8 +39,8 @@ mod watcher;
 mod worktree;
 
 pub use app::{
-    AdrView, AgentPresence, App, Applied, BlockedNode, ChatInbox, ChatScope, InboxMessage, LayerInfo, Located,
-    MessageContext, PlanSummary, ReleaseView, Resolved, RuleReport, Target,
+    AdrView, AgentPresence, App, Applied, BlockedNode, ChatInbox, ChatScope, Decisions, HeldAdr, InboxMessage,
+    LayerInfo, Located, MessageContext, PlanSummary, ReleaseView, Resolved, RuleReport, Target,
 };
 pub use branches::LinkedBranch;
 pub use cel_core::validate_repo_url;

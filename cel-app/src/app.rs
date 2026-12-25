@@ -26,7 +26,7 @@ mod adrs;
 mod chat;
 mod references;
 mod releases;
-pub use adrs::AdrView;
+pub use adrs::{AdrView, Decisions, HeldAdr};
 pub use chat::{AgentPresence, ChatInbox, ChatScope, InboxMessage, MessageContext};
 pub use references::{Located, Resolved, Target};
 pub use releases::ReleaseView;

@@ -15,9 +15,13 @@
     {
       "path": "cel-server/src/conflicts_page.rs",
       "symbol": ""
+    },
+    {
+      "path": "cel-server/src/adr_page.rs",
+      "symbol": ""
     }
   ],
-  "contract": "The pages of plans and releases: lists, the canvas of one plan with its decisions and chat, the release board, and the page that settles conflicts with the remote.",
+  "contract": "The pages of plans and releases: lists, the canvas of one plan with its decisions and chat, the release board, the searchable list of decisions with a page for each, and the page that settles conflicts with the remote.",
   "id": "cel-server-plan-and-release-pages",
   "kind": "module",
   "name": "Plan and release pages",

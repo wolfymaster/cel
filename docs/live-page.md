@@ -270,10 +270,17 @@ A layer counts as merged only when every linked branch is:
 
 ## Decisions
 
-The header's **Decisions** link opens `/adrs`: every architecture decision record, with what was
-decided, why, when, and what it governs. Those to follow come first; superseded and rejected ones
-are kept under **History**, linked to what replaced them. A record that only exists on a layer so
-far is marked with the layer. Reload the page to see new records.
+The header's **Decisions** link opens `/adrs`: a table of every architecture decision record, with
+its status, its date and what it governs. Those to follow come first, newest at the top; superseded
+and rejected ones are greyed out below them. A record that only exists on a layer so far is marked
+with the layer. Reload the page to see new records.
+
+**Search decisions** narrows the table as you type. Every word has to appear somewhere in the
+record: its text, status, date, layer or what it governs. Press Enter to get an address you can share.
+
+Pick a decision to open its own page (`/adrs/<id>`): what was decided, why, what it governs, how it
+is checked, and the other decisions around it: what it superseded, what supersedes it or will once
+a layer merges, and related ones.
 
 On the diagram a decision is a box with a dotted outline, joined by lines to what it governs. Click
 it to read the record. Superseded and rejected decisions are drawn faded. A plan step that follows a
