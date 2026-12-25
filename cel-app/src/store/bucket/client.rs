@@ -460,7 +460,8 @@ impl Bucket {
                     Verdict::Fail(error) => return Err(error),
                     Verdict::Transient => {
                         if attempt + 1 < attempts {
-                            self.pause.pause(self.pause_before_retry(attempt)?);
+                            let (base, cap) = (self.config.retry_base, self.config.retry_cap);
+                            self.pause.pause(self.services.backoff(base, cap, attempt)?);
                         }
                     }
                 },
@@ -486,17 +487,6 @@ impl Bucket {
             let _ = sender.send(future.await);
         });
         receiver.recv().map_err(|_| lost("the request task was lost"))
-    }
-
-    /// The pause after failed try `attempt` (from 0): `retry_base * 2^attempt` capped at
-    /// `retry_cap`, then drawn uniformly from half of it to all of it.
-    fn pause_before_retry(&self, attempt: u32) -> Result<Duration, Error> {
-        let factor = 2u32.checked_pow(attempt).unwrap_or(u32::MAX);
-        let ceiling = self.config.retry_base.saturating_mul(factor).min(self.config.retry_cap);
-        let nanos = u64::try_from(ceiling.as_nanos()).unwrap_or(u64::MAX);
-        let floor = nanos / 2;
-        let spread = nanos - floor;
-        Ok(Duration::from_nanos(floor + self.services.random_u64()? % (spread + 1)))
     }
 
     fn classify(&self, error: &object_store::Error, key: &str) -> Verdict {

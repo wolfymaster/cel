@@ -410,7 +410,9 @@ pub struct RepoConfig {
     pub worktree_watch: WorktreeWatch,
 }
 
-/// How changes made here are sent when `RepoConfig::auto_sync` is on.
+/// How changes made here are sent when `RepoConfig::auto_sync` is on. After a failed sync the next try
+/// waits `push_check_interval`, and twice as long after each further failure, up to
+/// `RepoConfig::fetch_interval`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AutoSync {
     /// Minimum time between two looks for changes to send, so also the longest a change waits. A

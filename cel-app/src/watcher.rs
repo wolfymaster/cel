@@ -229,8 +229,10 @@ pub struct RepoWatcher<C: Clock> {
     pull_problem: Option<String>,
     /// The problem last put in a report, so a repeating one is reported once.
     pull_warned: Option<String>,
-    /// The last sync of the store failed, wholly or in part.
-    push_failed: bool,
+    /// How many syncs of the store in a row failed, wholly or in part.
+    sync_failures: u32,
+    /// When to sync again after a failure; `None` while the last sync succeeded.
+    sync_retry_ms: Option<u64>,
     last_push_check_ms: Option<u64>,
     /// Records left diverged as the last tick reported them, so a reason is warned about once.
     diverged_warned: Vec<(String, DivergedReason)>,
@@ -364,7 +366,8 @@ impl<C: Clock> RepoWatcher<C> {
             last_fetch_ms: None,
             pull_problem: None,
             pull_warned: None,
-            push_failed: false,
+            sync_failures: 0,
+            sync_retry_ms: None,
             last_push_check_ms: None,
             diverged_warned: Vec::new(),
             fetch_failure: None,
@@ -552,13 +555,17 @@ impl<C: Clock> RepoWatcher<C> {
     /// refresh.
     pub fn refresh<AC: Clock + Clone, E: Entropy>(&mut self, app: &App<AC, E>) -> Result<RefreshReport, Error> {
         let now = self.clock.now_millis();
-        self.last_refresh_ms = Some(now);
+        let first = self.last_refresh_ms.replace(now).is_none();
         self.change_seen_ms = None;
         let mut report = RefreshReport::default();
-        if self.fetch_if_due(now, &mut report) || self.push_due(now) {
-            self.sync_store(&mut report);
-            // That sent everything there was to send.
-            self.last_push_check_ms = Some(now);
+        // The first refresh shows what is on disk, so a remote that is down cannot hold up a start.
+        if self.config.auto_sync.is_none() || !first {
+            let fetch_was_due = self.fetch_if_due(now, &mut report);
+            if self.sync_due(now, fetch_was_due) {
+                self.sync_store(&mut report);
+                // That sent everything there was to send.
+                self.last_push_check_ms = Some(now);
+            }
         }
         self.repo.check_cancelled()?;
         if self.config.include_worktrees {
@@ -1328,7 +1335,7 @@ impl<C: Clock> RepoWatcher<C> {
             Ok(round) => self.note_round(round, report),
             Err(e) => (vec![redact(&e.to_string())], Vec::new()),
         };
-        self.push_failed = !failures.is_empty();
+        self.schedule_retry(!failures.is_empty());
         let failed = (!failures.is_empty()).then(|| format!("{what} failed: {}", failures.join("; ")));
         let problems: Vec<String> = failed.into_iter().chain(held).collect();
         self.pull_problem = (!problems.is_empty()).then(|| problems.join("; "));
@@ -1370,14 +1377,41 @@ impl<C: Clock> RepoWatcher<C> {
         (failures, held.collect())
     }
 
-    /// Whether changes made here should be sent now: `AutoSync::push_check_interval` has passed and
-    /// the last sync did not fail. After a failure only the next fetch tries again.
+    /// Notes when to sync again after one that `failed`; a success goes back to the usual intervals.
+    fn schedule_retry(&mut self, failed: bool) {
+        let (Some(auto), Some(cap), Some(sync)) = (&self.config.auto_sync, self.config.fetch_interval, &self.sync)
+        else {
+            return;
+        };
+        if !failed {
+            self.sync_failures = 0;
+            self.sync_retry_ms = None;
+            return;
+        }
+        let backoff = sync.settings.services.backoff(auto.push_check_interval, cap, self.sync_failures);
+        // Only the jitter can fail, and then the longest wait is as good.
+        let wait = backoff.unwrap_or(cap);
+        self.sync_failures = self.sync_failures.saturating_add(1);
+        // A try can outlast the wait, which therefore counts from its end.
+        self.sync_retry_ms = Some(self.clock.now_millis().saturating_add(millis(wait)));
+    }
+
+    /// Whether to sync now: with every due fetch, and with `RepoConfig::auto_sync` also when changes
+    /// wait to be sent. After a failure only the scheduled retry counts.
+    fn sync_due(&mut self, now: u64, fetch_was_due: bool) -> bool {
+        match self.sync_retry_ms {
+            Some(at) => now >= at,
+            None => fetch_was_due || self.push_due(now),
+        }
+    }
+
+    /// Whether `AutoSync::push_check_interval` has passed and changes made here wait to be sent.
     fn push_due(&mut self, now: u64) -> bool {
         let Some(auto) = &self.config.auto_sync else {
             return false;
         };
         let interval = millis(auto.push_check_interval);
-        if self.push_failed || self.last_push_check_ms.is_some_and(|last| now.saturating_sub(last) < interval) {
+        if self.last_push_check_ms.is_some_and(|last| now.saturating_sub(last) < interval) {
             return false;
         }
         self.last_push_check_ms = Some(now);

@@ -911,8 +911,12 @@ cel serve --project ~/code/app --store sidecar:git@host:team/models.git --fetch-
   - A conflict keeps the version here, shows in the header, and holds that branch back until you
     resolve it (see [Conflicts](#conflicts)). Other branches, layers and
     plans go on syncing.
-  - When the remote cannot be reached, changes stay on disk and are tried again at the next fetch.
-    Changes that could not be sent before the server stopped are sent after it starts again.
+  - When the remote cannot be reached, you can go on working. Changes stay on disk and the header
+    shows the error. cel tries again after about five seconds, then waits twice as long after each
+    further failure, up to the fetch interval. Changes that could not be sent before the server
+    stopped are sent after it starts again.
+  - The server starts with what is on disk and fetches a moment later, so it also starts while the
+    remote is down. A server with an empty disk shows an empty model until that first fetch is done.
   - Layer state is kept in the store unless you pass `--layer-store memory`, which is never sent. For
     a project whose model is in its own `.cel/` there is nothing to sync, but its layer state is then
     kept in the project repository's refs.

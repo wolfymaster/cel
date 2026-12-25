@@ -96,7 +96,8 @@ pub fn log_report(report: &RefreshReport) {
 /// back. Cancelling `shutdown` while a refresh is in flight trips the watcher's cancel handle,
 /// which kills the git command it is running (a fetch stuck on a slow remote, say) and stops it
 /// starting more, so the refresh ends within moments instead of at its fetch deadline.
-/// Before it returns on `shutdown`, changes that wait to be sent to the store's remote are sent.
+/// A watcher that syncs its store by itself is given `RepoWatcher::final_push_timeout` first, to
+/// finish that refresh and send what waits; past it the refresh is abandoned.
 ///
 /// Fails when a refresh panics: the watcher is lost with it, and a server that kept serving a
 /// frozen model would look healthy.
@@ -112,10 +113,15 @@ pub async fn poll(
     // The first refresh already ran at startup, so the first tick is one period away.
     let mut ticker = tokio::time::interval_at(Instant::now() + period, period);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let grace = watcher.final_push_timeout();
+    let mut deadline = None;
     loop {
         tokio::select! {
+            biased;
             () = shutdown.cancelled() => {
-                push_before_exit(watcher).await;
+                if let Some(grace) = grace {
+                    push_before_exit(watcher, deadline.unwrap_or_else(|| Instant::now() + grace)).await;
+                }
                 return Ok(());
             }
             _ = ticker.tick() => {}
@@ -128,9 +134,22 @@ pub async fn poll(
             });
             tokio::select! {
                 done = &mut refreshing => done,
-                () = shutdown.cancelled() => {
-                    cancel.cancel();
-                    refreshing.await
+                () = shutdown.cancelled() => match grace {
+                    Some(grace) => {
+                        let until = *deadline.insert(Instant::now() + grace);
+                        match tokio::time::timeout_at(until, refreshing).await {
+                            Ok(done) => done,
+                            Err(_) => {
+                                cancel.cancel();
+                                warn_unsent();
+                                return Ok(());
+                            }
+                        }
+                    }
+                    None => {
+                        cancel.cancel();
+                        refreshing.await
+                    }
                 }
             }
         };
@@ -154,20 +173,21 @@ pub async fn poll(
     }
 }
 
-/// Sends what the watcher still has to send, for as long as its configuration allows. What is not
-/// sent stays in the local store, where the next start finds it.
-async fn push_before_exit(mut watcher: RepoWatcher<SystemClock>) {
-    let Some(limit) = watcher.final_push_timeout() else {
-        return;
-    };
-    match tokio::time::timeout(limit, tokio::task::spawn_blocking(move || watcher.push_unsent())).await {
+/// Sends what the watcher still has to send, until `deadline`. What is not sent stays in the local
+/// store, where the next start finds it.
+async fn push_before_exit(mut watcher: RepoWatcher<SystemClock>, deadline: Instant) {
+    match tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || watcher.push_unsent())).await {
         Ok(Ok(Some(report))) => log_report(&report),
         Ok(Ok(None)) => {}
         Ok(Err(error)) => {
             tracing::error!(%error, "sending the last changes failed; they are sent after the next start")
         }
-        Err(_) => tracing::warn!(?limit, "the last changes were not sent in time; they are sent after the next start"),
+        Err(_) => warn_unsent(),
     }
+}
+
+fn warn_unsent() {
+    tracing::warn!("the last changes were not sent in time; they are sent after the next start");
 }
 
 #[cfg(test)]
