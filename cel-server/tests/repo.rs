@@ -475,3 +475,56 @@ async fn test_repo_mode_streams_uncommitted_worktree_edits_and_new_worktrees() {
     assert!(!sidebar.contains("<i>fresh") && !sidebar.contains(trees.path().to_str().expect("utf8")), "{sidebar}");
     stop(served).await;
 }
+
+#[tokio::test]
+async fn test_a_drafted_layer_is_merged_into_the_diagram_from_the_page_and_by_an_agent() {
+    let repo = repo_with_feature_branch();
+    let store_dir = tempfile::tempdir().expect("tempdir");
+    local_dir_models(repo.path(), store_dir.path());
+    let served = serve_project(repo.path(), store_dir.path(), &["--layer-store", "store"]).await;
+    let draft = |layer: &'static str, id: &str| {
+        let node = json!({"id": id, "kind": "service", "name": id, "parent_id": null, "tags": [], "contract": "", "code_refs": []});
+        [("create_layer", json!({"name": layer})), ("apply_ops", json!({"ops": [{"op": "add_node", "node": node}]}))]
+    };
+    mcp_session(&served, &draft("feat/idea", "queue")).await;
+
+    let mut sse = SseReader::open(&served, json!({"layers": ["feat/idea", "feature"], "focus": ""})).await;
+    let page = sse.until("Merge into the diagram").await;
+    assert_eq!(page.matches("Merge into the diagram").count(), 1, "a layer read from a branch is not offered: {page}");
+    let posted = page.split("@post(&#39;").find(|rest| rest.starts_with("/promote")).expect("a button");
+    let url = served.url(&posted[..posted.find("&#39;").expect("end")]);
+
+    let client = reqwest::Client::new();
+    let bare = client.post(&url).send().await.expect("post");
+    assert_eq!(bare.status(), 400, "a form of another site cannot merge a layer");
+    let done = client.post(&url).json(&json!({})).send().await.expect("post");
+    assert!(done.status().is_success(), "{done:?}");
+    let base = mcp_session(&served, &[("diagram", json!({}))]).await;
+    assert!(base.contains("queue"), "{base}");
+
+    let refused = client.post(served.url("/promote?layer=feature")).json(&json!({})).send().await.expect("post");
+    let refused = refused.text().await.expect("text");
+    assert!(refused.contains("alert(") && refused.contains("read from a branch"), "{refused}");
+
+    let calls = draft("second", "cache2").into_iter().chain([("promote_layer", json!({}))]).collect::<Vec<_>>();
+    let promoted = mcp_session(&served, &calls).await;
+    assert!(promoted.contains("merged") && promoted.contains("promoted"), "{promoted}");
+    let base = mcp_session(&served, &[("diagram", json!({}))]).await;
+    assert!(base.contains("queue") && base.contains("cache2"), "{base}");
+    stop(served).await;
+}
+
+#[tokio::test]
+async fn test_a_model_kept_in_the_repository_is_not_the_servers_to_change() {
+    let repo = repo_with_feature_branch();
+    let served = serve_repo(repo.path(), &[]).await;
+    mcp_session(&served, &[("create_layer", json!({"name": "idea"}))]).await;
+    let mut sse = SseReader::open(&served, json!({"layers": ["idea"], "focus": ""})).await;
+    let page = sse.until("data-layer=\"idea\"").await;
+    assert!(!page.contains("Merge into the diagram"), "{page}");
+    let refused =
+        reqwest::Client::new().post(served.url("/promote?layer=idea")).json(&json!({})).send().await.expect("post");
+    let refused = refused.text().await.expect("text");
+    assert!(refused.contains("changes with a commit"), "{refused}");
+    stop(served).await;
+}

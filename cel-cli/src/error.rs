@@ -133,7 +133,11 @@ impl Error {
                 | App::NeedNotInRelease { .. },
             ) => EXIT_FINDINGS,
             Error::App(
-                App::StalePush { .. }
+                App::LayerTerminal { .. }
+                | App::BranchLayerNotEditable { .. }
+                | App::CodeNotMerged { .. }
+                | App::LayerDoesNotFit { .. }
+                | App::StalePush { .. }
                 | App::UnresolvedConflicts { .. }
                 | App::RemoteLocked { .. }
                 | App::PushRejected { .. }

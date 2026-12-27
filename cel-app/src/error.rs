@@ -37,6 +37,12 @@ pub enum Error {
     BranchLayerNotEditable { layer: String },
     #[error("layer {layer} is {state}, which is terminal")]
     LayerTerminal { layer: String, state: LifecycleState },
+    #[error("layer {layer} has code that is not merged yet: {branches}")]
+    CodeNotMerged { layer: String, branches: String },
+    #[error("layer {layer} does not fit the model any more: {issues}")]
+    LayerDoesNotFit { layer: String, issues: String },
+    #[error("this model is not kept by the server: it changes with a commit where its files are")]
+    ModelNotOwned,
     #[error("branch {branch} of codebase {codebase} is not linked to the layer")]
     BranchNotLinked { codebase: String, branch: String },
     #[error("a layer takes at most {limit} branches")]

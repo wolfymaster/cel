@@ -1,0 +1,183 @@
+//! Folding a drafted layer into the base model. Merging the layer's code does not change the
+//! model, so a draft never passes the `merge` guard of its lifecycle: promoting it is what ends it.
+
+use std::sync::{Arc, PoisonError};
+
+use cel_core::{Cel, Clock, Entropy, Layer, LifecycleEvent, LifecycleState, Model, deserialize_cel, merge, serialize};
+
+use crate::app::App;
+use crate::error::Error;
+use crate::event::AppChange;
+use crate::repo::GitRepo;
+use crate::store::{
+    BranchName, CelFiles, Describes, Expected, LayerOrigin, LayerRecord, ModelAt, ModelStore, ProjectIdentity,
+    Services, StateMeta, WriteRequest, describes_after,
+};
+use crate::watcher::DefaultBranchCell;
+
+/// A layer that may be folded into the model, as it was when that was checked.
+#[derive(Debug)]
+pub struct Promotion {
+    record: LayerRecord,
+}
+
+impl Promotion {
+    /// `model` with the layer's changes applied. Changes it already holds are no obstacle, so a
+    /// promotion that stopped half way can run again. Fails with `LayerDoesNotFit` when the result
+    /// would not be a valid model.
+    pub fn fold(&self, model: &Model) -> Result<Model, Error> {
+        let LayerRecord { name, changes, .. } = &self.record;
+        let merged = merge(model, &[Layer { name: name.clone(), changes: changes.clone() }]);
+        if !merged.issues.is_empty() {
+            let issues: Vec<String> = merged.issues.iter().map(ToString::to_string).collect();
+            return Err(Error::LayerDoesNotFit { layer: name.clone(), issues: issues.join("; ") });
+        }
+        Ok(merged.model)
+    }
+}
+
+/// `files` holding the model `new` instead of `old`, and the paths that changed, sorted. Only the
+/// files that differ between the two serializations are touched; the rest stay byte for byte.
+pub fn files_with_model(files: &CelFiles, old: &Model, new: &Model) -> Result<(CelFiles, Vec<String>), Error> {
+    let (before, after) = (serialize(old)?, serialize(new)?);
+    let mut files = files.clone();
+    let mut touched = Vec::new();
+    for (path, text) in &after {
+        if before.get(path) != Some(text) {
+            files.insert(path.clone(), text.clone());
+            touched.push(path.clone());
+        }
+    }
+    for path in before.keys().filter(|path| !after.contains_key(*path)) {
+        files.remove(path);
+        touched.push(path.clone());
+    }
+    touched.sort();
+    Ok((files, touched))
+}
+
+/// The stored model behind an app's base, for a store that keeps models apart from the code: there
+/// the server may change the model itself. Obtained from `RepoWatcher::stored_base`.
+pub struct StoredBase {
+    store: Arc<dyn ModelStore>,
+    repo: GitRepo,
+    services: Services,
+    default_branch: DefaultBranchCell,
+}
+
+impl StoredBase {
+    pub(crate) fn new(
+        store: Arc<dyn ModelStore>,
+        repo: GitRepo,
+        services: Services,
+        default_branch: DefaultBranchCell,
+    ) -> Self {
+        Self { store, repo, services, default_branch }
+    }
+
+    /// Applies `change` to the stored model of the default branch and returns the cel as it is
+    /// stored afterwards. Fails with `NoDefaultBranch` before the first refresh, `NoStoredModel`
+    /// when there is nothing to change, and `StaleModel` when somebody else wrote meanwhile.
+    fn update(&self, change: impl FnOnce(&Model) -> Result<Model, Error>) -> Result<Cel, Error> {
+        let default = self.default_branch.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let default = default.ok_or(Error::NoDefaultBranch)?;
+        let branch = BranchName::new(&default)?;
+        let stored = self
+            .store
+            .read(&ModelAt::Working { branch: &branch })?
+            .ok_or_else(|| Error::NoStoredModel { branch: default.clone() })?;
+        let cel = deserialize_cel(&stored.files)?.cel;
+        let model = change(&cel.model)?;
+        let (files, touched) = files_with_model(&stored.files, &cel.model, &model)?;
+        if !touched.is_empty() {
+            let meta = match &stored.meta {
+                Some(previous) if self.store.keeps_meta() => Some(StateMeta {
+                    lineage: previous.lineage.clone(),
+                    serial: previous.serial.next()?,
+                    describes: describes_after(&files, &previous.describes, self.code_of(&default)?)?,
+                }),
+                _ => None,
+            };
+            self.store.write(&WriteRequest {
+                branch: &branch,
+                files: &files,
+                meta: meta.as_ref(),
+                expected: &Expected::At(stored.revision),
+                merged_from: None,
+                when_ms: self.services.now_millis(),
+            })?;
+        }
+        Ok(Cel { model, ..cel })
+    }
+
+    /// The commit the branch's code is at, which is what the model describes once it is changed.
+    fn code_of(&self, branch: &str) -> Result<Option<Describes>, Error> {
+        let Some(commit) = self.repo.local_branch_commit(branch)? else {
+            return Ok(None);
+        };
+        let project = ProjectIdentity::of_project(self.repo.origin_url()?.as_deref(), self.repo.toplevel())?;
+        Ok(Some(Describes::new(project, &commit)?))
+    }
+}
+
+/// Whether nothing about the layer itself stands in the way of folding it in.
+fn is_promotable(record: &LayerRecord) -> bool {
+    record.origin == LayerOrigin::Draft
+        && !record.state.is_terminal()
+        && record.branches.iter().all(|branch| branch.merged)
+}
+
+impl<C: Clock + Clone, E: Entropy> App<C, E> {
+    /// Whether `promote` would be tried for the layer, for offering it.
+    pub(crate) fn offers_promotion(&self, record: &LayerRecord) -> bool {
+        self.stored_base.is_some() && is_promotable(record)
+    }
+
+    /// The layer, ready to be folded into the model; `None` when it already was. Fails with
+    /// `UnknownLayer`, with `LayerTerminal` for an abandoned layer, with `BranchLayerNotEditable` for
+    /// one read from a branch, whose model arrives with the branch, and with `CodeNotMerged` while a
+    /// branch linked to it is not merged.
+    pub fn promotion(&self, name: &str) -> Result<Option<Promotion>, Error> {
+        let record = self.record(name)?;
+        if record.state == LifecycleState::Merged {
+            return Ok(None);
+        }
+        if record.state.is_terminal() {
+            return Err(Error::LayerTerminal { layer: record.name, state: record.state });
+        }
+        if record.origin == LayerOrigin::Branch {
+            return Err(Error::BranchLayerNotEditable { layer: record.name });
+        }
+        let waiting: Vec<String> =
+            record.branches.iter().filter(|b| !b.merged).map(|b| format!("{} {}", b.codebase, b.branch)).collect();
+        if !waiting.is_empty() {
+            return Err(Error::CodeNotMerged { layer: record.name, branches: waiting.join(", ") });
+        }
+        Ok(Some(Promotion { record }))
+    }
+
+    /// Marks the layer of `promotion` merged, once the model holds its changes. Fails with
+    /// `StaleVersion` when the layer changed since it was checked; it stays open then, and can be
+    /// promoted again.
+    pub fn finish_promotion(&self, promotion: Promotion) -> Result<LayerRecord, Error> {
+        let (from, event, to) = (promotion.record.state, LifecycleEvent::Merge, LifecycleState::Merged);
+        let merged = LayerRecord { state: to, updated_at: self.now_millis(), ..promotion.record };
+        self.write_record(merged, AppChange::Transitioned { from, event, to })
+    }
+
+    /// Folds a drafted layer into the stored model and marks it merged; `false` when it already was.
+    /// Every view shows the new base at once. Fails like `promotion` and `Promotion::fold`, with
+    /// `ModelNotOwned` when the model is not this app's to change, and with `StaleModel` when
+    /// somebody else wrote the model meanwhile; nothing is changed in any of these cases.
+    pub fn promote(&self, name: &str) -> Result<bool, Error> {
+        let Some(promotion) = self.promotion(name)? else {
+            return Ok(false);
+        };
+        let base = self.stored_base.as_ref().ok_or(Error::ModelNotOwned)?;
+        let cel = base.update(|model| promotion.fold(model))?;
+        self.finish_promotion(promotion)?;
+        // Without the guide, as the watcher loads the base, so its next refresh finds the same one.
+        self.set_base_cel(Cel { guide: None, ..cel })?;
+        Ok(true)
+    }
+}

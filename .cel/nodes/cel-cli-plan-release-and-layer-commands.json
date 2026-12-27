@@ -13,7 +13,7 @@
       "symbol": "promote"
     }
   ],
-  "contract": "plans, releases and layer: the same edits the server offers, made straight in the stores with no server running. layer promote is the only way to fold a drafted layer into the model.",
+  "contract": "plans, releases and layer: the same edits the server offers, made straight in the stores with no server running. layer promote folds a drafted layer into the model, also one kept in the repository, which the server cannot change.",
   "id": "cel-cli-plan-release-and-layer-commands",
   "kind": "module",
   "name": "Plan, release and layer commands",

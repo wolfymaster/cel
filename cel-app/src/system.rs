@@ -98,6 +98,7 @@ pub fn live_repo_app(
         LayerStoreKind::Store => models.layer_store()?,
     };
     let owner = env.user.unwrap_or_else(|| SERVER_LOCK_OWNER.to_owned());
+    let base_services = services.clone();
     let mut watcher = RepoWatcher::new(project, models, repo_config, SystemClock::new()?)?.with_sync(SyncSettings {
         services,
         config: store_config,
@@ -105,8 +106,9 @@ pub fn live_repo_app(
         owner,
         branch,
     })?;
-    let app =
-        App::new(store, Arc::new(watcher.facts()), SystemClock::new()?, OsEntropy::new()?, config)?.with_plans(plans);
+    let app = App::new(store, Arc::new(watcher.facts()), SystemClock::new()?, OsEntropy::new()?, config)?
+        .with_plans(plans)
+        .with_stored_base(watcher.stored_base(base_services));
     watcher.refresh(&app)?;
     Ok(LiveRepo { app, watcher, plans_left })
 }

@@ -173,7 +173,8 @@ reading (`diagram`, `search`, `diff`, `check_rules`), `generate_spec`, the lifec
 
 `create_layer` works in repo mode too: the new layer is a draft with no branch, editable in
 `drafting` and `implementing` and able to take every step up to `in_review`. Its `merge` is always
-refused with `guard_failed`, because there is no branch head to be in the default branch. With
+refused with `guard_failed`, because there is no branch head to be in the default branch;
+`promote_layer` is what folds it into the model. With
 `--layer-store store` the draft survives a restart. A branch created later under a draft's name is
 not a layer until one of them is renamed.
 
@@ -192,6 +193,7 @@ base in the order given; later layers win element values.
 | `select_layer` | `name` | the layer's summary; it becomes the active layer |
 | `link_branch` | `layer?`, `codebase`, `branch` | the layer's summary. Says that code of the layer is on that branch; see [Branches of a layer](live-page.md#branches-of-a-layer). Refused with `unknown_revision` when the codebase has no such branch as last fetched |
 | `unlink_branch` | `layer?`, `codebase`, `branch` | the layer's summary, without the branch |
+| `promote_layer` | `layer?` | `{promoted, layer: summary}`; [merges a drafted layer into the diagram](live-page.md#merging-a-drafted-layer). `promoted` is `false` when it already was. Refused with `code_not_merged`, `layer_does_not_fit`, `layer_terminal`, `layer_not_editable` for a layer read from a branch, and `model_not_owned` for a model kept in the project's repository |
 | `apply_ops` | `ops` | `{layer: summary, touched: ["node:<id>", ...]}`; the ops apply to the active layer all or nothing. Refused with `layer_not_editable` when the layer takes no edits |
 | `generate_spec` | none | the Markdown implementation spec of the active layer's changes; stored on the layer, so `approve` can pass |
 | `propose`, `approve`, `reject`, `start`, `request_review`, `merge`, `changes_requested`, `abandon` | none | `{layer: summary, valid_events: [...]}` after taking that step on the active layer |

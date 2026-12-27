@@ -41,6 +41,7 @@ pub const TOOL_IMPACT: &str = "impact";
 pub const TOOL_DESCRIBE_CODE_CHANGE: &str = "describe_code_change";
 pub const TOOL_LINK_BRANCH: &str = "link_branch";
 pub const TOOL_UNLINK_BRANCH: &str = "unlink_branch";
+pub const TOOL_PROMOTE_LAYER: &str = "promote_layer";
 pub const TOOL_NEW_ID: &str = "new_id";
 pub const TOOL_APPLY_OPS: &str = "apply_ops";
 pub const TOOL_GENERATE_SPEC: &str = "generate_spec";
@@ -105,6 +106,13 @@ struct NodeSummary {
     /// One or two plain-language sentences on what the change does to this node and why it
     /// matters to a reader of the diagram; no line numbers or file lists, which the diff has.
     summary: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PromoteLayerArgs {
+    /// The layer; omit for the active one.
+    layer: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -545,6 +553,16 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             shows: Shows::Always,
         },
         ToolSpec {
+            name: TOOL_PROMOTE_LAYER,
+            description: "Fold a drafted layer into the project's model and mark it merged. Do it once the work it \
+                          describes is merged, or when the person asks: it changes the diagram everybody sees \
+                          and cannot be undone. Refused while a linked branch is not merged. A model kept in \
+                          the project's repository changes with a commit there instead.",
+            schema: schema::<PromoteLayerArgs>,
+            handler: promote_layer,
+            shows: Shows::Always,
+        },
+        ToolSpec {
             name: TOOL_NEW_ID,
             description: "A fresh, unique element id for a new node or edge.",
             schema: schema::<NoArgs>,
@@ -854,6 +872,13 @@ fn unlink_branch<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonOb
     let BranchArgs { layer, codebase, branch } = parse_args(args)?;
     let layer = ctx.layer_or_active(layer)?;
     Ok(Reply::Json(layer_json(&ctx.app.unlink_branch(&layer, &codebase, &branch)?)))
+}
+
+fn promote_layer<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let PromoteLayerArgs { layer } = parse_args(args)?;
+    let layer = ctx.layer_or_active(layer)?;
+    let promoted = ctx.app.promote(&layer)?;
+    Ok(Reply::Json(json!({ "promoted": promoted, "layer": layer_json(&ctx.app.layer(&layer)?) })))
 }
 
 fn describe_code_change<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {

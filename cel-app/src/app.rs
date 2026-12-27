@@ -33,6 +33,7 @@ pub use releases::ReleaseView;
 
 use crate::plan_tree::{self, MAX_PLAN_TREE_DEPTH, PlanMap, PlanParent, PlanTree};
 use crate::plans::PlanStore;
+use crate::promote::StoredBase;
 use crate::search::{SearchHit, search_nodes};
 use crate::source::ModelSource;
 use crate::spec::build_spec;
@@ -62,6 +63,8 @@ pub struct LayerInfo {
     pub description_stale: Option<bool>,
     /// Where the layer's code is written, sorted by codebase and name.
     pub branches: Vec<LinkedBranch>,
+    /// Whether `App::promote` would be tried for the layer.
+    pub promotable: bool,
     pub created_at: u64,
     pub updated_at: u64,
     pub version: u64,
@@ -176,6 +179,8 @@ pub struct App<C: Clock + Clone, E: Entropy> {
     plans: PlanStore,
     /// When an agent last looked at each plan's chat.
     agents: Mutex<BTreeMap<String, AgentPresence>>,
+    /// The model behind the base; `None` when it is not this app's to change.
+    pub(crate) stored_base: Option<StoredBase>,
 }
 
 /// What code extraction has established: which id each code element holds, and the proposals a
@@ -236,12 +241,19 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             summaries: RwLock::new(ChangeSummaries::default()),
             plans: PlanStore::in_memory(),
             agents: Mutex::new(BTreeMap::new()),
+            stored_base: None,
         })
     }
 
     /// This app keeping its plans in `plans` instead of in memory.
     pub fn with_plans(mut self, plans: PlanStore) -> Self {
         self.plans = plans;
+        self
+    }
+
+    /// This app with the stored model behind its base, so that layers can be folded into it.
+    pub fn with_stored_base(mut self, base: Option<StoredBase>) -> Self {
+        self.stored_base = base;
         self
     }
 
@@ -576,6 +588,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
                 changes_digest(&record.changes).map_or(true, |digest| digest != description.changes_digest)
             }),
             branches: record.branches.clone(),
+            promotable: self.offers_promotion(record),
             created_at: record.created_at,
             updated_at: record.updated_at,
             version: record.version,
@@ -643,7 +656,18 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         self.set_base_cel(source.load_cel()?)
     }
 
-    fn record(&self, name: &str) -> Result<LayerRecord, Error> {
+    pub(crate) fn now_millis(&self) -> u64 {
+        self.clock.now_millis()
+    }
+
+    /// Stores `record` over the version it was read at, and announces `change`.
+    pub(crate) fn write_record(&self, record: LayerRecord, change: AppChange) -> Result<LayerRecord, Error> {
+        let stored = self.store.put(record)?;
+        self.emit(Some(&stored), change);
+        Ok(stored)
+    }
+
+    pub(crate) fn record(&self, name: &str) -> Result<LayerRecord, Error> {
         self.store.get(name)?.ok_or_else(|| Error::UnknownLayer(name.to_owned()))
     }
 

@@ -197,8 +197,9 @@ has no git facts, so `merge` always fails its guard there.
 
 In repo mode a layer drafted through MCP has no branch. It takes edits and every lifecycle step up
 to `in_review` like anywhere else, but with no branch head there is nothing to be an ancestor of
-the default branch, so `merge` fails its guard (`guard_failed`); from review it goes back with
-`changes_requested` or ends with `abandon`. A branch created later under a draft's name is not
+the default branch, so `merge` fails its guard (`guard_failed`); it ends by being
+[merged into the diagram](#merging-a-drafted-layer) or with `abandon`, and from review it can go back with
+`changes_requested`. A branch created later under a draft's name is not
 shown as a layer: the server logs `branch skipped` with a warning, and the draft keeps the name
 until one of the two is renamed.
 
@@ -218,8 +219,25 @@ branch deleted after its merge stays merged.
 A layer counts as merged only when every linked branch is:
 
 - a layer read from a branch of the model cannot take `merge` before that;
-- a drafted layer cannot be folded into the model with [`cel layer promote`](cli.md) before that. It
-  never takes `merge` itself, because merging code does not put its changes in the model.
+- a drafted layer cannot be [merged into the diagram](#merging-a-drafted-layer) before that. It never
+  takes `merge` itself, because merging code does not put its changes in the model.
+
+### Merging a drafted layer
+
+When the work a drafted layer describes is done, **Merge into the diagram** in the Layers tab makes
+its changes part of the diagram everybody sees, and marks the layer merged. The page asks first, and
+says how many rules the layer breaks. It cannot be undone from the page. An agent can do the same with
+`promote_layer`, and a job with [`cel layer promote`](cli.md).
+
+- A layer in any open state can be merged; it need not have gone through review.
+- It is refused, and nothing changes, while a linked branch is not merged, and when the layer no
+  longer fits, for example because the box its new box sits in was removed.
+- Where the layer and the diagram both changed the same box since the layer was drafted, the layer's
+  version is kept.
+- With a [store that has a remote](stores.md) the change is sent like any other: by `--sync`, or with
+  `cel push`.
+- The button is there only when the server keeps the model itself. A model in the project's own `.cel/`
+  changes with a commit, so there `cel layer promote` writes the files for you to commit.
 
 ## The page
 
