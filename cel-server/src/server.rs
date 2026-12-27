@@ -212,6 +212,11 @@ impl Error {
             }
             Self::App(AppError::BranchNotLinked { .. }) => (StatusCode::NOT_FOUND, "branch_not_linked"),
             Self::App(AppError::LayerTerminal { .. }) => (StatusCode::CONFLICT, "layer_terminal"),
+            Self::App(AppError::BranchLayerNotEditable { .. }) => (StatusCode::CONFLICT, "layer_not_editable"),
+            Self::App(AppError::CodeNotMerged { .. }) => (StatusCode::CONFLICT, "code_not_merged"),
+            Self::App(AppError::LayerDoesNotFit { .. }) => (StatusCode::CONFLICT, "layer_does_not_fit"),
+            Self::App(AppError::ModelNotOwned) => (StatusCode::CONFLICT, "model_not_owned"),
+            Self::App(AppError::StaleVersion { .. }) => (StatusCode::CONFLICT, "stale_version"),
             Self::App(AppError::TooManyBranches { .. }) => (StatusCode::BAD_REQUEST, "too_many_branches"),
             Self::App(AppError::CodebaseNotCloned(_) | AppError::NoCloneDir) => {
                 (StatusCode::CONFLICT, "codebase_not_cloned")
@@ -256,6 +261,8 @@ pub(crate) type CodebaseStates = BTreeMap<String, CodebaseState>;
 
 /// Links a branch to a layer (`POST`) and takes it off (`DELETE`).
 const BRANCHES_ROUTE: &str = "/branches";
+/// Folds a drafted layer into the model.
+const PROMOTE_ROUTE: &str = "/promote";
 
 /// Codebase name to the names of its branches, for the codebases whose code can be read.
 pub(crate) type CodebaseBranches = BTreeMap<String, BTreeSet<String>>;
@@ -648,6 +655,7 @@ impl ServerState {
             view_world: &view_world,
             layers: active,
             branches_route: self.base.url(BRANCHES_ROUTE),
+            promote_route: self.base.url(PROMOTE_ROUTE),
             max_depth: config.max_depth,
             row_limit: view.sidebar_limit,
         };
@@ -816,6 +824,7 @@ pub fn router(state: ServerState) -> Router {
         .route("/healthz", get(healthz))
         .route("/ready", get(ready))
         .route(BRANCHES_ROUTE, post(branch_link).delete(branch_unlink))
+        .route(PROMOTE_ROUTE, post(layer_promote))
         .route("/impact", get(impact_state).post(impact_request).delete(impact_clear))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
@@ -1128,6 +1137,35 @@ async fn branch_unlink(
         .await
         .map_err(Error::RenderTask)??;
     Ok(no_events())
+}
+
+#[derive(Deserialize)]
+struct PromoteQuery {
+    layer: String,
+}
+
+/// The person folding a drafted layer into the model; every open page follows through its stream.
+/// A refusal is shown in the page that asked. The JSON body goes unread: requiring it keeps other
+/// sites' forms from posting here.
+async fn layer_promote(
+    State(state): State<ServerState>,
+    query: Result<Query<PromoteQuery>, QueryRejection>,
+    body: Result<Json<serde::de::IgnoredAny>, JsonRejection>,
+) -> Result<Response, Error> {
+    let Json(serde::de::IgnoredAny) = body.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let Query(PromoteQuery { layer }) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let done = tokio::task::spawn_blocking(move || state.app.promote(&layer)).await.map_err(Error::RenderTask)?;
+    let Err(refused) = done.map_err(Error::from) else {
+        return Ok(no_events());
+    };
+    if refused.status_and_code().0.is_server_error() {
+        tracing::error!(error = %refused, "a layer could not be merged into the model");
+    }
+    // The text can hold model content, which must not end the script element it travels in.
+    let text = Value::String(refused.for_viewers()).to_string().replace('<', "\\u003c");
+    let script = format!("alert({text})");
+    let event = datastar::prelude::ExecuteScript::new(script).write_as_axum_sse_event();
+    Ok(Sse::new(tokio_stream::iter([Ok::<_, Infallible>(event)])).into_response())
 }
 
 /// The person's sign-off. Refused unless the release is ready; every open page of it follows the

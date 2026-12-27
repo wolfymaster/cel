@@ -127,6 +127,8 @@ pub struct SidebarInputs<'a> {
     pub row_limit: usize,
     /// Where a branch is linked to a layer and taken off it.
     pub branches_route: String,
+    /// Where a drafted layer is folded into the model.
+    pub promote_route: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -241,6 +243,8 @@ pub struct Section {
     pub suggested: Vec<(String, String)>,
     /// Whether the layer takes no more changes, its branches included.
     pub terminal: bool,
+    /// Whether the layer can be folded into the model from here.
+    pub promotable: bool,
 }
 
 impl Section {
@@ -257,6 +261,8 @@ impl Section {
 pub struct SidebarView {
     /// See `SidebarInputs::branches_route`.
     pub branches_route: String,
+    /// See `SidebarInputs::promote_route`.
+    pub promote_route: String,
     pub sections: Vec<Section>,
 }
 
@@ -493,6 +499,7 @@ fn section(inputs: &SidebarInputs, input: &LayerInput, composed: &Composed, reso
         branches: input.info.branches.clone(),
         suggested: input.suggested.clone(),
         terminal: input.info.terminal,
+        promotable: input.info.promotable,
     }
 }
 
@@ -502,7 +509,7 @@ pub fn sidebar_view(inputs: &SidebarInputs) -> SidebarView {
     let composed = compose(&layers);
     let mut resolver = NavResolver::new(inputs.view_world, inputs.max_depth);
     let sections = inputs.layers.iter().map(|input| section(inputs, input, &composed, &mut resolver)).collect();
-    SidebarView { branches_route: inputs.branches_route.clone(), sections }
+    SidebarView { branches_route: inputs.branches_route.clone(), promote_route: inputs.promote_route.clone(), sections }
 }
 
 fn status_word(status: ChangeKind) -> &'static str {
@@ -837,7 +844,28 @@ fn branches_html(section: &Section, route: &str) -> String {
     )
 }
 
-fn section_html(section: &Section, branches_route: &str) -> String {
+/// Folding a layer in changes the model everybody sees, so it is confirmed, and says so when the
+/// layer breaks rules.
+fn promote_html(section: &Section, route: &str) -> String {
+    if !section.promotable {
+        return String::new();
+    }
+    let broken = match section.violation_total() {
+        0 => String::new(),
+        1 => "It breaks 1 rule. ".to_owned(),
+        n => format!("It breaks {n} rules. "),
+    };
+    let question = js_literal(&format!(
+        "Merge {} into the diagram? {broken}Everyone sees the change, and it cannot be undone here.",
+        section.name
+    ));
+    let post = esc(&format!(" && @post('{route}?layer={}')", percent_encode(&section.name)));
+    format!(
+        r#"<p><button type="button" class="filter-btn" data-on:click="confirm({question}){post}">Merge into the diagram</button></p>"#
+    )
+}
+
+fn section_html(section: &Section, branches_route: &str, promote_route: &str) -> String {
     let (name, literal) = (esc(&section.name), js_literal(&section.name));
     let open = open_expr(&literal);
     let body_id = hashed_id(BODY_ID_PREFIX, &[&section.name]);
@@ -876,6 +904,7 @@ fn section_html(section: &Section, branches_route: &str) -> String {
     out.push_str(&violations_html(&section.name, section));
     out.push_str(&conflicts_html(&section.name, section));
     out.push_str(&branches_html(section, branches_route));
+    out.push_str(&promote_html(section, promote_route));
     out.push_str(&annotations_html(&section.name, section));
     if section.groups.is_empty() {
         out.push_str(r#"<p class="empty">No changes in this layer.</p>"#);
@@ -902,7 +931,10 @@ pub fn sidebar_html(view: &SidebarView) -> String {
     }
     format!(
         r#"<div id="{SIDEBAR_ID}">{}</div>"#,
-        view.sections.iter().map(|section| section_html(section, &view.branches_route)).collect::<String>()
+        view.sections
+            .iter()
+            .map(|section| section_html(section, &view.branches_route, &view.promote_route))
+            .collect::<String>()
     )
 }
 
@@ -959,6 +991,7 @@ mod tests {
             highest_open_severity: None,
             description_stale: None,
             branches: Vec::new(),
+            promotable: false,
             created_at: 0,
             updated_at: 0,
             version: 0,
@@ -990,6 +1023,7 @@ mod tests {
             max_depth: DEPTH,
             row_limit,
             branches_route: "/branches".to_owned(),
+            promote_route: "/promote".to_owned(),
         })
     }
 
@@ -1256,11 +1290,26 @@ mod tests {
             max_depth: DEPTH,
             row_limit: SIDEBAR_ROW_CAP,
             branches_route: "/branches".to_owned(),
+            promote_route: "/promote".to_owned(),
         }));
         let reason = described_reason_id(&html);
         let digits = reason.strip_prefix(REASON_ID_PREFIX).expect("prefix");
         assert!(digits.len() == 16 && digits.chars().all(|c| c.is_ascii_hexdigit()), "{reason}");
         assert!(html.contains(&format!(r#"aria-controls="{}""#, hashed_id(BODY_ID_PREFIX, &[hostile]))), "{html}");
+    }
+
+    #[test]
+    fn test_promote_html_confirms_with_the_broken_rules_and_escapes_the_name() {
+        let base = base();
+        let layer = Layer { name: "a'b\"<c>".to_owned(), changes: Default::default() };
+        let mut section = view_of(&base, vec![plain(&base, layer)], SIDEBAR_ROW_CAP).sections.remove(0);
+        assert!(promote_html(&section, "/promote").is_empty(), "not offered when it cannot be done");
+        section.promotable = true;
+        section.hidden_violations = 2;
+        let html = promote_html(&section, "/p/api/promote");
+        assert!(html.contains("It breaks 2 rules."), "{html}");
+        assert!(html.contains("@post(&#39;/p/api/promote?layer=a%27b%22%3Cc%3E&#39;)"), "{html}");
+        assert!(!html.contains("<c>") && !html.contains("&amp;quot;"), "escaped once: {html}");
     }
 
     #[test]
@@ -1277,6 +1326,7 @@ mod tests {
             max_depth: DEPTH,
             row_limit: SIDEBAR_ROW_CAP,
             branches_route: "/branches".to_owned(),
+            promote_route: "/promote".to_owned(),
         });
         let html = sidebar_html(&view);
         let reason = esc(&Unreachable::NotInView.to_string());

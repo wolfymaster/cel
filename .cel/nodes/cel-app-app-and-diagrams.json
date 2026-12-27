@@ -27,9 +27,13 @@
     {
       "path": "cel-app/src/branches.rs",
       "symbol": "LinkedBranch"
+    },
+    {
+      "path": "cel-app/src/promote.rs",
+      "symbol": "StoredBase"
     }
   ],
-  "contract": "App, its config, diagrams with rule marks, search, spec generation and change events. A drafted layer has no branch, so its merge guard never holds and it never merges; a branch layer refuses edits, which arrive by committing to its branch. Also maps a code change to the nodes it touches. A layer can be linked to the branches its code is on in each codebase, and counts as merged only when merging any of them would change nothing.",
+  "contract": "App, its config, diagrams with rule marks, search, spec generation and change events. A drafted layer has no branch, so its merge guard never holds and it never merges; promoting it folds its changes into the stored model, when the store keeps models apart from the code; a branch layer refuses edits, which arrive by committing to its branch. Also maps a code change to the nodes it touches. A layer can be linked to the branches its code is on in each codebase, and counts as merged only when merging any of them would change nothing.",
   "id": "cel-app-app-and-diagrams",
   "kind": "module",
   "name": "App and diagrams",

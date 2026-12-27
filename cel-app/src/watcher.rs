@@ -12,6 +12,7 @@ use crate::app::App;
 use crate::config::{NarrationLimits, RepoConfig, StoreConfig};
 use crate::error::Error;
 use crate::facts::GitFacts;
+use crate::promote::StoredBase;
 use crate::repo::{Branch, GitRepo, LoadedCel, REMOTE_LAYER_NAME_PREFIX, load_cel};
 use crate::source::{CelStamp, cel_stamp};
 use crate::store::{
@@ -456,6 +457,14 @@ impl<C: Clock> RepoWatcher<C> {
         self.store.remote()?;
         let sync = Arc::clone(self.sync.as_ref()?);
         Some(ConflictDesk { store: Arc::clone(&self.store), repo: self.repo.clone(), sync })
+    }
+
+    /// The model behind the base, for `App::with_stored_base`; `None` for a store that keeps the
+    /// model with the code, where it changes with a commit.
+    pub fn stored_base(&self, services: Services) -> Option<StoredBase> {
+        (!self.store.tracks_checkout()).then(|| {
+            StoredBase::new(Arc::clone(&self.store), self.repo.clone(), services, Arc::clone(&self.default_branch))
+        })
     }
 
     /// How the store's model of the watched branch stands, as of the last refresh.

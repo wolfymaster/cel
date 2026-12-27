@@ -10,7 +10,7 @@ use cel_app::{
     App, AppConfig, CodebaseCheckouts, DirSource, LayerGcConfig, LayerGcReport, LayerOrigin, LayerRecord, LayerStore,
     ModelSource, NeverMerged, OsEntropy, Services, scopes_in,
 };
-use cel_core::{Clock, Layer, LifecycleEvent, LifecycleState, Model, apply_raw_ops, deserialize_cel, diff, merge};
+use cel_core::{Clock, LifecycleEvent, LifecycleState, Model, apply_raw_ops, deserialize_cel, diff};
 use serde::Serialize;
 
 use crate::check::{self, CheckMode};
@@ -279,10 +279,9 @@ fn refresh_branches(repo: &Repo, reporter: &Reporter) -> Result<(), Error> {
 
 pub fn promote(repo: &Repo, args: &LayerNameArgs, reporter: &Reporter) -> Result<LayerOutcome, Error> {
     fetch_records(repo, reporter)?;
-    let store = repo.store().layer_store()?;
     let name = args.name.as_str();
     refresh_branches(repo, reporter)?;
-    let record = stored(store.as_ref(), name)?;
+    let app = open_app(repo)?;
     let outcome = |action, folded| LayerOutcome {
         layer: args.name.clone(),
         action,
@@ -290,38 +289,21 @@ pub fn promote(repo: &Repo, args: &LayerNameArgs, reporter: &Reporter) -> Result
         described: false,
         folded,
     };
-    match (record.state, record.origin) {
-        (LifecycleState::Merged, _) => return Ok(outcome(LayerAction::AlreadyMerged, None)),
-        (LifecycleState::Abandoned, _) => {
-            return Err(Error::Refused(format!("layer {name} is abandoned, so there is nothing to promote")));
+    let promotion = match app.promotion(name) {
+        Ok(Some(promotion)) => promotion,
+        Ok(None) => return Ok(outcome(LayerAction::AlreadyMerged, None)),
+        Err(refused @ cel_app::Error::CodeNotMerged { .. }) => {
+            // What was just seen of the branches here is what the next promotion elsewhere builds on.
+            send_records(repo)?;
+            return Err(refused.into());
         }
-        (_, LayerOrigin::Branch) => {
-            return Err(Error::Refused(format!("layer {name} mirrors a branch: its model arrives with the branch")));
-        }
-        _ => {}
-    }
-    let waiting: Vec<String> =
-        record.branches.iter().filter(|b| !b.merged).map(|b| format!("{} {}", b.codebase, b.branch)).collect();
-    if !waiting.is_empty() {
-        // What was just seen of the branches here is what the next promotion elsewhere builds on.
-        send_records(repo)?;
-        return Err(Error::Refused(format!("layer {name} has code that is not merged yet: {}", waiting.join(", "))));
-    }
-    let mut project = load_project(repo)?;
-    let merged = merge(&project.model, &[Layer { name: record.name.clone(), changes: record.changes.clone() }]);
-    if !merged.issues.is_empty() {
-        let issues: Vec<String> = merged.issues.iter().map(ToString::to_string).collect();
-        return Err(Error::Refused(format!(
-            "layer {name} does not fit the model it is promoted into: {}",
-            issues.join("; ")
-        )));
-    }
-    let (nodes, edges) = counts(&project.model, &merged.model);
-    if merged.model != project.model {
-        project.stored = repo.write_cel(&project.stored, &project.model, &merged.model)?.model;
-    }
-    let marked = LayerRecord { state: LifecycleState::Merged, updated_at: repo.services().now_millis(), ..record };
-    store.put(marked)?;
+        Err(refused) => return Err(refused.into()),
+    };
+    let project = load_project(repo)?;
+    let model = promotion.fold(&project.model)?;
+    let (nodes, edges) = counts(&project.model, &model);
+    repo.write_cel(&project.stored, &project.model, &model)?;
+    app.finish_promotion(promotion)?;
     send_records(repo)?;
     let folded = Summary { nodes, edges, warnings: Vec::new(), uncovered: Vec::new() };
     Ok(outcome(LayerAction::Promoted, Some(folded)))

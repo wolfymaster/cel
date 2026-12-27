@@ -9,9 +9,9 @@ use std::sync::Arc;
 use cel_app::{
     AppConfig, BranchName, CelFiles, Describes, Expected, GitRepo, InRepoStore, ModelAt, ModelStore, NarrationLimits,
     ProjectIdentity, RepoConfig, Serial, Services, StateMeta, StoreConfig, StoreEnv, StoreRegistry, StoreSpec,
-    WriteRequest, describes_after, load_store_choice,
+    WriteRequest, describes_after, files_with_model, load_store_choice,
 };
-use cel_core::{Model, serialize};
+use cel_core::Model;
 use cel_extract::{GitConfig, run_git};
 
 use crate::error::Error;
@@ -272,19 +272,7 @@ impl Repo {
     /// is kept byte for byte. Fails with `StaleModel`, writing nothing, when the store changed
     /// since `base` was read.
     pub fn write_cel(&self, base: &WorkingModel, old: &Model, new: &Model) -> Result<Written, Error> {
-        let (before, after) = (serialize(old)?, serialize(new)?);
-        let mut files = base.files.clone();
-        let mut touched = Vec::new();
-        for (path, text) in &after {
-            if before.get(path) != Some(text) {
-                files.insert(path.clone(), text.clone());
-                touched.push(path.clone());
-            }
-        }
-        for path in before.keys().filter(|path| !after.contains_key(*path)) {
-            files.remove(path);
-            touched.push(path.clone());
-        }
+        let (files, touched) = files_with_model(&base.files, old, new)?;
         if touched.is_empty() {
             return Ok(Written { touched, model: base.clone() });
         }
@@ -301,7 +289,6 @@ impl Repo {
             when_ms: self.services.now_millis(),
         };
         let revision = self.store.write(&req)?;
-        touched.sort();
         let model = WorkingModel { branch: base.branch.clone(), files, meta, expected: Expected::At(revision) };
         Ok(Written { touched, model })
     }

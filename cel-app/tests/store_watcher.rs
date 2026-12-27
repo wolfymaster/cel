@@ -9,11 +9,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use cel_app::{
-    App, AppChange, AppConfig, AutoSync, Describes, Error, Expected, Freshness, InMemoryLayerStore, Keep, LayerStore,
-    ModelAt, NarrationLimits, PlanStore, ProjectIdentity, RefreshReport, RepoConfig, RepoWatcher, RetireReason, Serial,
-    StateMeta, StoreStanding, SyncSettings, SyncState, Syncer, WriteRequest,
+    App, AppChange, AppConfig, AutoSync, Describes, Error, Expected, Freshness, InMemoryLayerStore, Keep, LayerRecord,
+    LayerStore, LinkedBranch, ModelAt, NarrationLimits, PlanStore, ProjectIdentity, RefreshReport, RepoConfig,
+    RepoWatcher, RetireReason, Serial, StateMeta, StoreStanding, StoredModel, SyncSettings, SyncState, Syncer,
+    WriteRequest,
 };
-use cel_core::{LifecycleState, Plan, Release, deserialize_cel, serialize_cel};
+use cel_core::{LifecycleEvent, LifecycleState, Op, Plan, Release, deserialize_cel, serialize_cel};
 use cel_rules::EngineRegistry;
 use common::remote_rig::{BUCKET_PREFIX, GitKind, Peer, World, WorldKind, annotation, description, git_peer};
 use common::spy_store::SpyStore;
@@ -113,7 +114,8 @@ impl Rig {
                 .expect("sync");
         }
         let app = App::new(layers, Arc::new(watcher.facts()), clock.clone(), CountingEntropy(0), AppConfig::default())
-            .expect("app");
+            .expect("app")
+            .with_stored_base(watcher.stored_base(peer.services.clone()));
         Self { peer, clock, app, watcher }
     }
 
@@ -730,4 +732,108 @@ fn test_store_watcher_push_unsent_sends_the_last_changes_only_with_auto_sync() {
     put_model(&b.peer, "main", "guide by b", None);
     assert!(b.watcher.push_unsent().is_none());
     assert_eq!(shared_guide(&a), "guide");
+}
+
+/// A server's app over a `main` model of each kind of store, with a draft that adds the node `extra`.
+fn drafted(kind: WorldKind) -> (World, Rig) {
+    let world = World::new(kind);
+    let peer = world.peer();
+    project_with_main(&peer);
+    put_model(&peer, "main", "guide", None);
+    let mut rig = Rig::over_records(peer, RepoConfig::default());
+    rig.refresh();
+    draft(&rig, "plan", "extra", None);
+    (world, rig)
+}
+
+fn draft(rig: &Rig, layer: &str, id: &str, parent: Option<&str>) {
+    rig.app.create_layer(layer).expect("layer");
+    let node = common::node(id, "service", parent, &[]);
+    rig.app.apply_ops(layer, &[Op::AddNode { node }]).expect("ops");
+}
+
+fn stored_main(rig: &Rig) -> StoredModel {
+    rig.peer.store.read(&ModelAt::Branch(&branch("main"))).expect("read").expect("a model")
+}
+
+#[test]
+fn test_promote_folds_a_draft_into_the_stored_model_and_marks_it_merged() {
+    for kind in RECORD_KINDS {
+        let (_world, mut rig) = drafted(kind);
+        let name = kind.name();
+        let before = stored_main(&rig);
+        assert!(rig.app.layer("plan").expect("layer").promotable, "{name}");
+
+        assert!(rig.app.promote("plan").expect("promote"), "{name}");
+
+        let after = stored_main(&rig);
+        let cel = deserialize_cel(&after.files).expect("load").cel;
+        assert!(cel.model.nodes.contains_key(&common::id("extra")), "{name}");
+        assert_eq!(cel.guide.as_deref(), Some("guide"), "{name}: the rest of the files is kept");
+        let (before, after) = (before.meta.expect("meta"), after.meta.expect("meta"));
+        assert_eq!((&after.lineage, after.serial), (&before.lineage, before.serial.next().expect("next")), "{name}");
+        assert_eq!(after.describes.len(), 1, "{name}: it describes the code it was merged over");
+        let layer = rig.app.layer("plan").expect("layer");
+        assert_eq!((layer.state, layer.promotable), (LifecycleState::Merged, false), "{name}");
+        assert_eq!(rig.app.base(), cel.model, "{name}: shown before the next refresh");
+
+        rig.clock.set(10_000);
+        rig.refresh();
+        assert_eq!(rig.app.base(), cel.model, "{name}");
+        assert!(!rig.app.promote("plan").expect("again"), "{name}: promoting twice changes nothing");
+        assert_eq!(stored_main(&rig).meta.expect("meta").serial, after.serial, "{name}");
+
+        // As after a run that stopped between writing the model and marking the layer.
+        let half_done = LayerRecord {
+            state: LifecycleState::Drafting,
+            ..rig.peer.store.layer_store().expect("layers").get("plan").expect("get").expect("record")
+        };
+        rig.peer.store.layer_store().expect("layers").put(half_done).expect("put");
+        assert!(rig.app.promote("plan").expect("finish"), "{name}");
+        assert_eq!(rig.app.layer("plan").expect("layer").state, LifecycleState::Merged, "{name}");
+        assert_eq!(stored_main(&rig).meta.expect("meta").serial, after.serial, "{name}: nothing is written twice");
+    }
+}
+
+#[test]
+fn test_promote_refuses_and_changes_nothing_while_something_is_in_the_way() {
+    let (_world, rig) = drafted(WorldKind::Sidecar);
+    let before = stored_main(&rig).content;
+    let linked =
+        |merged| LinkedBranch { codebase: "api".into(), branch: "feat".into(), commit: "c".repeat(40), merged };
+    rig.app.link_branch("plan", linked(false)).expect("link");
+    assert!(!rig.app.layer("plan").expect("layer").promotable);
+    let waiting = rig.app.promote("plan");
+    assert!(matches!(&waiting, Err(Error::CodeNotMerged { branches, .. }) if branches == "api feat"), "{waiting:?}");
+
+    draft(&rig, "child", "leaf", Some("db"));
+    let mut without_parent = deserialize_cel(&stored_main(&rig).files).expect("load").cel;
+    without_parent.model.nodes.remove(&common::id("db"));
+    without_parent.model.edges.clear();
+    let stored = stored_main(&rig);
+    let meta = stored.meta.expect("meta");
+    rig.peer
+        .store
+        .write(&WriteRequest {
+            branch: &branch("main"),
+            files: &serialize_cel(&without_parent).expect("serialize"),
+            meta: Some(&StateMeta { serial: meta.serial.next().expect("next"), ..meta }),
+            expected: &Expected::At(stored.revision),
+            merged_from: None,
+            when_ms: 5_000,
+        })
+        .expect("write");
+    let changed = stored_main(&rig).content;
+    assert_ne!(changed, before);
+    assert!(matches!(rig.app.promote("child"), Err(Error::LayerDoesNotFit { .. })));
+
+    draft(&rig, "gone", "lost", None);
+    rig.app.transition("gone", LifecycleEvent::Abandon).expect("abandon");
+    assert!(matches!(rig.app.promote("gone"), Err(Error::LayerTerminal { .. })));
+    assert!(matches!(rig.app.promote("nope"), Err(Error::UnknownLayer(_))));
+
+    assert_eq!(stored_main(&rig).content, changed);
+    assert_eq!(rig.app.layer("child").expect("layer").state, LifecycleState::Drafting);
+    rig.app.link_branch("plan", linked(true)).expect("merged now");
+    assert!(rig.app.promote("plan").expect("promote"));
 }
