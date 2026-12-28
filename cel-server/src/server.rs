@@ -33,20 +33,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use axum::Json;
 use axum::Router;
-use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::rejection::{FormRejection, JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use axum::{Form, Json};
 
 use cel_app::{
     BranchConflicts, BranchName, CodeChange, CodebaseCheckouts, CodebaseState, ConflictDesk, ConflictTarget, ContentId,
-    Decisions, Describes, Error as AppError, Keep, LayerInfo, LiveApp, NarrationView, ReleaseView, WorktreeMark,
+    Decisions, Describes, Error as AppError, Keep, LayerInfo, LiveApp, NarrationView, ReleaseView, RuleView,
+    WorktreeMark,
 };
-use cel_core::{Author, Codebase, Error as CoreError, Id, Layer, NewMessage, PlanNodeKind, PlanStatus, Ref, Topic};
+use cel_core::{
+    Author, Codebase, Error as CoreError, Id, Layer, NewMessage, PlanNodeKind, PlanStatus, Ref, RuleName, Topic,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -69,6 +72,9 @@ use crate::page;
 use crate::plan_page;
 use crate::release_page;
 use crate::render::{Fragments, Overlays, render};
+use crate::rules_page::{
+    self, NEW_RULE_ROUTE, Outcome, RULE_PREVIEW_ROUTE, RULE_ROWS_ROUTE, RULE_SAVE_ROUTE, RULES_ROUTE, RuleForm,
+};
 use crate::scene::{Role, World, scene};
 use crate::sidebar::{
     LayerInput, RulesState, SIDEBAR_ROW_CAP, SidebarInputs, clamp_row_limit, sidebar_html, sidebar_view,
@@ -228,6 +234,18 @@ impl Error {
                 | AppError::StaleModel { .. }
                 | AppError::WorkingStateChanged { .. },
             ) => (StatusCode::CONFLICT, "model_conflict"),
+            Self::App(AppError::Rules(cel_rules::Error::UnknownRule(_))) => (StatusCode::NOT_FOUND, "unknown_rule"),
+            Self::App(
+                AppError::Rules(cel_rules::Error::BadGlob { .. })
+                | AppError::Core(
+                    CoreError::ReservedRuleName(_)
+                    | CoreError::EmptyRuleMessage(_)
+                    | CoreError::EmptyRuleWhen(_)
+                    | CoreError::EmptyRuleClause(_)
+                    | CoreError::EmptyRuleGlobs(_)
+                    | CoreError::RuleCodebaseUnused(_),
+                ),
+            ) => (StatusCode::BAD_REQUEST, "invalid_rule"),
             _ if self.is_bad_revision() => (StatusCode::BAD_REQUEST, "invalid_revision"),
             _ if self.is_bad_view() => (StatusCode::BAD_REQUEST, "invalid_view"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
@@ -263,6 +281,8 @@ pub(crate) type CodebaseStates = BTreeMap<String, CodebaseState>;
 const BRANCHES_ROUTE: &str = "/branches";
 /// Folds a drafted layer into the model.
 const PROMOTE_ROUTE: &str = "/promote";
+/// Set by the page's own library (`datastar.js`) on every request it makes.
+const PAGE_REQUEST_HEADER: &str = "datastar-request";
 
 /// Codebase name to the names of its branches, for the codebases whose code can be read.
 pub(crate) type CodebaseBranches = BTreeMap<String, BTreeSet<String>>;
@@ -811,6 +831,12 @@ pub fn router(state: ServerState) -> Router {
         .route(ADRS_ROUTE, get(adrs_index))
         .route(ADR_ROWS_ROUTE, get(adr_rows))
         .route("/adrs/{id}", get(adr_index))
+        .route(RULES_ROUTE, get(rules_index))
+        .route(RULE_ROWS_ROUTE, get(rule_rows))
+        .route("/rules/{name}", get(rule_index))
+        .route(NEW_RULE_ROUTE, get(new_rule))
+        .route(RULE_PREVIEW_ROUTE, post(rule_preview))
+        .route(RULE_SAVE_ROUTE, post(rule_save))
         .route(CONFLICTS_ROUTE, get(conflicts_index))
         .route(SETTLE_ROUTE, post(conflict_settle))
         .route("/releases", get(releases_board))
@@ -929,7 +955,7 @@ impl ServerState {
 }
 
 #[derive(Deserialize, Default)]
-struct AdrQuery {
+struct SearchQuery {
     #[serde(default)]
     q: String,
 }
@@ -942,7 +968,7 @@ async fn decisions(state: &ServerState) -> Result<Decisions, Error> {
 /// The table of decision records, narrowed to a search.
 async fn adrs_index(
     State(state): State<ServerState>,
-    query: Result<Query<AdrQuery>, QueryRejection>,
+    query: Result<Query<SearchQuery>, QueryRejection>,
 ) -> Result<Html<String>, Error> {
     let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
     Ok(Html(adr_page::page(state.base(), &decisions(&state).await?, &query.q)))
@@ -951,7 +977,7 @@ async fn adrs_index(
 /// Only the table, for the search box to swap in while the person types.
 async fn adr_rows(
     State(state): State<ServerState>,
-    query: Result<Query<AdrQuery>, QueryRejection>,
+    query: Result<Query<SearchQuery>, QueryRejection>,
 ) -> Result<Html<String>, Error> {
     let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
     Ok(Html(adr_page::table(state.base(), &decisions(&state).await?, &query.q)))
@@ -963,6 +989,98 @@ async fn adr_index(State(state): State<ServerState>, Path(raw): Path<String>) ->
     let decisions = decisions(&state).await?;
     let html = adr_page::record_page(state.base(), &decisions, &id).ok_or(CoreError::UnknownAdr(id))?;
     Ok(Html(html))
+}
+
+async fn all_rules(state: &ServerState) -> Result<Vec<RuleView>, Error> {
+    let app = state.app.clone();
+    Ok(tokio::task::spawn_blocking(move || app.rules()).await.map_err(Error::RenderTask)??)
+}
+
+/// The table of architecture rules, narrowed to a search.
+async fn rules_index(
+    State(state): State<ServerState>,
+    query: Result<Query<SearchQuery>, QueryRejection>,
+) -> Result<Html<String>, Error> {
+    let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    Ok(Html(rules_page::page(state.base(), &all_rules(&state).await?, &query.q, state.app.owns_model())))
+}
+
+/// Only the table, for the search box to swap in while the person types.
+async fn rule_rows(
+    State(state): State<ServerState>,
+    query: Result<Query<SearchQuery>, QueryRejection>,
+) -> Result<Html<String>, Error> {
+    let Query(query) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    Ok(Html(rules_page::table(state.base(), &all_rules(&state).await?, &query.q)))
+}
+
+/// One rule with what it flags, and the form to change it.
+async fn rule_index(State(state): State<ServerState>, Path(raw): Path<String>) -> Result<Html<String>, Error> {
+    let name = RuleName::new(raw)?;
+    let app = state.app.clone();
+    let view = tokio::task::spawn_blocking(move || app.rule(&name)).await.map_err(Error::RenderTask)??;
+    Ok(Html(rules_page::rule_page(state.base(), &state.app.base(), view, state.app.owns_model())))
+}
+
+async fn new_rule(State(state): State<ServerState>) -> Html<String> {
+    Html(rules_page::new_page(state.base(), &state.app.base(), state.app.owns_model()))
+}
+
+async fn rule_preview(
+    state: State<ServerState>,
+    headers: HeaderMap,
+    body: RuleFormBody,
+) -> Result<Html<String>, Error> {
+    edit_rule(state, &headers, body, false).await
+}
+
+async fn rule_save(state: State<ServerState>, headers: HeaderMap, body: RuleFormBody) -> Result<Html<String>, Error> {
+    edit_rule(state, &headers, body, true).await
+}
+
+type RuleFormBody = Result<Form<Vec<(String, String)>>, FormRejection>;
+
+/// Answers with the form and what came of it, refusals included. Another site's page can post a
+/// form here but not set the header the page's own library adds, so requiring it keeps those out.
+async fn edit_rule(
+    State(state): State<ServerState>,
+    headers: &HeaderMap,
+    body: RuleFormBody,
+    save: bool,
+) -> Result<Html<String>, Error> {
+    if !headers.contains_key(PAGE_REQUEST_HEADER) {
+        return Err(Error::BadSignals(format!("the {PAGE_REQUEST_HEADER} header is missing")));
+    }
+    let Form(fields) = body.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let html = move || {
+        let form = RuleForm::new(fields);
+        let outcome = rule_outcome(&state.app, &form, save);
+        rules_page::editor(state.base(), &state.app.base(), &form, &outcome)
+    };
+    Ok(Html(tokio::task::spawn_blocking(html).await.map_err(Error::RenderTask)?))
+}
+
+fn rule_outcome(app: &LiveApp, form: &RuleForm, save: bool) -> Outcome {
+    let refused = |error: AppError| {
+        let error = Error::from(error);
+        if error.status_and_code().0.is_server_error() {
+            tracing::error!(error = %error, "an architecture rule could not be checked or saved");
+        }
+        Outcome::Refused(error.for_viewers())
+    };
+    let new = match form.rule() {
+        Ok(new) => new,
+        Err(problem) => return Outcome::Refused(problem),
+    };
+    if form.is_new() && app.rule(&new.name).is_ok() {
+        return Outcome::Refused(format!("There is already a rule named {}. Open that one to change it.", new.name));
+    }
+    match app.preview_rule(new.clone()) {
+        Ok(view) if save && form.was_previewed(&view.rule) => app.save_rule(new).map_or_else(refused, Outcome::Saved),
+        Ok(view) if save => Outcome::PreviewedAgain(view),
+        Ok(view) => Outcome::Previewed(view),
+        Err(error) => refused(error),
+    }
 }
 
 /// What this store and its remote changed differently.

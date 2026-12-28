@@ -13,6 +13,7 @@ use crate::base::Base;
 use crate::layout::Bounds;
 use crate::plan_page::{PLANS_ROUTE, PROJECTS_ROUTE};
 use crate::render::{AREA_STYLE_ID, EXTENT_ID, Fragments, NODE_ID_PREFIX, SELECTION_ID, esc};
+use crate::rules_page::RULES_ROUTE;
 use crate::sidebar::SIDEBAR_ROW_CAP;
 
 const STYLE: &str = r#"
@@ -749,7 +750,7 @@ pub fn page(
 <header data-class="{{'legend-open': $_legendOpen}}" data-effect="{url_sync}" data-on:popstate__window="{popstate}">
 {panel}
 {store}
-{project}<a id="plans-link" href="{plans}">Plans</a> <a id="adrs-link" href="{adrs}">Decisions</a>
+{project}<a id="plans-link" href="{plans}">Plans</a> <a id="adrs-link" href="{adrs}">Decisions</a> <a id="rules-link" href="{rules_page}">Architecture rules</a>
 <button id="rules-toggle" data-class="{{active: $rules}}" data-on:click="{rules_toggle}">Rules</button><span id="rule-problems"></span>
 <button id="legend-toggle" type="button" aria-controls="legend" data-attr="{{'aria-expanded': $_legendOpen ? 'true' : 'false'}}" data-on:click="{legend_toggle}">Key</button>
 <nav id="crumbs"><button data-attr="{{disabled: $focus === ''}}" data-on:click="{back}">Back</button>
@@ -789,6 +790,7 @@ pub fn page(
         tabs = sidebar_tabs(base, codebases),
         plans = base.url(PLANS_ROUTE),
         adrs = base.url(ADRS_ROUTE),
+        rules_page = base.url(RULES_ROUTE),
         project = project_crumb(base),
         style_id = AREA_STYLE_ID,
         defs = DEFS,

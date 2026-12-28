@@ -28,6 +28,7 @@ mod refresh;
 mod register;
 mod release_page;
 mod render;
+mod rules_page;
 mod runtime;
 mod scene;
 mod server;

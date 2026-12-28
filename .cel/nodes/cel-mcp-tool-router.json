@@ -9,7 +9,7 @@
       "symbol": "CelMcp"
     }
   ],
-  "contract": "The tools, their argument schemas and the lifecycle-aware tool list, including the narration tools set_layer_description, annotate, list_annotations and resolve_annotation, which work on a layer in any state.",
+  "contract": "The tools, their argument schemas and the lifecycle-aware tool list, including the narration tools set_layer_description, annotate, list_annotations and resolve_annotation, which work on a layer in any state. Rules are listed, previewed and saved for the base, not for a layer.",
   "id": "cel-mcp-tool-router",
   "kind": "module",
   "name": "Tool router",

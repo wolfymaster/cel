@@ -211,6 +211,11 @@ pub enum RuleSpec {
 }
 
 impl RuleSpec {
+    /// Whether the spec is about source files, not only the model.
+    pub fn reads_source(&self) -> bool {
+        !self.required_globs().is_empty()
+    }
+
     /// The glob lists the spec requires to be non-empty; empty for a spec without globs.
     fn required_globs(&self) -> Vec<&Vec<String>> {
         match self {
@@ -236,6 +241,24 @@ struct RuleDefFields {
     /// The one codebase whose files the rule reads; absent means each codebase on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codebase: Option<String>,
+}
+
+/// A rule to add, or to put in the place of the one with its name.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewRule {
+    /// Lowercase words joined by hyphens, e.g. `only-api-reads-orders`.
+    pub name: RuleName,
+    /// `must` for what may never happen, `should` for what needs a good reason. A decision or
+    /// invariant that names the rule in its `check` decides instead, when it has a severity.
+    pub severity: RuleSeverity,
+    /// What is wrong when the rule flags something, e.g. `orders are read past the API`.
+    pub message: String,
+    pub spec: RuleSpec,
+    /// Only for the kinds that read source files: the one codebase to read. Leave it out to check
+    /// each codebase.
+    #[serde(default)]
+    pub codebase: Option<String>,
 }
 
 /// A validated rule definition. The fields are private so no value exists without passing
@@ -313,7 +336,7 @@ impl RuleDef {
     /// Limits a rule that reads source files to one codebase. Fails with `RuleCodebaseUnused` for a
     /// rule about the model, which has no files to limit.
     pub fn with_codebase(mut self, codebase: Option<String>) -> Result<Self, Error> {
-        if codebase.is_some() && self.spec.required_globs().is_empty() {
+        if codebase.is_some() && !self.spec.reads_source() {
             return Err(Error::RuleCodebaseUnused(self.name));
         }
         self.codebase = codebase;
@@ -346,7 +369,7 @@ impl RuleDef {
 
     /// Whether the rule looks at source files, not only at the model.
     pub fn reads_source(&self) -> bool {
-        !self.spec.required_globs().is_empty()
+        self.spec.reads_source()
     }
 
     pub fn codebase(&self) -> Option<&str> {

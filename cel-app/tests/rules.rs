@@ -5,7 +5,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use cel_app::{Error, RuleMark};
-use cel_core::{Cel, Model, Op, RuleDef, RuleName, RuleSeverity};
+use cel_core::{Cel, Model, NewRule, Op, RuleDef, RuleName, RuleSeverity};
 use common::{Harness, edge, harness, id, node};
 use serde_json::json;
 
@@ -213,4 +213,53 @@ fn test_load_base_carries_the_rules_of_the_source() {
     h.app.load_base(&cel_app::DirSource::new(dir.path())).expect("load");
     let report = h.app.check_rules(&[], &[]).expect("check");
     assert_eq!(report.violations.len(), 2);
+}
+
+fn new_rule(value: serde_json::Value) -> NewRule {
+    let mut rule = json!({"name": "r", "severity": "must", "message": "m"});
+    for (key, value) in value.as_object().expect("fields") {
+        rule[key] = value.clone();
+    }
+    serde_json::from_value(rule).expect("rule")
+}
+
+#[test]
+fn test_preview_rule_shows_missing_nodes_and_rules_about_source_files() {
+    let h = harness_with_rules();
+    let missing = json!({"spec": {"kind": "edge-filter", "when": [{"src_under": "ghost"}]}});
+    let view = h.app.preview_rule(new_rule(missing)).expect("preview");
+    assert!(view.violations.is_empty() && view.problems.iter().any(|p| p.contains("ghost")), "{view:?}");
+
+    let source = json!({"spec": {"kind": "forbid-imports", "paths": ["a/*"], "specifiers": ["x"]}});
+    let view = h.app.preview_rule(new_rule(source)).expect("preview");
+    assert!(view.needs_source && view.violations.is_empty());
+    assert_eq!(view.rule.engine().as_str(), "imports");
+
+    let replaced = json!({"name": "no-calls", "spec": {"kind": "edge-filter", "when": [{"edge_kind": "never"}]}});
+    assert!(h.app.preview_rule(new_rule(replaced)).expect("preview").violations.is_empty());
+    let stored = h.app.rule(&RuleName::new("no-calls").expect("name")).expect("rule");
+    assert!(!stored.violations.is_empty(), "the stored rule is unchanged");
+}
+
+#[test]
+fn test_save_rule_refuses_a_rule_that_means_nothing_and_a_model_it_does_not_own() {
+    let h = harness_with_rules();
+    let imports = |glob: &str, codebase: Option<&str>| {
+        new_rule(
+            json!({"codebase": codebase, "spec": {"kind": "forbid-imports", "paths": [glob], "specifiers": ["x"]}}),
+        )
+    };
+    let refused = [
+        h.app.save_rule(imports("[", None)),
+        h.app.save_rule(imports("a", Some("nowhere"))),
+        h.app.save_rule(new_rule(json!({"spec": {"kind": "edge-filter", "when": []}}))),
+        h.app.save_rule(new_rule(json!({"spec": {"kind": "max-children"}}))),
+    ];
+    assert!(matches!(refused[0], Err(Error::Rules(cel_rules::Error::BadGlob { .. }))), "{:?}", refused[0]);
+    assert!(matches!(refused[1], Err(Error::UnknownCodebase(_))), "{:?}", refused[1]);
+    assert!(matches!(refused[2], Err(Error::Core(cel_core::Error::EmptyRuleWhen(_)))), "{:?}", refused[2]);
+    assert!(matches!(refused[3], Err(Error::ModelNotOwned)), "{:?}", refused[3]);
+    let unknown = h.app.rule(&RuleName::new("nope").expect("name"));
+    assert!(matches!(unknown, Err(Error::Rules(cel_rules::Error::UnknownRule(_)))));
+    assert_eq!(h.app.rules().expect("rules").len(), 2);
 }

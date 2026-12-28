@@ -528,3 +528,74 @@ async fn test_a_model_kept_in_the_repository_is_not_the_servers_to_change() {
     assert!(refused.contains("changes with a commit"), "{refused}");
     stop(served).await;
 }
+
+#[tokio::test]
+async fn test_a_rule_is_previewed_and_saved_from_the_page_and_by_an_agent() {
+    let repo = repo_with_feature_branch();
+    let store_dir = tempfile::tempdir().expect("tempdir");
+    local_dir_models(repo.path(), store_dir.path());
+    let served = serve_project(repo.path(), store_dir.path(), &[]).await;
+    let get = async |path: &str| reqwest::get(served.url(path)).await.expect("get").text().await.expect("text");
+    assert!(get("/rules").await.contains("No architecture rules yet"));
+    assert!(get("/new-rule").await.contains(r#"name="when.0.edge_kind""#));
+
+    let client = reqwest::Client::new();
+    let send = async |path: &str, extra: &[(&str, &str)]| {
+        let rule =
+            [("severity", "must"), ("message", "no <b> writes"), ("kind", "edge-filter"), ("when.0.src_under", "api")];
+        let form = [&rule[..], extra].concat();
+        let request = client.post(served.url(path)).header("datastar-request", "true").form(&form);
+        request.send().await.expect("post").text().await.expect("text")
+    };
+    let fresh = [("new", "1"), ("name", "api-alone")];
+    let preview = send("/rule-preview", &fresh).await;
+    assert!(preview.starts_with(r#"<div id="rule-editor">"#), "{preview}");
+    assert!(preview.contains("Would flag (") && preview.contains("/node/db"), "{preview}");
+    assert!(preview.contains("no &lt;b&gt; writes") && !preview.contains("<b>"), "{preview}");
+    assert!(preview.contains(r#"name="when.1.edge_kind""#), "an empty group is left to fill in: {preview}");
+    assert!(get("/rules").await.contains("No architecture rules yet"), "a preview saves nothing");
+
+    let token = preview.split(r#"name="previewed" value=""#).nth(1).and_then(|rest| rest.split('"').next());
+    let token = token.expect("what was previewed").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">");
+    let changed = [&fresh[..], &[("previewed", &*token), ("when.0.edge_kind", "calls")]].concat();
+    assert!(send("/rule-save", &changed).await.contains("changed after the preview"));
+    assert!(get("/rules").await.contains("No architecture rules yet"), "only what was previewed is saved");
+    let saved = send("/rule-save", &[&fresh[..], &[("previewed", &*token)]].concat()).await;
+    assert!(saved.contains("<strong>Saved.</strong>") && !saved.contains(r#"name="new""#), "{saved}");
+    assert!(send("/rule-preview", &fresh).await.contains("already a rule named api-alone"));
+    assert!(send("/rule-preview", &[("new", "1"), ("name", "Not A Name")]).await.contains(r#"role="alert""#));
+
+    assert!(get("/rules?q=API%20writes").await.contains(r#"<a href="/rules/api-alone">api-alone</a>"#));
+    assert!(get("/rule-rows?q=nothing").await.contains("0 of 1"));
+    let page = get("/rules/api-alone").await;
+    assert!(page.contains("Flags now (") && page.contains(r#"value="api""#), "{page}");
+    assert_eq!(reqwest::get(served.url("/rules/nope")).await.expect("get").status(), 404);
+    let foreign = client.post(served.url("/rule-save")).form(&fresh).send().await.expect("post");
+    assert_eq!(foreign.status(), 400, "a form of another site cannot save a rule");
+
+    let args =
+        json!({"name": "areas", "severity": "should", "message": "no area", "spec": {"kind": "service-has-area"}});
+    let previewed = mcp_session(&served, &[("preview_rule", args.clone())]).await;
+    assert!(previewed.contains("violations"), "{previewed}");
+    let listed = mcp_session(&served, &[("save_rule", args), ("list_rules", json!({}))]).await;
+    assert!(listed.contains("api-alone") && listed.contains("areas"), "{listed}");
+    stop(served).await;
+}
+
+#[tokio::test]
+async fn test_rules_kept_in_the_repository_are_shown_without_a_form() {
+    let repo = repo_with_feature_branch();
+    let dir = repo.path().join(".cel/rules");
+    fs::create_dir_all(&dir).expect("dir");
+    let rule = json!({"format": 1, "name": "areas", "engine": "predicate", "severity": "should", "message": "no area",
+        "spec": {"kind": "service-has-area"}});
+    fs::write(dir.join("areas.json"), rule.to_string()).expect("write");
+    commit_all(repo.path(), "a rule");
+    let served = serve_repo(repo.path(), &[]).await;
+    for path in ["/rules", "/rules/areas", "/new-rule"] {
+        let page = reqwest::get(served.url(path)).await.expect("get").text().await.expect("text");
+        assert!(page.contains("kept with the project's code"), "{path}: {page}");
+        assert!(!page.contains("rule-editor") && !page.contains("Add a rule"), "{path}: {page}");
+    }
+    stop(served).await;
+}

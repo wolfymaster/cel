@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use cel_core::{CodeScope, Conventions, EngineId, Model, Ref, RuleDef, RuleName};
+use cel_core::{CodeScope, Conventions, EngineId, Model, Ref, RuleDef, RuleName, RuleSpec};
 
 use crate::error::Error;
-use crate::imports::ImportEngine;
-use crate::predicate::PredicateEngine;
+use crate::imports::{IMPORTS_ENGINE, ImportEngine};
+use crate::predicate::{PREDICATE_ENGINE, PredicateEngine};
 
 /// What an engine flags for one rule: a model element, or (for engines that read source files) a
 /// place in the code with no element of its own. Wording, severity and invariant are attached by
@@ -32,6 +32,11 @@ pub trait RuleEngine: Send + Sync {
     /// Fails when a rule's spec is one the engine cannot evaluate; a model that breaks a rule is
     /// not a failure, it yields hits.
     fn run(&self, model: &Model, conventions: &Conventions, rules: &[&RuleDef]) -> Result<Vec<Hit>, Error>;
+}
+
+/// The id of the built-in engine that evaluates `spec`.
+pub fn engine_for(spec: &RuleSpec) -> &'static str {
+    if spec.reads_source() { IMPORTS_ENGINE } else { PREDICATE_ENGINE }
 }
 
 /// Engines keyed by their id.

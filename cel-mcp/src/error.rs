@@ -128,10 +128,9 @@ fn core_code(error: &CoreError) -> &'static str {
 /// registered, or a failing built-in, is the server's.
 fn rules_code(error: &cel_rules::Error) -> &'static str {
     match error {
-        cel_rules::Error::UnknownRule(_) => "invalid_value",
+        cel_rules::Error::UnknownRule(_) | cel_rules::Error::BadGlob { .. } => "invalid_value",
         cel_rules::Error::DuplicateEngine(_)
         | cel_rules::Error::UnknownEngine(_)
-        | cel_rules::Error::BadGlob { .. }
         | cel_rules::Error::UnsupportedSpec { .. }
         | cel_rules::Error::SourceRead { .. }
         | cel_rules::Error::InvalidBuiltinName(_) => CODE_INTERNAL,

@@ -171,12 +171,7 @@ fn unknown_node_violations<'r>(
     let name = RuleName::new(UNKNOWN_NODE_VIOLATION).map_err(Error::InvalidBuiltinName)?;
     let mut out = Vec::new();
     for rule in rules {
-        let RuleSpec::EdgeFilter { when, unless } = rule.spec() else {
-            continue;
-        };
-        let problems: BTreeSet<String> =
-            when.iter().chain(unless).flat_map(|clause| clause_problems(rule.name(), clause, model)).collect();
-        for problem in problems {
+        for problem in rule_problems(rule, model) {
             let stand_in = Violation {
                 invariant_id: None,
                 adr_id: None,
@@ -189,6 +184,14 @@ fn unknown_node_violations<'r>(
         }
     }
     Ok(out)
+}
+
+/// What is wrong with the nodes `rule` names in `model`; a run reports each as `rule-unknown-node`.
+pub fn rule_problems(rule: &RuleDef, model: &Model) -> BTreeSet<String> {
+    let RuleSpec::EdgeFilter { when, unless } = rule.spec() else {
+        return BTreeSet::new();
+    };
+    when.iter().chain(unless).flat_map(|clause| clause_problems(rule.name(), clause, model)).collect()
 }
 
 /// What is wrong with the nodes `clause` names, as messages.

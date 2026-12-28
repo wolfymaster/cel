@@ -307,6 +307,28 @@ On the diagram a decision is a box with a dotted outline, joined by lines to wha
 it to read the record. Superseded and rejected decisions are drawn faded. A plan step that follows a
 decision links to it in its panel.
 
+## Rules
+
+**Architecture rules** in the diagram's header (**Rules** on the other pages) opens `/rules`: a table
+of every [architecture rule](cel-format.md#rules) with how strict it is and how much it flags in the
+diagram now. The ones that flag something come first, and **Search rules** narrows the table as you
+type.
+
+Pick a rule to open its own page: what it flags, with links to the boxes, and a form to change it.
+**Add a rule** opens the same form empty.
+
+- Choose what the rule checks and fill in the fields that appear. For connections that must not
+  exist, each group of fields is one case; leave out what does not matter.
+- **Preview** shows what the rule would flag, without saving anything. It says so when the rule names
+  a box that does not exist.
+- **Save rule** appears after a preview and saves exactly what was previewed. If you changed something
+  since, you get a new preview instead. A saved rule applies to everyone and every layer at once, also
+  when it flags things.
+- Rules that read source files are not checked by the server, only by `cel check --rules`.
+- A layer cannot bring in a rule, and rules cannot be removed from the page.
+- When the model is kept in the project's own `.cel/`, the pages show the rules without a form: they
+  change with a commit.
+
 ## Releases
 
 A release (or feature) is the unit that ships: it groups the plans that must all be complete

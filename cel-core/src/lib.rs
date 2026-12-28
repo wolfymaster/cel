@@ -59,8 +59,8 @@ pub use plan::{
 };
 pub use release::{MAX_RELEASE_NEEDS, PlanFacts, Release, ReleaseError, ReleaseNeed, ReleaseOp, ReleaseStatus};
 pub use rules::{
-    CHECK_MANUAL, CHECK_RULE_PREFIX, Check, Clause, EngineId, PackName, RULE_FORMAT, RuleDef, RuleName, RuleSeverity,
-    RuleSpec, UNKNOWN_NODE_VIOLATION, UNKNOWN_RULE_VIOLATION,
+    CHECK_MANUAL, CHECK_RULE_PREFIX, Check, Clause, EngineId, NewRule, PackName, RULE_FORMAT, RuleDef, RuleName,
+    RuleSeverity, RuleSpec, UNKNOWN_NODE_VIOLATION, UNKNOWN_RULE_VIOLATION,
 };
 pub use schema::{
     CodeRef, Edge, EdgePatch, Element, Id, Issue, Kind, MAX_ID_LEN, Model, Node, NodePatch, Ref, STATECHART_KIND,
