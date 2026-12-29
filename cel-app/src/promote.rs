@@ -4,7 +4,8 @@
 use std::sync::{Arc, PoisonError};
 
 use cel_core::{
-    Cel, Clock, Entropy, Layer, LifecycleEvent, LifecycleState, Model, deserialize_cel, merge, serialize, serialize_cel,
+    Cel, Clock, Codebase, Entropy, Layer, LifecycleEvent, LifecycleState, Model, deserialize_cel, merge, serialize,
+    serialize_cel,
 };
 
 use crate::app::App;
@@ -13,7 +14,7 @@ use crate::event::AppChange;
 use crate::repo::GitRepo;
 use crate::store::{
     BranchName, CelFiles, Describes, Expected, LayerOrigin, LayerRecord, ModelAt, ModelStore, ProjectIdentity,
-    Services, StateMeta, WriteRequest, describes_after,
+    Services, StateMeta, StoredModel, WriteRequest, check_store_place, describes_after,
 };
 use crate::watcher::DefaultBranchCell;
 
@@ -85,13 +86,66 @@ impl StoredBase {
     /// afterwards. Fails with `NoDefaultBranch` before the first refresh, `NoStoredModel`
     /// when there is nothing to change, and `StaleModel` when somebody else wrote meanwhile.
     pub(crate) fn update(&self, change: impl FnOnce(&Cel) -> Result<Cel, Error>) -> Result<Cel, Error> {
+        self.update_branch(&self.default_branch()?, change)
+    }
+
+    /// Applies `change` to the stored cel of every branch but the default one.
+    pub(crate) fn update_other_branches(&self, change: impl Fn(&Cel) -> Result<Cel, Error>) -> Result<(), Error> {
+        let default = self.default_branch()?;
+        for branch in self.store.branches()?.iter().filter(|branch| **branch != default) {
+            self.update_branch(branch, &change)?;
+        }
+        Ok(())
+    }
+
+    /// Fails as `update` and `update_other_branches` would when `change` does not fit a model, or its
+    /// result does not belong in this store. Writes nothing.
+    pub(crate) fn check(&self, change: impl Fn(&Cel) -> Result<Cel, Error>) -> Result<(), Error> {
+        let default = self.default_branch()?;
+        let others = self.store.branches()?.into_iter().filter(|branch| *branch != default);
+        for branch in others.chain([default.clone()]) {
+            let changed = change(&deserialize_cel(&self.read(&branch)?.files)?.cel)?;
+            if let Some(manifest) = &changed.manifest {
+                check_store_place(&*self.store, manifest)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The project's own repository as a codebase, called `name` or else as the project is; `None`
+    /// when it has no remote.
+    pub(crate) fn own_codebase(&self, name: Option<&str>) -> Result<Option<Codebase>, Error> {
+        let Some(repo) = self.repo.origin_url()? else {
+            return Ok(None);
+        };
+        let cel = deserialize_cel(&self.read(&self.default_branch()?)?.files)?.cel;
+        let project = cel.manifest.as_ref().ok_or(cel_core::Error::MissingManifest)?.project();
+        Ok(Some(Codebase {
+            name: name.unwrap_or(&project.name).to_owned(),
+            repo,
+            default_branch: project.default_branch.clone(),
+            folder: None,
+            description: String::new(),
+        }))
+    }
+
+    fn default_branch(&self) -> Result<BranchName, Error> {
         let default = self.default_branch.read().unwrap_or_else(PoisonError::into_inner).clone();
-        let default = default.ok_or(Error::NoDefaultBranch)?;
-        let branch = BranchName::new(&default)?;
-        let stored = self
-            .store
-            .read(&ModelAt::Working { branch: &branch })?
-            .ok_or_else(|| Error::NoStoredModel { branch: default.clone() })?;
+        BranchName::new(&default.ok_or(Error::NoDefaultBranch)?)
+    }
+
+    fn read(&self, branch: &BranchName) -> Result<StoredModel, Error> {
+        self.store
+            .read(&ModelAt::Working { branch })?
+            .ok_or_else(|| Error::NoStoredModel { branch: branch.to_string() })
+    }
+
+    fn update_branch(
+        &self,
+        branch: &BranchName,
+        change: impl FnOnce(&Cel) -> Result<Cel, Error>,
+    ) -> Result<Cel, Error> {
+        let stored = self.read(branch)?;
         let cel = deserialize_cel(&stored.files)?.cel;
         let changed = change(&cel)?;
         let (files, touched) = patched(&stored.files, &serialize_cel(&cel)?, &serialize_cel(&changed)?);
@@ -100,12 +154,12 @@ impl StoredBase {
                 Some(previous) if self.store.keeps_meta() => Some(StateMeta {
                     lineage: previous.lineage.clone(),
                     serial: previous.serial.next()?,
-                    describes: describes_after(&files, &previous.describes, self.code_of(&default)?)?,
+                    describes: describes_after(&files, &previous.describes, self.code_of(branch.as_str())?)?,
                 }),
                 _ => None,
             };
             self.store.write(&WriteRequest {
-                branch: &branch,
+                branch,
                 files: &files,
                 meta: meta.as_ref(),
                 expected: &Expected::At(stored.revision),

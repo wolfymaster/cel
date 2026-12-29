@@ -3,8 +3,11 @@
 
 use std::io::Write;
 
-use cel_app::{CelFiles, Expected, LayerRecord, PlanStore, StateMeta, StoredModel, WriteRequest, check_store_place};
-use cel_core::{Cel, Codebase, add_codebase, deserialize_cel, name_codebase, serialize_cel};
+use cel_app::{
+    CelFiles, Expected, PlanStore, StateMeta, StoredModel, WriteRequest, check_store_place, layer_naming_codebase,
+    plan_naming_codebase,
+};
+use cel_core::{Cel, Codebase, add_codebase, deserialize_cel, serialize_cel};
 
 use crate::cli::{CodebasesAddArgs, CodebasesCommand};
 use crate::error::Error;
@@ -128,13 +131,7 @@ fn add(repo: &Repo, args: &CodebasesAddArgs, out: &mut dyn Write, reporter: &Rep
     if let Some(only) = &only {
         name_in_layers(repo, only)?;
         for plan in &kept {
-            plans.modify(&plan.name, |plan| {
-                let mut plan = plan.clone();
-                for reference in plan.nodes.iter_mut().flat_map(|node| &mut node.refs) {
-                    reference.codebase.get_or_insert_with(|| only.clone());
-                }
-                Ok(plan)
-            })?;
+            plans.modify(&plan.name, |plan| Ok(plan_naming_codebase(plan, only)))?;
         }
     }
     let branches = rewrites.len();
@@ -167,10 +164,7 @@ fn add(repo: &Repo, args: &CodebasesAddArgs, out: &mut dyn Write, reporter: &Rep
 fn name_in_layers(repo: &Repo, codebase: &str) -> Result<(), Error> {
     let store = repo.store().layer_store()?;
     for record in store.list()?.records {
-        let mut named: LayerRecord = record.clone();
-        for element in named.changes.values_mut().filter_map(|change| change.after.as_mut()) {
-            name_codebase(element, codebase);
-        }
+        let named = layer_naming_codebase(&record, codebase);
         if named != record {
             store.put(named)?;
         }
