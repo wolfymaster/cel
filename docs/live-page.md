@@ -54,14 +54,29 @@ page.
 
 A server started with `--data-dir DIR` (an absolute path) lets callers add and remove projects over
 MCP, at the server's own `/mcp`. A server started with `--registry` always has that endpoint, whatever
-number of projects it hosts, but without `--data-dir` it refuses `register_project`. Besides the four tools below it lists every project tool.
+number of projects it hosts, but without `--data-dir` it refuses `register_project`. Besides the tools below it lists every project tool.
 
 - `register_project {name, repo?, store?, codebases?}` adds a project and returns where its pages and MCP
   endpoint are. Registering the same arguments again changes nothing; the same name with another
   repo or store is refused until it is unregistered.
 - `unregister_project {name}` stops serving the project. Its clone and model stay in the data
   directory, so registering the name again resumes them.
-- `list_projects` shows each project's state and the reason when it failed to start.
+- `list_projects` shows each project's state and the reason when it failed to start, how its codebases
+  stand, and, for a model kept in a store with a remote, `sync`: how it stands to the remote, whether
+  conflicts wait to be settled, and the last problem.
+- `add_codebase {project?, codebase: {name, repo, default_branch?, folder?, description?}, current?}` adds
+  a repository to a project, as `cel codebases add` does but without its backup. It applies to everybody at
+  once, and there is no tool to take a codebase off again. When the project had one codebase or listed none,
+  every reference in the diagram, layers and plans that names no codebase then names the first one; `current`
+  is what to call the project's own repository when it lists none yet. Refused with `model_not_owned` for a
+  model kept in the project's repository, which lists its codebases in a commit, and with `store_in_codebase`
+  when the model would sit inside one of several repositories.
+- `sync_project {project?}` fetches the project's repositories and brings its model level with its store's
+  remote now, also on a server started without `--fetch-interval`. It returns before that is done. It sends
+  changes only on a server started with `--sync`.
+- `list_conflicts {project?}` and `settle_conflict {project?, branch, target, keep, seen?}` do what the
+  Conflicts page does: show both versions of what was changed differently, and keep `ours` or `theirs`.
+  `seen` is the value `list_conflicts` gave, so that a choice is refused when the remote changed since.
 - `use_project {name}` makes a project this session's default. It is a convenience: every project
   tool is listed on this endpoint from the start and takes an optional `project` argument naming the
   project it acts on, so a client that reads the tool list only once, when it connects, works too.

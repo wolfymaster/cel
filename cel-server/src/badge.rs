@@ -26,6 +26,10 @@ impl StoreBadge {
         Self { backend: backend.to_owned(), location: display_location(location, home), standing }
     }
 
+    pub(crate) fn standing(&self) -> &StoreStanding {
+        &self.standing
+    }
+
     /// The element patched into the header, always with `id="store"`.
     pub fn html(&self, base: &Base) -> String {
         let mut text = esc(&self.backend);

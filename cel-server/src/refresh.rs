@@ -89,8 +89,8 @@ pub fn log_report(report: &RefreshReport) {
     }
 }
 
-/// Ticks the watcher every `period` until `shutdown` is cancelled (see `RepoWatcher::tick`), and
-/// after each tick hands the worktree marks to `state`, so an activity pulse ends on time. A
+/// Ticks the watcher every `period`, and at once when `ServerState::look_now` asks, until `shutdown`
+/// is cancelled (see `RepoWatcher::tick`), and after each tick hands the worktree marks to `state`, so an activity pulse ends on time. A
 /// failed refresh leaves the app as it was and is retried on the next tick. Each tick shells out
 /// to git or stats the file system, so it runs on a blocking thread; the watcher moves there and
 /// back. Cancelling `shutdown` while a refresh is in flight trips the watcher's cancel handle,
@@ -115,6 +115,7 @@ pub async fn poll(
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let grace = watcher.final_push_timeout();
     let mut deadline = None;
+    let mut looks = state.looks();
     loop {
         tokio::select! {
             biased;
@@ -124,6 +125,8 @@ pub async fn poll(
                 }
                 return Ok(());
             }
+            // It cannot close: `state` holds the sender.
+            Ok(()) = looks.changed() => watcher.look_now(),
             _ = ticker.tick() => {}
         }
         let refreshed = {

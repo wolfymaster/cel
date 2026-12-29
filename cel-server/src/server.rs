@@ -168,7 +168,7 @@ impl Error {
 
     /// What a viewer may be told about this failure: the failure itself when it is theirs to fix,
     /// otherwise only that the server logged it, since the detail can carry paths or git output.
-    fn for_viewers(&self) -> String {
+    pub(crate) fn for_viewers(&self) -> String {
         if self.status_and_code().0.is_server_error() {
             "the change could not be worked out; the server logged why".to_owned()
         } else {
@@ -189,7 +189,7 @@ impl Error {
         )
     }
 
-    fn status_and_code(&self) -> (StatusCode, &'static str) {
+    pub(crate) fn status_and_code(&self) -> (StatusCode, &'static str) {
         match self {
             Self::BadSignals(_) => (StatusCode::BAD_REQUEST, "invalid_signals"),
             Self::Core(CoreError::UnknownAdr(_)) => (StatusCode::NOT_FOUND, "unknown_adr"),
@@ -213,14 +213,17 @@ impl Error {
             }
             Self::App(AppError::InvalidRelease(_)) => (StatusCode::BAD_REQUEST, "invalid_release"),
             Self::App(AppError::ReleaseNotReady { .. }) => (StatusCode::CONFLICT, "release_not_ready"),
-            Self::App(AppError::UnknownCodebase(_) | AppError::CodebaseRequired(_)) => {
-                (StatusCode::BAD_REQUEST, "invalid_codebase")
-            }
+            Self::App(
+                AppError::UnknownCodebase(_)
+                | AppError::CodebaseRequired(_)
+                | AppError::Core(CoreError::InvalidCodebase { .. }),
+            ) => (StatusCode::BAD_REQUEST, "invalid_codebase"),
             Self::App(AppError::BranchNotLinked { .. }) => (StatusCode::NOT_FOUND, "branch_not_linked"),
             Self::App(AppError::LayerTerminal { .. }) => (StatusCode::CONFLICT, "layer_terminal"),
             Self::App(AppError::BranchLayerNotEditable { .. }) => (StatusCode::CONFLICT, "layer_not_editable"),
             Self::App(AppError::CodeNotMerged { .. }) => (StatusCode::CONFLICT, "code_not_merged"),
             Self::App(AppError::LayerDoesNotFit { .. }) => (StatusCode::CONFLICT, "layer_does_not_fit"),
+            Self::App(AppError::StoreInCodebase { .. }) => (StatusCode::CONFLICT, "store_in_codebase"),
             Self::App(AppError::ModelNotOwned) => (StatusCode::CONFLICT, "model_not_owned"),
             Self::App(AppError::StaleVersion { .. }) => (StatusCode::CONFLICT, "stale_version"),
             Self::App(AppError::TooManyBranches { .. }) => (StatusCode::BAD_REQUEST, "too_many_branches"),
@@ -303,6 +306,8 @@ pub struct ServerState {
     codebase_states: Arc<watch::Sender<CodebaseStates>>,
     describes: Arc<watch::Sender<Vec<Describes>>>,
     codebase_branches: Arc<watch::Sender<CodebaseBranches>>,
+    /// Wakes whoever follows the repositories and the store's remote.
+    looks: Arc<watch::Sender<()>>,
     /// Where the app's code is; `None` for a server over fixed sources.
     code: Option<CodebaseCheckouts>,
     /// Where conflicts with the store's remote are settled; `None` without a remote.
@@ -339,6 +344,7 @@ impl ServerState {
             codebase_states: Arc::new(watch::Sender::new(CodebaseStates::new())),
             describes: Arc::new(watch::Sender::new(Vec::new())),
             codebase_branches: Arc::new(watch::Sender::new(CodebaseBranches::new())),
+            looks: Arc::new(watch::Sender::new(())),
             code: None,
             conflicts: None,
             base: Base::root(),
@@ -475,6 +481,41 @@ impl ServerState {
 
     pub(crate) fn codebases(&self) -> watch::Receiver<Vec<Codebase>> {
         self.codebases.subscribe()
+    }
+
+    /// Asks for the project, its codebases and its store's remote to be fetched now rather than when
+    /// they are next due. Returns before that is done.
+    pub(crate) fn look_now(&self) {
+        self.looks.send_replace(());
+    }
+
+    pub(crate) fn looks(&self) -> watch::Receiver<()> {
+        self.looks.subscribe()
+    }
+
+    /// The conflicts of the store with its remote; `None` for a store without one.
+    pub(crate) async fn open_conflicts(&self) -> Result<Option<Vec<BranchConflicts>>, Error> {
+        let Some(desk) = self.conflicts.clone() else {
+            return Ok(None);
+        };
+        Ok(Some(tokio::task::spawn_blocking(move || desk.open()).await.map_err(Error::RenderTask)??))
+    }
+
+    /// Settles one conflict, see `ConflictDesk::settle`; `false` for a store without a remote.
+    pub(crate) async fn settle_conflict(
+        &self,
+        branch: BranchName,
+        target: ConflictTarget,
+        keep: Keep,
+        seen: Option<ContentId>,
+    ) -> Result<bool, Error> {
+        let Some(desk) = self.conflicts.clone() else {
+            return Ok(false);
+        };
+        tokio::task::spawn_blocking(move || desk.settle(&branch, &target, keep, seen.as_ref()))
+            .await
+            .map_err(Error::RenderTask)??;
+        Ok(true)
     }
 
     /// Sets the commits the base model describes.
@@ -1085,22 +1126,25 @@ fn rule_outcome(app: &LiveApp, form: &RuleForm, save: bool) -> Outcome {
 
 /// What this store and its remote changed differently.
 async fn conflicts_index(State(state): State<ServerState>) -> Result<Html<String>, Error> {
-    let open = open_conflicts(&state).await?;
+    let open = state.open_conflicts().await?;
     Ok(Html(conflicts_page::page(state.base(), open.as_deref())))
 }
 
-async fn open_conflicts(state: &ServerState) -> Result<Option<Vec<BranchConflicts>>, Error> {
-    let Some(desk) = state.conflicts.clone() else {
-        return Ok(None);
-    };
-    Ok(Some(tokio::task::spawn_blocking(move || desk.open()).await.map_err(Error::RenderTask)??))
-}
-
+/// Whose version of a conflict to keep.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum KeepParam {
+pub(crate) enum KeepParam {
     Ours,
     Theirs,
+}
+
+impl From<KeepParam> for Keep {
+    fn from(keep: KeepParam) -> Self {
+        match keep {
+            KeepParam::Ours => Self::Ours,
+            KeepParam::Theirs => Self::Theirs,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1126,25 +1170,13 @@ async fn conflict_settle(
     let branch = BranchName::new(&query.branch).map_err(bad)?;
     let target: ConflictTarget = query.target.parse().map_err(bad)?;
     let seen = query.seen.map(|seen| seen.parse::<ContentId>()).transpose().map_err(bad)?;
-    let keep = match query.keep {
-        KeepParam::Ours => Keep::Ours,
-        KeepParam::Theirs => Keep::Theirs,
-    };
-    let notice = match state.conflicts.clone() {
-        None => None,
-        Some(desk) => tokio::task::spawn_blocking(move || desk.settle(&branch, &target, keep, seen.as_ref()))
-            .await
-            .map_err(Error::RenderTask)?
-            .err()
-            .map(|refused| {
-                let refused = Error::from(refused);
-                if refused.status_and_code().0.is_server_error() {
-                    tracing::error!(error = %refused, "a conflict could not be settled");
-                }
-                refused.for_viewers()
-            }),
-    };
-    let open = open_conflicts(&state).await?;
+    let notice = state.settle_conflict(branch, target, query.keep.into(), seen).await.err().map(|refused| {
+        if refused.status_and_code().0.is_server_error() {
+            tracing::error!(error = %refused, "a conflict could not be settled");
+        }
+        refused.for_viewers()
+    });
+    let open = state.open_conflicts().await?;
     let html = conflicts_page::fragment(state.base(), open.as_deref(), notice.as_deref());
     let event = datastar::prelude::PatchElements::new(html).write_as_axum_sse_event();
     Ok(Sse::new(tokio_stream::iter([Ok::<_, Infallible>(event)])).into_response())
