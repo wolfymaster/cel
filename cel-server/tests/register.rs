@@ -44,13 +44,19 @@ async fn call(
 }
 
 async fn serve_registry(dir: &Path, data: bool) -> Served {
+    serve_registry_fetching(dir, data, true).await
+}
+
+async fn serve_registry_fetching(dir: &Path, data: bool, fetch: bool) -> Served {
     let file = dir.join("projects.toml");
     let mut args = vec!["cel-server".to_owned(), "--bind".into(), "127.0.0.1:0".into(), "--registry".into()];
     args.push(file.to_str().expect("utf8").to_owned());
     if data {
         args.push("--data-dir".into());
         args.push(dir.join("data").to_str().expect("utf8").to_owned());
-        args.extend(["--fetch-interval".into(), "1".into()]);
+        if fetch {
+            args.extend(["--fetch-interval".into(), "1".into()]);
+        }
     }
     let cli = Cli::try_parse_from(args).expect("cli parses");
     let mut config = ServerConfig::from_cli(cli, StoreEnv::default()).expect("config validates");
@@ -428,4 +434,104 @@ async fn test_a_project_of_several_repositories_registers_and_checks_the_codebas
     let (unlinked, refused) = call(&hub, "unlink_branch", main).await;
     assert!(!refused && unlinked["branches"] == json!([]), "{unlinked}");
     stop(served).await;
+}
+
+#[tokio::test]
+async fn test_a_codebase_is_added_over_mcp_and_fetched_when_asked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let api = dir.path().join("remotes/api");
+    std::fs::create_dir_all(&api).expect("mkdir");
+    git(&api, &["init", "-q", "-b", "main"]);
+    git(&api, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let daemon = Daemon::start(&dir.path().join("remotes"));
+
+    // Never fetches by itself, so a later commit can only show because the tool asked.
+    let served = serve_registry_fetching(dir.path(), true, false).await;
+    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))).await.expect("client");
+    let codebase = json!({"name": "api", "repo": format!("git://127.0.0.1:{}/api", daemon.port)});
+    let (reply, refused) = call(&hub, "register_project", json!({"name": "notes", "codebases": [codebase]})).await;
+    assert!(!refused, "{reply}");
+    wait_until_started(&hub, "notes").await;
+
+    let web = json!({"name": "web", "repo": "https://127.0.0.1:9/web.git"});
+    let (reply, refused) = call(&hub, "add_codebase", json!({"codebase": web})).await;
+    assert_eq!((refused, &reply["error"]["code"]), (true, &json!("project_required")), "{reply}");
+    let bad = json!({"project": "notes", "codebase": {"name": "web", "repo": "/etc"}});
+    let (reply, refused) = call(&hub, "add_codebase", bad).await;
+    assert_eq!((refused, &reply["error"]["code"]), (true, &json!("invalid_codebase")), "{reply}");
+    for added in [true, false] {
+        let (reply, refused) = call(&hub, "add_codebase", json!({"project": "notes", "codebase": web})).await;
+        assert_eq!((refused, &reply["added"]), (false, &json!(added)), "{reply}");
+    }
+
+    let shows = async |commit: &str| {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let (listing, _) = call(&hub, "list_projects", json!({})).await;
+            let codebases = &listing["projects"][0]["codebases"];
+            if codebases[0]["commit"] == *commit && codebases[1]["state"] == "unavailable" {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{commit} never shown: {listing}");
+            tokio::time::sleep(POLL).await;
+        }
+    };
+    shows(&git(&api, &["rev-parse", "HEAD"])).await;
+    git(&api, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let (reply, refused) = call(&hub, "sync_project", json!({"project": "notes"})).await;
+    assert!(!refused, "{reply}");
+    shows(&git(&api, &["rev-parse", "HEAD"])).await;
+
+    for (tool, args, code) in [
+        ("list_conflicts", json!({"project": "notes"}), "no_remote"),
+        (
+            "settle_conflict",
+            json!({"project": "notes", "branch": "main", "target": "node:a", "keep": "ours"}),
+            "no_remote",
+        ),
+        (
+            "settle_conflict",
+            json!({"project": "notes", "branch": "main", "target": "a", "keep": "ours"}),
+            "invalid_value",
+        ),
+        ("sync_project", json!({"project": "nope"}), "unknown_project"),
+    ] {
+        let (reply, refused) = call(&hub, tool, args).await;
+        assert_eq!((refused, &reply["error"]["code"]), (true, &json!(code)), "{tool}: {reply}");
+    }
+    stop(served).await;
+}
+
+#[tokio::test]
+async fn test_a_model_kept_in_its_repository_takes_no_codebase_from_the_server() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shop = dir.path().join("shop");
+    std::fs::create_dir_all(&shop).expect("mkdir");
+    git(&shop, &["init", "-q", "-b", "main"]);
+    for (path, text) in repo_model_files() {
+        let target = shop.join(path);
+        std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
+        std::fs::write(target, text).expect("write");
+    }
+    git(&shop, &["add", "-A"]);
+    git(&shop, &["commit", "-q", "-m", "model"]);
+    let mut registry = ProjectRegistry::default();
+    registry.add(ProjectEntry { name: "shop".into(), path: shop.clone(), repo: None, store: None }).expect("add");
+    registry.save(&dir.path().join("projects.toml")).expect("save");
+
+    let served = serve_registry(dir.path(), true).await;
+    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))).await.expect("client");
+    let args = json!({"project": "shop", "codebase": {"name": "web", "repo": "https://h/web"}});
+    let (reply, refused) = call(&hub, "add_codebase", args).await;
+    assert_eq!((refused, &reply["error"]["code"]), (true, &json!("model_not_owned")), "{reply}");
+    assert_eq!(git(&shop, &["status", "--porcelain"]), "");
+    stop(served).await;
+}
+
+fn repo_model_files() -> cel_app::CelFiles {
+    let project = Project { name: "shop".into(), description: String::new(), default_branch: None };
+    let manifest = Manifest::new(project, Vocabulary::default(), Conventions::default(), ExtractSettings::default())
+        .expect("manifest");
+    serialize_cel(&Cel { model: base_model(), manifest: Some(manifest), guide: None, rules: Default::default() })
+        .expect("serialize")
 }

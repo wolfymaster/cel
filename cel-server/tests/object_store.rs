@@ -186,6 +186,11 @@ struct ServerProcess {
 
 impl ServerProcess {
     fn start(project: &Path, spec: &str, extra: &[&str]) -> Self {
+        let project = project.to_str().expect("utf8");
+        Self::start_with(&[&["--project", project, "--store", spec], extra].concat())
+    }
+
+    fn start_with(args: &[&str]) -> Self {
         let port = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
         let home = tempfile::tempdir().expect("temp dir");
         let mut command = Command::new(env!("CARGO_BIN_EXE_cel-server"));
@@ -195,10 +200,8 @@ impl ServerProcess {
             }
         }
         let child = command
-            .args(["--bind", &format!("127.0.0.1:{port}"), "--poll-interval", "1", "--project"])
-            .arg(project)
-            .args(["--store", spec])
-            .args(extra)
+            .args(["--bind", &format!("127.0.0.1:{port}"), "--poll-interval", "1"])
+            .args(args)
             .env("HOME", home.path())
             .env("XDG_CONFIG_HOME", home.path())
             .env("XDG_DATA_HOME", home.path())
@@ -517,4 +520,80 @@ async fn test_object_store_server_refuses_the_flags_that_need_the_projects_own_m
         assert!(!said.contains(KEY_ID) && !said.contains(SECRET), "{said}");
     }
     assert_eq!(bucket.request_count(), 0, "refusing sends nothing: {:?}", bucket.requests());
+}
+
+#[tokio::test]
+async fn test_an_agent_lists_a_conflict_and_settles_it_through_the_servers_own_endpoint() {
+    let bucket = S3Server::start(BUCKET).expect("s3 server");
+    let spec = spec_for(&bucket);
+    let teammate = Publisher::new(&spec);
+    teammate.publish("main", base_model());
+    teammate.sync();
+
+    let served = project("https://example.com/served.git");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("projects.toml");
+    let mut registry = cel_app::ProjectRegistry::default();
+    let entry = cel_app::ProjectEntry {
+        name: "shop".to_owned(),
+        path: served.path().to_path_buf(),
+        repo: None,
+        store: Some(spec.clone()),
+    };
+    registry.add(entry).expect("add");
+    registry.save(&file).expect("save");
+    let mut server = ServerProcess::start_with(&[
+        "--registry",
+        file.to_str().expect("utf8"),
+        "--fetch-interval",
+        "3600",
+        "--sync",
+        "--layer-store",
+        "store",
+    ]);
+    server.page_when("the model", |page| page.contains("in sync")).await;
+
+    // Both sides rename the same node before the server fetches again; the server's rename arrives by promoting a layer.
+    teammate.rename_api("api by a teammate");
+    let renamed = json!({"op": "update_node", "id": "api", "patch": {"name": "api from here"}});
+    server
+        .mcp(&[
+            ("use_project", json!({"name": "shop"})),
+            ("create_layer", json!({"name": "rename"})),
+            ("apply_ops", json!({"ops": [renamed]})),
+        ])
+        .await;
+    teammate.sync();
+    server.mcp(&[("promote_layer", json!({"project": "shop", "layer": "rename"}))]).await;
+    let ask = [("sync_project", json!({"project": "shop"})), ("list_conflicts", json!({"project": "shop"}))];
+    let deadline = tokio::time::Instant::now() + WAIT * 4;
+    let conflict = loop {
+        let listed = server.mcp(&ask).await.remove(1);
+        if listed["total"] == 1 {
+            break listed["conflicts"][0].clone();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no conflict: {listed}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!((&conflict["target"], &conflict["ours"]), (&json!("node:api"), &json!("modified")), "{conflict}");
+    assert!(conflict["our_version"].as_str().is_some_and(|v| v.contains("api from here")), "{conflict}");
+    assert!(conflict["their_version"].as_str().is_some_and(|v| v.contains("api by a teammate")), "{conflict}");
+
+    let keep = json!({
+        "project": "shop", "branch": conflict["branch"], "target": conflict["target"],
+        "keep": "theirs", "seen": conflict["seen"],
+    });
+    let left = server.mcp(&[("settle_conflict", keep)]).await.remove(0);
+    assert_eq!(left["total"], 0, "{left}");
+    let deadline = tokio::time::Instant::now() + WAIT * 4;
+    loop {
+        let listing = server.mcp(&[("list_projects", json!({}))]).await.remove(0);
+        let sync = &listing["projects"][0]["sync"];
+        if sync["state"] == "in-sync" && sync["conflicts"] == false {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "never in sync: {listing}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    server.stop();
 }

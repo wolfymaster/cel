@@ -19,7 +19,7 @@ use axum::http::{StatusCode, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
-use cel_app::{CloneSettings, ProjectEntry, ProjectRegistry, RepoConfig, StoreEnv, StoreSpec};
+use cel_app::{CloneSettings, ProjectEntry, ProjectRegistry, RepoConfig, StoreEnv, StoreSpec, StoreStanding};
 use cel_mcp::LiveMcp;
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc};
@@ -80,6 +80,8 @@ pub(crate) struct ProjectStatus {
     /// Why the project is not running; `None` while it runs.
     pub error: Option<String>,
     pub codebases: CodebaseStates,
+    /// How the model stands to its store's remote and to the code.
+    pub standing: StoreStanding,
 }
 
 /// What starting a registered project needs besides its path.
@@ -259,15 +261,33 @@ impl Hub {
         }
     }
 
+    pub(crate) fn project_state(&self, name: &str) -> Result<ServerState, SessionRefusal> {
+        match self.slots().get(name) {
+            Some(Slot::Running(running)) => Ok(running.state.clone()),
+            Some(Slot::Failed { error, .. }) => Err(SessionRefusal::Failed(error.clone())),
+            None => Err(SessionRefusal::Unknown),
+        }
+    }
+
     pub(crate) fn listing(&self) -> Vec<ProjectStatus> {
         self.slots()
             .iter()
             .map(|(name, slot)| {
-                let (error, codebases) = match slot {
-                    Slot::Running(running) => (None, running.state.codebase_states().borrow().clone()),
-                    Slot::Failed { error, .. } => (Some(error.clone()), CodebaseStates::new()),
-                };
-                ProjectStatus { name: name.clone(), error, codebases }
+                let name = name.clone();
+                match slot {
+                    Slot::Running(running) => ProjectStatus {
+                        name,
+                        error: None,
+                        codebases: running.state.codebase_states().borrow().clone(),
+                        standing: running.state.store_badge().map(|b| b.standing().clone()).unwrap_or_default(),
+                    },
+                    Slot::Failed { error, .. } => ProjectStatus {
+                        name,
+                        error: Some(error.clone()),
+                        codebases: CodebaseStates::new(),
+                        standing: StoreStanding::default(),
+                    },
+                }
             })
             .collect()
     }

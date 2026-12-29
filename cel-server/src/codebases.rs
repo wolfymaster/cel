@@ -21,8 +21,8 @@ const LOOK_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_AT_ONCE: usize = 4;
 
 /// Clones the codebases the base manifest lists, fetches them every `fetch_interval` (`None`:
-/// never), and keeps how they stand in `state`, until `shutdown`. Starts over when the list
-/// changes.
+/// never) and whenever `ServerState::look_now` asks, and keeps how they stand in `state`, until
+/// `shutdown`. Starts over when the list changes.
 pub(crate) async fn follow(
     checkouts: CodebaseCheckouts,
     state: ServerState,
@@ -79,9 +79,11 @@ async fn follow_repository(
 ) {
     let mut fetched_at: Option<Instant> = None;
     let mut describes = state.describes();
+    let mut looks = state.looks();
+    let mut asked = false;
     loop {
-        let fetch =
-            fetch_interval.is_some_and(|interval| fetched_at.is_none_or(|fetched| fetched.elapsed() >= interval));
+        let fetch = asked
+            || fetch_interval.is_some_and(|interval| fetched_at.is_none_or(|fetched| fetched.elapsed() >= interval));
         let looked = {
             let _turn = tokio::select! {
                 () = round.cancelled() => return,
@@ -94,6 +96,7 @@ async fn follow_repository(
         if round.is_cancelled() {
             return;
         }
+        asked = false;
         if fetch {
             fetched_at = Some(Instant::now());
         }
@@ -124,6 +127,7 @@ async fn follow_repository(
             () = round.cancelled() => return,
             // It cannot close: `state` holds the sender. A save shows at once.
             Ok(()) = describes.changed() => {}
+            Ok(()) = looks.changed() => asked = true,
             () = tokio::time::sleep(fetch_interval.map_or(LOOK_INTERVAL, |interval| interval.min(LOOK_INTERVAL))) => {}
         }
     }

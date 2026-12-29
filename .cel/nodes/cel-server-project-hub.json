@@ -17,7 +17,7 @@
       "symbol": ""
     }
   ],
-  "contract": "Hosts every registered project behind one address: starts and stops them as the registry changes, lists them on the Projects page, and registers or removes them over the server's own MCP endpoint.",
+  "contract": "Hosts every registered project behind one address: starts and stops them as the registry changes, lists them on the Projects page, and over the server's own MCP endpoint registers or removes them, adds codebases to them, syncs them and settles their conflicts.",
   "id": "cel-server-project-hub",
   "kind": "module",
   "name": "Project hub",

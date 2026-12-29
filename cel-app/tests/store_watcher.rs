@@ -14,7 +14,10 @@ use cel_app::{
     RepoWatcher, RetireReason, Serial, StateMeta, StoreStanding, StoredModel, SyncSettings, SyncState, Syncer,
     WriteRequest,
 };
-use cel_core::{LifecycleEvent, LifecycleState, NewRule, Op, Plan, Release, deserialize_cel, serialize_cel};
+use cel_core::{
+    Codebase, Error as CoreError, LifecycleEvent, LifecycleState, NewRule, Op, Plan, PlanRef, Release, deserialize_cel,
+    serialize_cel,
+};
 use cel_rules::EngineRegistry;
 use common::remote_rig::{BUCKET_PREFIX, GitKind, Peer, World, WorldKind, annotation, description, git_peer};
 use common::spy_store::SpyStore;
@@ -875,4 +878,109 @@ fn test_save_rule_changes_only_the_rule_file_and_is_checked_at_once() {
         rig.refresh();
         assert_eq!(rig.app.rules().expect("rules").len(), 1, "{name}: the watcher finds the same base");
     }
+}
+
+fn codebase(name: &str, repo: &str) -> Codebase {
+    Codebase {
+        name: name.to_owned(),
+        repo: repo.to_owned(),
+        default_branch: None,
+        folder: None,
+        description: String::new(),
+    }
+}
+
+/// `node` with a reference to code that names no codebase.
+fn node_with_code(id: &str) -> cel_core::Node {
+    let mut node = common::node(id, "service", None, &[]);
+    node.code_refs = vec![serde_json::from_value(serde_json::json!({"path": "src/a.rs", "symbol": "a"})).expect("ref")];
+    node
+}
+
+#[test]
+fn test_add_codebase_names_the_first_one_in_every_model_layer_and_plan() {
+    for kind in [WorldKind::Sidecar, WorldKind::ObjectStore] {
+        let (_world, mut rig) = drafted(kind);
+        let name = kind.name();
+        git_in(&rig.peer.project_dir, &["config", "remote.origin.url", "https://h/api"]);
+        put_model(&rig.peer, "feat", "guide", Some("on-feat"));
+        rig.app.apply_ops("plan", &[Op::AddNode { node: node_with_code("coded") }]).expect("ops");
+        let mut plan = Plan::new("work", "Work").expect("plan");
+        plan.nodes[0].refs = vec![PlanRef { codebase: None, path: "src/a.rs".to_owned(), symbol: None, note: None }];
+        let plans = PlanStore::in_memory();
+        plans.create(&plan).expect("create");
+        rig.app = rig.app.with_plans(plans);
+
+        let web = codebase("web", "https://h/web");
+        assert!(rig.app.add_codebase(&web, Some("api")).expect("add"), "{name}");
+        assert!(!rig.app.add_codebase(&web, Some("api")).expect("again"), "{name}: adding twice changes nothing");
+
+        for on in ["main", "feat"] {
+            let stored = rig.peer.store.read(&ModelAt::Branch(&branch(on))).expect("read").expect("a model");
+            let manifest = deserialize_cel(&stored.files).expect("load").cel.manifest.expect("manifest");
+            assert_eq!(manifest.codebases(), [codebase("api", "https://h/api"), web.clone()], "{name} {on}");
+        }
+        let layer = rig.peer.store.layer_store().expect("layers").get("plan").expect("get").expect("plan");
+        let named = |id: &str| {
+            let model = rig.app.composed_model(std::slice::from_ref(&layer.name)).expect("composed");
+            model.nodes[&common::id(id)].code_refs[0].codebase.clone()
+        };
+        assert_eq!(named("coded").as_deref(), Some("api"), "{name}");
+        let refs = &rig.app.get_plan("work").expect("plan").nodes[0].refs;
+        assert_eq!(refs[0].codebase.as_deref(), Some("api"), "{name}");
+
+        assert_eq!(rig.app.codebases().len(), 2, "{name}: shown before the next refresh");
+        rig.clock.set(10_000);
+        rig.refresh();
+        assert_eq!(rig.app.codebases().len(), 2, "{name}: the watcher finds the same base");
+    }
+}
+
+#[test]
+fn test_add_codebase_that_is_refused_writes_nothing() {
+    for (kind, name, repo) in [
+        (WorldKind::ObjectStore, "Web", "https://h/web"),
+        (WorldKind::ObjectStore, "web", "/etc"),
+        (WorldKind::ObjectStore, "api", "https://h/web"),
+        (WorldKind::HiddenRefs, "web", "https://h/web"),
+    ] {
+        let (_world, rig) = drafted(kind);
+        git_in(&rig.peer.project_dir, &["config", "remote.origin.url", "https://h/api"]);
+        rig.app.apply_ops("plan", &[Op::AddNode { node: node_with_code("coded") }]).expect("ops");
+        let layer = || rig.peer.store.layer_store().expect("layers").get("plan").expect("get");
+        let before = (stored_main(&rig).content, layer());
+
+        let refused = rig.app.add_codebase(&codebase(name, repo), Some("api"));
+        let expected = match kind {
+            WorldKind::HiddenRefs => matches!(refused, Err(Error::StoreInCodebase { .. })),
+            _ => matches!(refused, Err(Error::Core(CoreError::InvalidCodebase { .. }))),
+        };
+        assert!(expected, "{} {name} {repo}: {refused:?}", kind.name());
+        assert_eq!((stored_main(&rig).content, layer()), before, "{name} {repo}");
+    }
+}
+
+#[test]
+fn test_look_now_syncs_once_even_when_nothing_is_ever_fetched() {
+    let world = World::new(WorldKind::ObjectStore);
+    let (a, b) = (world.peer(), world.peer());
+    for peer in [&a, &b] {
+        project_with_main(peer);
+    }
+    put_model(&a, "main", "one", None);
+    sync(&a).push(&branch("main")).expect("push");
+    sync(&b).pull(&branch("main"), false).expect("pull");
+    let mut rig = Rig::new(b, RepoConfig::default(), true);
+    rig.refresh();
+    put_model(&a, "main", "two", Some("later"));
+    sync(&a).push(&branch("main")).expect("push");
+
+    let has_it = |rig: &Rig| rig.app.base().nodes.contains_key(&common::id("later"));
+    rig.clock.set(1_000_000);
+    rig.refresh();
+    assert!(!has_it(&rig), "without a fetch interval nothing arrives");
+    rig.watcher.look_now();
+    assert!(rig.watcher.due());
+    rig.refresh();
+    assert!(has_it(&rig));
 }

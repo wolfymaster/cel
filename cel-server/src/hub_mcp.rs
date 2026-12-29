@@ -1,11 +1,12 @@
 //! The MCP endpoint of the server itself, at `/mcp`: tools to register, list and remove the projects
-//! it hosts, and `use_project` to work in one of them from the same session. A project's own tools
-//! also stay at `/p/<name>/mcp`.
+//! it hosts, to add codebases to one and keep it in sync, and `use_project` to work in one of them
+//! from the same session. A project's own tools also stay at `/p/<name>/mcp`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use cel_app::CodebaseState;
+use cel_app::{BranchConflicts, BranchName, CodebaseState, ConflictTarget, ContentId, StoreStanding, SyncState};
+use cel_core::Codebase;
 use cel_mcp::LiveMcp;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject, ListToolsResult,
@@ -20,8 +21,11 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::base::Base;
+use crate::conflicts_page::MAX_SHOWN_CONFLICTS;
+use crate::error::Error as ServerError;
 use crate::hub::{Hub, ProjectStatus, SessionRefusal};
 use crate::register::{Refusal, RegisterRequest, Registrar};
+use crate::server::{KeepParam, ServerState};
 
 pub(crate) const HUB_MCP_PATH: &str = crate::runtime::MCP_PATH;
 
@@ -29,8 +33,21 @@ const TOOL_REGISTER: &str = "register_project";
 const TOOL_UNREGISTER: &str = "unregister_project";
 const TOOL_LIST: &str = "list_projects";
 const TOOL_USE: &str = "use_project";
+const TOOL_ADD_CODEBASE: &str = "add_codebase";
+const TOOL_SYNC: &str = "sync_project";
+const TOOL_LIST_CONFLICTS: &str = "list_conflicts";
+const TOOL_SETTLE_CONFLICT: &str = "settle_conflict";
 const PROJECT_ARG: &str = "project";
-const HUB_TOOLS: [&str; 4] = [TOOL_REGISTER, TOOL_UNREGISTER, TOOL_LIST, TOOL_USE];
+const HUB_TOOLS: [&str; 8] = [
+    TOOL_REGISTER,
+    TOOL_UNREGISTER,
+    TOOL_LIST,
+    TOOL_USE,
+    TOOL_ADD_CODEBASE,
+    TOOL_SYNC,
+    TOOL_LIST_CONFLICTS,
+    TOOL_SETTLE_CONFLICT,
+];
 
 const INSTRUCTIONS: &str = "This server hosts several cel projects, and this one endpoint is enough to work in \
 any of them. Every project tool (layers, plans, narration, diagrams) is listed here and takes an optional `project` \
@@ -85,6 +102,54 @@ struct NameArgs {
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectArgs {
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddCodebaseArgs {
+    #[serde(default)]
+    project: Option<String>,
+    codebase: Codebase,
+    #[serde(default)]
+    current: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettleConflictArgs {
+    #[serde(default)]
+    project: Option<String>,
+    branch: String,
+    target: String,
+    keep: KeepParam,
+    #[serde(default)]
+    seen: Option<String>,
+}
+
+fn codebase_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Lowercase letters, digits and '-'; how references name it."},
+            "repo": {"type": "string", "description": "Git remote to clone it from."},
+            "default_branch": {"type": "string", "description": "Omit for the repository's own default."},
+            "folder": {"type": "string", "description": "The folder that holds it, when it is not the whole repository."},
+            "description": {"type": "string"}
+        },
+        "required": ["name", "repo"],
+        "additionalProperties": false
+    })
+}
+
+fn project_schema() -> Value {
+    json!({"type": "string", "description": "The project to act on; defaults to the one set by use_project."})
+}
+
 fn object(value: Value) -> Arc<JsonObject> {
     match value {
         Value::Object(map) => Arc::new(map),
@@ -111,18 +176,7 @@ fn tools() -> Vec<Tool> {
                     "store": {"type": "string", "description": "Store spec, as above."},
                     "codebases": {
                         "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "name": {"type": "string", "description": "Lowercase letters, digits and '-'; how references name it."},
-                                "repo": {"type": "string", "description": "Git remote to clone it from."},
-                                "default_branch": {"type": "string", "description": "Omit for the repository's own default."},
-                                "folder": {"type": "string", "description": "The folder that holds it, when it is not the whole repository."},
-                                "description": {"type": "string"}
-                            },
-                            "required": ["name", "repo"],
-                            "additionalProperties": false
-                        }
+                        "items": codebase_schema()
                     }
                 },
                 "required": ["name"],
@@ -154,8 +208,66 @@ fn tools() -> Vec<Tool> {
             TOOL_LIST,
             "List the projects this server hosts, whether each started, where its pages and MCP endpoint are, and, for \
              a project that lists codebases, the branch and commit each is read at, how that stands to the commit the diagram was last \
-             saved from (diagram), or why it cannot be read.",
+             saved from (diagram), or why it cannot be read. `sync` says how the model stands to its store's remote \
+             (in-sync, ahead, behind, diverged, ...), whether conflicts wait to be settled, and the last problem.",
             object(json!({"type": "object", "properties": {}, "additionalProperties": false})),
+        ),
+        Tool::new(
+            TOOL_ADD_CODEBASE,
+            "Add a repository to a project, for everybody at once. Agree it with the person first: it cannot be \
+             taken off again here. When the project had one codebase or listed none, references in the diagram, \
+             layers and plans that name no codebase then name the first one. Returns `{project, added}`; `added` is \
+             false when it was listed already. The server then clones it: see list_projects. A model kept in the \
+             project's repository lists its codebases in `.cel/cel.json` in a commit instead.",
+            object(json!({
+                "type": "object",
+                "properties": {
+                    "project": project_schema(),
+                    "codebase": codebase_schema(),
+                    "current": {"type": "string", "description": "What to call the project's own repository when it lists no codebases yet; defaults to the project's name."}
+                },
+                "required": ["codebase"],
+                "additionalProperties": false
+            })),
+        ),
+        Tool::new(
+            TOOL_SYNC,
+            "Fetch the project's repositories and bring its model level with its store's remote now, instead of \
+             when that is next due. Sends changes only when the server syncs by itself (--sync). Returns before it \
+             is done: read the outcome from list_projects a few seconds later.",
+            object(json!({
+                "type": "object",
+                "properties": {"project": project_schema()},
+                "additionalProperties": false
+            })),
+        ),
+        Tool::new(
+            TOOL_LIST_CONFLICTS,
+            "What the project's model and its store's remote changed differently: `{total, conflicts: [{branch, \
+             target, ours, theirs, our_version, their_version, seen}]}`. `ours` and `theirs` say what each side did \
+             (added, modified, removed). A branch is not sent while it has conflicts; ours is in use meanwhile.",
+            object(json!({
+                "type": "object",
+                "properties": {"project": project_schema()},
+                "additionalProperties": false
+            })),
+        ),
+        Tool::new(
+            TOOL_SETTLE_CONFLICT,
+            "Settle one conflict from list_conflicts by keeping one side; the other side's change is dropped. Show \
+             the person both versions and let them choose. Returns the conflicts that are left.",
+            object(json!({
+                "type": "object",
+                "properties": {
+                    "project": project_schema(),
+                    "branch": {"type": "string"},
+                    "target": {"type": "string"},
+                    "keep": {"type": "string", "enum": ["ours", "theirs"]},
+                    "seen": {"type": "string", "description": "`seen` of the conflict; refused when the remote changed since. Omit it when the conflict has none."}
+                },
+                "required": ["branch", "target", "keep"],
+                "additionalProperties": false
+            })),
         ),
     ]
 }
@@ -171,10 +283,7 @@ fn project_tools() -> &'static [Tool] {
                 let mut schema = (*tool.input_schema).clone();
                 let properties = schema.entry("properties").or_insert_with(|| json!({}));
                 if let Some(properties) = properties.as_object_mut() {
-                    properties.insert(
-                        PROJECT_ARG.to_owned(),
-                        json!({"type": "string", "description": "The project to act on; defaults to the one set by use_project."}),
-                    );
+                    properties.insert(PROJECT_ARG.to_owned(), project_schema());
                 }
                 tool.input_schema = Arc::new(schema);
                 tool
@@ -219,6 +328,9 @@ fn status_json(status: &ProjectStatus) -> Value {
         "pages": format!("{}/", base.as_str()),
         "mcp": format!("{}/mcp", base.as_str()),
     });
+    if let Some(sync) = sync_json(&status.standing) {
+        project["sync"] = sync;
+    }
     if !status.codebases.is_empty() {
         project["codebases"] = status.codebases.iter().map(|(name, state)| codebase_json(name, state)).collect();
     }
@@ -235,6 +347,66 @@ fn codebase_json(name: &str, state: &CodebaseState) -> Value {
         "name": name, "state": word, "branch": branch, "commit": commit, "diagram": diagram,
         "problem": state.problem(),
     })
+}
+
+/// `None` for a store that has nothing to be in sync with.
+fn sync_json(standing: &StoreStanding) -> Option<Value> {
+    let state = standing.sync.map(|state| match state {
+        SyncState::InSync => "in-sync",
+        SyncState::Ahead => "ahead",
+        SyncState::Behind => "behind",
+        SyncState::Diverged => "diverged",
+        SyncState::LocalOnly => "local-only",
+        SyncState::RemoteOnly => "remote-only",
+        SyncState::NotStored => "not-stored",
+    });
+    (state.is_some() || standing.problem.is_some())
+        .then(|| json!({"state": state, "conflicts": standing.conflicts, "problem": standing.problem}))
+}
+
+fn conflicts_json(open: &[BranchConflicts]) -> Value {
+    let total: usize = open.iter().map(|branch| branch.conflicts.len()).sum();
+    let conflicts: Vec<Value> = open
+        .iter()
+        .flat_map(|branch| branch.conflicts.iter().map(move |conflict| (branch, conflict)))
+        .take(MAX_SHOWN_CONFLICTS)
+        .map(|(branch, open)| {
+            json!({
+                "branch": branch.branch.to_string(),
+                "target": open.conflict.target.to_string(),
+                "ours": open.conflict.ours.to_string(),
+                "theirs": open.conflict.theirs.to_string(),
+                "our_version": open.ours,
+                "their_version": open.theirs,
+                "seen": branch.remote.as_ref().map(ToString::to_string),
+            })
+        })
+        .collect();
+    json!({"total": total, "conflicts": conflicts})
+}
+
+/// What a failed operation tells the caller. The detail of one that is the server's fault is logged.
+fn operation_refusal(error: &ServerError) -> Refusal {
+    let (status, code) = error.status_and_code();
+    if status.is_server_error() {
+        tracing::error!(%error, "a project operation failed");
+    }
+    Refusal { code, message: error.for_viewers() }
+}
+
+fn invalid_value(error: cel_app::Error) -> Refusal {
+    Refusal { code: "invalid_value", message: error.to_string() }
+}
+
+fn no_remote() -> Refusal {
+    Refusal { code: "no_remote", message: "this project's model has no remote, so nothing can conflict".to_owned() }
+}
+
+fn replied(outcome: Result<Value, Refusal>) -> CallToolResponse {
+    match outcome {
+        Ok(value) => text_result(&value, false),
+        Err(refusal) => refused(&refusal),
+    }
 }
 
 impl ServerHandler for HubMcp {
@@ -278,20 +450,70 @@ impl ServerHandler for HubMcp {
 }
 
 impl HubMcp {
+    /// `named`, else this session's default project.
+    fn project_name(&self, named: Option<String>) -> Result<String, Refusal> {
+        let default = || self.default_project.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        named.or_else(default).ok_or_else(|| Refusal {
+            code: "project_required",
+            message: "name the project: pass `project`, or call use_project to set a default (see list_projects)"
+                .to_owned(),
+        })
+    }
+
+    fn project(&self, named: Option<String>) -> Result<(String, ServerState), Refusal> {
+        let name = self.project_name(named)?;
+        let state = self.hub.project_state(&name).map_err(|refusal| session_refusal(&name, refusal))?;
+        Ok((name, state))
+    }
+
+    async fn add_codebase(&self, args: AddCodebaseArgs) -> Result<Value, Refusal> {
+        let AddCodebaseArgs { project, codebase, current } = args;
+        let (name, state) = self.project(project)?;
+        let app = Arc::clone(state.app());
+        let added = tokio::task::spawn_blocking(move || app.add_codebase(&codebase, current.as_deref()))
+            .await
+            .map_err(ServerError::RenderTask)
+            .and_then(|added| added.map_err(ServerError::from))
+            .map_err(|error| operation_refusal(&error))?;
+        if added {
+            state.look_now();
+        }
+        Ok(json!({"project": name, "added": added}))
+    }
+
+    fn sync_project(&self, args: ProjectArgs) -> Result<Value, Refusal> {
+        let (name, state) = self.project(args.project)?;
+        state.look_now();
+        Ok(json!({"project": name, "note": "started; see list_projects in a few seconds"}))
+    }
+
+    async fn list_conflicts(&self, args: ProjectArgs) -> Result<Value, Refusal> {
+        let (_, state) = self.project(args.project)?;
+        let open = state.open_conflicts().await.map_err(|error| operation_refusal(&error))?;
+        Ok(conflicts_json(&open.ok_or_else(no_remote)?))
+    }
+
+    async fn settle_conflict(&self, args: SettleConflictArgs) -> Result<Value, Refusal> {
+        let SettleConflictArgs { project, branch, target, keep, seen } = args;
+        let (_, state) = self.project(project)?;
+        let branch = BranchName::new(&branch).map_err(invalid_value)?;
+        let target: ConflictTarget = target.parse().map_err(invalid_value)?;
+        let seen = seen.map(|seen| seen.parse::<ContentId>()).transpose().map_err(invalid_value)?;
+        let settled = state
+            .settle_conflict(branch, target, keep.into(), seen)
+            .await
+            .map_err(|error| operation_refusal(&error))?;
+        if !settled {
+            return Err(no_remote());
+        }
+        let open = state.open_conflicts().await.map_err(|error| operation_refusal(&error))?;
+        Ok(conflicts_json(&open.ok_or_else(no_remote)?))
+    }
+
     /// The handler for `named`, else this session's default project. A handler made for an earlier
     /// start of the project is replaced, so the session never drives an app that was shut down.
     fn handler_for(&self, named: Option<String>) -> Result<Arc<LiveMcp>, Refusal> {
-        let name = match named {
-            Some(name) => name,
-            None => {
-                self.default_project.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or_else(|| Refusal {
-                    code: "project_required",
-                    message:
-                        "name the project: pass `project`, or call use_project to set a default (see list_projects)"
-                            .to_owned(),
-                })?
-            }
-        };
+        let name = self.project_name(named)?;
         let generation = self.hub.project_generation(&name).map_err(|refusal| session_refusal(&name, refusal))?;
         let mut handlers = self.handlers.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, handler)) = handlers.get(&name).filter(|(cached, _)| *cached == generation) {
@@ -349,6 +571,10 @@ impl HubMcp {
                 let projects: Vec<Value> = self.hub.listing().iter().map(status_json).collect();
                 Ok(text_result(&json!({"projects": projects}), false))
             }
+            TOOL_ADD_CODEBASE => Ok(replied(self.add_codebase(parse(request.arguments)?).await)),
+            TOOL_SYNC => Ok(replied(self.sync_project(parse(request.arguments)?))),
+            TOOL_LIST_CONFLICTS => Ok(replied(self.list_conflicts(parse(request.arguments)?).await)),
+            TOOL_SETTLE_CONFLICT => Ok(replied(self.settle_conflict(parse(request.arguments)?).await)),
             other => Err(McpError::invalid_params(format!("unknown tool {other:?}"), None)),
         }
     }

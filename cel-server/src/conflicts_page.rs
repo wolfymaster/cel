@@ -16,7 +16,7 @@ pub(crate) const CONFLICTS_ROUTE: &str = "/conflicts";
 pub(crate) const SETTLE_ROUTE: &str = "/conflicts/settle";
 
 /// A page of more helps nobody: settling these brings up the next.
-const MAX_SHOWN_CONFLICTS: usize = 100;
+pub(crate) const MAX_SHOWN_CONFLICTS: usize = 100;
 /// Longest text shown of one side; an element is far shorter, a guide may not be.
 const MAX_SIDE_CHARS: usize = 20_000;
 

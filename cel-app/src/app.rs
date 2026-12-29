@@ -24,10 +24,12 @@ use crate::narration::{
 };
 mod adrs;
 mod chat;
+mod codebases;
 mod references;
 mod releases;
 pub use adrs::{AdrView, Decisions, HeldAdr};
 pub use chat::{AgentPresence, ChatInbox, ChatScope, InboxMessage, MessageContext};
+pub use codebases::{layer_naming_codebase, plan_naming_codebase};
 pub use references::{Located, Resolved, Target};
 pub use releases::ReleaseView;
 

@@ -42,7 +42,8 @@ mod worktree;
 
 pub use app::{
     AdrView, AgentPresence, App, Applied, BlockedNode, ChatInbox, ChatScope, Decisions, HeldAdr, InboxMessage,
-    LayerInfo, Located, MessageContext, PlanSummary, ReleaseView, Resolved, RuleReport, Target,
+    LayerInfo, Located, MessageContext, PlanSummary, ReleaseView, Resolved, RuleReport, Target, layer_naming_codebase,
+    plan_naming_codebase,
 };
 pub use branches::LinkedBranch;
 pub use cel_core::validate_repo_url;
