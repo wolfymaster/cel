@@ -876,3 +876,28 @@ fn test_save_rule_changes_only_the_rule_file_and_is_checked_at_once() {
         assert_eq!(rig.app.rules().expect("rules").len(), 1, "{name}: the watcher finds the same base");
     }
 }
+
+#[test]
+fn test_look_now_syncs_once_even_when_nothing_is_ever_fetched() {
+    let world = World::new(WorldKind::ObjectStore);
+    let (a, b) = (world.peer(), world.peer());
+    for peer in [&a, &b] {
+        project_with_main(peer);
+    }
+    put_model(&a, "main", "one", None);
+    sync(&a).push(&branch("main")).expect("push");
+    sync(&b).pull(&branch("main"), false).expect("pull");
+    let mut rig = Rig::new(b, RepoConfig::default(), true);
+    rig.refresh();
+    put_model(&a, "main", "two", Some("later"));
+    sync(&a).push(&branch("main")).expect("push");
+
+    let has_it = |rig: &Rig| rig.app.base().nodes.contains_key(&common::id("later"));
+    rig.clock.set(1_000_000);
+    rig.refresh();
+    assert!(!has_it(&rig), "without a fetch interval nothing arrives");
+    rig.watcher.look_now();
+    assert!(rig.watcher.due());
+    rig.refresh();
+    assert!(has_it(&rig));
+}

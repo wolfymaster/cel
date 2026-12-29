@@ -229,6 +229,8 @@ pub struct RepoWatcher<C: Clock> {
     /// same failure is reported once instead of every poll. Swept against the branches present.
     failed: BTreeMap<String, String>,
     last_fetch_ms: Option<u64>,
+    /// Fetch and sync at the next refresh, whatever the intervals say.
+    asked: bool,
     /// Why the last fast-forward of the store failed; `None` once one succeeds.
     pull_problem: Option<String>,
     /// The last sync held a branch back over its conflicts.
@@ -420,6 +422,7 @@ impl<C: Clock> RepoWatcher<C> {
             layers: BTreeMap::new(),
             failed: BTreeMap::new(),
             last_fetch_ms: None,
+            asked: false,
             pull_problem: None,
             held_back: false,
             pull_warned: None,
@@ -478,9 +481,19 @@ impl<C: Clock> RepoWatcher<C> {
         GitFacts::new(self.repo.clone(), Arc::clone(&self.default_branch))
     }
 
-    /// True when no refresh has run yet, or `poll_interval` has passed on the injected clock since
-    /// the last one started.
+    /// Makes the next `tick` fetch `origin` and bring the store level with its remote, even without
+    /// `RepoConfig::fetch_interval` and while a retry waits.
+    pub fn look_now(&mut self) {
+        self.asked = true;
+        self.sync_retry_ms = None;
+    }
+
+    /// True when `look_now` was called, no refresh has run yet, or `poll_interval` has passed on the
+    /// injected clock since the last one started.
     pub fn due(&self) -> bool {
+        if self.asked {
+            return true;
+        }
         let Some(last) = self.last_refresh_ms else {
             return true;
         };
@@ -1345,14 +1358,15 @@ impl<C: Clock> RepoWatcher<C> {
         report.skipped.push((name.to_owned(), reason.to_owned()));
     }
 
-    /// Fetches `origin` when the interval has passed, and notes the outcome in `report`. A failure is
-    /// a warning, repeated only when its message changes. Returns whether the interval had passed.
+    /// Fetches `origin` when the interval has passed or `look_now` asked, and notes the outcome in
+    /// `report`. A failure is a warning, repeated only when its message changes. Returns whether a
+    /// fetch was due.
     fn fetch_if_due(&mut self, now: u64, report: &mut RefreshReport) -> bool {
-        let Some(interval) = self.config.fetch_interval else {
-            return false;
-        };
-        let interval = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX);
-        if self.last_fetch_ms.is_some_and(|last| now.saturating_sub(last) < interval) {
+        let passed = self
+            .config
+            .fetch_interval
+            .is_some_and(|interval| self.last_fetch_ms.is_none_or(|last| now.saturating_sub(last) >= millis(interval)));
+        if !std::mem::take(&mut self.asked) && !passed {
             return false;
         }
         self.last_fetch_ms = Some(now);
