@@ -14,7 +14,7 @@ use cel_app::{
     RepoWatcher, RetireReason, Serial, StateMeta, StoreStanding, StoredModel, SyncSettings, SyncState, Syncer,
     WriteRequest,
 };
-use cel_core::{LifecycleEvent, LifecycleState, Op, Plan, Release, deserialize_cel, serialize_cel};
+use cel_core::{LifecycleEvent, LifecycleState, NewRule, Op, Plan, Release, deserialize_cel, serialize_cel};
 use cel_rules::EngineRegistry;
 use common::remote_rig::{BUCKET_PREFIX, GitKind, Peer, World, WorldKind, annotation, description, git_peer};
 use common::spy_store::SpyStore;
@@ -836,4 +836,43 @@ fn test_promote_refuses_and_changes_nothing_while_something_is_in_the_way() {
     assert_eq!(rig.app.layer("child").expect("layer").state, LifecycleState::Drafting);
     rig.app.link_branch("plan", linked(true)).expect("merged now");
     assert!(rig.app.promote("plan").expect("promote"));
+}
+
+fn reads_rule(message: &str) -> NewRule {
+    serde_json::from_value(serde_json::json!({
+        "name": "no-calls", "severity": "must", "message": message,
+        "spec": {"kind": "edge-filter", "when": [{"src_under": "api"}]},
+    }))
+    .expect("rule")
+}
+
+#[test]
+fn test_save_rule_changes_only_the_rule_file_and_is_checked_at_once() {
+    for kind in RECORD_KINDS {
+        let (_world, mut rig) = drafted(kind);
+        let name = kind.name();
+        let before = stored_main(&rig);
+        let preview = rig.app.preview_rule(reads_rule("first")).expect("preview");
+        assert!(!preview.violations.is_empty(), "{name}: {preview:?}");
+        assert_eq!(stored_main(&rig).content, before.content, "{name}: a preview writes nothing");
+        assert!(rig.app.rules().expect("rules").is_empty(), "{name}");
+
+        for message in ["first", "second"] {
+            let saved = rig.app.save_rule(reads_rule(message)).expect("save");
+            assert_eq!(rig.app.rules().expect("rules"), [saved], "{name}: replaced, not added");
+        }
+        let after = stored_main(&rig);
+        let path = ".cel/rules/no-calls.json";
+        assert!(after.files[path].contains("second"), "{name}");
+        let mut rest = (*after.files).clone();
+        rest.remove(path);
+        assert_eq!(rest, *before.files, "{name}: every other file is kept");
+        let (before, after) = (before.meta.expect("meta"), after.meta.expect("meta"));
+        let next = before.serial.next().expect("next").next().expect("next");
+        assert_eq!((after.lineage, after.serial), (before.lineage, next), "{name}");
+
+        rig.clock.set(10_000);
+        rig.refresh();
+        assert_eq!(rig.app.rules().expect("rules").len(), 1, "{name}: the watcher finds the same base");
+    }
 }

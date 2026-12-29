@@ -21,6 +21,7 @@ use crate::chat_panel::{self, ChatView, STYLE as CHAT_STYLE, open_href, plain, w
 use crate::page::pan_zoom_script;
 use crate::plan_layout::{PlacedEdge, PlacedNode, PlanLayout, layout};
 use crate::render::esc;
+use crate::rules_page::RULES_ROUTE;
 
 pub(crate) const PLANS_ROUTE: &str = "/plans";
 /// The page of every project; global, so it carries no project base.
@@ -116,6 +117,12 @@ const STYLE: &str = r#"
   .adr-table a { font-weight: 600; }
   .adr-table .retired a { font-weight: 400; color: var(--muted); }
   .adr-record { max-width: 56rem; }
+  .bad { color: var(--bad); }
+  .rule-form label { display: block; margin: 10px 0; }
+  .rule-form input:not([type="hidden"]), .rule-form select, .rule-form textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  .rule-form fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 12px 0; min-width: 0; }
+  .rule-form .clause { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0 12px; }
+  .rule-form button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
   .adr-record h2 { margin: 20px 0 4px; font-size: 15px; }
   .release-head { display: grid; gap: 4px; color: inherit; text-decoration: none; margin-bottom: 8px; }
   .release-head:hover strong, .release-head:focus-visible strong { text-decoration: underline; }
@@ -284,6 +291,7 @@ pub(crate) enum Section {
     Releases,
     Plans,
     Adrs,
+    Rules,
     /// A single plan or release: the header lights nothing.
     Other,
 }
@@ -297,14 +305,16 @@ fn nav(base: &Base, current: Section) -> String {
         format!(r#"<a href="{PROJECTS_ROUTE}">Projects</a><strong class="project-name">{}</strong>"#, esc(name))
     });
     format!(
-        r#"<header>{project}<a href="{diagram}">Diagram</a><a href="{releases}"{}>Releases</a><a href="{plans}"{}>Plans</a><a href="{adrs}"{}>Decisions</a></header>"#,
+        r#"<header>{project}<a href="{diagram}">Diagram</a><a href="{releases}"{}>Releases</a><a href="{plans}"{}>Plans</a><a href="{adrs}"{}>Decisions</a><a href="{rules}"{}>Rules</a></header>"#,
         here(Section::Releases),
         here(Section::Plans),
         here(Section::Adrs),
+        here(Section::Rules),
         diagram = base.url("/"),
         releases = base.url(RELEASES_ROUTE),
         plans = base.url(PLANS_ROUTE),
         adrs = base.url(ADRS_ROUTE),
+        rules = base.url(RULES_ROUTE),
     )
 }
 

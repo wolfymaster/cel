@@ -12,13 +12,16 @@ use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
-const ALWAYS: [&str; 34] = [
+const ALWAYS: [&str; 37] = [
     "list_layers",
     "create_layer",
     "create_or_select",
     "select_layer",
     "diagram",
     "check_rules",
+    "list_rules",
+    "preview_rule",
+    "save_rule",
     "list_adrs",
     "get_adr",
     "record_adr",

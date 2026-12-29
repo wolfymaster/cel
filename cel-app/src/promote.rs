@@ -3,7 +3,9 @@
 
 use std::sync::{Arc, PoisonError};
 
-use cel_core::{Cel, Clock, Entropy, Layer, LifecycleEvent, LifecycleState, Model, deserialize_cel, merge, serialize};
+use cel_core::{
+    Cel, Clock, Entropy, Layer, LifecycleEvent, LifecycleState, Model, deserialize_cel, merge, serialize, serialize_cel,
+};
 
 use crate::app::App;
 use crate::error::Error;
@@ -36,13 +38,17 @@ impl Promotion {
     }
 }
 
-/// `files` holding the model `new` instead of `old`, and the paths that changed, sorted. Only the
-/// files that differ between the two serializations are touched; the rest stay byte for byte.
+/// `files` holding the model `new` instead of `old`, and the paths that changed, sorted.
 pub fn files_with_model(files: &CelFiles, old: &Model, new: &Model) -> Result<(CelFiles, Vec<String>), Error> {
-    let (before, after) = (serialize(old)?, serialize(new)?);
+    Ok(patched(files, &serialize(old)?, &serialize(new)?))
+}
+
+/// `files` with what differs between two serializations, and the paths that changed, sorted. The
+/// other files stay byte for byte, however they are formatted.
+fn patched(files: &CelFiles, before: &CelFiles, after: &CelFiles) -> (CelFiles, Vec<String>) {
     let mut files = files.clone();
     let mut touched = Vec::new();
-    for (path, text) in &after {
+    for (path, text) in after {
         if before.get(path) != Some(text) {
             files.insert(path.clone(), text.clone());
             touched.push(path.clone());
@@ -53,7 +59,7 @@ pub fn files_with_model(files: &CelFiles, old: &Model, new: &Model) -> Result<(C
         touched.push(path.clone());
     }
     touched.sort();
-    Ok((files, touched))
+    (files, touched)
 }
 
 /// The stored model behind an app's base, for a store that keeps models apart from the code: there
@@ -75,10 +81,10 @@ impl StoredBase {
         Self { store, repo, services, default_branch }
     }
 
-    /// Applies `change` to the stored model of the default branch and returns the cel as it is
-    /// stored afterwards. Fails with `NoDefaultBranch` before the first refresh, `NoStoredModel`
+    /// Applies `change` to the stored cel of the default branch and returns it as it is stored
+    /// afterwards. Fails with `NoDefaultBranch` before the first refresh, `NoStoredModel`
     /// when there is nothing to change, and `StaleModel` when somebody else wrote meanwhile.
-    fn update(&self, change: impl FnOnce(&Model) -> Result<Model, Error>) -> Result<Cel, Error> {
+    pub(crate) fn update(&self, change: impl FnOnce(&Cel) -> Result<Cel, Error>) -> Result<Cel, Error> {
         let default = self.default_branch.read().unwrap_or_else(PoisonError::into_inner).clone();
         let default = default.ok_or(Error::NoDefaultBranch)?;
         let branch = BranchName::new(&default)?;
@@ -87,8 +93,8 @@ impl StoredBase {
             .read(&ModelAt::Working { branch: &branch })?
             .ok_or_else(|| Error::NoStoredModel { branch: default.clone() })?;
         let cel = deserialize_cel(&stored.files)?.cel;
-        let model = change(&cel.model)?;
-        let (files, touched) = files_with_model(&stored.files, &cel.model, &model)?;
+        let changed = change(&cel)?;
+        let (files, touched) = patched(&stored.files, &serialize_cel(&cel)?, &serialize_cel(&changed)?);
         if !touched.is_empty() {
             let meta = match &stored.meta {
                 Some(previous) if self.store.keeps_meta() => Some(StateMeta {
@@ -107,7 +113,7 @@ impl StoredBase {
                 when_ms: self.services.now_millis(),
             })?;
         }
-        Ok(Cel { model, ..cel })
+        Ok(changed)
     }
 
     /// The commit the branch's code is at, which is what the model describes once it is changed.
@@ -174,10 +180,9 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             return Ok(false);
         };
         let base = self.stored_base.as_ref().ok_or(Error::ModelNotOwned)?;
-        let cel = base.update(|model| promotion.fold(model))?;
+        let cel = base.update(|cel| Ok(Cel { model: promotion.fold(&cel.model)?, ..cel.clone() }))?;
         self.finish_promotion(promotion)?;
-        // Without the guide, as the watcher loads the base, so its next refresh finds the same one.
-        self.set_base_cel(Cel { guide: None, ..cel })?;
+        self.show_stored(cel)?;
         Ok(true)
     }
 }

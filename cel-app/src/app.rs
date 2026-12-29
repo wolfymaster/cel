@@ -100,12 +100,12 @@ pub struct BlockedNode {
 /// cel they came from. A spec written against another identity is stale. The rules travel with
 /// the model so a view never evaluates one base's rules over another's elements.
 #[derive(Clone)]
-struct BaseState {
-    model: Model,
-    rules: BTreeMap<RuleName, RuleDef>,
-    conventions: Conventions,
-    codebases: Vec<Codebase>,
-    identity: String,
+pub(crate) struct BaseState {
+    pub(crate) model: Model,
+    pub(crate) rules: BTreeMap<RuleName, RuleDef>,
+    pub(crate) conventions: Conventions,
+    pub(crate) codebases: Vec<Codebase>,
+    pub(crate) identity: String,
 }
 
 /// Identifies the content of `cel` by hashing its canonical files (XXH3-64, whose output is
@@ -169,8 +169,8 @@ pub struct App<C: Clock + Clone, E: Entropy> {
     facts: Arc<dyn FactSource>,
     clock: C,
     ids: Mutex<IdGenerator<C, E>>,
-    base: RwLock<BaseState>,
-    engines: EngineRegistry,
+    pub(crate) base: RwLock<BaseState>,
+    pub(crate) engines: EngineRegistry,
     extraction: RwLock<Extraction>,
     events: broadcast::Sender<AppEvent>,
     config: AppConfig,
@@ -635,7 +635,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
 
     /// Fails with `UnknownCodebase` when one of the `named` codebases is not listed, and with
     /// `CodebaseRequired` for a reference that names none while there are several.
-    fn check_codebase_names<'a>(&self, named: impl Iterator<Item = Option<&'a str>>) -> Result<(), Error> {
+    pub(crate) fn check_codebase_names<'a>(&self, named: impl Iterator<Item = Option<&'a str>>) -> Result<(), Error> {
         let listed = self.codebases();
         for name in named {
             match name {

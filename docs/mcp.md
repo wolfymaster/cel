@@ -226,6 +226,9 @@ prints the JSON Schema. `new_id` gives a fresh id when the element has no natura
 | `search` | `query`, `layers?` | `{hits: [{id, name, kind, parent_id, matched}]}`, matching ids, names, kinds and tags |
 | `diff` | `layer?` (default: the active layer) | `{layer: summary, changes: [{ref, kind, after}], new_violations: [violation]}`, `kind` being `added`, `modified` or `removed`; `new_violations` are the violations the layer adds over the base (empty when the base has no rules) |
 | `check_rules` | `layers?`, `rules?` (names; empty runs all) | `{violations: [violation]}`, plus `new_violations: [violation]` when `layers` is not empty |
+| `list_rules` | none | `{rules: [rule view]}`, every [architecture rule](cel-format.md#rules) with what it flags in the base model |
+| `preview_rule` | `name`, `severity`, `message`, `spec`, `codebase?` | the rule view the rule would have, without saving it |
+| `save_rule` | like `preview_rule` | the rule view. Adds the rule, or replaces the one with that name, for everybody at once. Refused with `model_not_owned` for a model kept in the project's repository |
 | `impact` | `codebase?` (needed when the project lists several), `base?` (a git revision; default: the repository's default branch), `head?` (default: `HEAD`), `layers?` | what `cel impact --json` prints: `{codebase?, base, head, nodes: [{node, name, files}], unmapped}`, plus `warnings` when some code could not be read. Files carry their changed `hunks`, their `symbols` with the lines they span and the lines `edited`, and `home: true` when no node names the file and it is listed under the nearest ones. The change is judged against the diagram with `layers` merged in. Also carries `base_commit` and `head_commit`, and, when nodes were touched, a `next_step` asking the agent to describe them with `describe_code_change`. Needs a server over a git repository |
 | `describe_code_change` | `codebase?`, `base?`, `head?` (as for `impact`; the `base_commit` and `head_commit` it returned are safest), `summaries: [{node, summary}]` | `{base_commit, head_commit, described}`. Stores a plain-language summary (one line, at most 280 characters) of what the change does to each node, drafted by the agent from the impact. Summaries are kept by commit pair, so they show on the live page for the same change however its revisions are named, and stop showing once `HEAD` moves. A node described again is replaced; a blank or too long summary refuses the whole call with `invalid_value`. Needs a server over a git repository |
 | `new_id` | none | `{id}` |
@@ -239,6 +242,11 @@ layers are merged into (the base's own included), and `new_violations` only thos
 a violation the base already has is never in it. `diff` reports `new_violations` for its one layer
 in the same sense. A violation is `{rule, severity, invariant_id, element_refs,
 message}`, with `adr_id` as well when a decision record links to the rule. Rules always come from the base.
+
+A rule view is `{rule, needs_source, linked_from, problems, violations}`. `rule` is the rule file's
+content, `linked_from` the invariants and decision records whose `check` names it, and `problems` says
+which nodes it names that the model lacks. `needs_source` is `true` for the kinds that read source
+files: only `cel check --rules` checks those, so `violations` is empty for them.
 
 ### Decision records
 

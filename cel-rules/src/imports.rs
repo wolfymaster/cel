@@ -151,6 +151,18 @@ fn file_owners<'a>(model: &'a Model, scope: &CodeScope) -> BTreeMap<&'a str, &'a
     owners
 }
 
+/// Fails with `BadGlob` when a glob of `rule` does not parse. A run without a source tree never
+/// reads them, so a rule is checked with this before it is saved.
+pub fn check_globs(rule: &RuleDef) -> Result<(), Error> {
+    let lists = match rule.spec() {
+        RuleSpec::ForbidImports { paths, specifiers } => [paths, specifiers],
+        RuleSpec::ForbidCrossImports { from, into } => [from, into],
+        RuleSpec::ForbidStringLiterals { patterns, allowed_in } => [patterns, allowed_in],
+        _ => return Ok(()),
+    };
+    lists.into_iter().try_for_each(|list| globs(rule.name(), list).map(drop))
+}
+
 fn globs(rule: &RuleName, patterns: &[String]) -> Result<GlobSet, Error> {
     let bad = |glob: &str, reason: String| Error::BadGlob { rule: rule.clone(), glob: glob.to_owned(), reason };
     let mut builder = GlobSetBuilder::new();

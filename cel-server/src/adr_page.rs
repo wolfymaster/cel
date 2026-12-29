@@ -6,12 +6,13 @@
 use std::cmp::Reverse;
 
 use cel_app::{AdrView, Decisions, HeldAdr};
-use cel_core::{Adr, AdrStatus, Id};
+use cel_core::{Adr, AdrStatus, Check, Id};
 
 use crate::base::Base;
 use crate::page::NODE_ROUTE;
 use crate::plan_page::{Section, clip, percent_encode, shell};
 use crate::render::esc;
+use crate::rules_page::rule_link;
 
 pub(crate) const ADRS_ROUTE: &str = "/adrs";
 /// Apart from `ADRS_ROUTE` so a cached fragment is never shown as the page, and no record id hides it.
@@ -125,7 +126,7 @@ pub(crate) fn record_page(base: &Base, decisions: &Decisions, id: &Id) -> Option
         considerations = text("Considerations", &adr.considerations),
         assumptions = text("Assumptions", &adr.assumptions),
         constraints = text("Constraints", &adr.constraints),
-        check = checked_by(&adr.check),
+        check = checked_by(base, &adr.check),
         others = other_records(base, decisions, &view),
         id = esc(id.as_str()),
     );
@@ -184,11 +185,12 @@ fn governed(base: &Base, adr: &Adr, decisions: &Decisions) -> String {
     links.join(", ")
 }
 
-fn checked_by(check: &str) -> String {
-    match check.strip_prefix(cel_core::CHECK_RULE_PREFIX) {
-        Some(rule) => format!("The rule <code>{}</code>", esc(rule)),
-        None if check.is_empty() || check == cel_core::CHECK_MANUAL => "People, by hand".to_owned(),
-        None => esc(check),
+fn checked_by(base: &Base, check: &str) -> String {
+    match check.parse() {
+        Ok(Check::Rule(rule)) => format!("The rule {}", rule_link(base, &rule)),
+        Ok(Check::Manual) => "People, by hand".to_owned(),
+        _ if check.is_empty() => "People, by hand".to_owned(),
+        _ => esc(check),
     }
 }
 

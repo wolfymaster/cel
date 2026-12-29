@@ -11,8 +11,8 @@ use cel_app::{
     PlanParent, ReleaseView, impact,
 };
 use cel_core::{
-    Author, Clock, Entropy, Id, LifecycleEvent, NewAdr, NewMessage, Plan, PlanNodeId, PlanOp, PlanStatus, ReleaseOp,
-    RuleName, Topic,
+    Author, Clock, Entropy, Id, LifecycleEvent, NewAdr, NewMessage, NewRule, Plan, PlanNodeId, PlanOp, PlanStatus,
+    ReleaseOp, RuleName, Topic,
 };
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
@@ -64,6 +64,9 @@ pub const TOOL_UPDATE_RELEASE: &str = "update_release";
 pub const TOOL_LIST_ADRS: &str = "list_adrs";
 pub const TOOL_GET_ADR: &str = "get_adr";
 pub const TOOL_RECORD_ADR: &str = "record_adr";
+pub const TOOL_LIST_RULES: &str = "list_rules";
+pub const TOOL_PREVIEW_RULE: &str = "preview_rule";
+pub const TOOL_SAVE_RULE: &str = "save_rule";
 /// The longest a `plan_chat` call waits for the person, so a tool call never outlives a client timeout.
 const MAX_CHAT_WAIT_SECONDS: u32 = 55;
 /// How often a waiting `plan_chat` looks for a new message.
@@ -480,6 +483,27 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             shows: Shows::Always,
         },
         ToolSpec {
+            name: TOOL_LIST_RULES,
+            description: "The architecture rules of the project and what each flags in the base model: `{rules: [{rule, needs_source, linked_from, problems, violations}]}`. `rule` is the definition, in the shape `save_rule` takes plus `format` and `engine`. `needs_source` rules read source files, which only `cel check --rules` does, so they flag nothing here.",
+            schema: schema::<NoArgs>,
+            handler: list_rules,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_PREVIEW_RULE,
+            description: "What a new or changed architecture rule would flag in the base model, without saving it. Returns the same entry as `list_rules`. Look at `problems` (nodes the rule names that do not exist) and check that `violations` holds what you meant and nothing else.",
+            schema: schema::<NewRule>,
+            handler: preview_rule,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_SAVE_RULE,
+            description: "Add an architecture rule, or replace the one with this name. It applies to every layer and everybody at once, so preview it first and save it only when the person agreed to the rule. Returns the same entry as `preview_rule`. A model kept in the project's repository takes its rules from `.cel/rules/` in a commit instead.",
+            schema: schema::<NewRule>,
+            handler: save_rule,
+            shows: Shows::Always,
+        },
+        ToolSpec {
             name: TOOL_LIST_ADRS,
             description: "Look up the architecture decision records (ADRs): long-term decisions about how the system works, which your design must follow. Call it before any design or architecture choice, with `node` for the part you are changing. Returns `{adrs: [{id, title, status, decided, severity, decision, check, governs, superseded_by}]}`: accepted records, and proposed ones that do not bind yet. They are guidelines and decisions, not a description of the current system.",
             schema: schema::<ListAdrsArgs>,
@@ -836,6 +860,21 @@ fn get_adr<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) 
     let GetAdrArgs { id, layers } = parse_args(args)?;
     let view = ctx.app.adr(&ctx.layers_or_active(layers), &parse_id("id", &id)?)?;
     Ok(Reply::Json(json!(view)))
+}
+
+fn list_rules<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let NoArgs {} = parse_args(args)?;
+    Ok(Reply::Json(json!({ "rules": ctx.app.rules()? })))
+}
+
+fn preview_rule<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let rule: NewRule = parse_args(args)?;
+    Ok(Reply::Json(json!(ctx.app.preview_rule(rule)?)))
+}
+
+fn save_rule<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let rule: NewRule = parse_args(args)?;
+    Ok(Reply::Json(json!(ctx.app.save_rule(rule)?)))
 }
 
 fn record_adr<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
