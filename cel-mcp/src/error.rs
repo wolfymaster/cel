@@ -199,6 +199,7 @@ pub fn code_of(error: &AppError) -> &'static str {
         | AppError::NarrationTextTooLong { .. }
         | AppError::NarrationControlChar { .. }
         | AppError::UnknownNarrationWord { .. } => "invalid_value",
+        AppError::SshKeyRefused(_) => "ssh_key_refused",
         AppError::TooManyAnnotations { .. } => "too_many_annotations",
         AppError::UnknownAnnotation { .. } => "unknown_annotation",
         AppError::UnknownAnchor { .. } => "unknown_anchor",

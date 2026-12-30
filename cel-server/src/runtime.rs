@@ -8,8 +8,8 @@ use axum::Router;
 use cel_app::suggest_project_name;
 use cel_app::{
     AppConfig, BackendId, CloneSettings, CodebaseCheckouts, ConfigOrigin, Error as AppError, GitRepo, LiveApp,
-    RepoConfig, RepoWatcher, ResolvedStore, Services, StoreConfig, StoreSpec, StoreWiring, SystemClock, live_app,
-    live_repo_app, load_store_choice,
+    RepoConfig, RepoWatcher, ResolvedStore, Services, SshKeys, StoreConfig, StoreSpec, StoreWiring, SystemClock,
+    live_app, live_repo_app, load_store_choice,
 };
 use cel_mcp::{CelMcp, LiveMcp};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -25,7 +25,7 @@ use crate::hub::{Hub, ProjectBuild, RegistryWatch, hub_router};
 use crate::hub_mcp::hub_mcp_service;
 use crate::layout::LayoutConfig;
 use crate::refresh::{self, apply_manifest};
-use crate::register::{Registrar, clones_dir, codebases_dir};
+use crate::register::{Registrar, clones_dir, codebases_dir, ssh_keys_dir};
 use crate::server::ServerState;
 
 pub const MCP_PATH: &str = "/mcp";
@@ -312,8 +312,9 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
     let hub = Hub::new(shutdown.clone(), config.stream.clone());
     let (polling, registry, hub_mcp) = match &config.source {
         ModelSource::Registry { file, config: repo, env, hub: tunables, data_dir } => {
+            let ssh_keys = data_dir.as_deref().map(|dir| Arc::new(SshKeys::new(ssh_keys_dir(dir))));
             let build = ProjectBuild {
-                config: repo.clone(),
+                config: RepoConfig { ssh_keys: ssh_keys.clone(), ..repo.clone() },
                 env: env.clone(),
                 layout: config.layout.clone(),
                 stream: config.stream.clone(),
@@ -322,7 +323,7 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
                 codebases_dir: data_dir.as_deref().map(codebases_dir),
                 clone_timeout: tunables.clone_timeout,
             };
-            let registrar = Registrar::new(file.clone(), data_dir.clone(), tunables.clone_timeout);
+            let registrar = Registrar::new(file.clone(), data_dir.clone(), ssh_keys, tunables.clone_timeout);
             let hub_mcp = hub_mcp_service(hub.clone(), registrar, hosts, &shutdown);
             let mut watch = RegistryWatch::new(file.clone(), build, tunables.clone());
             watch.tick(&hub).await?;

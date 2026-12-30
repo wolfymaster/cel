@@ -211,6 +211,7 @@ impl Error {
             Self::App(AppError::InvalidRelease(cel_core::ReleaseError::Shipped) | AppError::ReleaseShipped(_)) => {
                 (StatusCode::CONFLICT, "release_shipped")
             }
+            Self::App(AppError::SshKeyRefused(_)) => (StatusCode::BAD_REQUEST, "ssh_key_refused"),
             Self::App(AppError::InvalidRelease(_)) => (StatusCode::BAD_REQUEST, "invalid_release"),
             Self::App(AppError::ReleaseNotReady { .. }) => (StatusCode::CONFLICT, "release_not_ready"),
             Self::App(

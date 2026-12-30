@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::Error;
 use crate::narration::{NarrationField, check_content};
+use crate::ssh_keys::SshKeys;
 
 const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_EVENT_CAPACITY: usize = 256;
@@ -401,6 +403,8 @@ pub struct RepoConfig {
     pub follow_origin: bool,
     /// Deadline for one fetch; the process is killed when it passes.
     pub fetch_timeout: Duration,
+    /// Tried on a remote with an ssh address, before the ssh setup of the user this runs as.
+    pub ssh_keys: Option<Arc<SshKeys>>,
     /// Where layer records live; `Store` keeps them where the chosen model store keeps its own
     /// refs or files, which is not necessarily the project's repository.
     pub layer_store: LayerStoreKind,
@@ -482,6 +486,7 @@ impl Default for RepoConfig {
             auto_sync: None,
             follow_origin: false,
             fetch_timeout: DEFAULT_FETCH_TIMEOUT,
+            ssh_keys: None,
             layer_store: LayerStoreKind::default(),
             include_worktrees: false,
             worktree_watch: WorktreeWatch::default(),

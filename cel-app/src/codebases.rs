@@ -316,7 +316,7 @@ impl CodebaseCheckouts {
                 _ => {}
             }
             fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
-            clone_codebase(dir, &partial, url, *timeout, &self.cancel)?;
+            clone_codebase(dir, &partial, url, self.project.ssh_keys(), *timeout, &self.cancel)?;
             fs::rename(&unfinished, &path).map_err(|e| io(&path, e))?;
         }
         let repo = self.project.open_sibling_under(&path, self.cancel.clone())?;

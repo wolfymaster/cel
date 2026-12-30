@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cel_app::{
-    BackendId, CancelFlag, ProjectEntry, ProjectRegistry, RegistryConflict, Started, StoreSpec, clone_project,
+    BackendId, CancelFlag, ProjectEntry, ProjectRegistry, RegistryConflict, SshKeys, Started, StoreSpec, clone_project,
     init_project, start_model, validate_repo_url,
 };
 use cel_core::{Codebase, validate_codebases, validate_plan_name};
@@ -20,6 +20,7 @@ use tokio::sync::Mutex;
 const REPOS_DIR: &str = "repos";
 const CODEBASES_DIR: &str = "codebases";
 const MODELS_DIR: &str = "models";
+const SSH_KEYS_DIR: &str = "ssh-keys";
 
 /// A registration as the caller sends it.
 #[derive(Clone, Debug, Deserialize)]
@@ -47,6 +48,11 @@ pub(crate) fn clones_dir(data_dir: &Path) -> PathBuf {
 /// project.
 pub(crate) fn codebases_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(CODEBASES_DIR)
+}
+
+/// Where a server with `data_dir` keeps the private keys it was given.
+pub(crate) fn ssh_keys_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(SSH_KEYS_DIR)
 }
 
 /// Why a registration or removal was refused. `code` is the stable word callers match on.
@@ -141,14 +147,20 @@ pub(crate) struct Registrar {
     file: PathBuf,
     /// Where clones and models go; `None` leaves registering switched off.
     data_dir: Option<PathBuf>,
+    ssh_keys: Option<Arc<SshKeys>>,
     git_timeout: Duration,
     /// Serialises read-modify-write of the registry file and the clone that goes with it.
     write: Mutex<()>,
 }
 
 impl Registrar {
-    pub(crate) fn new(file: PathBuf, data_dir: Option<PathBuf>, git_timeout: Duration) -> Arc<Self> {
-        Arc::new(Self { file, data_dir, git_timeout, write: Mutex::new(()) })
+    pub(crate) fn new(
+        file: PathBuf,
+        data_dir: Option<PathBuf>,
+        ssh_keys: Option<Arc<SshKeys>>,
+        git_timeout: Duration,
+    ) -> Arc<Self> {
+        Arc::new(Self { file, data_dir, ssh_keys, git_timeout, write: Mutex::new(()) })
     }
 
     fn data_dir(&self) -> Result<&Path, Refusal> {
@@ -230,8 +242,9 @@ impl Registrar {
         match remote {
             Some(url) => {
                 let (parent, into, from) = (parent.to_path_buf(), partial.clone(), url.to_owned());
+                let keys = self.ssh_keys.clone();
                 self.git(Some(url), move |timeout, cancel| {
-                    clone_project(&parent, &into.to_string_lossy(), &from, timeout, cancel)
+                    clone_project(&parent, &into.to_string_lossy(), &from, keys.as_deref(), timeout, cancel)
                 })
                 .await?;
             }
@@ -391,7 +404,7 @@ mod tests {
     }
 
     fn registrar(dir: &Path, enabled: bool) -> Arc<Registrar> {
-        Registrar::new(dir.join("projects.toml"), enabled.then(|| dir.join("data")), Duration::from_secs(30))
+        Registrar::new(dir.join("projects.toml"), enabled.then(|| dir.join("data")), None, Duration::from_secs(30))
     }
 
     #[tokio::test]
@@ -421,8 +434,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         // The URL passes the shape check, but nothing listens there: the failure must be git's, and
         // must not leave a half-made checkout or a registry entry.
-        let registrar =
-            Registrar::new(dir.path().join("projects.toml"), Some(dir.path().join("data")), Duration::from_secs(20));
+        let registrar = Registrar::new(
+            dir.path().join("projects.toml"),
+            Some(dir.path().join("data")),
+            None,
+            Duration::from_secs(20),
+        );
         let refusal = registrar
             .register(request("ghost", Some("https://127.0.0.1:9/x.git"), None))
             .await

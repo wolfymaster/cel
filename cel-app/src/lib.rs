@@ -33,6 +33,7 @@ mod rules;
 mod search;
 mod source;
 mod spec;
+mod ssh_keys;
 mod start_model;
 mod store;
 mod summary;
@@ -79,6 +80,7 @@ pub use repo::{Branch, BranchListing, CelRef, CelRefKind, GitRepo, TreeEntry, Tr
 pub use rules::RuleView;
 pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};
+pub use ssh_keys::{SshKeys, StoredKey, is_ssh};
 pub use start_model::{Started, start_model};
 pub use store::{
     BackendId, BranchConflicts, BranchName, Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject,
