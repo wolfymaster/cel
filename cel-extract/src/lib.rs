@@ -32,7 +32,8 @@ pub use extraction::{
     UnresolvedImport,
 };
 pub use git::{
-    CancelFlag, GitConfig, ProcessConfig, ProcessOutput, run_git, run_git_output, run_git_with_input, run_process,
+    CancelFlag, GitConfig, ProcessConfig, ProcessOutput, SshIdentity, run_git, run_git_output, run_git_with_input,
+    run_process,
 };
 pub use go::{GoExtractor, GoMod};
 pub use hashing::HASH_SCHEME;

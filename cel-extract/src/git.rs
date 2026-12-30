@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,6 +75,41 @@ impl PartialEq for CancelFlag {
 
 impl Eq for CancelFlag {}
 
+/// The one key a run offers over ssh, and where it remembers the hosts it met.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshIdentity {
+    pub private_key: PathBuf,
+    /// A host seen for the first time is added; one whose key changed is refused. Created when
+    /// missing.
+    pub known_hosts: PathBuf,
+}
+
+impl SshIdentity {
+    /// The options as the shell git starts ssh with reads them. Keys of an agent are not offered, and
+    /// no connection that was opened with another key is reused.
+    fn options(&self) -> String {
+        [
+            path_option("IdentityFile", &self.private_key),
+            path_option("UserKnownHostsFile", &self.known_hosts),
+            "-o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none -o StrictHostKeyChecking=accept-new \
+             -o LogLevel=ERROR"
+                .to_owned(),
+        ]
+        .join(" ")
+    }
+}
+
+/// `-o <name>="<path>"`, quoted for the shell. In the value ssh splits at spaces and reads `%` as the
+/// start of a placeholder.
+fn path_option(name: &str, path: &Path) -> String {
+    let path = path.to_string_lossy().replace('%', "%%");
+    format!("-o {}", shell_quoted(&format!("{name}=\"{path}\"")))
+}
+
+fn shell_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitConfig {
     /// The whole run, including draining stdout and stderr, must finish within this; otherwise
@@ -93,6 +128,9 @@ pub struct GitConfig {
     /// (`GIT_ASKPASS`, `SSH_ASKPASS`, `core.askPass`) is replaced by one that fails, and git's
     /// credential prompt is off, so no graphical password dialog opens either.
     pub user_config: bool,
+    /// Offers this key, and no other of an agent or the default ones, in a run with `user_config`. The
+    /// messages of such a run are in English, so a refusal can be told from another failure.
+    pub ssh_identity: Option<SshIdentity>,
     /// Stops the run when tripped, whatever the deadline says; see `CancelFlag`.
     pub cancel: Option<CancelFlag>,
 }
@@ -104,6 +142,7 @@ impl Default for GitConfig {
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             rename_limit: DEFAULT_RENAME_LIMIT,
             user_config: false,
+            ssh_identity: None,
             cancel: None,
         }
     }
@@ -213,7 +252,11 @@ fn run_git_raw<S: AsRef<OsStr>>(
     let mut command = git_command(repo, args, askpass);
     let cancel = config.cancel.as_ref();
     if config.user_config {
-        let ssh = ssh_command(repo, &process, cancel).map_err(|e| e.into_git_error(&process))?;
+        let mut ssh = ssh_command(repo, &process, cancel).map_err(|e| e.into_git_error(&process))?;
+        if let Some(identity) = &config.ssh_identity {
+            ssh = format!("{ssh} {}", identity.options());
+            command.env("LC_ALL", "C");
+        }
         command.env(SSH_COMMAND_ENV, ssh);
     }
     run_command(command, input, &process, cancel).map_err(|e| e.into_git_error(&process))
@@ -877,6 +920,18 @@ mod tests {
         for (name, env, config, expected) in cases {
             assert_eq!(batch_ssh_command(env, config), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn test_ssh_identity_options_survive_the_shell_and_ssh() {
+        let identity = SshIdentity { private_key: "/d/it's 5%/key".into(), known_hosts: "/d/it's 5%/hosts".into() };
+        let script = format!("printf '%s\\n' {}", identity.options());
+        let got = run_process(OsStr::new("sh"), &["-c", &script], None, None, &ProcessConfig::default()).unwrap();
+        let words = String::from_utf8(got.stdout).unwrap();
+        let words: Vec<&str> = words.lines().collect();
+        assert_eq!(words[..2], ["-o", "IdentityFile=\"/d/it's 5%%/key\""]);
+        assert_eq!(words[2..4], ["-o", "UserKnownHostsFile=\"/d/it's 5%%/hosts\""]);
+        assert!(words.contains(&"IdentitiesOnly=yes") && words.contains(&"IdentityAgent=none"), "{words:?}");
     }
 
     #[test]

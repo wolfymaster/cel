@@ -105,6 +105,9 @@ pub enum Error {
     GitSpawn(#[source] io::Error),
     #[error("git {command} exited with {code:?}: {stderr}")]
     GitFailed { command: String, code: Option<i32>, stderr: String },
+    /// Why a private key was not stored. Never quotes it.
+    #[error("{0}")]
+    SshKeyRefused(String),
     #[error("git {command} did not finish within {timeout:?}")]
     GitTimeout { command: String, timeout: Duration },
     #[error("{path}: {source}")]

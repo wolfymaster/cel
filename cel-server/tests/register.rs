@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Child, Command};
 use std::time::Duration;
 
-use cel_app::{ProjectEntry, ProjectRegistry, StoreEnv};
+use cel_app::{ProjectEntry, ProjectRegistry, SshKeys, StoreEnv};
 use cel_core::{Cel, Codebase, Conventions, ExtractSettings, Manifest, Project, Vocabulary, serialize_cel};
 use cel_server::{Cli, ModelSource, ServerConfig};
 use clap::Parser;
@@ -534,4 +534,50 @@ fn repo_model_files() -> cel_app::CelFiles {
         .expect("manifest");
     serialize_cel(&Cel { model: base_model(), manifest: Some(manifest), guide: None, rules: Default::default() })
         .expect("serialize")
+}
+
+/// Lets the key at `allowed` in and serves `repository`, as an ssh server would.
+#[cfg(unix)]
+fn fake_ssh(dir: &Path, allowed: &Path, repository: &Path) -> std::path::PathBuf {
+    let script = dir.join("fake-ssh");
+    let text = format!(
+        "#!/bin/sh\nkey=$(printf '%s\\n' \"$@\" | sed -n 's/^IdentityFile=\"\\(.*\\)\"$/\\1/p' | sed 's/%%/%/g')\n\
+         if [ -n \"$key\" ] && cmp -s \"$key\" '{}'; then exec git upload-pack '{}'; fi\n\
+         echo 'git@host.test: Permission denied (publickey).' >&2\nexit 255\n",
+        allowed.display(),
+        repository.display()
+    );
+    std::fs::write(&script, text).expect("script");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    script
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_a_repository_with_an_ssh_address_is_cloned_with_a_stored_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).expect("mkdir");
+    git(&source, &["init", "-q", "-b", "main"]);
+    git(&source, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let key = dir.path().join("id");
+    let made = Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&key).status();
+    assert!(made.expect("ssh-keygen runs").success());
+    // The clones are made below this directory, so git reads its settings.
+    git(dir.path(), &["init", "-q"]);
+    let ssh = fake_ssh(dir.path(), &key, &source);
+    git(dir.path(), &["config", "core.sshCommand", ssh.to_str().expect("utf8")]);
+
+    let served = serve_registry_fetching(dir.path(), true, false).await;
+    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))).await.expect("client");
+    let project = json!({"name": "app", "repo": "git@host.test:acme/app.git"});
+    let (reply, refused) = call(&hub, "register_project", project.clone()).await;
+    assert!(refused && reply["error"]["code"] == "git_failed", "{reply}");
+
+    let text = std::fs::read_to_string(&key).expect("key");
+    SshKeys::new(dir.path().join("data/ssh-keys")).add("laptop", &text, 1).expect("stored");
+    let (reply, refused) = call(&hub, "register_project", project).await;
+    assert!(!refused, "the key is used without a restart: {reply}");
+    assert!(dir.path().join("data/repos/app/.git").exists());
+    stop(served).await;
 }

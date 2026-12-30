@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cel_core::{Manifest, Model, RuleDef, RuleName, Warning, deserialize_cel};
-use cel_extract::{CancelFlag, GitConfig, ProcessOutput, run_git, run_git_output, run_git_with_input};
+use cel_extract::{CancelFlag, GitConfig, run_git, run_git_output, run_git_with_input};
 
 use crate::config::{AppConfig, ModelLimits, RepoConfig};
 use crate::error::Error;
 use crate::namespace::{CEL_DRAFTS_PREFIX, CEL_LAYERS_PREFIX, remote_drafts_prefix, remote_layers_prefix};
 use crate::source::{git_error, read_cel_dir};
+use crate::ssh_keys::SshKeys;
 use crate::store::strip_userinfo;
 
 /// Directory holding the model inside a tree; must match the prefix `cel_core::serialize`
@@ -317,6 +318,7 @@ struct RepoInner {
     toplevel: PathBuf,
     git: GitConfig,
     fetch_git: GitConfig,
+    ssh_keys: Option<Arc<SshKeys>>,
     cancel: CancelFlag,
     cache: Mutex<ReadCache>,
     uncached_reads: AtomicU64,
@@ -358,13 +360,14 @@ impl GitRepo {
             cancel: Some(cancel.clone()),
             ..GitConfig::default()
         };
-        Self::build(path, git, fetch_git, cancel, repo_config.read_cache_entries)
+        Self::build(path, git, fetch_git, repo_config.ssh_keys.clone(), cancel, repo_config.read_cache_entries)
     }
 
     fn build(
         path: &Path,
         git: GitConfig,
         fetch_git: GitConfig,
+        ssh_keys: Option<Arc<SshKeys>>,
         cancel: CancelFlag,
         cache_entries: usize,
     ) -> Result<Self, Error> {
@@ -386,6 +389,7 @@ impl GitRepo {
                 toplevel,
                 git,
                 fetch_git,
+                ssh_keys,
                 cancel,
                 cache: Mutex::new(cache),
                 uncached_reads: AtomicU64::new(0),
@@ -404,8 +408,8 @@ impl GitRepo {
     pub(crate) fn open_sibling_under(&self, path: &Path, cancel: CancelFlag) -> Result<Self, Error> {
         let capacity = self.cache().capacity;
         let under = |config: &GitConfig| GitConfig { cancel: Some(cancel.clone()), ..config.clone() };
-        let sibling =
-            Self::build(path, under(&self.inner.git), under(&self.inner.fetch_git), cancel.clone(), capacity)?;
+        let (git, fetch_git) = (under(&self.inner.git), under(&self.inner.fetch_git));
+        let sibling = Self::build(path, git, fetch_git, self.inner.ssh_keys.clone(), cancel, capacity)?;
         Ok(sibling.with_model_limits(self.limits))
     }
 
@@ -566,7 +570,7 @@ impl GitRepo {
             args.push("--prune");
         }
         args.push(REMOTE_NAME);
-        self.run_remote(&args)?;
+        self.run_remote(REMOTE_NAME, &args)?;
         Ok(())
     }
 
@@ -604,7 +608,7 @@ impl GitRepo {
             remote,
         ]);
         args.extend(refspecs.iter().map(String::as_str));
-        self.run_remote(&args)?;
+        self.run_remote(remote, &args)?;
         Ok(())
     }
 
@@ -629,35 +633,51 @@ impl GitRepo {
         args.extend(leases.iter().map(String::as_str));
         args.extend(["--", remote]);
         args.extend(refspecs.iter().map(String::as_str));
-        let output = self.run_remote_output(&args)?;
-        match output.code {
-            Some(0) => Ok(()),
-            Some(PUSH_REFUSED_EXIT_CODE) => Err(push_refusal(&String::from_utf8_lossy(&output.stdout), &output.stderr)),
-            code => Err(Error::GitFailed {
-                command: args.join(" "),
-                code,
-                stderr: redact_userinfo(String::from_utf8_lossy(&output.stderr).trim()),
-            }),
-        }
-    }
-
-    /// `run_remote` for a command whose stdout matters when it fails: the output comes back
-    /// whatever the exit status.
-    fn run_remote_output(&self, args: &[&str]) -> Result<ProcessOutput, Error> {
-        run_git_output(&self.inner.toplevel, args, &self.inner.fetch_git)
-            .map_err(|e| git_error(args, self.inner.fetch_git.timeout, e))
-    }
-
-    /// Runs a command that talks to a remote, on the credential-capable configuration. The errors
-    /// carry git's own text, which may quote a URL: its userinfo is removed.
-    fn run_remote(&self, args: &[&str]) -> Result<Vec<u8>, Error> {
-        run_git(&self.inner.toplevel, args, &self.inner.fetch_git).map_err(|e| {
-            match git_error(args, self.inner.fetch_git.timeout, e) {
-                Error::GitFailed { command, code, stderr } => {
-                    Error::GitFailed { command, code, stderr: redact_userinfo(&stderr) }
+        self.with_access(remote, |config| {
+            let output = run_git_output(&self.inner.toplevel, &args, config)
+                .map_err(|e| git_error(&args, self.inner.fetch_git.timeout, e))?;
+            match output.code {
+                Some(0) => Ok(()),
+                Some(PUSH_REFUSED_EXIT_CODE) => {
+                    Err(push_refusal(&String::from_utf8_lossy(&output.stdout), &output.stderr))
                 }
-                other => other,
+                code => Err(Error::GitFailed {
+                    command: args.join(" "),
+                    code,
+                    stderr: redact_userinfo(String::from_utf8_lossy(&output.stderr).trim()),
+                }),
             }
+        })
+    }
+
+    /// The keys tried on this repository's ssh remotes.
+    pub(crate) fn ssh_keys(&self) -> Option<&SshKeys> {
+        self.inner.ssh_keys.as_deref()
+    }
+
+    /// Runs `attempt`, which talks to `remote`, on the credential-capable configuration, with the
+    /// stored ssh keys when there are any and the remote has an ssh address.
+    fn with_access<T>(&self, remote: &str, attempt: impl Fn(&GitConfig) -> Result<T, Error>) -> Result<T, Error> {
+        let config = &self.inner.fetch_git;
+        let Some(keys) = self.ssh_keys() else {
+            return attempt(config);
+        };
+        let url = self.git_probe(&["config", "--get", &format!("remote.{remote}.url")])?;
+        keys.run(url.as_deref().unwrap_or(remote), config, attempt)
+    }
+
+    /// Runs a command that talks to `remote`; see `with_access`. The errors carry git's own text, which
+    /// may quote a URL: its userinfo is removed.
+    fn run_remote(&self, remote: &str, args: &[&str]) -> Result<Vec<u8>, Error> {
+        self.with_access(remote, |config| {
+            run_git(&self.inner.toplevel, args, config).map_err(|e| {
+                match git_error(args, self.inner.fetch_git.timeout, e) {
+                    Error::GitFailed { command, code, stderr } => {
+                        Error::GitFailed { command, code, stderr: redact_userinfo(&stderr) }
+                    }
+                    other => other,
+                }
+            })
         })
     }
 
@@ -1461,6 +1481,7 @@ mod tests {
                 toplevel: dir.path().to_path_buf(),
                 git: strict.clone(),
                 fetch_git: strict,
+                ssh_keys: None,
                 cancel: CancelFlag::new(),
                 cache: Mutex::new(cache),
                 uncached_reads: AtomicU64::new(0),
