@@ -80,7 +80,7 @@ pub use repo::{Branch, BranchListing, CelRef, CelRefKind, GitRepo, TreeEntry, Tr
 pub use rules::RuleView;
 pub use search::{SearchField, SearchHit};
 pub use source::{DirSource, GitRefSource, ModelSource, NamedSource, SourceSpec, check_unique};
-pub use ssh_keys::{SshKeys, StoredKey, is_ssh};
+pub use ssh_keys::{SshKeys, StoredKey, is_access_failure, is_ssh};
 pub use start_model::{Started, start_model};
 pub use store::{
     BackendId, BranchConflicts, BranchName, Bucket, BucketCreate, BucketEntry, BucketListing, BucketObject,
@@ -100,7 +100,7 @@ pub use store::{
 pub use summary::{CommitPair, MAX_CHANGE_SUMMARY_CHARS, MAX_SUMMARISED_CHANGES};
 pub use system::{LiveApp, LiveRepo, OsEntropy, StoreWiring, SystemClock, live_app, live_repo_app};
 pub use watcher::{
-    ConflictDesk, RefreshReport, RepoWatcher, RetireReason, StoreStanding, SyncSettings, WORKING_TREE_LAYER,
-    WorktreeMark,
+    ConflictDesk, OriginFetch, RefreshReport, RepoWatcher, RetireReason, StoreStanding, SyncSettings,
+    WORKING_TREE_LAYER, WorktreeMark,
 };
 pub use worktree::{Worktree, WorktreeCheckout, WorktreeListing};

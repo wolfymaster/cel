@@ -22,6 +22,7 @@ use crate::page::pan_zoom_script;
 use crate::plan_layout::{PlacedEdge, PlacedNode, PlanLayout, layout};
 use crate::render::esc;
 use crate::rules_page::RULES_ROUTE;
+use crate::ssh_keys_page::SSH_KEYS_ROUTE;
 
 pub(crate) const PLANS_ROUTE: &str = "/plans";
 /// The page of every project; global, so it carries no project base.
@@ -123,6 +124,7 @@ const STYLE: &str = r#"
   .rule-form fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 12px 0; min-width: 0; }
   .rule-form .clause { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0 12px; }
   .rule-form button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  .ssh-key-form { max-width: 40rem; margin-top: 20px; }
   .adr-record h2 { margin: 20px 0 4px; font-size: 15px; }
   .release-head { display: grid; gap: 4px; color: inherit; text-decoration: none; margin-bottom: 8px; }
   .release-head:hover strong, .release-head:focus-visible strong { text-decoration: underline; }
@@ -288,6 +290,8 @@ pub(crate) fn progress_bar(done: usize, total: usize) -> String {
 pub(crate) enum Section {
     /// The page of every project, which has no project to link into.
     Projects,
+    /// The keys the server pulls with, which belong to no project either.
+    SshKeys,
     Releases,
     Plans,
     Adrs,
@@ -297,10 +301,14 @@ pub(crate) enum Section {
 }
 
 fn nav(base: &Base, current: Section) -> String {
-    if current == Section::Projects {
-        return format!(r#"<header><a href="{PROJECTS_ROUTE}" aria-current="page">Projects</a></header>"#);
-    }
     let here = |section: Section| if current == section { r#" aria-current="page""# } else { "" };
+    if matches!(current, Section::Projects | Section::SshKeys) {
+        return format!(
+            r#"<header><a href="{PROJECTS_ROUTE}"{}>Projects</a><a href="{SSH_KEYS_ROUTE}"{}>SSH keys</a></header>"#,
+            here(Section::Projects),
+            here(Section::SshKeys),
+        );
+    }
     let project = base.name().map_or_else(String::new, |name| {
         format!(r#"<a href="{PROJECTS_ROUTE}">Projects</a><strong class="project-name">{}</strong>"#, esc(name))
     });

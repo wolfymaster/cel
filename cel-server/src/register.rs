@@ -11,11 +11,13 @@ use std::time::Duration;
 
 use cel_app::{
     BackendId, CancelFlag, ProjectEntry, ProjectRegistry, RegistryConflict, SshKeys, Started, StoreSpec, clone_project,
-    init_project, start_model, validate_repo_url,
+    init_project, is_access_failure, is_ssh, start_model, validate_repo_url,
 };
 use cel_core::{Codebase, validate_codebases, validate_plan_name};
 use serde::Deserialize;
 use tokio::sync::Mutex;
+
+use crate::ssh_keys_page::SSH_KEYS_ROUTE;
 
 const REPOS_DIR: &str = "repos";
 const CODEBASES_DIR: &str = "codebases";
@@ -272,7 +274,13 @@ impl Registrar {
             .map_err(|e| Refusal::new("internal", format!("git task failed: {e}")))?;
         done.map_err(|error| match error {
             cel_app::Error::GitFailed { stderr, .. } => {
-                Refusal::new("git_failed", url.map_or_else(|| stderr.clone(), |url| stderr.replace(url, "<repo>")))
+                let mut message = url.map_or_else(|| stderr.clone(), |url| stderr.replace(url, "<repo>"));
+                if url.is_some_and(is_ssh) && is_access_failure(&stderr) {
+                    message.push_str(&format!(
+                        "\nIt may need a private key: a person can add one on this server's page {SSH_KEYS_ROUTE}, then register again."
+                    ));
+                }
+                Refusal::new("git_failed", message)
             }
             cel_app::Error::GitTimeout { .. } => {
                 Refusal::new("git_timeout", format!("git took longer than {timeout:?}"))

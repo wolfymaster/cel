@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use cel_app::{AppChange, CodebaseState, Freshness, PlanSummary, ReleaseView};
+use cel_app::{AppChange, CodebaseState, Freshness, PlanSummary, ReleaseView, is_access_failure};
 use cel_core::ReleaseStatus;
 
 use crate::base::Base;
@@ -17,6 +17,7 @@ use crate::plan_page::{
 };
 use crate::render::esc;
 use crate::server::CodebaseStates;
+use crate::ssh_keys_page::{Holds, Pull, SSH_KEYS_ROUTE, SshRepository};
 
 pub(crate) const PROJECTS_ROOT_ID: &str = "projects-root";
 
@@ -65,6 +66,7 @@ pub(crate) struct ProjectCard {
     pub waiting: Vec<Waiting>,
     /// Empty for a project that lists none.
     pub codebases: CodebaseStates,
+    pub ssh: Vec<SshRepository>,
 }
 
 impl ProjectCard {
@@ -101,6 +103,7 @@ impl ProjectCard {
             path,
             state: ProjectState::Running,
             codebases: CodebaseStates::new(),
+            ssh: Vec::new(),
         }
     }
 }
@@ -175,16 +178,18 @@ fn card(card: &ProjectCard) -> String {
     );
     let detail = match &card.state {
         ProjectState::Failed(error) => {
-            format!(r#"<p class="empty" role="alert">Could not start: {}</p>"#, esc(error))
+            let link = if is_access_failure(error) { keys_link() } else { String::new() };
+            format!(r#"<p class="empty" role="alert">Could not start: {}{link}</p>"#, esc(error))
         }
         ProjectState::Running => format!(
-            "{}{}{}<p class=\"muted\">{} plans{}</p>{links}",
+            "{}{}{}{}<p class=\"muted\">{} plans{}</p>{links}",
             if card.waiting.is_empty() {
                 String::new()
             } else {
                 format!(r#"<span class="badge blocked">{} waiting on you</span>"#, card.waiting.len())
             },
-            codebases(&card.codebases),
+            ssh_problems(&card.ssh),
+            codebases(&card.codebases, &card.ssh),
             releases(&card.releases),
             card.plans,
             if card.shipped == 0 { String::new() } else { format!(", {} releases shipped", card.shipped) },
@@ -214,7 +219,31 @@ fn diagram_text(diagram: Option<&Freshness>) -> String {
     }
 }
 
-fn codebases(states: &CodebaseStates) -> String {
+fn keys_link() -> String {
+    format!(r#" <a href="{SSH_KEYS_ROUTE}">Add an SSH key</a>"#)
+}
+
+/// The project's own repository and its model's, when they could not be pulled. A codebase says so on
+/// its own line.
+fn ssh_problems(repositories: &[SshRepository]) -> String {
+    repositories
+        .iter()
+        .filter_map(|repository| {
+            let what = match repository.holds {
+                Holds::Project => "The repository",
+                Holds::Model => "The model&#39;s repository",
+                Holds::Codebase(_) => return None,
+            };
+            let Pull::Failed(problem) = &repository.pull else {
+                return None;
+            };
+            let link = if repository.lacks_access() { keys_link() } else { String::new() };
+            Some(format!(r#"<p role="alert">{what} could not be pulled: {}{link}</p>"#, esc(problem)))
+        })
+        .collect()
+}
+
+fn codebases(states: &CodebaseStates, ssh: &[SshRepository]) -> String {
     if states.is_empty() {
         return String::new();
     }
@@ -234,7 +263,10 @@ fn codebases(states: &CodebaseStates) -> String {
             let problem = state
                 .problem()
                 .map_or_else(String::new, |problem| format!(r#"<br><span role="alert">{}</span>"#, esc(problem)));
-            format!("<li>{} {detail}{problem}</li>", esc(name))
+            let needs_key =
+                |r: &SshRepository| matches!(&r.holds, Holds::Codebase(of) if of == name) && r.lacks_access();
+            let link = if ssh.iter().any(needs_key) { keys_link() } else { String::new() };
+            format!("<li>{} {detail}{problem}{link}</li>", esc(name))
         })
         .collect();
     format!(r#"<ul class="project-codebases" aria-label="Codebases">{items}</ul>"#)
@@ -338,6 +370,33 @@ mod tests {
             assert!(html.contains(needle), "{needle}: {html}");
         }
         assert!(!html.contains("<script>alert") && !html.contains("<img"));
+    }
+
+    #[test]
+    fn test_only_what_a_key_may_mend_links_to_the_keys() {
+        let refused = "git@host: Permission denied. fatal: Could not read from remote repository.";
+        let failed = |holds, problem: &str| SshRepository {
+            holds,
+            address: "host:acme/app.git".to_owned(),
+            pull: Pull::Failed(problem.to_owned()),
+        };
+        let mut running = card_of("shop", Vec::new());
+        running.codebases = ["api", "web"]
+            .map(|name| (name.to_owned(), CodebaseState::Unavailable { problem: refused.to_owned() }))
+            .into();
+        // Only `api` has an SSH address.
+        running.ssh = vec![failed(Holds::Codebase("api".to_owned()), refused)];
+        let html = fragment(std::slice::from_ref(&running), None);
+        assert_eq!(html.matches(r#"href="/ssh-keys""#).count(), 1, "{html}");
+
+        running.codebases.clear();
+        running.ssh = vec![failed(Holds::Project, refused), failed(Holds::Model, "main moved")];
+        let html = fragment(&[running], None);
+        assert!(html.contains("The repository could not be pulled") && html.contains("main moved"), "{html}");
+        assert_eq!(html.matches(r#"href="/ssh-keys""#).count(), 1, "{html}");
+
+        let down = ProjectCard { state: ProjectState::Failed(refused.to_owned()), ..card_of("down", Vec::new()) };
+        assert!(fragment(&[down], None).contains(r#"href="/ssh-keys""#));
     }
 
     #[test]

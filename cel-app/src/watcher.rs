@@ -9,6 +9,7 @@ use cel_extract::CancelFlag;
 use cel_rules::EngineRegistry;
 
 use crate::app::App;
+use crate::codebases::problem;
 use crate::config::{NarrationLimits, RepoConfig, StoreConfig};
 use crate::error::Error;
 use crate::facts::GitFacts;
@@ -244,8 +245,8 @@ pub struct RepoWatcher<C: Clock> {
     last_push_check_ms: Option<u64>,
     /// Records left diverged as the last tick reported them, so a reason is warned about once.
     diverged_warned: Vec<(String, DivergedReason)>,
-    /// The message of the last fetch failure, so a repeating failure is reported once.
-    fetch_failure: Option<String>,
+    /// How the last fetch of `origin` went, so a repeating failure is reported once.
+    origin: Option<OriginFetch>,
     /// Why the checkout could not follow `origin` last time, so it is warned about once.
     follow_failure: Option<String>,
     /// Names of the persisted branch layer records (the working-tree layer's among them) found at
@@ -332,6 +333,15 @@ pub struct StoreStanding {
     pub problem: Option<String>,
     /// The watched branch, or one the last sync held back, has conflicts to settle.
     pub conflicts: bool,
+}
+
+/// How the last fetch of a project's `origin` went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OriginFetch {
+    /// As git has it, which can include credentials: shorten it with `display_location` to show it.
+    pub url: String,
+    /// Why it failed, redacted.
+    pub problem: Option<String>,
 }
 
 fn syncer<'a>(store: &'a dyn ModelStore, project: &'a GitRepo, sync: &'a SyncContext) -> Syncer<'a> {
@@ -430,7 +440,7 @@ impl<C: Clock> RepoWatcher<C> {
             sync_retry_ms: None,
             last_push_check_ms: None,
             diverged_warned: Vec::new(),
-            fetch_failure: None,
+            origin: None,
             follow_failure: None,
             persisted: BTreeSet::new(),
             unreadable_seen: BTreeSet::new(),
@@ -473,6 +483,11 @@ impl<C: Clock> RepoWatcher<C> {
     /// How the store's model of the watched branch stands, as of the last refresh.
     pub fn sync_status(&self) -> &StoreStanding {
         &self.standing
+    }
+
+    /// How the last fetch of `origin` went; `None` before the first and without an `origin`.
+    pub fn origin(&self) -> Option<&OriginFetch> {
+        self.origin.as_ref()
     }
 
     /// The fact source for this repository, for `App::new`. It follows the default branch the
@@ -1371,26 +1386,27 @@ impl<C: Clock> RepoWatcher<C> {
         }
         self.last_fetch_ms = Some(now);
         // A project with no `origin` has no code to fetch, but its store's own remote is still due.
-        let fetched = match self.repo.origin_url() {
-            Ok(None) => None,
-            Ok(Some(_)) => Some(self.repo.fetch(true)),
-            Err(e) => Some(Err(e)),
+        let (url, fetched) = match self.repo.origin_url() {
+            Ok(None) => {
+                self.origin = None;
+                return true;
+            }
+            Ok(Some(url)) => (url, self.repo.fetch(true)),
+            Err(e) => (String::new(), Err(e)),
         };
-        match fetched {
-            None => {}
-            Some(Ok(())) => {
+        let problem = fetched.err().map(|e| problem(&e));
+        match &problem {
+            None => {
                 report.fetched = true;
-                self.fetch_failure = None;
                 self.follow_origin(report);
             }
-            Some(Err(e)) => {
-                let reason = redact(&e.to_string());
-                if self.fetch_failure.as_ref() != Some(&reason) {
+            Some(reason) => {
+                if self.origin.as_ref().and_then(|origin| origin.problem.as_ref()) != Some(reason) {
                     report.warnings.push(format!("fetch failed: {reason}"));
                 }
-                self.fetch_failure = Some(reason);
             }
         }
+        self.origin = Some(OriginFetch { url, problem });
         true
     }
 

@@ -272,6 +272,7 @@ pub(crate) async fn load_project(
         state.set_describes(watcher.describes());
         refresh::publish_store_badge(&state, &watcher, home.as_deref());
         state.set_worktree_marks(watcher.worktree_marks());
+        state.set_origin(watcher.origin());
         let period = watcher.tick_interval();
         let checkouts = code.restarted();
         Polling { app: app.clone(), watcher, state: state.clone(), period, home, checkouts, fetch_interval }
@@ -309,10 +310,13 @@ fn single_project(source: &ModelSource) -> (String, PathBuf) {
 pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
     let hosts = mcp_allowed_hosts(config);
     let shutdown = CancellationToken::new();
-    let hub = Hub::new(shutdown.clone(), config.stream.clone());
+    let ssh_keys = match &config.source {
+        ModelSource::Registry { data_dir: Some(dir), .. } => Some(Arc::new(SshKeys::new(ssh_keys_dir(dir)))),
+        _ => None,
+    };
+    let hub = Hub::new(shutdown.clone(), config.stream.clone(), ssh_keys.clone());
     let (polling, registry, hub_mcp) = match &config.source {
         ModelSource::Registry { file, config: repo, env, hub: tunables, data_dir } => {
-            let ssh_keys = data_dir.as_deref().map(|dir| Arc::new(SshKeys::new(ssh_keys_dir(dir))));
             let build = ProjectBuild {
                 config: RepoConfig { ssh_keys: ssh_keys.clone(), ..repo.clone() },
                 env: env.clone(),

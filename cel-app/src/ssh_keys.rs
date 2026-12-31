@@ -236,11 +236,17 @@ pub fn is_ssh(url: &str) -> bool {
                 .is_some_and(|(host, path)| !host.is_empty() && !host.contains('/') && !path.is_empty()))
 }
 
+/// Whether `said`, what git printed or an error that quotes it, is about a remote that could not be
+/// opened over ssh. Another key may be all it needs.
+pub fn is_access_failure(said: &str) -> bool {
+    said.contains(NO_ACCESS)
+}
+
 fn key_was_refused(error: &Error) -> bool {
     let Error::GitFailed { stderr, .. } = error else {
         return false;
     };
-    stderr.contains(NO_ACCESS) && !NOT_THE_KEY.iter().any(|said| stderr.contains(said))
+    is_access_failure(stderr) && !NOT_THE_KEY.iter().any(|said| stderr.contains(said))
 }
 
 fn none_accepted(refusal: Error, tried: usize) -> Error {

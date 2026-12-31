@@ -536,6 +536,13 @@ fn repo_model_files() -> cel_app::CelFiles {
         .expect("serialize")
 }
 
+#[cfg(unix)]
+fn make_key(path: &Path) -> String {
+    let made = Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(path).status();
+    assert!(made.expect("ssh-keygen runs").success());
+    std::fs::read_to_string(path).expect("key")
+}
+
 /// Lets the key at `allowed` in and serves `repository`, as an ssh server would.
 #[cfg(unix)]
 fn fake_ssh(dir: &Path, allowed: &Path, repository: &Path) -> std::path::PathBuf {
@@ -561,8 +568,7 @@ async fn test_a_repository_with_an_ssh_address_is_cloned_with_a_stored_key() {
     git(&source, &["init", "-q", "-b", "main"]);
     git(&source, &["commit", "-q", "--allow-empty", "-m", "one"]);
     let key = dir.path().join("id");
-    let made = Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&key).status();
-    assert!(made.expect("ssh-keygen runs").success());
+    let text = make_key(&key);
     // The clones are made below this directory, so git reads its settings.
     git(dir.path(), &["init", "-q"]);
     let ssh = fake_ssh(dir.path(), &key, &source);
@@ -573,11 +579,99 @@ async fn test_a_repository_with_an_ssh_address_is_cloned_with_a_stored_key() {
     let project = json!({"name": "app", "repo": "git@host.test:acme/app.git"});
     let (reply, refused) = call(&hub, "register_project", project.clone()).await;
     assert!(refused && reply["error"]["code"] == "git_failed", "{reply}");
+    assert!(reply["error"]["message"].as_str().is_some_and(|m| m.contains("/ssh-keys")), "{reply}");
 
-    let text = std::fs::read_to_string(&key).expect("key");
     SshKeys::new(dir.path().join("data/ssh-keys")).add("laptop", &text, 1).expect("stored");
     let (reply, refused) = call(&hub, "register_project", project).await;
     assert!(!refused, "the key is used without a restart: {reply}");
     assert!(dir.path().join("data/repos/app/.git").exists());
     stop(served).await;
+}
+
+/// Waits until the page at `path` holds `needle`.
+#[cfg(unix)]
+async fn page_with(served: &Served, path: &str, needle: &str) -> String {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let page = reqwest::get(served.url(path)).await.expect("page").text().await.expect("text");
+        if page.contains(needle) {
+            return page;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{needle} never on {path}: {page}");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_a_key_given_on_the_page_pulls_the_codebase_that_failed_at_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).expect("mkdir");
+    git(&source, &["init", "-q", "-b", "main"]);
+    git(&source, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let right = make_key(&dir.path().join("right"));
+    let wrong = make_key(&dir.path().join("wrong"));
+    git(dir.path(), &["init", "-q"]);
+    let ssh = fake_ssh(dir.path(), &dir.path().join("right"), &source);
+    git(dir.path(), &["config", "core.sshCommand", ssh.to_str().expect("utf8")]);
+
+    // Nothing is fetched on a timer, so only the page can have asked for the later tries in time.
+    let served = serve_registry_fetching(dir.path(), true, false).await;
+    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))).await.expect("client");
+    let codebases = json!([{"name": "api", "repo": "git@host.test:acme/api.git"}]);
+    let (reply, refused) = call(&hub, "register_project", json!({"name": "shop", "codebases": codebases})).await;
+    assert!(!refused, "{reply}");
+    let card = page_with(&served, "/projects", "unavailable").await;
+    assert!(card.contains(r#"href="/ssh-keys">Add an SSH key"#), "{card}");
+    let page = page_with(&served, "/ssh-keys", "could not be pulled").await;
+    assert!(page.contains("codebase api") && page.contains("No keys yet"), "{page}");
+
+    let client = reqwest::Client::new();
+    let post = |path: String, form: Option<[(&'static str, String); 2]>, from_page: bool| {
+        let mut request = client.post(served.url(&path));
+        if let Some(form) = form {
+            let body = urlencoded(&form);
+            request = request.header("content-type", "application/x-www-form-urlencoded").body(body);
+        }
+        if from_page {
+            request = request.header("datastar-request", "true");
+        }
+        async move {
+            let reply = request.send().await.expect("reply");
+            (reply.status().as_u16(), reply.text().await.expect("text"))
+        }
+    };
+    let form = |name: &str, key: &str| Some([("name", name.to_owned()), ("key", key.to_owned())]);
+    let secret = |key: &str| key.lines().nth(1).expect("a line of the key").to_owned();
+
+    assert_eq!(post("/ssh-keys".into(), form("evil", &right), false).await.0, 400, "another site's form");
+    let cut = right.lines().take(3).collect::<Vec<_>>().join("\n");
+    let (status, html) = post("/ssh-keys".into(), form("cut", &cut), true).await;
+    assert!(status == 200 && html.contains("was not stored") && !html.contains(&secret(&right)), "{html}");
+
+    let (_, html) = post("/ssh-keys".into(), form("old laptop", &wrong), true).await;
+    assert!(html.contains("old laptop is stored") && !html.contains(&secret(&wrong)), "{html}");
+    page_with(&served, "/ssh-keys", "the stored SSH key was not accepted").await;
+
+    let mut live = SseReader::open_path(&served, "/ssh-keys/stream").await;
+    let (_, html) = post("/ssh-keys".into(), form("laptop", &right), true).await;
+    assert!(html.contains("Pulling the repositories that failed again"), "{html}");
+    live.until(">pulled<").await;
+    let page = page_with(&served, "/ssh-keys", ">pulled<").await;
+    assert!(page.contains("ssh-ed25519 ") && !page.contains("PRIVATE KEY") && !page.contains(&secret(&right)));
+
+    let id = SshKeys::new(dir.path().join("data/ssh-keys")).list().expect("keys")[0].id();
+    let remove = format!("/ssh-keys/remove?id={id}");
+    assert_eq!(post(remove.clone(), None, false).await.0, 400);
+    let (_, html) = post(remove, None, true).await;
+    assert!(html.contains("The key is removed") && !html.contains("old laptop"), "{html}");
+    stop(served).await;
+}
+
+/// `fields` as a form posts them.
+#[cfg(unix)]
+fn urlencoded(fields: &[(&str, String)]) -> String {
+    let encode = |text: &str| text.bytes().map(|b| format!("%{b:02X}")).collect::<String>();
+    fields.iter().map(|(name, value)| format!("{name}={}", encode(value))).collect::<Vec<_>>().join("&")
 }
