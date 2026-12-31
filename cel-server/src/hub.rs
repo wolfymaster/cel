@@ -7,20 +7,27 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
+use axum::Form;
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Request, State};
-use axum::http::{StatusCode, Uri};
+use axum::extract::rejection::FormRejection;
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
-use cel_app::{CloneSettings, ProjectEntry, ProjectRegistry, RepoConfig, StoreEnv, StoreSpec, StoreStanding};
+use axum::routing::{get, post};
+use cel_app::{
+    CloneSettings, Error as AppError, ProjectEntry, ProjectRegistry, RepoConfig, SshKeys, StoreEnv, StoreSpec,
+    StoreStanding, SystemClock, is_access_failure,
+};
+use cel_core::Clock;
 use cel_mcp::LiveMcp;
+use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -36,7 +43,8 @@ use crate::hub_mcp::{HUB_MCP_PATH, HubMcpService};
 use crate::layout::LayoutConfig;
 use crate::projects_page::{self, ProjectCard, ProjectState};
 use crate::runtime::{McpService, McpSessions, load_project};
-use crate::server::{CodebaseStates, ServerState, datastar_js, envelope, healthz, router};
+use crate::server::{CodebaseStates, ServerState, datastar_js, envelope, healthz, require_page_request, router};
+use crate::ssh_keys_page::{self, Holds, Outcome, Pull, SSH_KEYS_ROUTE, SshRepository};
 use crate::stream::{Next, follow};
 
 /// One project that is up: its pages under both bases and what keeps it current.
@@ -114,6 +122,9 @@ pub(crate) struct Hub {
     changed: broadcast::Sender<()>,
     registry_error: Mutex<Option<String>>,
     generations: AtomicU64,
+    ssh_keys: Option<Arc<SshKeys>>,
+    /// Try the projects that could not start at the next look at the registry.
+    retry_failed: AtomicBool,
     shutdown: CancellationToken,
     stream: StreamConfig,
 }
@@ -121,12 +132,14 @@ pub(crate) struct Hub {
 const CHANGED_CAPACITY: usize = 64;
 
 impl Hub {
-    pub(crate) fn new(shutdown: CancellationToken, stream: StreamConfig) -> Arc<Self> {
+    pub(crate) fn new(shutdown: CancellationToken, stream: StreamConfig, ssh_keys: Option<Arc<SshKeys>>) -> Arc<Self> {
         Arc::new(Self {
             slots: RwLock::new(BTreeMap::new()),
             changed: broadcast::channel(CHANGED_CAPACITY).0,
             registry_error: Mutex::new(None),
             generations: AtomicU64::new(0),
+            ssh_keys,
+            retry_failed: AtomicBool::new(false),
             shutdown,
             stream,
         })
@@ -177,14 +190,18 @@ impl Hub {
     fn forward_changes(self: &Arc<Self>, running: &Arc<Running>) {
         let mut events = running.state.app().subscribe();
         let mut codebases = running.state.codebase_states();
+        let mut origins = running.state.origins();
+        let mut stores = running.state.store_badges();
         let ended = running.state.shutdown_token();
         let hub = Arc::clone(self);
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     () = ended.cancelled() => return,
-                    // It cannot close: `running` holds the sender for as long as the project runs.
+                    // None of these can close: `running` holds the senders for as long as the project runs.
                     Ok(()) = codebases.changed() => hub.notify(),
+                    Ok(()) = origins.changed() => hub.notify(),
+                    Ok(()) = stores.changed() => hub.notify(),
                     received = events.recv() => match received {
                         Ok(event) if projects_page::shows(&event.change) => hub.notify(),
                         Ok(_) => {}
@@ -234,13 +251,48 @@ impl Hub {
                 Ok(state) => {
                     let (views, plans) = state.release_board().await?;
                     let codebases = state.codebase_states().borrow().clone();
-                    ProjectCard { codebases, ..ProjectCard::running(name, path, &views, &plans) }
+                    let ssh = state.ssh_repositories();
+                    ProjectCard { codebases, ssh, ..ProjectCard::running(name, path, &views, &plans) }
                 }
                 Err(error) => ProjectCard { name, path, state: ProjectState::Failed(error), ..ProjectCard::default() },
             };
             cards.push(card);
         }
         Ok(cards)
+    }
+
+    /// The repositories with an SSH address, by project. A project that could not start for want of
+    /// access is listed with its error.
+    fn ssh_repositories(&self) -> Vec<(String, Vec<SshRepository>)> {
+        let of = |slot: &Slot| match slot {
+            Slot::Running(running) => running.state.ssh_repositories(),
+            Slot::Failed { error, .. } if is_access_failure(error) => {
+                vec![SshRepository { holds: Holds::Project, address: String::new(), pull: Pull::Failed(error.clone()) }]
+            }
+            Slot::Failed { .. } => Vec::new(),
+        };
+        self.slots().iter().map(|(name, slot)| (name.clone(), of(slot))).collect()
+    }
+
+    /// Pulls the repositories with an SSH address that failed again, now. `false` when none did.
+    fn pull_failed_again(&self) -> bool {
+        let mut any = false;
+        for slot in self.slots().values() {
+            match slot {
+                Slot::Running(running) => {
+                    if running.state.ssh_repositories().iter().any(|r| matches!(r.pull, Pull::Failed(_))) {
+                        running.state.look_now();
+                        any = true;
+                    }
+                }
+                Slot::Failed { error, .. } if is_access_failure(error) => {
+                    self.retry_failed.store(true, Ordering::Relaxed);
+                    any = true;
+                }
+                Slot::Failed { .. } => {}
+            }
+        }
+        any
     }
 
     /// The running project `name`'s current generation.
@@ -441,8 +493,8 @@ impl RegistryWatch {
                 return Err(Error::Registry(Box::new(error)));
             }
         };
-        let changed = self.last.as_ref() != Some(&registry);
-        hub.reconcile(&registry, &self.build, self.retry_ticks(), changed).await;
+        let retry_all = hub.retry_failed.swap(false, Ordering::Relaxed) || self.last.as_ref() != Some(&registry);
+        hub.reconcile(&registry, &self.build, self.retry_ticks(), retry_all).await;
         self.last = Some(registry);
         Ok(())
     }
@@ -478,6 +530,9 @@ pub(crate) fn hub_router(hub: Arc<Hub>, hub_mcp: Option<HubMcpService>) -> Route
     router
         .route("/projects", get(projects_index))
         .route("/projects/stream", get(projects_stream))
+        .route(SSH_KEYS_ROUTE, get(ssh_keys_index).post(add_ssh_key))
+        .route("/ssh-keys/remove", post(remove_ssh_key))
+        .route("/ssh-keys/stream", get(ssh_keys_stream))
         .route("/datastar.js", get(datastar_js))
         .route("/healthz", get(healthz))
         .route("/ready", get(ready))
@@ -517,6 +572,107 @@ async fn projects_stream(State(hub): State<Arc<Hub>>) -> Result<Response, Error>
         },
     ));
     Ok(Sse::new(ReceiverStream::new(rx).map(Ok::<_, std::convert::Infallible>)).keep_alive(keep_alive).into_response())
+}
+
+/// Runs `work` on the stored keys, off the async threads; `None` on a server that keeps none.
+async fn with_ssh_keys<T: Send + 'static>(
+    hub: &Hub,
+    work: impl FnOnce(&SshKeys) -> Result<T, AppError> + Send + 'static,
+) -> Result<Option<T>, Error> {
+    let Some(keys) = hub.ssh_keys.clone() else {
+        return Ok(None);
+    };
+    Ok(Some(tokio::task::spawn_blocking(move || work(&keys)).await.map_err(Error::RenderTask)??))
+}
+
+async fn ssh_keys_index(State(hub): State<Arc<Hub>>) -> Result<Html<String>, Error> {
+    let keys = with_ssh_keys(&hub, SshKeys::list).await?;
+    Ok(Html(ssh_keys_page::page(keys.as_deref(), &hub.ssh_repositories())))
+}
+
+async fn ssh_keys_stream(State(hub): State<Arc<Hub>>) -> Response {
+    // Subscribe before the first render so no change between the two is missed.
+    let changes = hub.changed.subscribe();
+    let first = ssh_keys_page::repositories_fragment(&hub.ssh_repositories());
+    let (tx, rx) = mpsc::channel::<Event>(hub.stream.queue);
+    let keep_alive = KeepAlive::new().interval(hub.stream.keep_alive);
+    let shutdown = hub.shutdown.clone();
+    tokio::spawn(follow(
+        hub,
+        shutdown,
+        changes,
+        first,
+        tx,
+        |()| true,
+        |hub: Arc<Hub>| async move {
+            Ok::<_, Error>(Next::Show(ssh_keys_page::repositories_fragment(&hub.ssh_repositories())))
+        },
+    ));
+    Sse::new(ReceiverStream::new(rx).map(Ok::<_, std::convert::Infallible>)).keep_alive(keep_alive).into_response()
+}
+
+/// A private key as the page's form sends it. It has no `Debug`, so it cannot end up in a log.
+#[derive(Deserialize)]
+struct SshKeyForm {
+    name: String,
+    key: String,
+}
+
+/// Answers with the stored keys and what came of the form, refusals included.
+async fn add_ssh_key(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+    form: Result<Form<SshKeyForm>, FormRejection>,
+) -> Result<Html<String>, Error> {
+    require_page_request(&headers)?;
+    let Ok(Form(SshKeyForm { name, key })) = form else {
+        let why = "The key was not stored: the form is incomplete or too large.".to_owned();
+        return ssh_keys_after(&hub, Outcome::Refused(why)).await;
+    };
+    let added = with_ssh_keys(&hub, move |keys| keys.add(&name, &key, SystemClock::new()?.now_millis())).await;
+    let outcome = match added {
+        Ok(Some(key)) => {
+            tracing::info!(fingerprint = %key.fingerprint, "ssh key stored");
+            Outcome::Added { name: key.name, retrying: hub.pull_failed_again() }
+        }
+        Ok(None) => Outcome::Nothing,
+        Err(error) => refused_change("The key was not stored", &error),
+    };
+    ssh_keys_after(&hub, outcome).await
+}
+
+#[derive(Deserialize)]
+struct SshKeyParam {
+    id: String,
+}
+
+/// Removing a key that is already gone succeeds.
+async fn remove_ssh_key(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+    Query(SshKeyParam { id }): Query<SshKeyParam>,
+) -> Result<Html<String>, Error> {
+    require_page_request(&headers)?;
+    let outcome = match with_ssh_keys(&hub, move |keys| keys.remove(&id)).await {
+        Ok(_) => {
+            tracing::info!("ssh key removed");
+            Outcome::Removed
+        }
+        Err(error) => refused_change("The key was not removed", &error),
+    };
+    ssh_keys_after(&hub, outcome).await
+}
+
+fn refused_change(what: &str, error: &Error) -> Outcome {
+    if error.status_and_code().0.is_server_error() {
+        tracing::error!(%error, "changing the ssh keys failed");
+    }
+    Outcome::Refused(format!("{what}: {}.", error.for_viewers()))
+}
+
+async fn ssh_keys_after(hub: &Hub, outcome: Outcome) -> Result<Html<String>, Error> {
+    let keys = with_ssh_keys(hub, SshKeys::list).await?;
+    Ok(Html(ssh_keys_page::keys_fragment(keys.as_deref(), &outcome)))
 }
 
 /// `/p/<name>/<rest>`: the request as the project's own router sees it, with the prefix cut off.

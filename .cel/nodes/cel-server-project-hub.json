@@ -15,9 +15,13 @@
     {
       "path": "cel-server/src/projects_page.rs",
       "symbol": ""
+    },
+    {
+      "path": "cel-server/src/ssh_keys_page.rs",
+      "symbol": ""
     }
   ],
-  "contract": "Hosts every registered project behind one address: starts and stops them as the registry changes, lists them on the Projects page, and over the server's own MCP endpoint registers or removes them, adds codebases to them, syncs them and settles their conflicts.",
+  "contract": "Hosts every registered project behind one address: starts and stops them as the registry changes, lists them on the Projects page, and over the server's own MCP endpoint registers or removes them, adds codebases to them, syncs them and settles their conflicts. The SSH keys page takes the private keys the server pulls with, never shows one again, and pulls what failed once more after each.",
   "id": "cel-server-project-hub",
   "kind": "module",
   "name": "Project hub",

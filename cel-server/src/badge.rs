@@ -26,6 +26,10 @@ impl StoreBadge {
         Self { backend: backend.to_owned(), location: display_location(location, home), standing }
     }
 
+    pub(crate) fn location(&self) -> &str {
+        &self.location
+    }
+
     pub(crate) fn standing(&self) -> &StoreStanding {
         &self.standing
     }

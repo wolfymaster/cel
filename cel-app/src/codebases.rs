@@ -60,7 +60,7 @@ impl CodebaseState {
 }
 
 /// What went wrong, for a person: of a failed git command only what git said, not its command line.
-fn problem(error: &Error) -> String {
+pub(crate) fn problem(error: &Error) -> String {
     match error {
         Error::GitFailed { stderr, .. } if !stderr.trim().is_empty() => redact(stderr.trim()),
         other => redact(&other.to_string()),

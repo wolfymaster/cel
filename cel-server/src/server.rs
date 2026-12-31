@@ -44,8 +44,8 @@ use axum::{Form, Json};
 
 use cel_app::{
     BranchConflicts, BranchName, CodeChange, CodebaseCheckouts, CodebaseState, ConflictDesk, ConflictTarget, ContentId,
-    Decisions, Describes, Error as AppError, Keep, LayerInfo, LiveApp, NarrationView, ReleaseView, RuleView,
-    WorktreeMark,
+    Decisions, Describes, Error as AppError, Keep, LayerInfo, LiveApp, NarrationView, OriginFetch, ReleaseView,
+    RuleView, WorktreeMark, display_location, is_access_failure, is_ssh,
 };
 use cel_core::{
     Author, Codebase, Error as CoreError, Id, Layer, NewMessage, PlanNodeKind, PlanStatus, Ref, RuleName, Topic,
@@ -79,6 +79,7 @@ use crate::scene::{Role, World, scene};
 use crate::sidebar::{
     LayerInput, RulesState, SIDEBAR_ROW_CAP, SidebarInputs, clamp_row_limit, sidebar_html, sidebar_view,
 };
+use crate::ssh_keys_page::{Holds, Pull, SshRepository};
 use crate::stream;
 
 const DATASTAR_JS: &str = include_str!("../assets/datastar.js");
@@ -306,6 +307,7 @@ pub struct ServerState {
     codebases: Arc<watch::Sender<Vec<Codebase>>>,
     codebase_states: Arc<watch::Sender<CodebaseStates>>,
     describes: Arc<watch::Sender<Vec<Describes>>>,
+    origin: Arc<watch::Sender<Option<OriginFetch>>>,
     codebase_branches: Arc<watch::Sender<CodebaseBranches>>,
     /// Wakes whoever follows the repositories and the store's remote.
     looks: Arc<watch::Sender<()>>,
@@ -344,6 +346,7 @@ impl ServerState {
             codebases: Arc::new(watch::Sender::new(Vec::new())),
             codebase_states: Arc::new(watch::Sender::new(CodebaseStates::new())),
             describes: Arc::new(watch::Sender::new(Vec::new())),
+            origin: Arc::new(watch::Sender::new(None)),
             codebase_branches: Arc::new(watch::Sender::new(CodebaseBranches::new())),
             looks: Arc::new(watch::Sender::new(())),
             code: None,
@@ -443,6 +446,53 @@ impl ServerState {
 
     pub(crate) fn store_badge(&self) -> Option<StoreBadge> {
         self.store_badge.borrow().clone()
+    }
+
+    pub(crate) fn store_badges(&self) -> watch::Receiver<Option<StoreBadge>> {
+        self.store_badge.subscribe()
+    }
+
+    /// Sets how the last fetch of the project's own repository went.
+    pub(crate) fn set_origin(&self, origin: Option<&OriginFetch>) {
+        self.origin.send_if_modified(|current| {
+            let changed = current.as_ref() != origin;
+            if changed {
+                *current = origin.cloned();
+            }
+            changed
+        });
+    }
+
+    pub(crate) fn origins(&self) -> watch::Receiver<Option<OriginFetch>> {
+        self.origin.subscribe()
+    }
+
+    /// Every repository of the project with an SSH address and how its last pull went.
+    pub(crate) fn ssh_repositories(&self) -> Vec<SshRepository> {
+        let done_or = |problem: Option<&str>| problem.map_or(Pull::Done, |problem| Pull::Failed(problem.to_owned()));
+        let of = |holds, url: &str, pull| {
+            is_ssh(url).then(|| SshRepository { holds, address: display_location(url, None), pull })
+        };
+        let origin = self
+            .origin
+            .borrow()
+            .as_ref()
+            .and_then(|origin| of(Holds::Project, &origin.url, done_or(origin.problem.as_deref())));
+        let model = self.store_badge.borrow().as_ref().and_then(|badge| {
+            // The problem can also be conflicts to settle, which is not about pulling.
+            let problem = badge.standing().problem.as_deref().filter(|problem| is_access_failure(problem));
+            of(Holds::Model, badge.location(), done_or(problem))
+        });
+        let states = self.codebase_states.borrow();
+        let codebases = self.codebases.borrow();
+        let codebases = codebases.iter().filter_map(|codebase| {
+            let pull = match states.get(&codebase.name) {
+                None | Some(CodebaseState::Pending) => Pull::Pending,
+                Some(state) => done_or(state.problem()),
+            };
+            of(Holds::Codebase(codebase.name.clone()), &codebase.repo, pull)
+        });
+        origin.into_iter().chain(codebases).chain(model).collect()
     }
 
     /// Receivers of the area colours, worktree marks and store indicator, for one stream.
@@ -1082,17 +1132,23 @@ async fn rule_save(state: State<ServerState>, headers: HeaderMap, body: RuleForm
 
 type RuleFormBody = Result<Form<Vec<(String, String)>>, FormRejection>;
 
-/// Answers with the form and what came of it, refusals included. Another site's page can post a
-/// form here but not set the header the page's own library adds, so requiring it keeps those out.
+/// Another site's page can post a form here but not set the header the page's own library adds, so
+/// requiring it keeps those out.
+pub(crate) fn require_page_request(headers: &HeaderMap) -> Result<(), Error> {
+    if headers.contains_key(PAGE_REQUEST_HEADER) {
+        return Ok(());
+    }
+    Err(Error::BadSignals(format!("the {PAGE_REQUEST_HEADER} header is missing")))
+}
+
+/// Answers with the form and what came of it, refusals included.
 async fn edit_rule(
     State(state): State<ServerState>,
     headers: &HeaderMap,
     body: RuleFormBody,
     save: bool,
 ) -> Result<Html<String>, Error> {
-    if !headers.contains_key(PAGE_REQUEST_HEADER) {
-        return Err(Error::BadSignals(format!("the {PAGE_REQUEST_HEADER} header is missing")));
-    }
+    require_page_request(headers)?;
     let Form(fields) = body.map_err(|e| Error::BadSignals(e.to_string()))?;
     let html = move || {
         let form = RuleForm::new(fields);

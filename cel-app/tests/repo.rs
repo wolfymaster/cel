@@ -1215,6 +1215,8 @@ fn test_refresh_fetch_failure_is_a_warning_reported_once_and_does_not_fail_the_r
     assert!(!report.fetched);
     assert_eq!(rig.layer_names(), ["feat"], "the refresh still did its work");
     assert!(report.warnings.iter().any(|w| w.starts_with("fetch failed")), "{report:?}");
+    let origin = rig.watcher.origin().expect("fetched once");
+    assert!(origin.url == "/definitely/not/there" && origin.problem.is_some(), "{origin:?}");
 
     rig.clock.set(1_000 + 60_000);
     let report = rig.refresh();
@@ -1224,6 +1226,7 @@ fn test_refresh_fetch_failure_is_a_warning_reported_once_and_does_not_fail_the_r
     let bare = add_origin(&rig.fixture);
     rig.clock.set(1_000 + 120_000);
     assert!(rig.refresh().fetched, "recovers once origin works");
+    assert_eq!(rig.watcher.origin().and_then(|origin| origin.problem.as_ref()), None);
     drop(bare);
     rig.clock.set(1_000 + 180_000);
     assert!(rig.refresh().warnings.iter().any(|w| w.starts_with("fetch failed")), "a new failure is reported again");

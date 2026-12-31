@@ -174,6 +174,7 @@ pub async fn poll(
             Err(error) => tracing::error!(%error, "repository refresh failed; keeping the previous state"),
         }
         state.set_worktree_marks(watcher.worktree_marks());
+        state.set_origin(watcher.origin());
     }
 }
 

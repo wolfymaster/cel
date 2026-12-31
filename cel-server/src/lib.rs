@@ -33,6 +33,7 @@ mod runtime;
 mod scene;
 mod server;
 mod sidebar;
+mod ssh_keys_page;
 mod stream;
 
 pub use badge::StoreBadge;
