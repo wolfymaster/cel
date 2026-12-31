@@ -98,8 +98,9 @@ is used when it lists the same codebases, else the registration is refused. For 
 `cel.json` that lists the codebases there and register the project without `codebases`.
 
 A `repo` must be an `https://` or `git://` URL without credentials, an `ssh://` URL or
-`user@host:path`; local paths and `file:` are refused. A private repository is reached with an SSH
-key or credential helper set up for the user the server runs as. A `local-dir` store takes no
+`user@host:path`; local paths and `file:` are refused. A private repository is reached with a
+[stored SSH key](#ssh-keys), or with an SSH key or credential helper set up for the user the server
+runs as. A `local-dir` store takes no
 location: the server picks it from the name. Clones and models are always placed under the data
 directory by project name, never by anything else the caller sends.
 
@@ -123,7 +124,32 @@ Where things are:
   Projects page and the other root pages are `404`. A server started with `--registry` answers `/mcp`
   with its own tools whatever number of projects it hosts; see
   [Registering projects over MCP](#registering-projects-over-mcp).
+- `/ssh-keys` is the page of the keys the server pulls with; see [SSH keys](#ssh-keys).
 - `/datastar.js`, `/healthz` and `/ready` belong to the server, not to a project.
+
+### SSH keys
+
+A server started with `--registry` and `--data-dir` can hold private SSH keys, so it can pull private
+repositories with an SSH address (`ssh://host/path` or `user@host:path`).
+
+To add one, open **SSH keys** from the Projects page, give the key a name, and choose the private key
+file or paste its text. Then give the public key, which the page has a button to copy, to the host of
+the repository. Repositories that could not be pulled are tried again at once, and the page shows how
+each one went. When a repository needs a key, its project's card on the Projects page links here.
+
+You do not say which key belongs to which host. The server tries each stored key, then the SSH setup of
+the user it runs as, and starts with the one that worked the next time. Addresses with `https://` or
+`git://` never use the keys.
+
+- **Anyone who can open the page can use the keys.** The server has no sign-in. Use a key that can only
+  read, and run the server on a trusted network or behind a gateway.
+- A key must not have a passphrase: nobody is there to type it in.
+- The page never shows a private key once it is stored, and no MCP tool takes or returns one.
+- Keys are kept in `ssh-keys` in the data directory, readable only by the user the server runs as. They
+  are not encrypted, so a backup of the data directory contains them.
+- The first time the server meets a host it remembers the host's identity. When that changes later, it
+  refuses to connect and says `Host key verification failed`. If you expected the change, forget the old
+  identity with `ssh-keygen -R <host> -f <data-dir>/ssh-keys/known_hosts`.
 
 ## Repo mode
 
