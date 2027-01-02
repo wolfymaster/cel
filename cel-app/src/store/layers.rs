@@ -316,7 +316,7 @@ struct RecordV1 {
 struct PushedV1 {
     branch: String,
     link: Option<String>,
-    sent: Vec<ChangeV1>,
+    sent: Vec<Vec<ChangeV1>>,
     replaced: Vec<ChangeV1>,
 }
 
@@ -332,7 +332,7 @@ fn pushed_from_wire(layer: &str, wire: PushedV1) -> Result<PushedLayer, Error> {
         return Err(Error::CorruptRecord { layer: layer.to_owned(), reason: "the pushed link is no web page".into() });
     }
     let changes = |wire: Vec<ChangeV1>| wire.into_iter().map(change_from_wire).collect();
-    Ok(PushedLayer { branch, link, sent: changes(sent), replaced: changes(replaced) })
+    Ok(PushedLayer { branch, link, sent: sent.into_iter().map(changes).collect(), replaced: changes(replaced) })
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -725,7 +725,7 @@ pub(super) fn record_to_json(record: &LayerRecord) -> Result<String, Error> {
         pushed: record.pushed.as_ref().map(|PushedLayer { branch, link, sent, replaced }| PushedV1 {
             branch: branch.clone(),
             link: link.clone(),
-            sent: changes_to_wire(sent),
+            sent: sent.iter().map(changes_to_wire).collect(),
             replaced: changes_to_wire(replaced),
         }),
     };
@@ -1379,7 +1379,7 @@ mod tests {
         let pushed = PushedLayer {
             branch: "cel/feat/x-1".to_owned(),
             link: Some("https://h.test/new".to_owned()),
-            sent: golden_record().changes,
+            sent: vec![golden_record().changes, Diff::default()],
             replaced: Diff::default(),
         };
         let record = LayerRecord { pushed: Some(pushed), ..narrated_record() };

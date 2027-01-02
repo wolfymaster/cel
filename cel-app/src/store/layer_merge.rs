@@ -588,7 +588,7 @@ mod tests {
             pushed: branch.map(|branch| PushedLayer {
                 branch: branch.to_owned(),
                 link: None,
-                sent: Diff::default(),
+                sent: Vec::new(),
                 replaced: Diff::default(),
             }),
             updated_at,

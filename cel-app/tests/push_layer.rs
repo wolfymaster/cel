@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cel_app::{AppConfig, Error, LayerStoreKind, LiveApp, PushConfig, RepoConfig, RepoWatcher, SystemClock};
-use cel_core::{LifecycleState, Op};
+use cel_core::{Id, LifecycleState, NodePatch, Op};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
@@ -203,6 +203,34 @@ fn test_a_pushed_layer_goes_on_while_nothing_newer_arrived() {
     rig.reword("queue");
     rig.pull();
     rig.app.push_layer("plan").expect("pushed");
+}
+
+#[test]
+fn test_a_layer_goes_on_when_the_branch_of_an_earlier_push_is_merged() {
+    // With `reviewed` the second branch is merged instead, and what only that one had is edited.
+    for reviewed in [false, true] {
+        let mut rig = Rig::new(None);
+        rig.draft("plan", "queue");
+        let first = rig.app.push_layer("plan").expect("pushed");
+        let patch = NodePatch { contract: Some("Newest wording.".to_owned()), ..NodePatch::default() };
+        let id: Id = "queue".parse().expect("id");
+        rig.app.apply_ops("plan", &[Op::UpdateNode { id, patch }]).expect("ops");
+        rig.add("plan", "cache");
+        let second = rig.app.push_layer("plan").expect("pushed");
+        assert_ne!(second.branch, first.branch);
+
+        if !reviewed {
+            rig.merge_on_host(&first.branch, &[]);
+            let layer = rig.app.layer("plan").expect("layer");
+            assert!(layer.pushable && !layer.promotable && !layer.superseded, "{layer:?}");
+            assert_eq!(layer.pushed.expect("pushed").branch, second.branch, "the second branch is still shown");
+            rig.app.push_layer("plan").expect("the newest wording can be pushed");
+            continue;
+        }
+        rig.merge_on_host(&second.branch, &["cache"]);
+        let layer = rig.app.layer("plan").expect("layer");
+        assert!(layer.superseded && !layer.pushable, "{layer:?}");
+    }
 }
 
 #[test]

@@ -66,9 +66,9 @@ pub struct PushedLayer {
     pub branch: String,
     /// The page on the host that opens a pull request for the branch, when the host named one.
     pub link: Option<String>,
-    /// The layer's changes as they were pushed.
-    pub sent: Diff,
-    /// The same elements as the model had them before.
+    /// The layer's changes as each push had them, oldest first: any of the branches may be the one merged.
+    pub sent: Vec<Diff>,
+    /// Every element of `sent` as the model had it before the last push that had it.
     pub replaced: Diff,
 }
 
@@ -86,14 +86,19 @@ fn holds<'a>(model: &Model, changes: impl IntoIterator<Item = (&'a Ref, &'a Chan
 }
 
 /// Whether `model` moved on from what was pushed of the layer: it was edited before its branch was merged,
-/// or changed since. Pushing the layer again would undo that. While nothing the push replaced has changed,
-/// the branch is not merged and nothing is newer.
+/// or changed since. Pushing the layer again would undo that. Nothing is newer while the model is as it was
+/// before the pushes, or as one of them left it.
 fn supersedes(model: &Model, record: &LayerRecord) -> bool {
     let Some(PushedLayer { sent, replaced, .. }) = &record.pushed else {
         return false;
     };
-    let sent = sent.iter().filter(|(reference, _)| record.changes.contains_key(*reference));
-    !holds(model, replaced) && !holds(model, sent)
+    let is_as_left_by = |push: Option<&Diff>| {
+        let relevant = replaced.iter().filter(|(reference, _)| record.changes.contains_key(*reference));
+        let expected = relevant
+            .map(|(reference, before)| (reference, push.and_then(|sent| sent.get(reference)).unwrap_or(before)));
+        holds(model, expected)
+    };
+    !is_as_left_by(None) && !sent.iter().any(|push| is_as_left_by(Some(push)))
 }
 
 /// Whether `link` may be offered as the page that opens a pull request.
@@ -165,10 +170,14 @@ impl LayerPusher {
         };
         // A host names the page only when the branch is new to it.
         let link = named.or_else(|| last.clone().filter(|last| last.branch == branch)?.link);
+        let (mut sent, mut replaced) = last.clone().map(|last| (last.sent, last.replaced)).unwrap_or_default();
+        if !sent.contains(changes) {
+            sent.push(changes.clone());
+        }
         // What the model had already counts as replaced by itself, so a later change to it is noticed.
-        let mut replaced = changes.clone();
+        replaced.extend(changes.clone());
         replaced.extend(diff(&folded, &model));
-        Ok(PushedLayer { branch, link, sent: changes.clone(), replaced })
+        Ok(PushedLayer { branch, link, sent, replaced })
     }
 }
 
@@ -198,8 +207,8 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     /// Pushes a drafted layer to a new branch of the project's repository and says which. The layer
     /// stays open: `promote` closes it once the branch is merged. Blocks on the network. Fails like
     /// `promotion` and `Promotion::fold`, with `PushNotSetUp`, with `NothingToPush` when the default
-    /// branch has the changes already, with `LayerSuperseded` when it has newer ones, and with `LayerNotPushed` when the host could not be reached or
-    /// refused.
+    /// branch has the changes already, with `LayerSuperseded` when it has newer ones, and with
+    /// `LayerNotPushed` when the host could not be reached or refused.
     pub fn push_layer(&self, name: &str) -> Result<PushedLayer, Error> {
         let pusher = self.pusher.as_ref().ok_or(Error::PushNotSetUp)?;
         let promotion = self
