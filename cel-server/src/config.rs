@@ -151,7 +151,8 @@ pub struct Cli {
     #[arg(long, value_name = "ADDR", default_value = DEFAULT_BIND)]
     pub bind: SocketAddr,
 
-    /// Extra `Host` header values the MCP endpoint accepts besides loopback and the bind address.
+    /// Extra `Host` header values the MCP endpoint and changes made on the page are accepted under,
+    /// besides loopback and the bind address.
     /// Needed when a non-loopback server is reached under another name.
     #[arg(long = "allow-host", value_name = "HOST")]
     pub allowed_hosts: Vec<String>,

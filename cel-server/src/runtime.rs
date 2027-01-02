@@ -328,7 +328,7 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
                 clone_timeout: tunables.clone_timeout,
             };
             let registrar = Registrar::new(file.clone(), data_dir.clone(), ssh_keys, tunables.clone_timeout);
-            let hub_mcp = hub_mcp_service(hub.clone(), registrar, hosts, &shutdown);
+            let hub_mcp = hub_mcp_service(hub.clone(), registrar, hosts.clone(), &shutdown);
             let mut watch = RegistryWatch::new(file.clone(), build, tunables.clone());
             watch.tick(&hub).await?;
             (None, Some((watch, hub.clone())), Some(hub_mcp))
@@ -349,7 +349,7 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
     tracing::info!(addr = %listener.local_addr().map_err(Error::Serve)?, "serving");
     Ok(PreparedServer {
         listener,
-        router: hub_router(hub, hub_mcp),
+        router: hub_router(hub, hub_mcp, hosts),
         shutdown,
         timeout: config.shutdown_timeout,
         polling,

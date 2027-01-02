@@ -19,7 +19,7 @@ The `Host` header of every request must be one of:
 - a value given with `--allow-host HOST` (repeatable), for a server reached under another name.
 
 Any other `Host` is refused with HTTP 403. This is what stops a web page from reaching the server
-through DNS rebinding.
+through DNS rebinding. Changes made on the page are held to the same list.
 
 A client that negotiates protocol version 2026-07-28 is served statelessly; one that negotiates an
 older version gets a session (`Mcp-Session-Id`). Both work.

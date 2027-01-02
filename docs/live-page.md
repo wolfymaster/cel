@@ -23,8 +23,9 @@ cel-server --base /path/to/repo@master --layer feat/x=/path/to/repo@feat/x
 cel-server --registry [FILE] [--data-dir DIR] [--poll-interval SECS] ...
 ```
 
-Common flags: `--bind ADDR` (default `127.0.0.1:7878`), `--allow-host HOST` (extra `Host` values
-the MCP endpoint accepts), `--shutdown-timeout SECS` (default 10). SIGINT and SIGTERM stop it
+Common flags: `--bind ADDR` (default `127.0.0.1:7878`), `--allow-host HOST` (another name
+the server is reached under; without it the MCP endpoint and every change made on the page are refused
+there), `--shutdown-timeout SECS` (default 10). SIGINT and SIGTERM stop it
 gracefully. The log level comes from `RUST_LOG`.
 
 ## Several projects on one server

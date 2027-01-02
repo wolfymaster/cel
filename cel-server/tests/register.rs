@@ -625,6 +625,24 @@ async fn test_a_caller_cannot_choose_the_repository_layers_are_pushed_to() {
     stop(served).await;
 }
 
+#[tokio::test]
+async fn test_changes_are_refused_under_a_name_that_is_not_the_servers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let served = serve_registry(dir.path(), true).await;
+    let client = reqwest::Client::new();
+    for path in ["/p/app/push?layer=idea", "/p/app/promote?layer=idea", "/ssh-keys", "/push?layer=idea"] {
+        let request = client.post(served.url(path)).header("host", "evil.test").json(&json!({}));
+        let reply = request.send().await.expect("post");
+        assert_eq!(reply.status(), 403, "{path}");
+        assert!(reply.text().await.expect("text").contains("host_not_allowed"), "{path}");
+        let own = client.post(served.url(path)).json(&json!({})).send().await.expect("post");
+        assert_ne!(own.status(), 403, "{path}");
+    }
+    let page = client.get(served.url("/projects")).header("host", "evil.test").send().await.expect("get");
+    assert!(page.status().is_success(), "pages are still read under any name");
+    stop(served).await;
+}
+
 #[cfg(unix)]
 /// Waits until the page at `path` holds `needle`.
 #[cfg(unix)]

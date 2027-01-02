@@ -283,7 +283,7 @@ read the unit's files, so allow it read-only access to the repository. More in
 The server speaks MCP at `/mcp` on its own port (streamable HTTP), sharing the model and layers the
 page shows; `cel-mcp --base SOURCE [--layer NAME=SOURCE]...` serves one model over stdio. The `Host`
 header must be loopback, the specific address the server is bound to, or a value given with
-`--allow-host`; anything else gets 403.
+`--allow-host`; anything else gets 403. The same goes for every change made on the page.
 
 ```json
 {"mcpServers": {"cel": {"type": "http", "url": "http://127.0.0.1:7878/mcp"}}}
