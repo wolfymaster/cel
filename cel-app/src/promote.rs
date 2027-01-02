@@ -25,6 +25,10 @@ pub struct Promotion {
 }
 
 impl Promotion {
+    pub(crate) fn record(&self) -> &LayerRecord {
+        &self.record
+    }
+
     /// `model` with the layer's changes applied. Changes it already holds are no obstacle, so a
     /// promotion that stopped half way can run again. Fails with `LayerDoesNotFit` when the result
     /// would not be a valid model.
@@ -181,7 +185,7 @@ impl StoredBase {
 }
 
 /// Whether nothing about the layer itself stands in the way of folding it in.
-fn is_promotable(record: &LayerRecord) -> bool {
+pub(crate) fn is_promotable(record: &LayerRecord) -> bool {
     record.origin == LayerOrigin::Draft
         && !record.state.is_terminal()
         && record.branches.iter().all(|branch| branch.merged)
@@ -190,7 +194,7 @@ fn is_promotable(record: &LayerRecord) -> bool {
 impl<C: Clock + Clone, E: Entropy> App<C, E> {
     /// Whether `promote` would be tried for the layer, for offering it.
     pub(crate) fn offers_promotion(&self, record: &LayerRecord) -> bool {
-        self.stored_base.is_some() && is_promotable(record)
+        is_promotable(record) && (self.stored_base.is_some() || self.base_holds(record) || self.is_superseded(record))
     }
 
     /// The layer, ready to be folded into the model; `None` when it already was. Fails with
@@ -226,14 +230,21 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
     }
 
     /// Folds a drafted layer into the stored model and marks it merged; `false` when it already was.
-    /// Every view shows the new base at once. Fails like `promotion` and `Promotion::fold`, with
-    /// `ModelNotOwned` when the model is not this app's to change, and with `StaleModel` when
-    /// somebody else wrote the model meanwhile; nothing is changed in any of these cases.
+    /// Every view shows the new base at once. A model that is not this app's to change must hold the
+    /// layer's changes already, or newer versions than were pushed of it; then only the layer is marked,
+    /// and `ModelNotOwned` is the failure when it does not. Fails like `promotion` and `Promotion::fold` too, and with `StaleModel` when somebody
+    /// else wrote the model meanwhile; nothing is changed in any of these cases.
     pub fn promote(&self, name: &str) -> Result<bool, Error> {
         let Some(promotion) = self.promotion(name)? else {
             return Ok(false);
         };
-        let base = self.stored_base.as_ref().ok_or(Error::ModelNotOwned)?;
+        let Some(base) = &self.stored_base else {
+            if !self.base_holds(&promotion.record) && !self.is_superseded(&promotion.record) {
+                return Err(Error::ModelNotOwned);
+            }
+            self.finish_promotion(promotion)?;
+            return Ok(true);
+        };
         let cel = base.update(|cel| Ok(Cel { model: promotion.fold(&cel.model)?, ..cel.clone() }))?;
         self.finish_promotion(promotion)?;
         self.show_stored(cel)?;

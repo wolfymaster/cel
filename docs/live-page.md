@@ -23,8 +23,9 @@ cel-server --base /path/to/repo@master --layer feat/x=/path/to/repo@feat/x
 cel-server --registry [FILE] [--data-dir DIR] [--poll-interval SECS] ...
 ```
 
-Common flags: `--bind ADDR` (default `127.0.0.1:7878`), `--allow-host HOST` (extra `Host` values
-the MCP endpoint accepts), `--shutdown-timeout SECS` (default 10). SIGINT and SIGTERM stop it
+Common flags: `--bind ADDR` (default `127.0.0.1:7878`), `--allow-host HOST` (another name
+the server is reached under; without it the MCP endpoint and every change made on the page are refused
+there), `--shutdown-timeout SECS` (default 10). SIGINT and SIGTERM stop it
 gracefully. The log level comes from `RUST_LOG`.
 
 ## Several projects on one server
@@ -41,14 +42,14 @@ path = "/home/me/code/api"
 
 Each project is loaded the way `--project PATH` loads it: its model is kept where its own
 `cel.toml`, else the user's `stores.toml`, else its `.cel/` says. The polling options
-(`--poll-interval`, `--fetch-interval`, `--sync`, `--include-*`, `--layer-store`, `--default-branch`) apply to
-every project. The registry is read again every couple of seconds: a project added to it starts, a
-project removed from it stops (its open streams and MCP sessions end), and a project whose path
-changed is restarted. A project that cannot start does not stop the others: it is listed with the
-reason on the Projects page, answers `503 project_unavailable`, and is tried again when the registry
-changes or, failing that, every thirty seconds. A registry that cannot be read at startup is an
-error; one that breaks while running leaves the projects as they are and says so on the Projects
-page.
+(`--poll-interval`, `--fetch-interval`, `--sync`, `--include-*`, `--layer-store`,
+`--default-branch`) and `--push-author` apply to every project. The registry is read again every
+couple of seconds: a project added to it starts, a project removed from it stops (its open streams
+and MCP sessions end), and a project whose path or `push` address changed is restarted. A project
+that cannot start does not stop the others: it is listed with the reason on the Projects page,
+answers `503 project_unavailable`, and is tried again when the registry changes or, failing that,
+every thirty seconds. A registry that cannot be read at startup is an error; one that breaks while
+running leaves the projects as they are and says so on the Projects page.
 
 ### Registering projects over MCP
 
@@ -142,7 +143,8 @@ the user it runs as, and starts with the one that worked the next time. Addresse
 `git://` never use the keys.
 
 - **Anyone who can open the page can use the keys.** The server has no sign-in. Use a key that can only
-  read, and run the server on a trusted network or behind a gateway.
+  read, unless you want to [push layers](#pushing-a-drafted-layer), and run the server on a trusted
+  network or behind a gateway.
 - A key must not have a passphrase: nobody is there to type it in.
 - The page never shows a private key once it is stored, and no MCP tool takes or returns one.
 - Keys are kept in `ssh-keys` in the data directory, readable only by the user the server runs as. They
@@ -278,7 +280,51 @@ says how many rules the layer breaks. It cannot be undone from the page. An agen
 - With a [store that has a remote](stores.md) the change is sent like any other: by `--sync`, or with
   `cel push`.
 - The button is there only when the server keeps the model itself. A model in the project's own `.cel/`
-  changes with a commit, so there `cel layer promote` writes the files for you to commit.
+  changes with a commit, so there `cel layer promote` writes the files for you to commit, or the server
+  [pushes the layer](#pushing-a-drafted-layer).
+
+### Pushing a drafted layer
+
+For a project that keeps its model in its own `.cel/`, **Push as a new branch** in the Layers tab sends a
+drafted layer to the repository as one commit on a new branch. You then open the pull request where the
+repository is hosted: the page links to it when the host offers a link, and names the branch otherwise.
+Any host that takes SSH works. An agent can do the same with `push_layer`.
+
+Once the branch is merged and pulled, the button becomes **Merge into the diagram**, which then only
+marks the layer as merged. It does not matter how the branch was merged.
+
+If something the layer changes was edited before the merge, or changed since, the button is **Close this
+layer** instead. Pushing the layer again would undo that edit, so it is refused. Closing it changes nothing
+in the diagram. What is only in the layer does not reach it, so draft what is still missing in a new layer.
+
+To set it up:
+
+1. Start the server with the name and email the commits are made with:
+   `--push-author "Ada Lovelace <ada@example.com>"`. Without it nothing is pushed.
+2. Give the server an [SSH key](#ssh-keys) that may write to the repository.
+3. On a server with `--registry`, name the SSH address to push to in the registry file. A project without
+   that line is never pushed, and neither is one an agent registers until you add it. The project goes on
+   being pulled as before:
+
+   ```toml
+   [[project]]
+   name = "api"
+   path = "/home/me/code/api"
+   push = "git@example.com:me/api.git"
+   ```
+
+   With `--project` or `--repo` layers go to `origin`, when that has an SSH address.
+
+- The server only ever makes new branches, called `cel/<layer>-<version>`. It never pushes to the default
+  branch and never changes a branch that is there. Pushing a layer again after changing it makes another
+  branch.
+- **Anyone who can open the page can push a branch**, because the server has no sign-in.
+- The commit starts from the default branch as it was last pulled.
+- A layer is refused for the same reasons as when [merging it](#merging-a-drafted-layer), and when the
+  default branch has its changes already.
+- cel 0.39 and older cannot read a registry with a `push` line, nor a layer that was pushed. Before going
+  back to one, remove the line. The pushed layers are missing there, with a
+  warning in the log, and come back after an update.
 
 ## The page
 

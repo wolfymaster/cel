@@ -19,7 +19,7 @@ The `Host` header of every request must be one of:
 - a value given with `--allow-host HOST` (repeatable), for a server reached under another name.
 
 Any other `Host` is refused with HTTP 403. This is what stops a web page from reaching the server
-through DNS rebinding.
+through DNS rebinding. Changes made on the page are held to the same list.
 
 A client that negotiates protocol version 2026-07-28 is served statelessly; one that negotiates an
 older version gets a session (`Mcp-Session-Id`). Both work.
@@ -194,7 +194,8 @@ base in the order given; later layers win element values.
 | `select_layer` | `name` | the layer's summary; it becomes the active layer |
 | `link_branch` | `layer?`, `codebase`, `branch` | the layer's summary. Says that code of the layer is on that branch; see [Branches of a layer](live-page.md#branches-of-a-layer). Refused with `unknown_revision` when the codebase has no such branch as last fetched |
 | `unlink_branch` | `layer?`, `codebase`, `branch` | the layer's summary, without the branch |
-| `promote_layer` | `layer?` | `{promoted, layer: summary}`; [merges a drafted layer into the diagram](live-page.md#merging-a-drafted-layer). `promoted` is `false` when it already was. Refused with `code_not_merged`, `layer_does_not_fit`, `layer_terminal`, `layer_not_editable` for a layer read from a branch, and `model_not_owned` for a model kept in the project's repository |
+| `promote_layer` | `layer?` | `{promoted, layer: summary}`; [merges a drafted layer into the diagram](live-page.md#merging-a-drafted-layer). `promoted` is `false` when it already was. Refused with `code_not_merged`, `layer_does_not_fit`, `layer_terminal`, `layer_not_editable` for a layer read from a branch, and `model_not_owned` for a model kept in the project's repository that does not have the changes yet. For a pushed layer the repository has newer versions of, it only closes the layer |
+| `push_layer` | `layer?` | `{branch, link}`; [pushes a drafted layer to a new branch](live-page.md#pushing-a-drafted-layer) of the project's repository. `link` is the page that opens the pull request, or `null` when the host named none. Refused like `promote_layer`, and with `push_not_set_up`, `nothing_to_push`, `layer_superseded` when the repository has newer versions than were pushed, and `layer_not_pushed` |
 | `apply_ops` | `ops` | `{layer: summary, touched: ["node:<id>", ...]}`; the ops apply to the active layer all or nothing. Refused with `layer_not_editable` when the layer takes no edits |
 | `generate_spec` | none | the Markdown implementation spec of the active layer's changes; stored on the layer, so `approve` can pass |
 | `propose`, `approve`, `reject`, `start`, `request_review`, `merge`, `changes_requested`, `abandon` | none | `{layer: summary, valid_events: [...]}` after taking that step on the active layer |

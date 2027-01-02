@@ -138,7 +138,7 @@ fn plan(request: &RegisterRequest, data_dir: &Path) -> Result<Plan, Refusal> {
     };
     let path = clones_dir(data_dir).join(&request.name);
     Ok(Plan {
-        entry: ProjectEntry { name: request.name.clone(), path, repo: request.repo.clone(), store },
+        entry: ProjectEntry { name: request.name.clone(), path, repo: request.repo.clone(), store, push: None },
         clone_from: request.repo.clone(),
         first_model,
     })

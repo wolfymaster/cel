@@ -12,7 +12,7 @@ use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
-const ALWAYS: [&str; 37] = [
+const ALWAYS: [&str; 38] = [
     "list_layers",
     "create_layer",
     "create_or_select",
@@ -32,6 +32,7 @@ const ALWAYS: [&str; 37] = [
     "link_branch",
     "unlink_branch",
     "promote_layer",
+    "push_layer",
     "new_id",
     "set_layer_description",
     "annotate",

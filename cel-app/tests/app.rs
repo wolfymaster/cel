@@ -163,6 +163,7 @@ fn test_store_put_version_rules() {
         updated_at: 0,
         narration: Default::default(),
         branches: Vec::new(),
+        pushed: None,
         version,
     };
     store.put(record("a", 0)).expect("new");

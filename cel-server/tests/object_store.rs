@@ -539,6 +539,7 @@ async fn test_an_agent_lists_a_conflict_and_settles_it_through_the_servers_own_e
         path: served.path().to_path_buf(),
         repo: None,
         store: Some(spec.clone()),
+        push: None,
     };
     registry.add(entry).expect("add");
     registry.save(&file).expect("save");

@@ -42,6 +42,7 @@ pub const TOOL_DESCRIBE_CODE_CHANGE: &str = "describe_code_change";
 pub const TOOL_LINK_BRANCH: &str = "link_branch";
 pub const TOOL_UNLINK_BRANCH: &str = "unlink_branch";
 pub const TOOL_PROMOTE_LAYER: &str = "promote_layer";
+pub const TOOL_PUSH_LAYER: &str = "push_layer";
 pub const TOOL_NEW_ID: &str = "new_id";
 pub const TOOL_APPLY_OPS: &str = "apply_ops";
 pub const TOOL_GENERATE_SPEC: &str = "generate_spec";
@@ -113,7 +114,7 @@ struct NodeSummary {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct PromoteLayerArgs {
+struct LayerArg {
     /// The layer; omit for the active one.
     layer: Option<String>,
 }
@@ -581,9 +582,21 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
             description: "Fold a drafted layer into the project's model and mark it merged. Do it once the work it \
                           describes is merged, or when the person asks: it changes the diagram everybody sees \
                           and cannot be undone. Refused while a linked branch is not merged. A model kept in \
-                          the project's repository changes with a commit there instead.",
-            schema: schema::<PromoteLayerArgs>,
+                          the project's repository changes with a commit there instead (see push_layer); once \
+                          that is merged, this marks the layer merged. Ask the person first when push_layer said \
+                          `layer_superseded`: what is only in the layer then never reaches the diagram.",
+            schema: schema::<LayerArg>,
             handler: promote_layer,
+            shows: Shows::Always,
+        },
+        ToolSpec {
+            name: TOOL_PUSH_LAYER,
+            description: "Push a drafted layer to the project's own repository as a new branch, for a model kept \
+                          there. Do it only when the person asks: others see the branch. Returns `{branch, link}`. \
+                          It opens no pull request: give the person the link, or the branch when the host named \
+                          none. The layer stays open until the branch is merged.",
+            schema: schema::<LayerArg>,
+            handler: push_layer,
             shows: Shows::Always,
         },
         ToolSpec {
@@ -914,10 +927,16 @@ fn unlink_branch<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonOb
 }
 
 fn promote_layer<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
-    let PromoteLayerArgs { layer } = parse_args(args)?;
+    let LayerArg { layer } = parse_args(args)?;
     let layer = ctx.layer_or_active(layer)?;
     let promoted = ctx.app.promote(&layer)?;
     Ok(Reply::Json(json!({ "promoted": promoted, "layer": layer_json(&ctx.app.layer(&layer)?) })))
+}
+
+fn push_layer<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {
+    let LayerArg { layer } = parse_args(args)?;
+    let pushed = ctx.app.push_layer(&ctx.layer_or_active(layer)?)?;
+    Ok(Reply::Json(json!({ "branch": pushed.branch, "link": pushed.link })))
 }
 
 fn describe_code_change<C: Clock + Clone, E: Entropy>(ctx: &Ctx<'_, C, E>, args: JsonObject) -> Result<Reply, Failure> {

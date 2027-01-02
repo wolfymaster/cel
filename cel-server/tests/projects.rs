@@ -72,7 +72,13 @@ fn register(file: &Path, projects: &[(&str, &Path)]) {
     let mut registry = ProjectRegistry::default();
     for (name, path) in projects {
         registry
-            .add(ProjectEntry { name: (*name).to_owned(), path: path.to_path_buf(), repo: None, store: None })
+            .add(ProjectEntry {
+                name: (*name).to_owned(),
+                path: path.to_path_buf(),
+                repo: None,
+                store: None,
+                push: None,
+            })
             .expect("add");
     }
     registry.save(file).expect("save");

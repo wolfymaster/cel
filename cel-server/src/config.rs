@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use cel_app::{
-    AutoSync, BranchName, LayerStoreKind, NamedSource, ProjectRegistry, RepoConfig, SourceSpec, StoreEnv, StoreSpec,
-    check_unique,
+    AutoSync, BranchName, CommitAuthor, LayerStoreKind, NamedSource, ProjectRegistry, PushConfig, RepoConfig,
+    SourceSpec, StoreEnv, StoreSpec, check_unique,
 };
 use clap::{ArgGroup, Parser};
 
@@ -133,6 +133,13 @@ pub struct Cli {
     #[arg(long, conflicts_with = "base")]
     pub sync: bool,
 
+    /// Who the commits are by when a drafted layer is pushed to a new branch of the project's
+    /// repository, for a model kept in the project's own `.cel/`. Without it layers are not pushed.
+    /// Goes to `origin` when that has an ssh address. With --registry, only a project whose entry has a
+    /// `push` address is pushed, and only there.
+    #[arg(long, value_name = "NAME <EMAIL>", conflicts_with = "base")]
+    pub push_author: Option<CommitAuthor>,
+
     /// Where layer state (lifecycle, specs, drafted changes) is kept: `memory`, lost on restart
     /// (default), or `store`, in the chosen model store's own place (refs of the project
     /// repository for the in-repo and hidden-refs stores, of the sidecar's clone, or a directory
@@ -144,7 +151,8 @@ pub struct Cli {
     #[arg(long, value_name = "ADDR", default_value = DEFAULT_BIND)]
     pub bind: SocketAddr,
 
-    /// Extra `Host` header values the MCP endpoint accepts besides loopback and the bind address.
+    /// Extra `Host` header values the MCP endpoint and changes made on the page are accepted under,
+    /// besides loopback and the bind address.
     /// Needed when a non-loopback server is reached under another name.
     #[arg(long = "allow-host", value_name = "HOST")]
     pub allowed_hosts: Vec<String>,
@@ -364,6 +372,7 @@ fn repo_config(cli: &Cli) -> Result<RepoConfig, Error> {
             secs => secs.filter(|secs| *secs > 0).map(Duration::from_secs),
         },
         auto_sync: cli.sync.then(AutoSync::default),
+        push: cli.push_author.clone().map(|author| PushConfig { author, address: None }),
         // Layers kept in memory would never be sent.
         layer_store: cli.layer_store.unwrap_or(if cli.sync { LayerStoreKind::Store } else { defaults.layer_store }),
         ..defaults

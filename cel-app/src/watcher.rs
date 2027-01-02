@@ -14,6 +14,7 @@ use crate::config::{NarrationLimits, RepoConfig, StoreConfig};
 use crate::error::Error;
 use crate::facts::GitFacts;
 use crate::promote::StoredBase;
+use crate::push_layer::LayerPusher;
 use crate::repo::{Branch, GitRepo, LoadedCel, REMOTE_LAYER_NAME_PREFIX, load_cel};
 use crate::source::{CelStamp, cel_stamp};
 use crate::store::{
@@ -478,6 +479,17 @@ impl<C: Clock> RepoWatcher<C> {
         (!self.store.tracks_checkout()).then(|| {
             StoredBase::new(Arc::clone(&self.store), self.repo.clone(), services, Arc::clone(&self.default_branch))
         })
+    }
+
+    /// What sends layers to the project's repository, for `App::with_pusher`; `None` for a store that
+    /// keeps the model elsewhere, and where pushing is not set up.
+    pub fn layer_pusher(&self, services: Services) -> Result<Option<LayerPusher>, Error> {
+        match &self.config.push {
+            Some(push) if self.store.tracks_checkout() => {
+                LayerPusher::new(self.repo.clone(), push, services, Arc::clone(&self.default_branch))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// How the store's model of the watched branch stands, as of the last refresh.

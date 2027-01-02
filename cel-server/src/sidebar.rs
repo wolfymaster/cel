@@ -29,7 +29,7 @@ use std::collections::BTreeSet;
 
 use cel_app::{
     Anchor, Annotation, AnnotationSeverity, AnnotationStatus, AnnotationView, LayerInfo, LinkedBranch, NarrationView,
-    WorktreeMark, area_of,
+    PushedLayer, WorktreeMark, area_of,
 };
 use cel_core::{Change, ChangeKind, Composed, Element, Layer, LifecycleState, Model, Ref, RuleSeverity, compose};
 use cel_rules::Violation;
@@ -129,6 +129,8 @@ pub struct SidebarInputs<'a> {
     pub branches_route: String,
     /// Where a drafted layer is folded into the model.
     pub promote_route: String,
+    /// Where a drafted layer is pushed to the project's repository.
+    pub push_route: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -245,6 +247,12 @@ pub struct Section {
     pub terminal: bool,
     /// Whether the layer can be folded into the model from here.
     pub promotable: bool,
+    /// Whether the layer can be pushed to the project's repository from here.
+    pub pushable: bool,
+    /// The branch it was last pushed as.
+    pub pushed: Option<PushedLayer>,
+    /// Whether the repository moved on from what was pushed, so that merging only closes the layer.
+    pub superseded: bool,
 }
 
 impl Section {
@@ -263,6 +271,8 @@ pub struct SidebarView {
     pub branches_route: String,
     /// See `SidebarInputs::promote_route`.
     pub promote_route: String,
+    /// See `SidebarInputs::push_route`.
+    pub push_route: String,
     pub sections: Vec<Section>,
 }
 
@@ -500,6 +510,9 @@ fn section(inputs: &SidebarInputs, input: &LayerInput, composed: &Composed, reso
         suggested: input.suggested.clone(),
         terminal: input.info.terminal,
         promotable: input.info.promotable,
+        pushable: input.info.pushable,
+        pushed: input.info.pushed.clone(),
+        superseded: input.info.superseded,
     }
 }
 
@@ -509,7 +522,12 @@ pub fn sidebar_view(inputs: &SidebarInputs) -> SidebarView {
     let composed = compose(&layers);
     let mut resolver = NavResolver::new(inputs.view_world, inputs.max_depth);
     let sections = inputs.layers.iter().map(|input| section(inputs, input, &composed, &mut resolver)).collect();
-    SidebarView { branches_route: inputs.branches_route.clone(), promote_route: inputs.promote_route.clone(), sections }
+    SidebarView {
+        branches_route: inputs.branches_route.clone(),
+        promote_route: inputs.promote_route.clone(),
+        push_route: inputs.push_route.clone(),
+        sections,
+    }
 }
 
 fn status_word(status: ChangeKind) -> &'static str {
@@ -855,17 +873,54 @@ fn promote_html(section: &Section, route: &str) -> String {
         1 => "It breaks 1 rule. ".to_owned(),
         n => format!("It breaks {n} rules. "),
     };
-    let question = js_literal(&format!(
-        "Merge {} into the diagram? {broken}Everyone sees the change, and it cannot be undone here.",
-        section.name
-    ));
+    let (question, label) = if section.superseded {
+        let question = format!(
+            "Close {}? The repository has newer versions of what it changes. Close it when its branch was merged or is \
+             no longer needed: what is only in this layer will not reach the diagram.",
+            section.name
+        );
+        (question, "Close this layer")
+    } else {
+        let question = format!(
+            "Merge {} into the diagram? {broken}Everyone sees the change, and it cannot be undone here.",
+            section.name
+        );
+        (question, "Merge into the diagram")
+    };
+    let question = js_literal(&question);
     let post = esc(&format!(" && @post('{route}?layer={}')", percent_encode(&section.name)));
     format!(
-        r#"<p><button type="button" class="filter-btn" data-on:click="confirm({question}){post}">Merge into the diagram</button></p>"#
+        r#"<p><button type="button" class="filter-btn" data-on:click="confirm({question}){post}">{label}</button></p>"#
     )
 }
 
-fn section_html(section: &Section, branches_route: &str, promote_route: &str) -> String {
+/// A push is confirmed because others see the branch, and it leads to the page that opens the pull request
+/// once it is there. The button waits for the host, so it cannot be clicked twice.
+fn push_html(section: &Section, route: &str) -> String {
+    if !section.pushable {
+        return String::new();
+    }
+    let question = js_literal(&format!(
+        "Push {} to the project's repository as a new branch? The diagram changes once that branch is merged there.",
+        section.name
+    ));
+    let post = esc(&format!(" && @post('{route}?layer={}')", percent_encode(&section.name)));
+    let pushed = section.pushed.as_ref().map_or_else(String::new, |PushedLayer { branch, link, .. }| {
+        let next = match link {
+            Some(link) => format!(
+                r#"<a href="{}" target="_blank" rel="noopener noreferrer">Open the pull request</a>"#,
+                esc(link)
+            ),
+            None => "Open the pull request where the repository is hosted.".to_owned(),
+        };
+        format!(r#"<p>Pushed as <code>{}</code>. {next}</p>"#, esc(branch))
+    });
+    format!(
+        r#"<p><button type="button" class="filter-btn" data-indicator:_pushing data-attr:disabled="$_pushing" data-on:click="confirm({question}){post}">Push as a new branch</button></p>{pushed}"#
+    )
+}
+
+fn section_html(section: &Section, view: &SidebarView) -> String {
     let (name, literal) = (esc(&section.name), js_literal(&section.name));
     let open = open_expr(&literal);
     let body_id = hashed_id(BODY_ID_PREFIX, &[&section.name]);
@@ -903,8 +958,9 @@ fn section_html(section: &Section, branches_route: &str, promote_route: &str) ->
     );
     out.push_str(&violations_html(&section.name, section));
     out.push_str(&conflicts_html(&section.name, section));
-    out.push_str(&branches_html(section, branches_route));
-    out.push_str(&promote_html(section, promote_route));
+    out.push_str(&branches_html(section, &view.branches_route));
+    out.push_str(&promote_html(section, &view.promote_route));
+    out.push_str(&push_html(section, &view.push_route));
     out.push_str(&annotations_html(&section.name, section));
     if section.groups.is_empty() {
         out.push_str(r#"<p class="empty">No changes in this layer.</p>"#);
@@ -931,10 +987,7 @@ pub fn sidebar_html(view: &SidebarView) -> String {
     }
     format!(
         r#"<div id="{SIDEBAR_ID}">{}</div>"#,
-        view.sections
-            .iter()
-            .map(|section| section_html(section, &view.branches_route, &view.promote_route))
-            .collect::<String>()
+        view.sections.iter().map(|section| section_html(section, view)).collect::<String>()
     )
 }
 
@@ -992,6 +1045,9 @@ mod tests {
             description_stale: None,
             branches: Vec::new(),
             promotable: false,
+            pushable: false,
+            pushed: None,
+            superseded: false,
             created_at: 0,
             updated_at: 0,
             version: 0,
@@ -1024,6 +1080,7 @@ mod tests {
             row_limit,
             branches_route: "/branches".to_owned(),
             promote_route: "/promote".to_owned(),
+            push_route: "/push".to_owned(),
         })
     }
 
@@ -1291,6 +1348,7 @@ mod tests {
             row_limit: SIDEBAR_ROW_CAP,
             branches_route: "/branches".to_owned(),
             promote_route: "/promote".to_owned(),
+            push_route: "/push".to_owned(),
         }));
         let reason = described_reason_id(&html);
         let digits = reason.strip_prefix(REASON_ID_PREFIX).expect("prefix");
@@ -1313,6 +1371,44 @@ mod tests {
     }
 
     #[test]
+    fn test_promote_html_only_closes_a_superseded_layer() {
+        let base = base();
+        let layer = Layer { name: "idea".to_owned(), changes: Default::default() };
+        let mut section = view_of(&base, vec![plain(&base, layer)], SIDEBAR_ROW_CAP).sections.remove(0);
+        (section.promotable, section.superseded) = (true, true);
+        let html = promote_html(&section, "/promote");
+        assert!(html.contains(">Close this layer</button>") && html.contains("newer versions"), "{html}");
+        assert!(!html.contains("Merge"), "{html}");
+    }
+
+    #[test]
+    fn test_push_html_shows_the_branch_and_escapes_what_the_host_said() {
+        let base = base();
+        let layer = Layer { name: "a'b\"<c>".to_owned(), changes: Default::default() };
+        let mut section = view_of(&base, vec![plain(&base, layer)], SIDEBAR_ROW_CAP).sections.remove(0);
+        assert!(push_html(&section, "/push").is_empty(), "not offered when it cannot be done");
+        section.pushable = true;
+        let html = push_html(&section, "/p/api/push");
+        assert!(html.contains("@post(&#39;/p/api/push?layer=a%27b%22%3Cc%3E&#39;)"), "{html}");
+        assert!(!html.contains("Pushed as"), "{html}");
+        let link = Some("https://h.test/new?x=\"><script>".to_owned());
+        let pushed = |branch: &str, link| {
+            Some(PushedLayer {
+                branch: branch.to_owned(),
+                link,
+                sent: Default::default(),
+                replaced: Default::default(),
+            })
+        };
+        section.pushed = pushed("cel/<c>-1", link);
+        let html = push_html(&section, "/p/api/push");
+        assert!(html.contains("Pushed as <code>cel/&lt;c&gt;-1</code>"), "{html}");
+        assert!(html.contains(r#"<a href="https://h.test/new?x=&quot;&gt;&lt;script&gt;""#), "{html}");
+        section.pushed = pushed("cel/c-1", None);
+        assert!(!push_html(&section, "/push").contains("<a "));
+    }
+
+    #[test]
     fn test_sidebar_html_disables_a_row_it_cannot_navigate_to() {
         let base = base();
         let layer = layer_of("rel", &base, |m| add_node(m, child("n", None, "New")));
@@ -1327,6 +1423,7 @@ mod tests {
             row_limit: SIDEBAR_ROW_CAP,
             branches_route: "/branches".to_owned(),
             promote_route: "/promote".to_owned(),
+            push_route: "/push".to_owned(),
         });
         let html = sidebar_html(&view);
         let reason = esc(&Unreachable::NotInView.to_string());

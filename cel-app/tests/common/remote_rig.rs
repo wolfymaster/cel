@@ -66,6 +66,7 @@ impl Peer {
             updated_at: 1,
             narration: Default::default(),
             branches: Vec::new(),
+            pushed: None,
             version: 0,
         });
         edit(&mut record);

@@ -17,13 +17,15 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::rejection::FormRejection;
 use axum::extract::{Query, Request, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::uri::Authority;
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::middleware::{self, Next as Inner};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use cel_app::{
-    CloneSettings, Error as AppError, ProjectEntry, ProjectRegistry, RepoConfig, SshKeys, StoreEnv, StoreSpec,
-    StoreStanding, SystemClock, is_access_failure,
+    CloneSettings, Error as AppError, ProjectEntry, ProjectRegistry, PushConfig, RepoConfig, SshKeys, StoreEnv,
+    StoreSpec, StoreStanding, SystemClock, is_access_failure,
 };
 use cel_core::Clock;
 use cel_mcp::LiveMcp;
@@ -49,7 +51,8 @@ use crate::stream::{Next, follow};
 
 /// One project that is up: its pages under both bases and what keeps it current.
 pub(crate) struct Running {
-    path: PathBuf,
+    /// What the registry said of the project when it started.
+    entry: ProjectEntry,
     state: ServerState,
     /// The project's pages under `/p/<name>`.
     routed: Router,
@@ -162,17 +165,17 @@ impl Hub {
     /// whatever held the name. `poller` is the project's refresh task when the hub owns it.
     pub(crate) fn add(
         self: &Arc<Self>,
-        name: &str,
-        path: PathBuf,
+        entry: ProjectEntry,
         state: ServerState,
         mcp: &McpService,
         sessions: McpSessions,
         poller: Option<JoinHandle<Result<(), Error>>>,
     ) {
         let root = crate::runtime::with_mcp(router(state.clone()), mcp.clone());
-        let routed = crate::runtime::with_mcp(router(state.with_base(Base::project(name))), mcp.clone());
+        let routed = crate::runtime::with_mcp(router(state.with_base(Base::project(&entry.name))), mcp.clone());
+        let name = entry.name.clone();
         let running = Arc::new(Running {
-            path,
+            entry,
             state,
             routed,
             root,
@@ -181,7 +184,7 @@ impl Hub {
             poller: Mutex::new(poller),
         });
         self.forward_changes(&running);
-        self.slots_mut().insert(name.to_owned(), Slot::Running(running));
+        self.slots_mut().insert(name, Slot::Running(running));
         self.notify();
     }
 
@@ -241,7 +244,7 @@ impl Hub {
             .slots()
             .iter()
             .map(|(name, slot)| match slot {
-                Slot::Running(running) => (name.clone(), running.path.clone(), Ok(running.state.clone())),
+                Slot::Running(running) => (name.clone(), running.entry.path.clone(), Ok(running.state.clone())),
                 Slot::Failed { path, error, .. } => (name.clone(), path.clone(), Err(error.clone())),
             })
             .collect();
@@ -381,7 +384,11 @@ impl Hub {
             .filter(|(name, slot)| match registry.get(name) {
                 None => true,
                 Some(entry) => match slot {
-                    Slot::Running(running) => running.path != entry.path || running.refresh_stopped(),
+                    Slot::Running(running) => {
+                        running.entry.path != entry.path
+                            || running.entry.push != entry.push
+                            || running.refresh_stopped()
+                    }
                     Slot::Failed { path, .. } => *path != entry.path,
                 },
             })
@@ -435,9 +442,17 @@ impl Hub {
             .map(str::parse::<StoreSpec>)
             .transpose()
             .map_err(|e| Error::StartApp(Box::new(e)))?;
+        // Callers choose the repository of a project they register, so its `origin` is never pushed to:
+        // only the person who keeps the registry file can name an address.
+        let push = build
+            .config
+            .push
+            .clone()
+            .zip(entry.push.clone())
+            .map(|(push, address)| PushConfig { address: Some(address), ..push });
         let source = ModelSource::Repo {
             path: path.clone(),
-            config: RepoConfig { follow_origin: build.made_the_clone(entry), ..build.config.clone() },
+            config: RepoConfig { follow_origin: build.made_the_clone(entry), push, ..build.config.clone() },
             store: Box::new(StoreChoice { spec, in_repo: false, branch: None, env: build.env.clone() }),
         };
         let clones = build
@@ -447,7 +462,7 @@ impl Hub {
         let mut parts =
             load_project(source, clones, &build.layout, &build.stream, &build.mcp_hosts, Some(&self.shutdown)).await?;
         let poller = parts.spawn_poller();
-        self.add(&entry.name, path.clone(), parts.state, &parts.mcp, parts.sessions, poller);
+        self.add(entry.clone(), parts.state, &parts.mcp, parts.sessions, poller);
         Ok(())
     }
 }
@@ -521,8 +536,9 @@ impl RegistryWatch {
 
 /// Every route of a server that hosts projects. `Router::new` over the hub: the server-wide pages
 /// and probes first, then `/p/<name>/...` into the project, then the root, which belongs to the
-/// only project when there is exactly one.
-pub(crate) fn hub_router(hub: Arc<Hub>, hub_mcp: Option<HubMcpService>) -> Router {
+/// only project when there is exactly one. Requests that change something are answered only under
+/// one of `hosts`.
+pub(crate) fn hub_router(hub: Arc<Hub>, hub_mcp: Option<HubMcpService>, hosts: Vec<String>) -> Router {
     let router = match hub_mcp {
         Some(service) => Router::new().nest_service(HUB_MCP_PATH, service),
         None => Router::new(),
@@ -538,6 +554,35 @@ pub(crate) fn hub_router(hub: Arc<Hub>, hub_mcp: Option<HubMcpService>) -> Route
         .route("/ready", get(ready))
         .fallback(root_dispatch)
         .with_state(hub)
+        .layer(middleware::from_fn_with_state(Arc::new(hosts), require_known_host))
+}
+
+/// Another site's page can have its own name resolve to this server, and then post here as if it were
+/// the server's page. The browser still sends that name as the host.
+async fn require_known_host(State(hosts): State<Arc<Vec<String>>>, request: Request, next: Inner) -> Response {
+    if matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(request).await;
+    }
+    let named = request.headers().get(header::HOST).and_then(|host| host.to_str().ok());
+    let host = named.or_else(|| request.uri().authority().map(Authority::as_str)).unwrap_or_default();
+    if is_known_host(host, &hosts) {
+        return next.run(request).await;
+    }
+    tracing::warn!(host, "refused a change asked for under an unknown host");
+    envelope(
+        StatusCode::FORBIDDEN,
+        "host_not_allowed",
+        "this server takes changes only under its own names: start it with --allow-host to add one",
+    )
+}
+
+/// Whether `host` is one of `hosts`. One listed without a port stands for every port.
+fn is_known_host(host: &str, hosts: &[String]) -> bool {
+    let Ok(asked) = host.parse::<Authority>() else {
+        return false;
+    };
+    let bare = |name: &str| name.trim_matches(['[', ']']).to_ascii_lowercase();
+    hosts.iter().any(|known| known.eq_ignore_ascii_case(host) || bare(known) == bare(asked.host()))
 }
 
 async fn ready(State(hub): State<Arc<Hub>>) -> Response {
@@ -743,6 +788,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_is_known_host_cases() {
+        let hosts = ["localhost", "::1", "Cel.test", "other.test:8080"].map(str::to_owned);
+        for (host, known) in [
+            ("localhost:7878", true),
+            ("LOCALHOST", true),
+            ("[::1]:7878", true),
+            ("cel.test", true),
+            ("other.test:8080", true),
+            ("other.test", false),
+            ("other.test:80", false),
+            ("evil.test", false),
+            ("cel.test.evil.test", false),
+            ("", false),
+            ("a b", false),
+        ] {
+            assert_eq!(is_known_host(host, &hosts), known, "{host:?}");
+        }
+    }
+
+    #[test]
     fn test_only_a_clone_the_server_made_follows_its_origin() {
         let build = |clones_dir: Option<&str>| ProjectBuild {
             config: RepoConfig::default(),
@@ -759,6 +824,7 @@ mod tests {
             path: path.into(),
             repo: repo.map(str::to_owned),
             store: None,
+            push: None,
         };
         let cloned = entry("/data/repos/api", Some("https://h/api"));
         assert!(build(Some("/data/repos")).made_the_clone(&cloned));

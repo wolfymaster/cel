@@ -36,6 +36,7 @@ pub use releases::ReleaseView;
 use crate::plan_tree::{self, MAX_PLAN_TREE_DEPTH, PlanMap, PlanParent, PlanTree};
 use crate::plans::PlanStore;
 use crate::promote::StoredBase;
+use crate::push_layer::{LayerPusher, PushedLayer};
 use crate::search::{SearchHit, search_nodes};
 use crate::source::ModelSource;
 use crate::spec::build_spec;
@@ -67,6 +68,13 @@ pub struct LayerInfo {
     pub branches: Vec<LinkedBranch>,
     /// Whether `App::promote` would be tried for the layer.
     pub promotable: bool,
+    /// Whether `App::push_layer` would be tried for the layer.
+    pub pushable: bool,
+    /// What was last pushed of it.
+    pub pushed: Option<PushedLayer>,
+    /// Whether the repository has newer versions of what the layer changes than were pushed. Such a layer
+    /// is promotable, which then only closes it.
+    pub superseded: bool,
     pub created_at: u64,
     pub updated_at: u64,
     pub version: u64,
@@ -183,6 +191,8 @@ pub struct App<C: Clock + Clone, E: Entropy> {
     agents: Mutex<BTreeMap<String, AgentPresence>>,
     /// The model behind the base; `None` when it is not this app's to change.
     pub(crate) stored_base: Option<StoredBase>,
+    /// Sends layers to the repository the base is read from; `None` when that is not set up.
+    pub(crate) pusher: Option<LayerPusher>,
 }
 
 /// What code extraction has established: which id each code element holds, and the proposals a
@@ -244,6 +254,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             plans: PlanStore::in_memory(),
             agents: Mutex::new(BTreeMap::new()),
             stored_base: None,
+            pusher: None,
         })
     }
 
@@ -259,13 +270,19 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
         self
     }
 
+    /// This app able to push layers to the project's repository.
+    pub fn with_pusher(mut self, pusher: Option<LayerPusher>) -> Self {
+        self.pusher = pusher;
+        self
+    }
+
     /// Receives an event for every successful mutation from now on. A receiver that falls
     /// `event_capacity` events behind gets `RecvError::Lagged` and should refresh everything.
     pub fn subscribe(&self) -> broadcast::Receiver<AppEvent> {
         self.events.subscribe()
     }
 
-    fn emit(&self, layer: Option<&LayerRecord>, change: AppChange) {
+    pub(crate) fn emit(&self, layer: Option<&LayerRecord>, change: AppChange) {
         let (layer, version) = layer.map_or((None, None), |r| (Some(r.name.clone()), Some(r.version)));
         // Sending fails only when nobody is subscribed, which is a normal state.
         let _ = self.events.send(AppEvent { layer, version, change });
@@ -591,6 +608,9 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             }),
             branches: record.branches.clone(),
             promotable: self.offers_promotion(record),
+            pushable: self.offers_push(record),
+            pushed: record.pushed.clone(),
+            superseded: self.stored_base.is_none() && self.is_superseded(record),
             created_at: record.created_at,
             updated_at: record.updated_at,
             version: record.version,
@@ -687,6 +707,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             updated_at: now,
             narration: Narration::default(),
             branches: Vec::new(),
+            pushed: None,
             version: 0,
         })
     }

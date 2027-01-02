@@ -58,6 +58,7 @@ async fn serve_registry_fetching(dir: &Path, data: bool, fetch: bool) -> Served 
             args.extend(["--fetch-interval".into(), "1".into()]);
         }
     }
+    args.extend(["--push-author".into(), "Ada <ada@example.com>".into()]);
     let cli = Cli::try_parse_from(args).expect("cli parses");
     let mut config = ServerConfig::from_cli(cli, StoreEnv::default()).expect("config validates");
     let ModelSource::Registry { hub, .. } = &mut config.source else {
@@ -313,7 +314,7 @@ async fn test_codebases_are_cloned_and_followed_and_a_broken_one_stops_nothing()
     git(dir.path(), &["clone", "-q", "shop", "web"]);
     git(&inside, &["remote", "set-url", "origin", "https://127.0.0.1:9/web.git"]);
     for (name, path) in [("shop", shop), ("web", inside)] {
-        registry.add(ProjectEntry { name: name.into(), path, repo: None, store: None }).expect("add");
+        registry.add(ProjectEntry { name: name.into(), path, repo: None, store: None, push: None }).expect("add");
     }
     registry.save(&dir.path().join("projects.toml")).expect("save");
 
@@ -516,7 +517,9 @@ async fn test_a_model_kept_in_its_repository_takes_no_codebase_from_the_server()
     git(&shop, &["add", "-A"]);
     git(&shop, &["commit", "-q", "-m", "model"]);
     let mut registry = ProjectRegistry::default();
-    registry.add(ProjectEntry { name: "shop".into(), path: shop.clone(), repo: None, store: None }).expect("add");
+    registry
+        .add(ProjectEntry { name: "shop".into(), path: shop.clone(), repo: None, store: None, push: None })
+        .expect("add");
     registry.save(&dir.path().join("projects.toml")).expect("save");
 
     let served = serve_registry(dir.path(), true).await;
@@ -585,6 +588,58 @@ async fn test_a_repository_with_an_ssh_address_is_cloned_with_a_stored_key() {
     let (reply, refused) = call(&hub, "register_project", project).await;
     assert!(!refused, "the key is used without a restart: {reply}");
     assert!(dir.path().join("data/repos/app/.git").exists());
+    stop(served).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_a_caller_cannot_choose_the_repository_layers_are_pushed_to() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).expect("mkdir");
+    git(&source, &["init", "-q", "-b", "main"]);
+    for (path, text) in repo_model_files() {
+        let path = source.join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    }
+    git(&source, &["add", "-A"]);
+    git(&source, &["commit", "-q", "-m", "one"]);
+    let key = dir.path().join("id");
+    let text = make_key(&key);
+    git(dir.path(), &["init", "-q"]);
+    let ssh = fake_ssh(dir.path(), &key, &source);
+    git(dir.path(), &["config", "core.sshCommand", ssh.to_str().expect("utf8")]);
+    SshKeys::new(dir.path().join("data/ssh-keys")).add("laptop", &text, 1).expect("stored");
+
+    let served = serve_registry_fetching(dir.path(), true, false).await;
+    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))).await.expect("client");
+    let project = json!({"name": "app", "repo": "git@host.test:acme/app.git"});
+    let (reply, refused) = call(&hub, "register_project", project).await;
+    assert!(!refused, "{reply}");
+    wait_until_started(&hub, "app").await;
+    let (reply, refused) = call(&hub, "create_layer", json!({"project": "app", "name": "idea"})).await;
+    assert!(!refused, "{reply}");
+    let (reply, refused) = call(&hub, "push_layer", json!({"project": "app", "layer": "idea"})).await;
+    assert!(refused && reply["error"]["code"] == "push_not_set_up", "{reply}");
+    stop(served).await;
+}
+
+#[tokio::test]
+async fn test_changes_are_refused_under_a_name_that_is_not_the_servers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let served = serve_registry(dir.path(), true).await;
+    let client = reqwest::Client::new();
+    for path in ["/p/app/push?layer=idea", "/p/app/promote?layer=idea", "/ssh-keys", "/push?layer=idea"] {
+        let request = client.post(served.url(path)).header("host", "evil.test").json(&json!({}));
+        let reply = request.send().await.expect("post");
+        assert_eq!(reply.status(), 403, "{path}");
+        assert!(reply.text().await.expect("text").contains("host_not_allowed"), "{path}");
+        let own = client.post(served.url(path)).json(&json!({})).send().await.expect("post");
+        assert_ne!(own.status(), 403, "{path}");
+    }
+    let page = client.get(served.url("/projects")).header("host", "evil.test").send().await.expect("get");
+    assert!(page.status().is_success(), "pages are still read under any name");
     stop(served).await;
 }
 

@@ -767,6 +767,7 @@ impl Dev {
             updated_at: 1,
             narration: Default::default(),
             branches: Vec::new(),
+            pushed: None,
             version,
         };
         layers.put(record).expect("put");
@@ -1337,6 +1338,7 @@ fn fresh_record(name: &str) -> LayerRecord {
         updated_at: 1,
         narration: Default::default(),
         branches: Vec::new(),
+        pushed: None,
         version: 0,
     }
 }
