@@ -882,9 +882,9 @@ dependencies = [
 
 [[package]]
 name = "graphlay"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ed2969ffc4a45b29168151bb5f8dc2f5af3644449cc2a568c582b64abf6824b"
+checksum = "53ad7b7788fb94dcd4a1a7838303ac9407cd46ee0374bb419aad4ed3a1de58f6"
 dependencies = [
  "libm",
  "serde",
