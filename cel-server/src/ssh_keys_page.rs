@@ -81,7 +81,7 @@ pub(crate) fn keys_fragment(keys: Option<&[StoredKey]>, outcome: &Outcome) -> St
         concat!(
             r#"<div id="ssh-keys"><h1>SSH keys</h1>"#,
             r#"<p class="description">The server tries these keys by itself on every repository with an SSH address. You do not have to say which key belongs where.</p>"#,
-            r#"<p class="description"><strong>This server has no sign-in.</strong> Anyone who can open this page can pull with these keys, and add or remove them. Use a key that can only read.</p>"#,
+            r#"<p class="description"><strong>This server has no sign-in.</strong> Anyone who can open this page can pull with these keys, and add or remove them. If this server is set up to push layers, they can also push new branches with a key that may write. Otherwise use a key that can only read.</p>"#,
             r#"{outcome}{list}{form}</div>"#,
         ),
         outcome = outcome_html(outcome),
