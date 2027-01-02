@@ -41,14 +41,14 @@ path = "/home/me/code/api"
 
 Each project is loaded the way `--project PATH` loads it: its model is kept where its own
 `cel.toml`, else the user's `stores.toml`, else its `.cel/` says. The polling options
-(`--poll-interval`, `--fetch-interval`, `--sync`, `--include-*`, `--layer-store`, `--default-branch`) apply to
-every project. The registry is read again every couple of seconds: a project added to it starts, a
-project removed from it stops (its open streams and MCP sessions end), and a project whose path
-changed is restarted. A project that cannot start does not stop the others: it is listed with the
-reason on the Projects page, answers `503 project_unavailable`, and is tried again when the registry
-changes or, failing that, every thirty seconds. A registry that cannot be read at startup is an
-error; one that breaks while running leaves the projects as they are and says so on the Projects
-page.
+(`--poll-interval`, `--fetch-interval`, `--sync`, `--include-*`, `--layer-store`,
+`--default-branch`) and `--push-author` apply to every project. The registry is read again every
+couple of seconds: a project added to it starts, a project removed from it stops (its open streams
+and MCP sessions end), and a project whose path or `push` address changed is restarted. A project
+that cannot start does not stop the others: it is listed with the reason on the Projects page,
+answers `503 project_unavailable`, and is tried again when the registry changes or, failing that,
+every thirty seconds. A registry that cannot be read at startup is an error; one that breaks while
+running leaves the projects as they are and says so on the Projects page.
 
 ### Registering projects over MCP
 
@@ -142,7 +142,8 @@ the user it runs as, and starts with the one that worked the next time. Addresse
 `git://` never use the keys.
 
 - **Anyone who can open the page can use the keys.** The server has no sign-in. Use a key that can only
-  read, and run the server on a trusted network or behind a gateway.
+  read, unless you want to [push layers](#pushing-a-drafted-layer), and run the server on a trusted
+  network or behind a gateway.
 - A key must not have a passphrase: nobody is there to type it in.
 - The page never shows a private key once it is stored, and no MCP tool takes or returns one.
 - Keys are kept in `ssh-keys` in the data directory, readable only by the user the server runs as. They
@@ -278,7 +279,43 @@ says how many rules the layer breaks. It cannot be undone from the page. An agen
 - With a [store that has a remote](stores.md) the change is sent like any other: by `--sync`, or with
   `cel push`.
 - The button is there only when the server keeps the model itself. A model in the project's own `.cel/`
-  changes with a commit, so there `cel layer promote` writes the files for you to commit.
+  changes with a commit, so there `cel layer promote` writes the files for you to commit, or the server
+  [pushes the layer](#pushing-a-drafted-layer).
+
+### Pushing a drafted layer
+
+For a project that keeps its model in its own `.cel/`, **Push as a new branch** in the Layers tab sends a
+drafted layer to the repository as one commit on a new branch. You then open the pull request where the
+repository is hosted: the page links to it when the host offers a link, and names the branch otherwise.
+Any host that takes SSH works. An agent can do the same with `push_layer`.
+
+Once the branch is merged and pulled, the button becomes **Merge into the diagram**, which then only
+marks the layer as merged. It does not matter how the branch was merged.
+
+To set it up:
+
+1. Start the server with the name and email the commits are made with:
+   `--push-author "Ada Lovelace <ada@example.com>"`. Without it nothing is pushed.
+2. Give the server an [SSH key](#ssh-keys) that may write to the repository.
+3. If the project is pulled from an address that is not SSH, name the one to push to in the registry. The
+   project goes on being pulled as before:
+
+   ```toml
+   [[project]]
+   name = "api"
+   path = "/home/me/code/api"
+   push = "git@example.com:me/api.git"
+   ```
+
+- The server only ever makes new branches, called `cel/<layer>-<version>`. It never pushes to the default
+  branch and never changes a branch that is there. Pushing a layer again after changing it makes another
+  branch.
+- **Anyone who can open the page can push a branch**, because the server has no sign-in.
+- The commit starts from the default branch as it was last pulled.
+- A layer is refused for the same reasons as when [merging it](#merging-a-drafted-layer), and when the
+  default branch has its changes already.
+- The server remembers the link until it restarts. The branch itself stays.
+- cel 0.39 and older cannot read a registry with a `push` line. Remove the line before going back to one.
 
 ## The page
 

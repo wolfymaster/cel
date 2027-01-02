@@ -43,6 +43,15 @@ pub enum Error {
     LayerDoesNotFit { layer: String, issues: String },
     #[error("this model is not kept by the server: it changes with a commit where its files are")]
     ModelNotOwned,
+    #[error(
+        "layers cannot be pushed here: that takes a model kept in the project's repository, a server started with \
+         --push-author, and an ssh address to push to"
+    )]
+    PushNotSetUp,
+    #[error("the default branch has the changes of layer {layer} already")]
+    NothingToPush { layer: String },
+    #[error("layer {layer} was not pushed: {reason}")]
+    LayerNotPushed { layer: String, reason: String },
     #[error("branch {branch} of codebase {codebase} is not linked to the layer")]
     BranchNotLinked { codebase: String, branch: String },
     #[error("a layer takes at most {limit} branches")]

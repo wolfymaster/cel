@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use cel_app::{
-    AutoSync, BranchName, LayerStoreKind, NamedSource, ProjectRegistry, RepoConfig, SourceSpec, StoreEnv, StoreSpec,
-    check_unique,
+    AutoSync, BranchName, CommitAuthor, LayerStoreKind, NamedSource, ProjectRegistry, PushConfig, RepoConfig,
+    SourceSpec, StoreEnv, StoreSpec, check_unique,
 };
 use clap::{ArgGroup, Parser};
 
@@ -132,6 +132,12 @@ pub struct Cli {
     /// otherwise. A store without a remote, such as a project's own .cel/, has nothing to sync.
     #[arg(long, conflicts_with = "base")]
     pub sync: bool,
+
+    /// Who the commits are by when a drafted layer is pushed to a new branch of the project's
+    /// repository, for a model kept in the project's own `.cel/`. Without it layers are not pushed.
+    /// Goes to `origin` when that has an ssh address, else where `push` in the registry says.
+    #[arg(long, value_name = "NAME <EMAIL>", conflicts_with = "base")]
+    pub push_author: Option<CommitAuthor>,
 
     /// Where layer state (lifecycle, specs, drafted changes) is kept: `memory`, lost on restart
     /// (default), or `store`, in the chosen model store's own place (refs of the project
@@ -364,6 +370,7 @@ fn repo_config(cli: &Cli) -> Result<RepoConfig, Error> {
             secs => secs.filter(|secs| *secs > 0).map(Duration::from_secs),
         },
         auto_sync: cli.sync.then(AutoSync::default),
+        push: cli.push_author.clone().map(|author| PushConfig { author, address: None }),
         // Layers kept in memory would never be sent.
         layer_store: cli.layer_store.unwrap_or(if cli.sync { LayerStoreKind::Store } else { defaults.layer_store }),
         ..defaults

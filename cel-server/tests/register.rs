@@ -313,7 +313,7 @@ async fn test_codebases_are_cloned_and_followed_and_a_broken_one_stops_nothing()
     git(dir.path(), &["clone", "-q", "shop", "web"]);
     git(&inside, &["remote", "set-url", "origin", "https://127.0.0.1:9/web.git"]);
     for (name, path) in [("shop", shop), ("web", inside)] {
-        registry.add(ProjectEntry { name: name.into(), path, repo: None, store: None }).expect("add");
+        registry.add(ProjectEntry { name: name.into(), path, repo: None, store: None, push: None }).expect("add");
     }
     registry.save(&dir.path().join("projects.toml")).expect("save");
 
@@ -516,7 +516,9 @@ async fn test_a_model_kept_in_its_repository_takes_no_codebase_from_the_server()
     git(&shop, &["add", "-A"]);
     git(&shop, &["commit", "-q", "-m", "model"]);
     let mut registry = ProjectRegistry::default();
-    registry.add(ProjectEntry { name: "shop".into(), path: shop.clone(), repo: None, store: None }).expect("add");
+    registry
+        .add(ProjectEntry { name: "shop".into(), path: shop.clone(), repo: None, store: None, push: None })
+        .expect("add");
     registry.save(&dir.path().join("projects.toml")).expect("save");
 
     let served = serve_registry(dir.path(), true).await;

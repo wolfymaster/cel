@@ -22,8 +22,8 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use cel_app::{
-    CloneSettings, Error as AppError, ProjectEntry, ProjectRegistry, RepoConfig, SshKeys, StoreEnv, StoreSpec,
-    StoreStanding, SystemClock, is_access_failure,
+    CloneSettings, Error as AppError, ProjectEntry, ProjectRegistry, PushConfig, RepoConfig, SshKeys, StoreEnv,
+    StoreSpec, StoreStanding, SystemClock, is_access_failure,
 };
 use cel_core::Clock;
 use cel_mcp::LiveMcp;
@@ -49,7 +49,8 @@ use crate::stream::{Next, follow};
 
 /// One project that is up: its pages under both bases and what keeps it current.
 pub(crate) struct Running {
-    path: PathBuf,
+    /// What the registry said of the project when it started.
+    entry: ProjectEntry,
     state: ServerState,
     /// The project's pages under `/p/<name>`.
     routed: Router,
@@ -162,17 +163,17 @@ impl Hub {
     /// whatever held the name. `poller` is the project's refresh task when the hub owns it.
     pub(crate) fn add(
         self: &Arc<Self>,
-        name: &str,
-        path: PathBuf,
+        entry: ProjectEntry,
         state: ServerState,
         mcp: &McpService,
         sessions: McpSessions,
         poller: Option<JoinHandle<Result<(), Error>>>,
     ) {
         let root = crate::runtime::with_mcp(router(state.clone()), mcp.clone());
-        let routed = crate::runtime::with_mcp(router(state.with_base(Base::project(name))), mcp.clone());
+        let routed = crate::runtime::with_mcp(router(state.with_base(Base::project(&entry.name))), mcp.clone());
+        let name = entry.name.clone();
         let running = Arc::new(Running {
-            path,
+            entry,
             state,
             routed,
             root,
@@ -181,7 +182,7 @@ impl Hub {
             poller: Mutex::new(poller),
         });
         self.forward_changes(&running);
-        self.slots_mut().insert(name.to_owned(), Slot::Running(running));
+        self.slots_mut().insert(name, Slot::Running(running));
         self.notify();
     }
 
@@ -241,7 +242,7 @@ impl Hub {
             .slots()
             .iter()
             .map(|(name, slot)| match slot {
-                Slot::Running(running) => (name.clone(), running.path.clone(), Ok(running.state.clone())),
+                Slot::Running(running) => (name.clone(), running.entry.path.clone(), Ok(running.state.clone())),
                 Slot::Failed { path, error, .. } => (name.clone(), path.clone(), Err(error.clone())),
             })
             .collect();
@@ -381,7 +382,11 @@ impl Hub {
             .filter(|(name, slot)| match registry.get(name) {
                 None => true,
                 Some(entry) => match slot {
-                    Slot::Running(running) => running.path != entry.path || running.refresh_stopped(),
+                    Slot::Running(running) => {
+                        running.entry.path != entry.path
+                            || running.entry.push != entry.push
+                            || running.refresh_stopped()
+                    }
                     Slot::Failed { path, .. } => *path != entry.path,
                 },
             })
@@ -435,9 +440,10 @@ impl Hub {
             .map(str::parse::<StoreSpec>)
             .transpose()
             .map_err(|e| Error::StartApp(Box::new(e)))?;
+        let push = build.config.push.clone().map(|push| PushConfig { address: entry.push.clone(), ..push });
         let source = ModelSource::Repo {
             path: path.clone(),
-            config: RepoConfig { follow_origin: build.made_the_clone(entry), ..build.config.clone() },
+            config: RepoConfig { follow_origin: build.made_the_clone(entry), push, ..build.config.clone() },
             store: Box::new(StoreChoice { spec, in_repo: false, branch: None, env: build.env.clone() }),
         };
         let clones = build
@@ -447,7 +453,7 @@ impl Hub {
         let mut parts =
             load_project(source, clones, &build.layout, &build.stream, &build.mcp_hosts, Some(&self.shutdown)).await?;
         let poller = parts.spawn_poller();
-        self.add(&entry.name, path.clone(), parts.state, &parts.mcp, parts.sessions, poller);
+        self.add(entry.clone(), parts.state, &parts.mcp, parts.sessions, poller);
         Ok(())
     }
 }
@@ -759,6 +765,7 @@ mod tests {
             path: path.into(),
             repo: repo.map(str::to_owned),
             store: None,
+            push: None,
         };
         let cloned = entry("/data/repos/api", Some("https://h/api"));
         assert!(build(Some("/data/repos")).made_the_clone(&cloned));

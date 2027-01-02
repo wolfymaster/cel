@@ -529,6 +529,102 @@ async fn test_a_model_kept_in_the_repository_is_not_the_servers_to_change() {
     stop(served).await;
 }
 
+/// Lets keys in and serves the repository at `host`, as an ssh server would: the key `reads` may only read.
+#[cfg(unix)]
+fn fake_ssh(dir: &Path, host: &Path, writes: &Path) -> std::path::PathBuf {
+    let script = dir.join("fake-ssh");
+    let text = format!(
+        "#!/bin/sh\nkey=$(printf '%s\\n' \"$@\" | sed -n 's/^IdentityFile=\"\\(.*\\)\"$/\\1/p' | sed 's/%%/%/g')\n\
+         case \"$*\" in *git-receive-pack*) ;; *) exec git upload-pack '{host}';; esac\n\
+         if [ -n \"$key\" ] && cmp -s \"$key\" '{writes}'; then exec git receive-pack '{host}'; fi\n\
+         echo 'ERROR: The key you are authenticating with has been marked as read only.' >&2\nexit 1\n",
+        host = host.display(),
+        writes = writes.display(),
+    );
+    std::fs::write(&script, text).expect("script");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    script
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_a_drafted_layer_is_pushed_over_ssh_from_the_page_and_by_an_agent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = repo_with_feature_branch();
+    let host = dir.path().join("host.git");
+    git(dir.path(), &["clone", "-q", "--bare", repo.path().to_str().expect("utf8"), "host.git"]);
+    let hook = host.join("hooks/post-receive");
+    std::fs::create_dir_all(host.join("hooks")).expect("mkdir");
+    std::fs::write(&hook, "#!/bin/sh\nread old new ref\necho \"https://h.test/new/${ref#refs/heads/}\" >&2\n")
+        .expect("hook");
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    git(dir.path(), &["clone", "-q", "host.git", "work"]);
+    let work = dir.path().join("work");
+    git(&work, &["branch", "-q", "feature", "origin/feature"]);
+    let keys = ["reads", "writes"].map(|name| {
+        let path = dir.path().join(name);
+        let made =
+            std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&path).status();
+        assert!(made.expect("ssh-keygen runs").success());
+        std::fs::read_to_string(path).expect("key")
+    });
+    let ssh = fake_ssh(dir.path(), &host, &dir.path().join("writes"));
+    git(&work, &["config", "core.sshCommand", ssh.to_str().expect("utf8")]);
+    let data = dir.path().join("data");
+    let stored = cel_app::SshKeys::new(data.join("ssh-keys"));
+    stored.add("reads", &keys[0], 1).expect("stored");
+    let file = dir.path().join("projects.toml");
+    let project = format!("[[project]]\nname = \"app\"\npath = \"{}\"\n", work.display());
+    std::fs::write(&file, &project).expect("write");
+    let model = ["--registry", file.to_str().expect("utf8"), "--data-dir", data.to_str().expect("utf8")];
+    let served = serve_repo_with(&model, &["--push-author", "Ada <ada@example.com>"]).await;
+
+    // The address is added while the server runs: `origin` is not an ssh one.
+    let client = reqwest::Client::new();
+    let push = async |layer: &str| {
+        let url = served.url(&format!("/p/app/push?layer={layer}"));
+        client.post(url).json(&json!({})).send().await.expect("post").text().await.expect("text")
+    };
+    assert!(push("idea").await.contains("cannot be pushed here"));
+    std::fs::write(&file, format!("{project}push = \"git@host.test:acme/app.git\"\n")).expect("write");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !push("idea").await.contains("unknown layer") {
+        assert!(tokio::time::Instant::now() < deadline, "the project never restarted");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    let node = json!({"id": "queue", "kind": "service", "name": "queue", "parent_id": null, "tags": [], "contract": "", "code_refs": []});
+    mcp_session(
+        &served,
+        &[
+            ("create_layer", json!({"project": "app", "name": "idea"})),
+            ("apply_ops", json!({"project": "app", "ops": [{"op": "add_node", "node": node}]})),
+        ],
+    )
+    .await;
+    let mut sse =
+        SseReader::open_at(&served, "/p/app/stream", json!({"layers": ["idea", "feature"], "focus": ""})).await;
+    let page = sse.until("Push as a new branch").await;
+    assert_eq!(page.matches("Push as a new branch").count(), 1, "a layer read from a branch is not offered: {page}");
+    let posted = page.split("@post(&#39;").find(|rest| rest.starts_with("/p/app/push")).expect("a button");
+    let url = served.url(&posted[..posted.find("&#39;").expect("end")]);
+
+    assert_eq!(client.post(&url).send().await.expect("post").status(), 400, "a form of another site cannot push");
+    let refused = client.post(&url).json(&json!({})).send().await.expect("post").text().await.expect("text");
+    assert!(refused.contains("alert(") && refused.contains("marked as read only"), "{refused}");
+
+    stored.add("writes", &keys[1], 2).expect("stored");
+    let done = client.post(&url).json(&json!({})).send().await.expect("post");
+    assert!(done.status().is_success(), "{done:?}");
+    let page = sse.until("Pushed as").await;
+    assert!(page.contains(r#"<a href="https://h.test/new/cel/idea-"#), "{page}");
+    let again = mcp_session(&served, &[("push_layer", json!({"project": "app", "layer": "idea"}))]).await;
+    assert!(again.contains("cel/idea-") && again.contains("https://h.test/new/"), "{again}");
+    let heads = std::process::Command::new("git").arg("-C").arg(&host).args(["branch", "--list", "cel/*"]).output();
+    assert_eq!(String::from_utf8_lossy(&heads.expect("git").stdout).lines().count(), 1);
+    stop(served).await;
+}
+
 #[tokio::test]
 async fn test_a_rule_is_previewed_and_saved_from_the_page_and_by_an_agent() {
     let repo = repo_with_feature_branch();

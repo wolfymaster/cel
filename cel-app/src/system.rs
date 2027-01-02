@@ -108,7 +108,8 @@ pub fn live_repo_app(
     })?;
     let app = App::new(store, Arc::new(watcher.facts()), SystemClock::new()?, OsEntropy::new()?, config)?
         .with_plans(plans)
-        .with_stored_base(watcher.stored_base(base_services));
+        .with_stored_base(watcher.stored_base(base_services.clone()))
+        .with_pusher(watcher.layer_pusher(base_services)?);
     watcher.refresh(&app)?;
     Ok(LiveRepo { app, watcher, plans_left })
 }

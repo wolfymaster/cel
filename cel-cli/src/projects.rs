@@ -148,7 +148,7 @@ pub fn register(
         return Ok(Registration::Unchanged(existing.clone()));
     }
     loop {
-        let entry = ProjectEntry { name: name.clone(), path: path.to_path_buf(), repo: None, store: None };
+        let entry = ProjectEntry { name: name.clone(), path: path.to_path_buf(), repo: None, store: None, push: None };
         match registry.add(entry.clone()) {
             Ok(()) => {
                 registry.save(&file)?;

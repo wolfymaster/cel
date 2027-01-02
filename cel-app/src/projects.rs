@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::fsutil::{read_capped, write_atomic};
+use crate::ssh_keys::is_ssh;
 use crate::store::{StoreEnv, StoreSpec};
 
 const REGISTRY_FILE: &str = "projects.toml";
@@ -34,6 +35,9 @@ pub struct ProjectEntry {
     pub repo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<String>,
+    /// The ssh address drafted layers are pushed to, for a project that is pulled from another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<String>,
 }
 
 /// Why a project could not be added.
@@ -83,6 +87,11 @@ impl ProjectRegistry {
             validate_plan_name(&entry.name).map_err(|e| e.to_string())?;
             if let Some(repo) = &entry.repo {
                 cel_core::validate_repo_url(repo).map_err(|reason| format!("project {}: {reason}", entry.name))?;
+            }
+            if let Some(push) = &entry.push {
+                cel_core::validate_repo_url(push)
+                    .and_then(|()| if is_ssh(push) { Ok(()) } else { Err("push must be an ssh address") })
+                    .map_err(|reason| format!("project {}: {reason}", entry.name))?;
             }
             if let Some(store) = &entry.store {
                 store.parse::<StoreSpec>().map_err(|e| format!("project {}: {e}", entry.name))?;
@@ -166,7 +175,7 @@ mod tests {
     use super::*;
 
     fn entry(name: &str, path: &str) -> ProjectEntry {
-        ProjectEntry { name: name.to_owned(), path: PathBuf::from(path), repo: None, store: None }
+        ProjectEntry { name: name.to_owned(), path: PathBuf::from(path), repo: None, store: None, push: None }
     }
 
     #[test]
@@ -226,6 +235,8 @@ mod tests {
         for bad in [
             "[[project]]\nname = \"a\"\npath = \"/a\"\nrepo = \"/etc\"\n",
             "[[project]]\nname = \"a\"\npath = \"/a\"\nstore = \"Not A Store\"\n",
+            "[[project]]\nname = \"a\"\npath = \"/a\"\npush = \"https://h/x\"\n",
+            "[[project]]\nname = \"a\"\npath = \"/a\"\npush = \"--upload-pack=x:y\"\n",
         ] {
             assert!(ProjectRegistry::parse(bad).is_err(), "{bad}");
         }

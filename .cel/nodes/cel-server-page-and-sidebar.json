@@ -9,7 +9,7 @@
       "symbol": "RulesState"
     }
   ],
-  "contract": "The page shell, the layers panel, and the changes sidebar with each layer's annotations block and its client-side open, resolved and all filter. Lists each layer's linked branches, and offers the branches that share its name for a person to link. Offers to merge a drafted layer into the model, after a confirmation.",
+  "contract": "The page shell, the layers panel, and the changes sidebar with each layer's annotations block and its client-side open, resolved and all filter. Lists each layer's linked branches, and offers the branches that share its name for a person to link. Offers to merge a drafted layer into the model, or to push it to the project's repository as a new branch, after a confirmation.",
   "id": "cel-server-page-and-sidebar",
   "kind": "module",
   "name": "Page and sidebar",

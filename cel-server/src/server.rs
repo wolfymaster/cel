@@ -227,6 +227,9 @@ impl Error {
             Self::App(AppError::LayerDoesNotFit { .. }) => (StatusCode::CONFLICT, "layer_does_not_fit"),
             Self::App(AppError::StoreInCodebase { .. }) => (StatusCode::CONFLICT, "store_in_codebase"),
             Self::App(AppError::ModelNotOwned) => (StatusCode::CONFLICT, "model_not_owned"),
+            Self::App(AppError::PushNotSetUp) => (StatusCode::CONFLICT, "push_not_set_up"),
+            Self::App(AppError::NothingToPush { .. }) => (StatusCode::CONFLICT, "nothing_to_push"),
+            Self::App(AppError::LayerNotPushed { .. }) => (StatusCode::CONFLICT, "layer_not_pushed"),
             Self::App(AppError::StaleVersion { .. }) => (StatusCode::CONFLICT, "stale_version"),
             Self::App(AppError::TooManyBranches { .. }) => (StatusCode::BAD_REQUEST, "too_many_branches"),
             Self::App(AppError::CodebaseNotCloned(_) | AppError::NoCloneDir) => {
@@ -286,6 +289,7 @@ pub(crate) type CodebaseStates = BTreeMap<String, CodebaseState>;
 const BRANCHES_ROUTE: &str = "/branches";
 /// Folds a drafted layer into the model.
 const PROMOTE_ROUTE: &str = "/promote";
+const PUSH_ROUTE: &str = "/push";
 /// Set by the page's own library (`datastar.js`) on every request it makes.
 const PAGE_REQUEST_HEADER: &str = "datastar-request";
 
@@ -768,6 +772,7 @@ impl ServerState {
             layers: active,
             branches_route: self.base.url(BRANCHES_ROUTE),
             promote_route: self.base.url(PROMOTE_ROUTE),
+            push_route: self.base.url(PUSH_ROUTE),
             max_depth: config.max_depth,
             row_limit: view.sidebar_limit,
         };
@@ -943,6 +948,7 @@ pub fn router(state: ServerState) -> Router {
         .route("/ready", get(ready))
         .route(BRANCHES_ROUTE, post(branch_link).delete(branch_unlink))
         .route(PROMOTE_ROUTE, post(layer_promote))
+        .route(PUSH_ROUTE, post(layer_push))
         .route("/impact", get(impact_state).post(impact_request).delete(impact_clear))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
@@ -1347,7 +1353,7 @@ async fn branch_unlink(
 }
 
 #[derive(Deserialize)]
-struct PromoteQuery {
+struct LayerQuery {
     layer: String,
 }
 
@@ -1356,23 +1362,40 @@ struct PromoteQuery {
 /// sites' forms from posting here.
 async fn layer_promote(
     State(state): State<ServerState>,
-    query: Result<Query<PromoteQuery>, QueryRejection>,
+    query: Result<Query<LayerQuery>, QueryRejection>,
     body: Result<Json<serde::de::IgnoredAny>, JsonRejection>,
 ) -> Result<Response, Error> {
     let Json(serde::de::IgnoredAny) = body.map_err(|e| Error::BadSignals(e.to_string()))?;
-    let Query(PromoteQuery { layer }) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let Query(LayerQuery { layer }) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
     let done = tokio::task::spawn_blocking(move || state.app.promote(&layer)).await.map_err(Error::RenderTask)?;
+    Ok(answer_page(done.map(drop)))
+}
+
+/// The person sending a drafted layer to the project's repository. Like `layer_promote`.
+async fn layer_push(
+    State(state): State<ServerState>,
+    query: Result<Query<LayerQuery>, QueryRejection>,
+    body: Result<Json<serde::de::IgnoredAny>, JsonRejection>,
+) -> Result<Response, Error> {
+    let Json(serde::de::IgnoredAny) = body.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let Query(LayerQuery { layer }) = query.map_err(|e| Error::BadSignals(e.to_string()))?;
+    let done = tokio::task::spawn_blocking(move || state.app.push_layer(&layer)).await.map_err(Error::RenderTask)?;
+    Ok(answer_page(done.map(drop)))
+}
+
+/// Nothing when the layer was changed, and a message in the page that asked when that was refused.
+fn answer_page(done: Result<(), AppError>) -> Response {
     let Err(refused) = done.map_err(Error::from) else {
-        return Ok(no_events());
+        return no_events();
     };
     if refused.status_and_code().0.is_server_error() {
-        tracing::error!(error = %refused, "a layer could not be merged into the model");
+        tracing::error!(error = %refused, "a layer could not be merged or pushed");
     }
     // The text can hold model content, which must not end the script element it travels in.
     let text = Value::String(refused.for_viewers()).to_string().replace('<', "\\u003c");
     let script = format!("alert({text})");
     let event = datastar::prelude::ExecuteScript::new(script).write_as_axum_sse_event();
-    Ok(Sse::new(tokio_stream::iter([Ok::<_, Infallible>(event)])).into_response())
+    Sse::new(tokio_stream::iter([Ok::<_, Infallible>(event)])).into_response()
 }
 
 /// The person's sign-off. Refused unless the release is ready; every open page of it follows the

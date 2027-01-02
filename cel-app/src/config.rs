@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::error::Error;
 use crate::narration::{NarrationField, check_content};
+use crate::push_layer::PushConfig;
 use crate::ssh_keys::SshKeys;
 
 const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -405,6 +406,9 @@ pub struct RepoConfig {
     pub fetch_timeout: Duration,
     /// Tried on a remote with an ssh address, before the ssh setup of the user this runs as.
     pub ssh_keys: Option<Arc<SshKeys>>,
+    /// Lets a drafted layer be pushed to a new branch of the project's repository; `None` offers it
+    /// nowhere. Counts only for a model kept with the code.
+    pub push: Option<PushConfig>,
     /// Where layer records live; `Store` keeps them where the chosen model store keeps its own
     /// refs or files, which is not necessarily the project's repository.
     pub layer_store: LayerStoreKind,
@@ -486,6 +490,7 @@ impl Default for RepoConfig {
             auto_sync: None,
             follow_origin: false,
             fetch_timeout: DEFAULT_FETCH_TIMEOUT,
+            push: None,
             ssh_keys: None,
             layer_store: LayerStoreKind::default(),
             include_worktrees: false,

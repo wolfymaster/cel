@@ -333,7 +333,7 @@ struct RepoInner {
 ///
 /// Only `fetch`, `fetch_refspecs` and `push_refspecs` talk to a remote, each under
 /// `RepoConfig::fetch_timeout`. `fetch` (what the watcher runs) never pushes; a push happens only
-/// when a model store's push is asked for.
+/// when a model store's push, or the push of a layer, is asked for.
 ///
 /// The read cache holds at most `RepoConfig::read_cache_entries` trees, evicting the oldest. A
 /// tree whose git output exceeds the runner's output cap fails as `Extract(GitOutputTooLarge)`,
@@ -612,7 +612,8 @@ impl GitRepo {
         Ok(())
     }
 
-    /// Pushes `refspecs` to `remote` in one atomic push that runs no hooks. Each of `leases` is a
+    /// Pushes `refspecs` to `remote`, a configured one or an address, in one atomic push that runs no
+    /// hooks here, and returns what git and the host printed about it. Each of `leases` is a
     /// ref and the value the remote must hold for it (`None`: it must not exist); a push may
     /// overwrite a ref only if its lease holds. Fails with `StalePush` when a lease did not hold
     /// or a ref moved ahead meanwhile, with `PushRejected` naming the ref when the remote refused
@@ -623,7 +624,7 @@ impl GitRepo {
         remote: &str,
         leases: &[(&str, Option<&str>)],
         refspecs: &[String],
-    ) -> Result<(), Error> {
+    ) -> Result<String, Error> {
         let leases: Vec<String> = leases
             .iter()
             .map(|(lease_ref, expected)| format!("--force-with-lease={lease_ref}:{}", expected.unwrap_or("")))
@@ -637,7 +638,7 @@ impl GitRepo {
             let output = run_git_output(&self.inner.toplevel, &args, config)
                 .map_err(|e| git_error(&args, self.inner.fetch_git.timeout, e))?;
             match output.code {
-                Some(0) => Ok(()),
+                Some(0) => Ok(String::from_utf8_lossy(&output.stderr).into_owned()),
                 Some(PUSH_REFUSED_EXIT_CODE) => {
                     Err(push_refusal(&String::from_utf8_lossy(&output.stdout), &output.stderr))
                 }
@@ -797,6 +798,32 @@ impl GitRepo {
         self.write_tree(&entries)
     }
 
+    /// Writes a commit on top of `parent` that differs from it only in `.cel/`, which holds `files`.
+    /// Returns the commit and the id of its `.cel` tree. No ref moves and the working tree is left alone.
+    pub(crate) fn commit_cel_onto(
+        &self,
+        parent: &str,
+        files: &BTreeMap<String, String>,
+        author: &str,
+        when_millis: u64,
+        message: &str,
+    ) -> Result<(String, String), Error> {
+        check_rev(parent)?;
+        let (_, cel) = self.write_cel_tree(files, &self.reusable_blobs(parent)?)?;
+        // Kept as bytes: a repository may hold names that are not text.
+        let mut listing = Vec::new();
+        for entry in self.git(&["ls-tree", "-z", "--full-tree", "--end-of-options", parent])?.split(|b| *b == 0) {
+            let name = entry.iter().position(|b| *b == b'\t').map(|tab| &entry[tab + 1..]);
+            if name.is_some_and(|name| name != CEL_DIR.as_bytes()) {
+                listing.extend_from_slice(entry);
+                listing.push(0);
+            }
+        }
+        listing.extend_from_slice(format!("040000 tree {cel}\t{CEL_DIR}\0").as_bytes());
+        let root = self.write_object(&["mktree", "-z"], &listing)?;
+        Ok((self.write_commit_as(author, &root, &[parent], when_millis, message)?, cel))
+    }
+
     /// Writes a commit of `tree` (with `parents`) authored and committed as the fixed store
     /// identity at `when_millis`, UTC. Built as text and checked by `hash-object`, so neither the
     /// user's git config nor the environment can change it: the same input is the same commit.
@@ -807,7 +834,19 @@ impl GitRepo {
         when_millis: u64,
         message: &str,
     ) -> Result<String, Error> {
-        let stamp = format!("{STORE_IDENT} {} +0000", when_millis / 1000);
+        self.write_commit_as(STORE_IDENT, tree, parents, when_millis, message)
+    }
+
+    /// `write_commit` by `ident`, a `Name <email>`.
+    fn write_commit_as(
+        &self,
+        ident: &str,
+        tree: &str,
+        parents: &[&str],
+        when_millis: u64,
+        message: &str,
+    ) -> Result<String, Error> {
+        let stamp = format!("{ident} {} +0000", when_millis / 1000);
         let parents: String = parents.iter().map(|p| format!("parent {p}\n")).collect();
         let text = format!("tree {tree}\n{parents}author {stamp}\ncommitter {stamp}\n\n{message}\n");
         self.write_object(&["hash-object", "-t", "commit", "-w", "--stdin"], text.as_bytes())

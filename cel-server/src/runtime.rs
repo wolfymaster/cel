@@ -8,8 +8,8 @@ use axum::Router;
 use cel_app::suggest_project_name;
 use cel_app::{
     AppConfig, BackendId, CloneSettings, CodebaseCheckouts, ConfigOrigin, Error as AppError, GitRepo, LiveApp,
-    RepoConfig, RepoWatcher, ResolvedStore, Services, SshKeys, StoreConfig, StoreSpec, StoreWiring, SystemClock,
-    live_app, live_repo_app, load_store_choice,
+    ProjectEntry, RepoConfig, RepoWatcher, ResolvedStore, Services, SshKeys, StoreConfig, StoreSpec, StoreWiring,
+    SystemClock, live_app, live_repo_app, load_store_choice,
 };
 use cel_mcp::{CelMcp, LiveMcp};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -340,7 +340,8 @@ pub async fn prepare(config: &ServerConfig) -> Result<PreparedServer, Error> {
             let polling = parts.polling.take();
             let layers = parts.state.app().layers().map_err(|e| Error::StartApp(Box::new(e)))?.len();
             tracing::info!(project = %name, layers, "project loaded");
-            hub.add(&name, path, parts.state, &parts.mcp, parts.sessions, None);
+            let entry = ProjectEntry { name, path, repo: None, store: None, push: None };
+            hub.add(entry, parts.state, &parts.mcp, parts.sessions, None);
             (polling, None, None)
         }
     };
