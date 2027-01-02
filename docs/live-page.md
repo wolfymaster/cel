@@ -293,6 +293,10 @@ Any host that takes SSH works. An agent can do the same with `push_layer`.
 Once the branch is merged and pulled, the button becomes **Merge into the diagram**, which then only
 marks the layer as merged. It does not matter how the branch was merged.
 
+If something the layer changes was edited before the merge, or changed since, the button is **Close this
+layer** instead. Pushing the layer again would undo that edit, so it is refused. Closing it changes nothing
+in the diagram. What is only in the layer does not reach it, so draft what is still missing in a new layer.
+
 To set it up:
 
 1. Start the server with the name and email the commits are made with:
@@ -309,17 +313,18 @@ To set it up:
    push = "git@example.com:me/api.git"
    ```
 
+   With `--project` or `--repo` layers go to `origin`, when that has an SSH address.
+
 - The server only ever makes new branches, called `cel/<layer>-<version>`. It never pushes to the default
   branch and never changes a branch that is there. Pushing a layer again after changing it makes another
   branch.
 - **Anyone who can open the page can push a branch**, because the server has no sign-in.
 - The commit starts from the default branch as it was last pulled.
-   With `--project` or `--repo` layers go to `origin`, when that has an SSH address.
-
 - A layer is refused for the same reasons as when [merging it](#merging-a-drafted-layer), and when the
   default branch has its changes already.
-- The server remembers the link until it restarts. The branch itself stays.
-- cel 0.39 and older cannot read a registry with a `push` line. Remove the line before going back to one.
+- cel 0.39 and older cannot read a registry with a `push` line, nor a layer that was pushed. Before going
+  back to one, remove the line. The pushed layers are missing there, with a
+  warning in the log, and come back after an update.
 
 ## The page
 

@@ -50,6 +50,11 @@ pub enum Error {
     PushNotSetUp,
     #[error("the default branch has the changes of layer {layer} already")]
     NothingToPush { layer: String },
+    #[error(
+        "the repository has newer versions of what layer {layer} changes than were pushed, and pushing it again would \
+         undo them: close the layer, and draft what is still missing in a new one"
+    )]
+    LayerSuperseded { layer: String },
     #[error("layer {layer} was not pushed: {reason}")]
     LayerNotPushed { layer: String, reason: String },
     #[error("branch {branch} of codebase {codebase} is not linked to the layer")]

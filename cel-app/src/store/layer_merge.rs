@@ -168,6 +168,8 @@ pub(super) fn merge_records(
         return unmergeable(Unmergeable::TooManyBranches { count: branches.len(), limit: MAX_BRANCHES });
     }
 
+    let pushed = three_way(base.map(|b| &b.pushed), &ours.pushed, &theirs.pushed).unwrap_or(&newer.pushed).clone();
+
     let base_narration = base.map(|b| &b.narration);
     let narration = match merge_narration(base_narration, &ours.narration, &theirs.narration) {
         Ok(narration) => narration,
@@ -194,6 +196,7 @@ pub(super) fn merge_records(
         updated_at: ours.updated_at.max(theirs.updated_at),
         narration: narration.narration,
         branches,
+        pushed,
         version: ours.version.max(theirs.version),
     };
     let holds = |side: &LayerRecord| LayerRecord { version: side.version, ..merged.clone() } == *side;
@@ -217,6 +220,7 @@ mod tests {
         Anchor, Annotation, AnnotationKind, AnnotationSeverity, AnnotationStatus, Description, MAX_REKEY_ATTEMPTS,
         Narration, rekeyed_id,
     };
+    use crate::push_layer::PushedLayer;
     use cel_core::LifecycleState;
 
     fn limits() -> NarrationLimits {
@@ -235,6 +239,7 @@ mod tests {
             updated_at: 20,
             narration: Narration::default(),
             branches: Vec::new(),
+            pushed: None,
             version: 3,
         }
     }
@@ -574,6 +579,30 @@ mod tests {
                 assert!(!matches!(theirs_again, RecordMerge::Merged { .. }), "round {round}: bumped again");
                 assert_eq!(outcome(theirs_again, other, &result), Ok(result.clone()), "round {round}: theirs");
             }
+        }
+    }
+
+    #[test]
+    fn test_merge_records_keeps_the_side_that_pushed() {
+        let with = |branch: Option<&str>, updated_at| LayerRecord {
+            pushed: branch.map(|branch| PushedLayer {
+                branch: branch.to_owned(),
+                link: None,
+                sent: Diff::default(),
+                replaced: Diff::default(),
+            }),
+            updated_at,
+            ..record(LayerOrigin::Draft)
+        };
+        let (base, one, later) = (with(None, 1), with(Some("one"), 2), with(Some("later"), 3));
+        for (ours, theirs, kept) in [(&one, &with(None, 9), &one), (&one, &later, &later), (&later, &one, &later)] {
+            let merged = match merge_records(Some(&base), ours, theirs, &NarrationLimits::default()) {
+                RecordMerge::Merged { record, .. } => record.pushed,
+                RecordMerge::KeepOurs { .. } => ours.pushed.clone(),
+                RecordMerge::TakeTheirs { .. } => theirs.pushed.clone(),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(merged, kept.pushed);
         }
     }
 

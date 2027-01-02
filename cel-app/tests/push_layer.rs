@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cel_app::{AppConfig, Error, LiveApp, PushConfig, RepoConfig, RepoWatcher, SystemClock};
+use cel_app::{AppConfig, Error, LayerStoreKind, LiveApp, PushConfig, RepoConfig, RepoWatcher, SystemClock};
 use cel_core::{LifecycleState, Op};
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -19,6 +19,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 struct Rig {
     dir: tempfile::TempDir,
+    config: RepoConfig,
     app: LiveApp,
     watcher: RepoWatcher<SystemClock>,
 }
@@ -49,9 +50,44 @@ impl Rig {
             author: "Ada Lovelace <ada@example.com>".parse().expect("author"),
             address: Some(address.map_or_else(|| host.display().to_string(), str::to_owned)),
         };
-        let config = RepoConfig { push: Some(push), follow_origin: true, ..RepoConfig::default() };
-        let (app, watcher) = common::live_in_repo(&work, config, AppConfig::default()).expect("starts");
-        Self { dir, app, watcher }
+        let config = RepoConfig {
+            push: Some(push),
+            follow_origin: true,
+            layer_store: LayerStoreKind::Store,
+            ..RepoConfig::default()
+        };
+        let (app, watcher) = common::live_in_repo(&work, config.clone(), AppConfig::default()).expect("starts");
+        Self { dir, config, app, watcher }
+    }
+
+    fn restart(&mut self) {
+        let started = common::live_in_repo(&self.work(), self.config.clone(), AppConfig::default());
+        (self.app, self.watcher) = started.expect("starts");
+    }
+
+    /// Merges `branch` on the host as one squashed commit, with the contract of each of `reworded`
+    /// changed on the way, deletes the branch and takes over the result.
+    fn merge_on_host(&mut self, branch: &str, reworded: &[&str]) {
+        let work = self.work();
+        git(&work, &["fetch", "-q", "origin"]);
+        git(&work, &["merge", "-q", "--squash", &format!("origin/{branch}")]);
+        git(&work, &["commit", "-q", "-m", "squashed"]);
+        git(&work, &["push", "-q", "origin", "main", &format!(":{branch}")]);
+        for id in reworded {
+            self.reword(id);
+        }
+        self.pull();
+    }
+
+    /// Changes the contract of a node on the host's default branch.
+    fn reword(&self, id: &str) {
+        let (work, path) = (self.work(), format!(".cel/nodes/{id}.json"));
+        let text = fs::read_to_string(work.join(&path)).expect("node");
+        let mut node: serde_json::Value = serde_json::from_str(&text).expect("json");
+        node["contract"] = "Reworded in review.".into();
+        fs::write(work.join(&path), serde_json::to_string_pretty(&node).expect("json") + "\n").expect("write");
+        git(&work, &["commit", "-q", "-am", "reword"]);
+        git(&work, &["push", "-q", "origin", "main"]);
     }
 
     fn host(&self) -> PathBuf {
@@ -120,6 +156,71 @@ fn test_a_layer_is_pushed_as_one_commit_on_a_new_branch_and_closed_once_that_is_
     let closed = rig.app.layer("feat/queue").expect("layer");
     assert_eq!((closed.state, closed.promotable, closed.pushable), (LifecycleState::Merged, false, false));
     assert!(matches!(rig.app.push_layer("feat/queue"), Err(Error::LayerTerminal { .. })));
+}
+
+#[test]
+fn test_a_layer_edited_in_its_pull_request_is_closed_and_never_pushed_over_the_edit() {
+    let mut rig = Rig::new(None);
+    rig.draft("plan", "queue");
+    rig.add("plan", "cache");
+    let pushed = rig.app.push_layer("plan").expect("pushed");
+    rig.merge_on_host(&pushed.branch, &["queue"]);
+    // What was pushed is known after a restart too.
+    rig.restart();
+
+    let layer = rig.app.layer("plan").expect("layer");
+    assert!(layer.superseded && layer.promotable && !layer.pushable, "{layer:?}");
+    assert!(matches!(rig.app.push_layer("plan"), Err(Error::LayerSuperseded { .. })));
+    assert_eq!(rig.branches(), BTreeSet::from(["main".to_owned()]));
+    assert!(rig.app.promote("plan").expect("closed"));
+    assert_eq!(rig.app.layer("plan").expect("layer").state, LifecycleState::Merged);
+    let queue = rig.app.base().nodes.into_values().find(|node| node.id.as_str() == "queue").expect("queue");
+    assert_eq!(queue.contract, "Reworded in review.", "closing changes nothing in the model");
+}
+
+#[test]
+fn test_a_pushed_layer_goes_on_while_nothing_newer_arrived() {
+    let mut rig = Rig::new(None);
+    rig.draft("plan", "queue");
+    let first = rig.app.push_layer("plan").expect("pushed");
+    // The pull request was turned down.
+    git(&rig.work(), &["push", "-q", "origin", &format!(":{}", first.branch)]);
+    rig.pull();
+    let layer = rig.app.layer("plan").expect("layer");
+    assert!(layer.pushable && !layer.promotable && !layer.superseded, "{layer:?}");
+    assert_eq!(rig.app.push_layer("plan").expect("pushed again").branch, first.branch);
+
+    // Merged as it was, and then worked on.
+    rig.merge_on_host(&first.branch, &[]);
+    rig.add("plan", "cache");
+    let layer = rig.app.layer("plan").expect("layer");
+    assert!(layer.pushable && !layer.promotable && !layer.superseded, "{layer:?}");
+    let second = rig.app.push_layer("plan").expect("pushed");
+    assert_ne!(second.branch, first.branch);
+
+    // The layer does not change that box any more, so pushing it again undoes nothing.
+    assert_eq!(rig.app.layer("plan").expect("layer").change_count, 1);
+    rig.reword("queue");
+    rig.pull();
+    rig.app.push_layer("plan").expect("pushed");
+}
+
+#[test]
+fn test_a_change_to_what_the_repository_had_before_the_push_is_noticed() {
+    let mut rig = Rig::new(None);
+    rig.draft("plan", "queue");
+    rig.add("plan", "cache");
+    rig.draft("other", "queue");
+    let other = rig.app.push_layer("other").expect("pushed");
+    rig.merge_on_host(&other.branch, &[]);
+    assert_eq!(rig.app.layer("plan").expect("layer").change_count, 2);
+    rig.app.push_layer("plan").expect("pushed");
+    assert!(!rig.app.layer("plan").expect("layer").superseded);
+
+    rig.reword("queue");
+    rig.pull();
+    assert!(rig.app.layer("plan").expect("layer").superseded);
+    assert!(matches!(rig.app.push_layer("plan"), Err(Error::LayerSuperseded { .. })));
 }
 
 #[test]

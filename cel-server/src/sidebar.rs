@@ -251,6 +251,8 @@ pub struct Section {
     pub pushable: bool,
     /// The branch it was last pushed as.
     pub pushed: Option<PushedLayer>,
+    /// Whether the repository moved on from what was pushed, so that merging only closes the layer.
+    pub superseded: bool,
 }
 
 impl Section {
@@ -510,6 +512,7 @@ fn section(inputs: &SidebarInputs, input: &LayerInput, composed: &Composed, reso
         promotable: input.info.promotable,
         pushable: input.info.pushable,
         pushed: input.info.pushed.clone(),
+        superseded: input.info.superseded,
     }
 }
 
@@ -870,13 +873,24 @@ fn promote_html(section: &Section, route: &str) -> String {
         1 => "It breaks 1 rule. ".to_owned(),
         n => format!("It breaks {n} rules. "),
     };
-    let question = js_literal(&format!(
-        "Merge {} into the diagram? {broken}Everyone sees the change, and it cannot be undone here.",
-        section.name
-    ));
+    let (question, label) = if section.superseded {
+        let question = format!(
+            "Close {}? The repository has newer versions of what it changes. Close it when its branch was merged or is \
+             no longer needed: what is only in this layer will not reach the diagram.",
+            section.name
+        );
+        (question, "Close this layer")
+    } else {
+        let question = format!(
+            "Merge {} into the diagram? {broken}Everyone sees the change, and it cannot be undone here.",
+            section.name
+        );
+        (question, "Merge into the diagram")
+    };
+    let question = js_literal(&question);
     let post = esc(&format!(" && @post('{route}?layer={}')", percent_encode(&section.name)));
     format!(
-        r#"<p><button type="button" class="filter-btn" data-on:click="confirm({question}){post}">Merge into the diagram</button></p>"#
+        r#"<p><button type="button" class="filter-btn" data-on:click="confirm({question}){post}">{label}</button></p>"#
     )
 }
 
@@ -891,7 +905,7 @@ fn push_html(section: &Section, route: &str) -> String {
         section.name
     ));
     let post = esc(&format!(" && @post('{route}?layer={}')", percent_encode(&section.name)));
-    let pushed = section.pushed.as_ref().map_or_else(String::new, |PushedLayer { branch, link }| {
+    let pushed = section.pushed.as_ref().map_or_else(String::new, |PushedLayer { branch, link, .. }| {
         let next = match link {
             Some(link) => format!(
                 r#"<a href="{}" target="_blank" rel="noopener noreferrer">Open the pull request</a>"#,
@@ -1033,6 +1047,7 @@ mod tests {
             promotable: false,
             pushable: false,
             pushed: None,
+            superseded: false,
             created_at: 0,
             updated_at: 0,
             version: 0,
@@ -1356,6 +1371,17 @@ mod tests {
     }
 
     #[test]
+    fn test_promote_html_only_closes_a_superseded_layer() {
+        let base = base();
+        let layer = Layer { name: "idea".to_owned(), changes: Default::default() };
+        let mut section = view_of(&base, vec![plain(&base, layer)], SIDEBAR_ROW_CAP).sections.remove(0);
+        (section.promotable, section.superseded) = (true, true);
+        let html = promote_html(&section, "/promote");
+        assert!(html.contains(">Close this layer</button>") && html.contains("newer versions"), "{html}");
+        assert!(!html.contains("Merge"), "{html}");
+    }
+
+    #[test]
     fn test_push_html_shows_the_branch_and_escapes_what_the_host_said() {
         let base = base();
         let layer = Layer { name: "a'b\"<c>".to_owned(), changes: Default::default() };
@@ -1366,11 +1392,19 @@ mod tests {
         assert!(html.contains("@post(&#39;/p/api/push?layer=a%27b%22%3Cc%3E&#39;)"), "{html}");
         assert!(!html.contains("Pushed as"), "{html}");
         let link = Some("https://h.test/new?x=\"><script>".to_owned());
-        section.pushed = Some(PushedLayer { branch: "cel/<c>-1".to_owned(), link });
+        let pushed = |branch: &str, link| {
+            Some(PushedLayer {
+                branch: branch.to_owned(),
+                link,
+                sent: Default::default(),
+                replaced: Default::default(),
+            })
+        };
+        section.pushed = pushed("cel/<c>-1", link);
         let html = push_html(&section, "/p/api/push");
         assert!(html.contains("Pushed as <code>cel/&lt;c&gt;-1</code>"), "{html}");
         assert!(html.contains(r#"<a href="https://h.test/new?x=&quot;&gt;&lt;script&gt;""#), "{html}");
-        section.pushed = Some(PushedLayer { branch: "cel/c-1".to_owned(), link: None });
+        section.pushed = pushed("cel/c-1", None);
         assert!(!push_html(&section, "/push").contains("<a "));
     }
 

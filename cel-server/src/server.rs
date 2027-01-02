@@ -229,6 +229,7 @@ impl Error {
             Self::App(AppError::ModelNotOwned) => (StatusCode::CONFLICT, "model_not_owned"),
             Self::App(AppError::PushNotSetUp) => (StatusCode::CONFLICT, "push_not_set_up"),
             Self::App(AppError::NothingToPush { .. }) => (StatusCode::CONFLICT, "nothing_to_push"),
+            Self::App(AppError::LayerSuperseded { .. }) => (StatusCode::CONFLICT, "layer_superseded"),
             Self::App(AppError::LayerNotPushed { .. }) => (StatusCode::CONFLICT, "layer_not_pushed"),
             Self::App(AppError::StaleVersion { .. }) => (StatusCode::CONFLICT, "stale_version"),
             Self::App(AppError::TooManyBranches { .. }) => (StatusCode::BAD_REQUEST, "too_many_branches"),

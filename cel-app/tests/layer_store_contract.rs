@@ -69,6 +69,7 @@ fn fresh(name: &str) -> LayerRecord {
         updated_at: 1_700_000_000_000,
         narration: Default::default(),
         branches: Vec::new(),
+        pushed: None,
         version: 0,
     }
 }

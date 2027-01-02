@@ -583,7 +583,8 @@ fn specs<C: Clock + Clone, E: Entropy>() -> Vec<ToolSpec<C, E>> {
                           describes is merged, or when the person asks: it changes the diagram everybody sees \
                           and cannot be undone. Refused while a linked branch is not merged. A model kept in \
                           the project's repository changes with a commit there instead (see push_layer); once \
-                          that is merged, this marks the layer merged.",
+                          that is merged, this marks the layer merged. Ask the person first when push_layer said \
+                          `layer_superseded`: what is only in the layer then never reaches the diagram.",
             schema: schema::<LayerArg>,
             handler: promote_layer,
             shows: Shows::Always,

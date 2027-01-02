@@ -1,12 +1,11 @@
 //! Sending a drafted layer to the project's repository as a new branch, for a model that is kept with
 //! the code: there the diagram changes when that branch is merged, which a person does on the host.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 
-use cel_core::{Clock, Entropy, LifecycleState, Ref, deserialize_cel};
+use cel_core::{Change, Clock, Diff, Element, Entropy, LifecycleState, Model, Ref, deserialize_cel, diff};
 
 use crate::app::App;
 use crate::error::Error;
@@ -67,6 +66,39 @@ pub struct PushedLayer {
     pub branch: String,
     /// The page on the host that opens a pull request for the branch, when the host named one.
     pub link: Option<String>,
+    /// The layer's changes as they were pushed.
+    pub sent: Diff,
+    /// The same elements as the model had them before.
+    pub replaced: Diff,
+}
+
+/// Whether the model has every change of `changes`.
+fn holds<'a>(model: &Model, changes: impl IntoIterator<Item = (&'a Ref, &'a Change)>) -> bool {
+    changes.into_iter().all(|(reference, change)| match (reference, &change.after) {
+        (Ref::Node(id), Some(Element::Node(node))) => model.nodes.get(id) == Some(node),
+        (Ref::Edge(id), Some(Element::Edge(edge))) => model.edges.get(id) == Some(edge),
+        (Ref::Machine(id), Some(Element::Machine(machine))) => model.machines.get(id) == Some(machine),
+        (Ref::Node(id), None) => !model.nodes.contains_key(id),
+        (Ref::Edge(id), None) => !model.edges.contains_key(id),
+        (Ref::Machine(id), None) => !model.machines.contains_key(id),
+        (_, Some(_)) => false,
+    })
+}
+
+/// Whether `model` moved on from what was pushed of the layer: it was edited before its branch was merged,
+/// or changed since. Pushing the layer again would undo that. While nothing the push replaced has changed,
+/// the branch is not merged and nothing is newer.
+fn supersedes(model: &Model, record: &LayerRecord) -> bool {
+    let Some(PushedLayer { sent, replaced, .. }) = &record.pushed else {
+        return false;
+    };
+    let sent = sent.iter().filter(|(reference, _)| record.changes.contains_key(*reference));
+    !holds(model, replaced) && !holds(model, sent)
+}
+
+/// Whether `link` may be offered as the page that opens a pull request.
+pub(crate) fn is_page_link(link: &str) -> bool {
+    link.starts_with("https://") && !link.contains(|c: char| c.is_whitespace() || c.is_control())
 }
 
 /// Pushes layers of one project. Obtained from `RepoWatcher::layer_pusher`.
@@ -76,10 +108,6 @@ pub struct LayerPusher {
     address: String,
     services: Services,
     default_branch: DefaultBranchCell,
-    /// By layer.
-    /// shortcut: kept in memory, so the page forgets the link after a restart; store it with the layer
-    /// when pull requests stay open that long.
-    pushed: Mutex<BTreeMap<String, PushedLayer>>,
 }
 
 impl LayerPusher {
@@ -95,25 +123,26 @@ impl LayerPusher {
             None => repo.origin_url()?.filter(|url| is_ssh(url)),
         };
         let author = config.author.clone();
-        Ok(address.map(|address| Self { repo, author, address, services, default_branch, pushed: Mutex::default() }))
-    }
-
-    pub(crate) fn last(&self, layer: &str) -> Option<PushedLayer> {
-        self.pushed().get(layer).cloned()
+        Ok(address.map(|address| Self { repo, author, address, services, default_branch }))
     }
 
     /// Commits the layer on top of `origin`'s default branch as last fetched, and pushes that commit to
     /// a branch of its own. The branch is named after what it holds, so a changed layer gets another
     /// branch, and pushing the same one again finds the branch there and leaves it as it is.
-    fn push(&self, layer: &str, promotion: &Promotion) -> Result<PushedLayer, Error> {
+    fn push(&self, promotion: &Promotion) -> Result<PushedLayer, Error> {
+        let LayerRecord { name: layer, changes, pushed: last, .. } = promotion.record();
         let default = self.default_branch.read().unwrap_or_else(PoisonError::into_inner).clone();
         let (default, parent) = self.repo.origin_branch(Some(&default.ok_or(Error::NoDefaultBranch)?))?;
         let tree = self.repo.cel_tree(&parent)?.ok_or(Error::NoStoredModel { branch: default })?;
         let files = self.repo.read_cel(&tree)?;
         let model = deserialize_cel(&files)?.cel.model;
-        let (files, touched) = files_with_model(&files, &model, &promotion.fold(&model)?)?;
+        let folded = promotion.fold(&model)?;
+        let (files, touched) = files_with_model(&files, &model, &folded)?;
         if touched.is_empty() {
             return Err(Error::NothingToPush { layer: layer.to_owned() });
+        }
+        if supersedes(&model, promotion.record()) {
+            return Err(Error::LayerSuperseded { layer: layer.to_owned() });
         }
         let message = format!("docs: update the cel diagram\n\nApplies the layer {layer}.");
         let author = self.author.to_string();
@@ -135,60 +164,51 @@ impl LayerPusher {
             }
         };
         // A host names the page only when the branch is new to it.
-        let link = named.or_else(|| self.last(layer).filter(|last| last.branch == branch)?.link);
-        let pushed = PushedLayer { branch, link };
-        self.pushed().insert(layer.to_owned(), pushed.clone());
-        Ok(pushed)
-    }
-
-    fn pushed(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, PushedLayer>> {
-        self.pushed.lock().unwrap_or_else(PoisonError::into_inner)
+        let link = named.or_else(|| last.clone().filter(|last| last.branch == branch)?.link);
+        // What the model had already counts as replaced by itself, so a later change to it is noticed.
+        let mut replaced = changes.clone();
+        replaced.extend(diff(&folded, &model));
+        Ok(PushedLayer { branch, link, sent: changes.clone(), replaced })
     }
 }
 
 /// The first https address in what the host `said` that names the branch, by the `version` in its name.
 /// Hosts print other addresses too, which are not where the pull request is opened.
 fn link_naming(said: &str, version: &str) -> Option<String> {
-    said.split_whitespace().find(|word| word.starts_with("https://") && word.contains(version)).map(str::to_owned)
+    said.split_whitespace().find(|word| is_page_link(word) && word.contains(version)).map(str::to_owned)
 }
 
 impl<C: Clock + Clone, E: Entropy> App<C, E> {
     /// Whether `push_layer` would be tried for the layer, for offering it.
     pub(crate) fn offers_push(&self, record: &LayerRecord) -> bool {
-        self.pusher.is_some() && is_promotable(record) && !self.base_holds(record)
+        self.pusher.is_some() && is_promotable(record) && !self.base_holds(record) && !self.is_superseded(record)
     }
 
     /// Whether the base has every change of the layer already, as it does once the branch the layer was
     /// pushed as is merged. A layer without changes never counts: nothing says it arrived.
     pub(crate) fn base_holds(&self, record: &LayerRecord) -> bool {
         let base = self.base.read().unwrap_or_else(PoisonError::into_inner);
-        let holds = |reference: &Ref, after: Option<&cel_core::Element>| {
-            use cel_core::Element;
-            match (reference, after) {
-                (Ref::Node(id), Some(Element::Node(node))) => base.model.nodes.get(id) == Some(node),
-                (Ref::Edge(id), Some(Element::Edge(edge))) => base.model.edges.get(id) == Some(edge),
-                (Ref::Machine(id), Some(Element::Machine(machine))) => base.model.machines.get(id) == Some(machine),
-                (Ref::Node(id), None) => !base.model.nodes.contains_key(id),
-                (Ref::Edge(id), None) => !base.model.edges.contains_key(id),
-                (Ref::Machine(id), None) => !base.model.machines.contains_key(id),
-                (_, Some(_)) => false,
-            }
-        };
-        !record.changes.is_empty() && record.changes.iter().all(|(r, change)| holds(r, change.after.as_ref()))
+        !record.changes.is_empty() && holds(&base.model, &record.changes)
+    }
+
+    pub(crate) fn is_superseded(&self, record: &LayerRecord) -> bool {
+        supersedes(&self.base.read().unwrap_or_else(PoisonError::into_inner).model, record)
     }
 
     /// Pushes a drafted layer to a new branch of the project's repository and says which. The layer
     /// stays open: `promote` closes it once the branch is merged. Blocks on the network. Fails like
     /// `promotion` and `Promotion::fold`, with `PushNotSetUp`, with `NothingToPush` when the default
-    /// branch has the changes already, and with `LayerNotPushed` when the host could not be reached or
+    /// branch has the changes already, with `LayerSuperseded` when it has newer ones, and with `LayerNotPushed` when the host could not be reached or
     /// refused.
     pub fn push_layer(&self, name: &str) -> Result<PushedLayer, Error> {
         let pusher = self.pusher.as_ref().ok_or(Error::PushNotSetUp)?;
         let promotion = self
             .promotion(name)?
             .ok_or_else(|| Error::LayerTerminal { layer: name.to_owned(), state: LifecycleState::Merged })?;
-        let pushed = pusher.push(name, &promotion)?;
-        self.emit(Some(&self.record(name)?), AppChange::LayerPushed);
+        let pushed = pusher.push(&promotion)?;
+        self.write_aside(name, AppChange::LayerPushed, |record| {
+            Ok(((), LayerRecord { pushed: Some(pushed.clone()), ..record.clone() }))
+        })?;
         Ok(pushed)
     }
 }

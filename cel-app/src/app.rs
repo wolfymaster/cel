@@ -70,8 +70,11 @@ pub struct LayerInfo {
     pub promotable: bool,
     /// Whether `App::push_layer` would be tried for the layer.
     pub pushable: bool,
-    /// The branch it was last pushed as since this app started.
+    /// What was last pushed of it.
     pub pushed: Option<PushedLayer>,
+    /// Whether the repository has newer versions of what the layer changes than were pushed. Such a layer
+    /// is promotable, which then only closes it.
+    pub superseded: bool,
     pub created_at: u64,
     pub updated_at: u64,
     pub version: u64,
@@ -606,7 +609,8 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             branches: record.branches.clone(),
             promotable: self.offers_promotion(record),
             pushable: self.offers_push(record),
-            pushed: self.pusher.as_ref().and_then(|pusher| pusher.last(&record.name)),
+            pushed: record.pushed.clone(),
+            superseded: self.stored_base.is_none() && self.is_superseded(record),
             created_at: record.created_at,
             updated_at: record.updated_at,
             version: record.version,
@@ -703,6 +707,7 @@ impl<C: Clock + Clone, E: Entropy> App<C, E> {
             updated_at: now,
             narration: Narration::default(),
             branches: Vec::new(),
+            pushed: None,
             version: 0,
         })
     }

@@ -49,6 +49,7 @@ impl Project {
             updated_at: 1,
             narration: Default::default(),
             branches: Vec::new(),
+            pushed: None,
             version: 0,
         };
         repo.store().layer_store().expect("layers").put(layer).expect("put");
