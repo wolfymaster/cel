@@ -643,7 +643,6 @@ async fn test_changes_are_refused_under_a_name_that_is_not_the_servers() {
     stop(served).await;
 }
 
-#[cfg(unix)]
 /// Waits until the page at `path` holds `needle`.
 #[cfg(unix)]
 async fn page_with(served: &Served, path: &str, needle: &str) -> String {
