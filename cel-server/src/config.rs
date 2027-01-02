@@ -135,7 +135,8 @@ pub struct Cli {
 
     /// Who the commits are by when a drafted layer is pushed to a new branch of the project's
     /// repository, for a model kept in the project's own `.cel/`. Without it layers are not pushed.
-    /// Goes to `origin` when that has an ssh address, else where `push` in the registry says.
+    /// Goes to `origin` when that has an ssh address. With --registry, only a project whose entry has a
+    /// `push` address is pushed, and only there.
     #[arg(long, value_name = "NAME <EMAIL>", conflicts_with = "base")]
     pub push_author: Option<CommitAuthor>,
 

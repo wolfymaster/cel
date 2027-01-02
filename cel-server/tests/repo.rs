@@ -579,7 +579,7 @@ async fn test_a_drafted_layer_is_pushed_over_ssh_from_the_page_and_by_an_agent()
     let model = ["--registry", file.to_str().expect("utf8"), "--data-dir", data.to_str().expect("utf8")];
     let served = serve_repo_with(&model, &["--push-author", "Ada <ada@example.com>"]).await;
 
-    // The address is added while the server runs: `origin` is not an ssh one.
+    // Nothing is pushed until the registry names an address, which takes effect while the server runs.
     let client = reqwest::Client::new();
     let push = async |layer: &str| {
         let url = served.url(&format!("/p/app/push?layer={layer}"));

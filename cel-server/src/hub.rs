@@ -440,7 +440,14 @@ impl Hub {
             .map(str::parse::<StoreSpec>)
             .transpose()
             .map_err(|e| Error::StartApp(Box::new(e)))?;
-        let push = build.config.push.clone().map(|push| PushConfig { address: entry.push.clone(), ..push });
+        // Callers choose the repository of a project they register, so its `origin` is never pushed to:
+        // only the person who keeps the registry file can name an address.
+        let push = build
+            .config
+            .push
+            .clone()
+            .zip(entry.push.clone())
+            .map(|(push, address)| PushConfig { address: Some(address), ..push });
         let source = ModelSource::Repo {
             path: path.clone(),
             config: RepoConfig { follow_origin: build.made_the_clone(entry), push, ..build.config.clone() },

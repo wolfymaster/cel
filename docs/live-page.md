@@ -297,8 +297,9 @@ To set it up:
 1. Start the server with the name and email the commits are made with:
    `--push-author "Ada Lovelace <ada@example.com>"`. Without it nothing is pushed.
 2. Give the server an [SSH key](#ssh-keys) that may write to the repository.
-3. If the project is pulled from an address that is not SSH, name the one to push to in the registry. The
-   project goes on being pulled as before:
+3. On a server with `--registry`, name the SSH address to push to in the registry file. A project without
+   that line is never pushed, and neither is one an agent registers until you add it. The project goes on
+   being pulled as before:
 
    ```toml
    [[project]]
@@ -312,6 +313,8 @@ To set it up:
   branch.
 - **Anyone who can open the page can push a branch**, because the server has no sign-in.
 - The commit starts from the default branch as it was last pulled.
+   With `--project` or `--repo` layers go to `origin`, when that has an SSH address.
+
 - A layer is refused for the same reasons as when [merging it](#merging-a-drafted-layer), and when the
   default branch has its changes already.
 - The server remembers the link until it restarts. The branch itself stays.

@@ -58,6 +58,7 @@ async fn serve_registry_fetching(dir: &Path, data: bool, fetch: bool) -> Served 
             args.extend(["--fetch-interval".into(), "1".into()]);
         }
     }
+    args.extend(["--push-author".into(), "Ada <ada@example.com>".into()]);
     let cli = Cli::try_parse_from(args).expect("cli parses");
     let mut config = ServerConfig::from_cli(cli, StoreEnv::default()).expect("config validates");
     let ModelSource::Registry { hub, .. } = &mut config.source else {
@@ -590,6 +591,41 @@ async fn test_a_repository_with_an_ssh_address_is_cloned_with_a_stored_key() {
     stop(served).await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn test_a_caller_cannot_choose_the_repository_layers_are_pushed_to() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).expect("mkdir");
+    git(&source, &["init", "-q", "-b", "main"]);
+    for (path, text) in repo_model_files() {
+        let path = source.join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    }
+    git(&source, &["add", "-A"]);
+    git(&source, &["commit", "-q", "-m", "one"]);
+    let key = dir.path().join("id");
+    let text = make_key(&key);
+    git(dir.path(), &["init", "-q"]);
+    let ssh = fake_ssh(dir.path(), &key, &source);
+    git(dir.path(), &["config", "core.sshCommand", ssh.to_str().expect("utf8")]);
+    SshKeys::new(dir.path().join("data/ssh-keys")).add("laptop", &text, 1).expect("stored");
+
+    let served = serve_registry_fetching(dir.path(), true, false).await;
+    let hub = ().serve(StreamableHttpClientTransport::from_uri(served.url("/mcp"))).await.expect("client");
+    let project = json!({"name": "app", "repo": "git@host.test:acme/app.git"});
+    let (reply, refused) = call(&hub, "register_project", project).await;
+    assert!(!refused, "{reply}");
+    wait_until_started(&hub, "app").await;
+    let (reply, refused) = call(&hub, "create_layer", json!({"project": "app", "name": "idea"})).await;
+    assert!(!refused, "{reply}");
+    let (reply, refused) = call(&hub, "push_layer", json!({"project": "app", "layer": "idea"})).await;
+    assert!(refused && reply["error"]["code"] == "push_not_set_up", "{reply}");
+    stop(served).await;
+}
+
+#[cfg(unix)]
 /// Waits until the page at `path` holds `needle`.
 #[cfg(unix)]
 async fn page_with(served: &Served, path: &str, needle: &str) -> String {
